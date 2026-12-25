@@ -347,11 +347,44 @@ class Agent:
                 db.execute("UPDATE goals SET lease='' WHERE id=? AND lease!='' AND deadline=0",(goal,))
             return agent_relay.reply_policy(db, self, goal, recover=recover)
 
+    def _failed_typed_choice(self, db, row):
+        """An args-only authoring decision can fail without ever entering tool phase."""
+        from . import agent_wasm
+        goal = row["id"]
+        saved = agent_local.settled_decision(row, agent_local.latest_decision(db, goal))
+        if (row["arguments"] == "null" or not saved or saved.get("action") not in ("author", "revise")
+                or "failed_version" not in saved or agent_store._reservations(db) and db.execute(
+                    "SELECT 1 FROM reserved_goals WHERE goal=?", (goal,)).fetchone()):
+            return False
+        key = agent_local.decision_key(self.identity, goal, row["step"]-1)
+        receipt = agent_inference.receipt(db, self.actor, key)
+        ref = "wasm:" + agent_wasm.digest([self.actor, key])
+        if (not receipt or receipt["state"] != "completed"
+                or (receipt.get("proposal") or {}).get("action", "").partition(":")[0] != saved["action"]
+                or receipt["usage_ref"] != saved["receipt"].get("usage_ref") or saved.get("usage_ref") != ref):
+            return False
+        failed = db.execute("""SELECT result,proof FROM agent_tool_runs
+            WHERE ref=? AND actor=? AND phase='author'""", (ref, self.actor)).fetchone()
+        if failed:
+            result = json.loads(failed["result"])
+            return (result.get("ok") is False and result.get("version") == saved["failed_version"]
+                    and result.get("usage_ref") == ref and agent_wasm.digest(result) == failed["proof"])
+        return False
+
     def replan(self, goal, *, tool, args=None, selection=None, shared=False, contacts=None, observed=None):
         """Revise held work or reconsider one specific observation before answering."""
         with self.store(write=True) as db:
             row = db.execute("""SELECT * FROM goals WHERE id=? AND (lease='' OR (? AND deadline=0))
-                AND phase IN ('learn','tool','plan','summarize')""", (goal, observed is not None)).fetchone()
+                AND phase IN ('learn','tool','plan','summarize','answer')""", (goal, observed is not None)).fetchone()
+            typed = bool(row and row["phase"] == "answer")
+            if typed:
+                # This is deliberately not a general text-question replan.
+                # Only the proven failed local method may choose a fresh current
+                # local tool on its original typed argument.
+                if (row["state"] != "help" or observed is not None or args is not None
+                        or selection is not None or shared is not False or contacts is not None
+                        or tool in ("", "auto") or not self._failed_typed_choice(db, row)):
+                    raise ValueError("Choose a held local tool assignment.")
             if observed is None:
                 if not row or row["state"] not in ("help", "failed", "unknown"):
                     raise ValueError("Choose a held local tool assignment.")
@@ -366,17 +399,22 @@ class Agent:
             # Older stores could report help after a tool rollback while a
             # model request at the same step was still awaiting a receipt.
             keys = [agent_local._step(self.identity, row).key]
-            if agent_local.initial_plan(db, row) or agent_local.decision_retry(db, row):
+            if typed or agent_local.initial_plan(db, row) or agent_local.decision_retry(db, row):
                 keys.append(agent_local.decision_key(self.identity, goal, row["step"]))
             for key in keys:
                 receipt = agent_inference.receipt(db, self.actor, key)
-                if receipt and (observed is not None or receipt["state"] == "unknown"):
+                if receipt and (typed or observed is not None or receipt["state"] == "unknown"):
                     raise ValueError("Reconcile the outstanding request before replanning.")
             if row["state"] == "unknown":
                 raise ValueError("Run this goal to recover the receipt before replanning.")
             arguments = (encode(json.loads(row["arguments"])["input"])
                          if row["phase"] == "learn" else row["arguments"])
             from . import agent_discovery
+            if typed:
+                choices = agent_discovery.ranked(db, self.actor, dict(row, phase="plan", tool=tool),
+                                                  agent_discovery.argument(db, row))
+                if len(choices) != 1 or choices[0][1]["shared"]:
+                    raise ValueError("Choose a current tested local tool compatible with the original input.")
             evidence = {} if observed is None else {"observed": observed}
             if args is not None:
                 agent_store._check(args)

@@ -295,6 +295,10 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
       "Wait for the current message to send.";
     return chat.addCitation(item,line);
   },
+  identifyChannel(room,identity){
+    if(thread==="group:"+room.id&&audience?.id===room.id&&audience.title===room.title)
+      chat.channelIdentity(room.title,identity);
+  },
   choose(row,keyboard){
     if(!canLeaveChat())return;
     showConversation(row);
@@ -1303,7 +1307,7 @@ function showConversation(row,fresh=false,cursor=null){
   resetThread();thread=row.thread;selected=thread;version++;
   messageCursor=cursor;pendingPost=null;
   chat.begin({title:threadTitle(row),sub:kind==="group"?"Channel":"Private exchange · Read only",group:kind==="group",person:kind==="group",
-    channel:kind==="group"&&session.channel_previews===true});
+    channel:kind==="group"&&session.channel_previews===true,identity:kind==="group"?row.identity:""});
   tools.begin();
   text("description","Loading conversation…");
   text("chat-label","Messages");text("chat-badge",kind==="group"?"Channel":"Read only");
@@ -1372,7 +1376,7 @@ function drawAudience(list){
     return;
   }
   const next=list.group;
-  if(next.title)text("person",next.title);
+  if(next.title){text("person",next.title);chat.channelIdentity(next.title,rail.channelIdentity(next.id,next.title));}
   if(next.members.some(id=>!roster.has(id))){
     $("group-status").hidden=true;
     $("post").disabled=true;
@@ -2331,7 +2335,9 @@ async function readChat(user,signal){
     // transport failure must not mark the newly displayed chat offline.
     if(seq<shownSequence&&(!error.status||error.status>=500))return;
     if(current()){
-      if(error.status===403||error.status===404||error.status===409)forgetPlain(conversation());
+      if(error.status===403||error.status===404||error.status===409){
+        forgetPlain(conversation());if(thread?.startsWith("group:"))chat.channelIdentity("");
+      }
       shownSequence=seq;
       if(!thread)staleMember();
       chatUnavailable();

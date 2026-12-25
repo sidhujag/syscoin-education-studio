@@ -4,7 +4,7 @@ import json
 import os
 import re
 
-from . import appearance_bytes as image, client_dialogue, client_live, org_store as store, org_appearance_render as rendering
+from . import appearance_bytes as image, client_dialogue, client_live, org_store as store, org_roster, org_appearance_render as rendering
 from .agent_store import digest, encode, text
 
 
@@ -290,7 +290,7 @@ def _queue(db, now, caller, after):
     # Evaluate the same placed-seat boundary as one target read, before
     # paging or considering a proposal. Submitted applicants remain eligible.
     seats = _eligible_seats(db, (row[0] for row in db.execute(
-        "SELECT id FROM org_members INDEXED BY org_active_role WHERE active=1")))
+        f"SELECT id FROM {org_roster.active_source(db)} WHERE active=1")))
     if not _eligible(caller, seats):
         raise PermissionError()
     output=[]

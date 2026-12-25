@@ -3,7 +3,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_apps, agent_arrival, agent_cloud, agent_models, app_native, org_apps
+from studio import agent_apps, agent_arrival, agent_cloud, agent_models, app_mcp, app_native, org_apps
 from tests import strict_schema
 from tests import test_studio_apps as fixtures
 
@@ -94,6 +94,70 @@ class Following(TestCase):
         call, = self.f.calls
         self.assertEqual(call[-1], args)
         self.assertIs(type(call[-1]["sku"]), float)
+
+    def test_guided_call_uses_the_declared_draft_reference_semantics(self):
+        # Draft-07 treats a $ref object as a reference only; its other
+        # validation keywords are ignored, including these stale labels.
+        schema = {"$schema": "http://json-schema.org/draft-07/schema#", "type": "object",
+                  "properties": {"sku": {"$ref": "#/definitions/id", "type": "string"}},
+                  "definitions": {"id": {"type": "integer"}}, "required": ["sku"],
+                  "additionalProperties": False}
+        self.f.discovery.return_value = [dict(_TOOL, inputSchema=schema)]
+        # Verify the real service-side contract before the mock dispatch.
+        def invoke(server, name, version, args, *, before_call):
+            app_mcp._validate(dict(inputSchema=schema), args)
+            return self.invoke(server, name, version, args, before_call=before_call)
+
+        self.f.transport.side_effect = invoke
+        self.begin(2)
+        self.steps[0] = ("call", '{"sku":735}')
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "completed")
+        call, = self.f.calls
+        self.assertEqual(call[-1], {"sku": 735})
+
+    def test_reference_siblings_match_the_service_contract_by_draft(self):
+        from studio.agent_app_tools import arguments
+        valid = {"sku": {"type": "integer"}}
+        schemas = [
+            {"type": "object", "$ref": "#/definitions/input", "properties": {"old": {"type": "string"}},
+             "required": ["old"], "additionalProperties": False,
+             "definitions": {"input": {"type": "object", "properties": valid, "required": ["sku"],
+                                       "additionalProperties": False}}},
+            {"type": "object", "properties": {"sku": {"type": "string", "$ref": "#/definitions/id"},
+                                               "count": {"type": "integer"}},
+             "required": ["sku"], "additionalProperties": False, "definitions": {"id": valid["sku"]}},
+        ]
+        args = {"sku": 735}
+        for shape in schemas:
+            for draft in ("http://json-schema.org/draft-07/schema#", "http://json-schema.org/draft-06/schema",
+                          "http://json-schema.org/draft-04/schema#"):
+                with self.subTest(shape=shape, draft=draft):
+                    contract = dict(shape, **{"$schema": draft})
+                    app_mcp._validate(dict(inputSchema=contract), args)
+                    self.assertEqual(arguments(json.dumps(args), contract), args)
+                    with self.assertRaises(ValueError):
+                        arguments('{"sku":735,"sku":736}', contract)
+                    if "count" in shape["properties"]:
+                        with self.assertRaises(ValueError):
+                            arguments('{"sku":735,"count":"two"}', contract)
+                    # Referenced validation remains mandatory at Studio: the
+                    # caller must not dispatch an input rejected by the target.
+                    with self.assertRaises(app_mcp.Rejected):
+                        app_mcp._validate(dict(inputSchema=contract), {"sku": "legacy"})
+            for draft in (None, "https://json-schema.org/draft/2019-09/schema",
+                          "https://json-schema.org/draft/2020-12/schema"):
+                with self.subTest(shape=shape, draft=draft):
+                    contract = dict(shape, **({"$schema": draft} if draft else {}))
+                    with self.assertRaises(ValueError):
+                        arguments(json.dumps(args), contract)
+                    with self.assertRaises(app_mcp.Rejected):
+                        app_mcp._validate(dict(inputSchema=contract), args)
+
+        draft3 = dict(schemas[1], **{"$schema": "http://json-schema.org/draft-03/schema#"})
+        del draft3["required"]
+        app_mcp._validate(dict(inputSchema=draft3), args)
+        self.assertEqual(arguments(json.dumps(args), draft3), args)
 
     def test_decimal_record_id_is_exact_before_selection_and_on_the_wire(self):
         current = 939126185500000001

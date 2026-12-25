@@ -1,6 +1,7 @@
 """Portable, model-independent decisions for a private Studio Apps turn."""
 from dataclasses import dataclass
 import json
+from urllib.parse import urlsplit
 
 from . import agent_store, client_dialogue, client_json, model
 from .agent_decisions import Choices
@@ -75,6 +76,11 @@ def readable(tool):
             and not tool.get("protocol", {}).get("operation"))
 
 
+# Older registered JSON Schema drafts treat a $ref object as the reference
+# alone; 2019-09 and newer also evaluate its sibling keywords.
+_LEGACY_REF_DRAFTS = {f"http://json-schema.org/draft-{draft}/schema" for draft in ("03", "04", "06", "07")}
+
+
 def arguments(text, schema):
     try:
         args = json.loads(text, object_pairs_hook=client_json.unique, parse_float=client_json.number)
@@ -83,6 +89,10 @@ def arguments(text, schema):
         agent_store._check(args)
         # Validate the common portable subset here. Studio checks the full
         # schema and current authority atomically at the service boundary.
+        dialect = schema.get("$schema")
+        legacy_refs = isinstance(dialect, str) and urlsplit(dialect).geturl() in _LEGACY_REF_DRAFTS
+        if legacy_refs and "$ref" in schema:
+            return args  # Root siblings are ignored; Studio resolves the reference.
         if not set(schema.get("required", ())) <= args.keys():
             raise ValueError
         props = schema.get("properties", {})
@@ -93,10 +103,11 @@ def arguments(text, schema):
             raise ValueError
         for name, value in args.items():
             spec = props.get(name, {})
-            if (isinstance(spec, dict) and spec.get("type") == "integer"
-                    and isinstance(value, float) and value.is_integer()):
+            if not isinstance(spec, dict) or legacy_refs and "$ref" in spec:
+                continue
+            if (spec.get("type") == "integer" and isinstance(value, float) and value.is_integer()):
                 value = int(value)  # JSON Schema accepts 735.0. Preserve the original arguments.
-            if (isinstance(spec, dict) and isinstance(spec.get("type"), str)
+            if (isinstance(spec.get("type"), str)
                     and not model._matches(value, {k: spec[k] for k in ("type", "enum") if k in spec})):
                 raise ValueError
         return args

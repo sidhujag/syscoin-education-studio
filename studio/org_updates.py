@@ -37,6 +37,8 @@ _WATCH = {
     "members": ("id", "active parent_id sector role rank name"),
     "control": ("id", "enabled goal staffing"),
     "shared_work": ("id", "enabled"),
+    # A signed plan changes the owner's department overview, not worker authority.
+    "team_plan": ("name", ""),
     "peer_entries": ("id", "state"),
     "peer_task_events": ("target", ""),
     "peer_claims": ("entry", ""),
@@ -82,7 +84,7 @@ def watch(db):
                 when += (" OR (NEW.state='checked' AND NEW.kind='contribution' AND NEW.audience='studio'"
                          " AND json_extract(NEW.details,'$.format')='tool')")
             actions.append(("UPDATE OF "+",".join(changes), "NEW", "WHEN "+when))
-        if name in ("peer_claims", "people_channels"):
+        if name in ("peer_claims", "people_channels", "team_plan"):
             actions.append(("DELETE", "OLD", ""))
         for op, row, clause in actions:
             ref = f"{row}.{key}"

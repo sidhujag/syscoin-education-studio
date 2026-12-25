@@ -342,7 +342,7 @@ def run(agent, *, goal, route, effort, steps):
     if steps is not None and (type(steps) is not int or steps < 1):
         raise ValueError("Choose a positive number of steps.")
     first = _decide(agent, goal, route, effort, None, True, scheduled=True,
-                    follow=not goal and steps not in (None,1))
+                    follow=steps not in (None,1))
     if isinstance(first, _Ordinary):
         result = agent_local.run(agent, goal=first.goal, route=first.route, effort=first.effort,
             steps=steps-1 if first.decision is not None else steps,
@@ -414,9 +414,10 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             state="routing" if routing else row["state"]
             if routing:
                 agent_local.routing(db,goal)
-            if state=="routing" or automatic and state=="ready":
-                # Store the original selected step without holding a timed
-                # lease. Cold recovery or a newer named choice can replace it.
+            if state in ("routing","ready"):
+                # Store the original selected step for either kind of run,
+                # without holding a timed lease. Cold recovery or a newer
+                # named choice can replace it.
                 db.execute("UPDATE goals SET lease=?,deadline=0 WHERE id=?",(lease,goal))
                 return _Ordinary(goal,route,effort,ready_only=True,preclaim=lease,
                                  checkpoint=(state,row["phase"],row["step"]))
@@ -526,9 +527,9 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
                 raise agent_local._Wait("interrupted", "The goal, permissions or methods changed. Review first.")
             result = _save(db, agent, row, choices, receipt, key, objective)
             continuation = None
-            if follow and automatic and result["state"]=="ready":
-                # The automatic same-poll tail must own the exact committed
-                # successor, even if the worker pauses before adopting it.
+            if follow and result["state"]=="ready":
+                # The same-poll tail must own the exact committed successor,
+                # also when this invocation began as a named run.
                 checkpoint=tuple(db.execute("SELECT state,phase,step FROM goals WHERE id=?",(goal,)).fetchone())
                 db.execute("UPDATE goals SET deadline=0 WHERE id=? AND lease=?",(goal,lease))
                 continuation=_Ordinary(goal,ready_only=True,preclaim=lease,

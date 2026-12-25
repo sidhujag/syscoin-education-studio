@@ -145,7 +145,11 @@ function browser({root,api,name,openChat,current,changed}){
       const target=(!at&&box.querySelector(".task-title,.task-card"))||box.querySelector("button");
       if(target){
         if(target.tagName!=="BUTTON")target.tabIndex=-1;
-        target.focus({preventScroll:true});
+        // An explicit new task or Retry can focus a title below the compact
+        // toolbar. Reveal that owned title, not a previous reading anchor.
+        if(root.id==="side-work"&&!at&&focusPage&&reveal&&target.matches(".task-title"))
+          focusReading(target,{fullyVisible:true});
+        else target.focus({preventScroll:true});
       }
     }
   }
@@ -207,7 +211,7 @@ function browser({root,api,name,openChat,current,changed}){
       "No assignments or submissions recorded yet.":"No tasks on this page."));
     const grid=node("div","task-cards");
     for(const card of data.items){
-      const item=button(null,()=>selection?link(card,selection,true,anchor(item)):
+      const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
         load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
       item.dataset.key=card.key;
       item.append(title(card,data.now),node("strong","",card.title));
@@ -256,7 +260,7 @@ function browser({root,api,name,openChat,current,changed}){
       go.append(by,node("span","task-sample",display(names,m.member_id)+" · "+m.body));
       row.append(go);
       if(m.explicit){
-        const remove=action("Unlink",()=>link(card,m,false),"unlink:"+m.thread+":"+m.id,"task-unlink");
+        const remove=action("Unlink",()=>link(card,m,false,null,remove),"unlink:"+m.thread+":"+m.id,"task-unlink");
         remove.setAttribute("aria-label","Unlink message "+m.id);
         row.append(remove);
       }
@@ -340,7 +344,7 @@ function browser({root,api,name,openChat,current,changed}){
     }
     box.append(log);
   }
-  async function load(next,quiet=false,at=null){
+  async function load(next,quiet=false,at=null,warning=""){
     if(!current())return;
     request?.abort();
     const cycle=request=new AbortController();
@@ -391,7 +395,7 @@ function browser({root,api,name,openChat,current,changed}){
       // Recover Retry, Tasks or Back without revealing deliberately offscreen
       // focus from the failed view. Explicit navigation keeps its usual reveal.
       const reveal=!active||!signature.startsWith("error:")||inView(focus);
-      root.replaceChildren(box);
+      root.replaceChildren(...(warning?[node("p","task-warning",warning)]:[]),box);
       if(quiet&&!active){
         root.scrollTop=top;
       }else if(!firstIndex&&(quiet||focus===origin||focus===document.body))position(box,active||at,focusPage,reveal);
@@ -405,7 +409,7 @@ function browser({root,api,name,openChat,current,changed}){
         const retry=action("Retry",()=>load(next,false,at),"retry");
         const back=next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
         const actions=node("div","buttons task-error-actions");actions.append(retry,back);
-        root.replaceChildren(node("p","task-caption",message),actions);
+        root.replaceChildren(...(warning?[node("p","task-warning",warning)]:[]),node("p","task-caption",message),actions);
         if(owned)focusControl(focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);
         else if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,focusPage);
       }
@@ -413,12 +417,18 @@ function browser({root,api,name,openChat,current,changed}){
       if(valid()){busy=false;root.removeAttribute("aria-busy");}
     }
   }
-  async function link(card,m,adding,at){
+  async function link(card,m,adding,at,trigger){
     if(card.historical&&adding||busy||!current())return;
     const cycle=request=new AbortController();
     const body={operation:crypto.randomUUID(),key:card.key,stamp:card.stamp,thread:m.thread,event:m.id,link:adding};
+    const owned=trigger===document.activeElement,reading=owned&&readingFocus(trigger);
+    const progress=showProgress(node("p","task-caption"),adding?"Linking message…":"Removing link…",
+      adding?"Still linking message…":"Still removing link…",{announce:false});
+    progress.setAttribute("role","status");progress.tabIndex=-1;
+    progress.dataset.workControl="detail:link-progress";
     busy=linking=true;root.setAttribute("aria-busy","true");
-    root.replaceChildren(node("p","task-caption",adding?"Linking message…":"Removing link…"));
+    root.replaceChildren(progress);
+    if(owned)focusReading(progress,reading);
     let warning="";
     try{
       await api("task-link",body,"",false,cycle.signal);
@@ -429,8 +439,11 @@ function browser({root,api,name,openChat,current,changed}){
     linking=false;
     selection=null;
     const dst=adding?{item:card.key,parent:page,anchor:at}:{...page};
-    await load(dst);
-    if(warning&&current()&&page===dst)root.prepend(node("p","task-warning",warning));
+    // Keep the progress point through the authoritative readback. The
+    // ordinary quiet read restores only a control still focused in this
+    // reader, never a newer Close, draft or other workspace focus.
+    showProgress(progress,"Checking task…","Still checking task…",{announce:false});
+    await load(dst,true,null,warning);
     changed();
   }
   return {

@@ -61,6 +61,8 @@ class FieldReportChronology(TestCase):
         with store.database(p.path) as db:
             self.assertFalse(indexed(db))
         retained=[publish(f"report-{i}",f"{TEXT} Run {i}.")["id"] for i in range(16)]
+        sparse=publish("sparse-report","An independent quasar measurement.")["id"]
+        sparse2=publish("sparse-second","An independent telescope measurement.")["id"]
         retired=publish("old-report",TEXT+" Earlier attempt.")["id"]
         author.withdraw(retired,grant=approved["grant"],operation="old-withdrawal")
         with p.db() as db:
@@ -85,12 +87,18 @@ class FieldReportChronology(TestCase):
 
         current=page("current")
         exact=page("older-fixed",before=boundary)
-        lexical=page("older-lexical","Compiler",before=boundary)
+        lexical=page("older-lexical","Compiler Graphviz",before=boundary)
+        sparse_page=page("sparse-lexical","quasar telescope",before=boundary)
+        self.assertEqual([c["id"] for c in sparse_page["cards"]],[sparse2,sparse])
+        latest_lexical=page("latest-lexical","Compiler Graphviz")
+        self.assertEqual(latest_lexical["cards"],lexical["cards"])
         self.assertEqual(current["cards"],exact["cards"])
         self.assertEqual(len(exact["cards"]),12)
         before=check(exact)
         self.assertGreater(before,300)
-        check(lexical)
+        legacy_lexical=check(lexical)
+        self.assertLess(legacy_lexical,2000)
+        self.assertLess(check(sparse_page),300)
         with store.database(p.path) as db:
             self.assertFalse(indexed(db))
             count=db.execute("SELECT count(*) FROM org_field_reports").fetchone()[0]
@@ -110,12 +118,19 @@ class FieldReportChronology(TestCase):
         self.assertLess(check(exact,seek=True),before//2)
         with store.database(p.path) as db:
             self.assertTrue(indexed(db))
-        check(lexical)
+        self.assertLess(check(lexical,seek=True),300)
+        self.assertLess(check(sparse_page,seek=True),300)
+        self.assertEqual(viewer.resource(dict(action="guide_check",reference=latest_lexical["reference"])),{"current":False})
+        mixed=page("mixed-current","quasar verified")
+        self.assertEqual([c["id"] for c in mixed["cards"]],[fresh["id"],sparse])
+        self.assertLess(check(mixed,seek=True),300)
         self.assertEqual(viewer.resource(dict(action="guide_check",reference=current["reference"])),{"current":False})
         self.assertEqual(page("after-migration")["cards"][0]["id"],fresh["id"])
         with self.assertRaises(ValueError):
             viewer.withdraw(fresh["id"],grant=viewer.catalog()["grant"],operation="not-author")
         author.withdraw(fresh["id"],grant=approved["grant"],operation="retire-fresh")
+        self.assertEqual(viewer.resource(dict(action="guide_check",reference=mixed["reference"])),{"current":False})
+        self.assertEqual([c["id"] for c in page("mixed-after","quasar verified")["cards"]],[sparse])
         self.assertEqual(page("after-withdrawal")["cards"],current["cards"])
 
     def test_signed_chronology_seeks_active_reports(self):

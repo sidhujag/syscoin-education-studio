@@ -360,14 +360,14 @@ def _can_activate(db, now, target, candidate, previous):
         if not approved or not (pin:=_worker_pin(db,target,candidate,approved)) or pin!=candidate["worker_ready"]:
             return False
     if previous and (old_media:=_pair(db,previous)):
-        if not media or (old_media["avatar_id"]==media["avatar_id"] and previous["sha256"]!=candidate["sha256"]):
+        if not media or (client_live.provider(old_media)==client_live.provider(media) and old_media["avatar_id"]==media["avatar_id"] and previous["sha256"]!=candidate["sha256"]):
             return False  # Retain the existing face until an independently registered new image is ready.
     for other in db.execute("""SELECT p.* FROM org_arrival_appearance p
             JOIN org_arrivals a ON a.id=p.applicant JOIN org_members m ON m.id=a.member
             WHERE p.state='active' AND a.state='placed' AND m.active AND a.batch=? AND p.applicant!=?""",
             (target["batch"],target["id"])):
         pair=_pair(db,other)
-        if candidate["sha256"]==other["sha256"] or media and pair and any(
+        if candidate["sha256"]==other["sha256"] or media and pair and client_live.provider(pair)==client_live.provider(media) and any(
                 pair[k]==media[k] for k in ("avatar_id","voice_id")):
             return False
     return True

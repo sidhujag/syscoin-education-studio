@@ -10,7 +10,10 @@ class Client(agent_arrival.Connection):
 
     def _call(self,action,**fields):
         result=self._exchange("chat",dict(action=action,**fields))
-        result.pop("observation",None)  # Reference agent already committed its own signed event.
+        # The reference agent already committed exact signed local metadata.
+        result.pop("observation",None)
+        result.pop("current_preference",None)
+        result.pop("current_preferences",None)
         return result
 
     @staticmethod

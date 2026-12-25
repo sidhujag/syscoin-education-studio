@@ -1592,6 +1592,7 @@ class Scenarios:
             from studio import org_peer_placement
             broad=org_peer_access.Scope(db,self.team.now,None,owner=True)
             self.assertNotIn("archive-scope-11999",broad._changes)
+            self.assertEqual(org_peer_access.position_revisions(db)["archive-scope-11999"],1)
             founder=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",
                                (self.ids["lead"],)).fetchone()
             with patch.object(org_peer_placement,"digest",wraps=org_peer_placement.digest) as pin:

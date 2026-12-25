@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 
 from . import cloud_assembly, org_coord_events, org_formation, org_founder, org_grants, org_peer_access
-from . import org_peers, org_shared_work, org_store as store, org_roster
+from . import org_peers, org_peer_tasks, org_shared_work, org_store as store, org_roster
 from .agent_store import digest, encode, identifier
 
 
@@ -149,7 +149,10 @@ def _past_public_work(board, offer):
 def _signals(scope, offer, standing):
     """Count visible contributions, not messages. Never send posts or operator identities."""
     counts, evidence, adopters = {}, [], {}
-    board = org_peers.Board(scope)
+    board = org_peers.Board(scope, defer_tasks=True)
+    # The chart consumes complete commitments and historical evidence, not
+    # the per-task action menus or their authority stamps.
+    org_peer_tasks.attach(board, actions=False)
     for record in board.records.values():
         if record["kind"] == "evidence":
             evidence.append((record["id"], record["state"], record["independent"]))

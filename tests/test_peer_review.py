@@ -339,13 +339,15 @@ class Review(TestCase):
                     value=review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
                 finally:
                     db.set_trace_callback(None)
-                return value,sum("SELECT * FROM org_peer_limits" in sql for sql in statements)
+                return (value,sum("SELECT * FROM org_peer_limits" in sql for sql in statements),
+                        sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements))
             with patch.object(resources,"_limit",scalar):
-                prior,queries=limits_read()
-            current,batched=limits_read()
+                prior,queries,_=limits_read()
+            current,batched,heads=limits_read()
             self.assertEqual(current,prior)
             self.assertGreater(queries,200)
             self.assertEqual(batched,1)
+            self.assertEqual(heads,1)
             leaf=leaves[-1]
             def path():
                 scope=org_peer_access.Scope(db,self.p.now,self.lead)
@@ -428,11 +430,39 @@ class Review(TestCase):
                 schema=db.execute("PRAGMA schema_version").fetchone()[0]
                 db.execute("PRAGMA query_only=ON")
                 self.assertFalse(db.in_transaction)
+                statements=[]
+                db.set_trace_callback(statements.append)
                 self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
+                self.assertEqual(sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements),3)
                 db.execute("BEGIN")
+                statements.clear()
                 self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
+                self.assertEqual(sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements),1)
+                db.set_trace_callback(None)
                 self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
                 self.assertEqual(resources.seats.installed(db,"org_peer_limits"),not legacy)
+
+        # A retained ledger can lack either optional index. Without the
+        # time-range index, keep original scalar seeks and exact scope.
+        for present in ((),("latest",),("current",)):
+            with self.p.db() as db:
+                for index in ("latest","current"):
+                    if index not in present:
+                        db.execute("DROP INDEX org_peer_use_"+index)
+                schema=db.execute("PRAGMA schema_version").fetchone()[0]
+                statements=[]
+                db.set_trace_callback(statements.append)
+                try:
+                    self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
+                finally:
+                    db.set_trace_callback(None)
+                batch=sum("WITH pairs(actor,resource,binding)" in sql for sql in statements)
+                scalar=sum("FROM org_peer_use WHERE id=coalesce(" in sql for sql in statements)
+                self.assertEqual((batch,scalar),(1,0) if "current" in present else (0,3))
+                heads=sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements)
+                self.assertEqual(heads,3 if "latest" in present else 0)
+                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+                resources._install(db)
 
         for resource in resources._RESOURCES:
             event=ids[resource]

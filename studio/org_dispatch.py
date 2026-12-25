@@ -1,8 +1,7 @@
-"""Keep ordinary turns with an uncertain outcome off the automatic work queue.
+"""Read and reconcile retained ordinary hosted-send holds.
 
-One row per member, written in the same transaction as send authorization.
-No prompt, reply, credential or provider object is retained. Engineering and
-managed sessions have their own request lifecycles.
+Independent workers own their new attempts locally. Existing archived holds
+retain their exact accounting, owner inspection and retirement boundaries.
 """
 import re
 
@@ -13,47 +12,10 @@ def _installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_pending_sends'").fetchone()
 
 
-def blocked(db):
-    if not _installed(db):
-        return set()
-    return {r[0] for r in db.execute("SELECT member_id FROM org_pending_sends")}
-
-
 def retire(db, actor):
     # The successor has a separate identity and queue. Leave all usage intact.
     if _installed(db):
         db.execute("DELETE FROM org_pending_sends WHERE member_id=?", (actor,))
-
-
-def install(db):
-    if _installed(db):
-        if not _has_lookup(db):
-            db.execute("ALTER TABLE org_pending_sends ADD COLUMN lookup INTEGER NOT NULL DEFAULT 0")
-        return
-    db.execute("""CREATE TABLE org_pending_sends(
-        member_id TEXT PRIMARY KEY REFERENCES org_members(id),
-        turn_id INTEGER NOT NULL UNIQUE REFERENCES org_turns(id),
-        follows_lookup INTEGER NOT NULL, lookup INTEGER NOT NULL DEFAULT 0)""")
-    # The preceding hosted version marked the latest ordinary send atomically
-    # for presence. Adopt only that exact unfinished attempt, never a past
-    # failure, retired member, voice call or engineering job.
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_activity_now'").fetchone():
-        db.execute("""INSERT INTO org_pending_sends(member_id,turn_id,follows_lookup)
-            SELECT a.actor,t.id,0 FROM org_activity_now a JOIN org_turns t ON t.id=a.ref
-            JOIN org_members m ON m.id=a.actor WHERE a.source='turn' AND t.member_id=m.id
-            AND m.active AND t.charged AND t.finished_at IS NULL
-            AND t.status IN ('working','interrupted','expired')""")
-        # The previous worker reserved the follow-up in the lookup receipt
-        # transaction. Presence still points at the first call until the next
-        # send, so match the adjacent reservation as well as member and epoch.
-        db.execute("""INSERT INTO org_pending_sends(member_id,turn_id,follows_lookup)
-            SELECT m.id,n.id,1 FROM org_activity_now a JOIN org_members m ON m.id=a.actor
-            JOIN org_turns t ON t.id=a.ref AND t.member_id=m.id
-            JOIN org_turns n ON n.id=t.id+1 AND n.member_id=m.id AND n.epoch=t.epoch
-            WHERE m.active AND a.source='turn' AND t.status='completed' AND t.charged
-              AND t.result='Searched Studio memory' AND t.finished_at=n.started_at
-              AND NOT n.charged AND n.finished_at IS NULL
-              AND n.status IN ('preparing','interrupted','expired')""")
 
 
 def _has_lookup(db):
@@ -74,16 +36,6 @@ def answers(db, now, *, turn=None):
         FROM org_pending_sends s JOIN org_turns t ON t.id=s.turn_id
         WHERE t.epoch=(SELECT epoch FROM org_control WHERE id=1) AND t.deadline>?
         AND t.status IN ('preparing','working')""",(turn,turn,now)).fetchone()[0]
-
-
-def bind(db, actor, key, *, follows_lookup=False, lookup=False):
-    # A paid lookup transfers its guard to the follow-up before it can send.
-    db.execute("""INSERT INTO org_pending_sends(member_id,turn_id,follows_lookup,lookup)
-                  VALUES(?,?,?,?) ON CONFLICT(member_id) DO UPDATE SET lookup=1
-                  WHERE org_pending_sends.turn_id=excluded.turn_id AND excluded.lookup=1""",
-               (actor,key,int(follows_lookup),int(lookup)))
-    return db.execute("SELECT 1 FROM org_pending_sends WHERE member_id=? AND turn_id=?",
-                      (actor,key)).fetchone() is not None
 
 
 def settle(db, key, now, *, completed):

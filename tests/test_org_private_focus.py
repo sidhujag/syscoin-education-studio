@@ -5,6 +5,7 @@ from tests import historical_brain_fixture as org_brain
 from studio import cloud_voice, org_knowledge, org_lineage, org_perspective, org_spoken
 from studio import org_store as store
 from tests import test_org_review_memory as review
+from tests.historical_workspace_fixture import seed_influence
 
 
 STEP="Check the Red result against another client. "+review.FACT
@@ -30,9 +31,7 @@ class PrivateFocus(TestCase):
             turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
                         VALUES(?,1,?,?,'fixture','completed')""",(t.boss,self.f.now,self.f.now+60)).lastrowid
             db.execute("UPDATE org_minds SET focus=? WHERE id=?",(STEP,t.boss))
-            org_perspective.influence(db,t.boss,turn,self.f.now,
-                                      dict(step=STEP,inspired_by=note,feeling="curious"),
-                                      [("note",note,"full")])
+            seed_influence(db,t.boss,turn,self.f.now,note,STEP)
         return source,note
 
     def private_views(self,actor,expected):

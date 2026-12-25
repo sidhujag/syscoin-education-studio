@@ -5,6 +5,7 @@ then compile it. No application vocabulary, fixed delimiters or precompiled
 module is part of the learner.
 """
 from hashlib import sha256
+from itertools import groupby
 from os.path import commonprefix
 from unicodedata import category, name, normalize
 import re
@@ -206,6 +207,14 @@ def _induce(sources, targets):
     if bounds := _slice(sources, targets):
         return [bounds], [targets[0]], targets[0]
     parts = [re.findall(r"[\w./-]+|[^\w./-]+", t) for t in targets]
+    if (any(len(p) != len(parts[0]) for p in parts)
+            and any(category(c).startswith("M") for t in targets for c in t)):
+        # Preserve the original successful induction (and existing compiled
+        # artifacts). Only reconsider unequal token counts, which would
+        # otherwise be rejected; combining marks can belong to a word.
+        def word(c):
+            return c.isalnum() or c in "_./-" or category(c).startswith("M")
+        parts = [["".join(group) for _, group in groupby(t, key=word)] for t in targets]
     if len(parts[0]) > 32 or any(len(p) != len(parts[0]) for p in parts):
         raise ValueError("Use comparable example outputs or author WebAssembly directly.")
     program = []

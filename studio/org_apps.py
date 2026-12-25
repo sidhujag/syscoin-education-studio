@@ -194,7 +194,7 @@ def placement(db, actor):
         WHERE member=? AND state='placed' AND sponsor='' ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
 
 
-def _identity(db, now, actor, owner, *, local=False, ctx=None):
+def _identity(db, now, actor, owner, *, local=False, ctx=None, shared=None):
     if actor == "owner":
         return actor, owner
     if actor.startswith("human-"):
@@ -214,8 +214,13 @@ def _identity(db, now, actor, owner, *, local=False, ctx=None):
         return None
     binding = [actor, row["reference"]]
     if not local:
-        scope = ctx.shared if ctx else org_peer_resources._scope(db, now, actor)
-        grant = org_peer_resources._token(db, scope, "services")
+        # An installation preview may already hold the current roster in the
+        # same transaction. It still binds each actor's exact service grant.
+        if shared is not None and (ctx or shared.db is not db or shared.now!=now
+                                  or not shared.owner or not db.in_transaction):
+            raise ValueError("Use the current installation audience.")
+        scope = shared if shared is not None else ctx.shared if ctx else org_peer_resources._scope(db, now, actor)
+        grant = org_peer_resources._token(db, scope, "services", actor=actor)
         if not grant:
             return None
         binding.append(grant)

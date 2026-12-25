@@ -438,3 +438,62 @@ test("Same provider and operation keep the installation visible before and after
   assert.deepEqual(calls.filter(c=>c.action==="resolve").map(c=>c.app),["south"]);
   await shot("same-provider-form");
 });
+
+for(const width of [320,1180])test("Pass17 passive app catalog · empty personal filters name their scope at "+width,async t=>{
+  const {p,panel,search,find,pick,state,calls,directory}=await mount(t,width);
+  const {app}=state;
+  app.enabled=false;
+  state.hook=data=>data.action==="catalog"?{items:data.filter==="all"?[app]:[],next:null,pins:[],discover:true}:null;
+  await directory();await pick(app.name).waitFor();
+  const filter=panel.getByLabel("Filter results");
+  const notice=panel.locator(".ap-content [role=status]").first();
+  for(const [value,copy] of [["pinned","No pinned apps."],["subscribed","No subscribed apps."],["enabled","No enabled apps."]]){
+    await filter.selectOption(value);
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-content [role=status]")?.textContent.startsWith("No "));
+    assert.equal(await notice.innerText(),copy);
+    assert.equal(await pick(app.name).count(),0);
+    assert.equal((await filter.inputValue()),value);
+  }
+  await find("nonmatching");
+  await panel.getByText("No matches. Try a different search.",{exact:true}).waitFor();
+  assert.equal(calls.filter(d=>d.action==="catalog").at(-1).query,"nonmatching");
+  await find("   ");
+  await p.waitForFunction(()=>document.querySelector(".apps-host .ap-content [role=status]")?.textContent.startsWith("No "));
+  assert.equal(await notice.innerText(),"No enabled apps.");
+  assert.equal(await search.inputValue(),"   ");
+  assert.equal(calls.filter(d=>d.action==="catalog").at(-1).query,"");
+  await filter.selectOption("all");await pick(app.name).waitFor();
+  assert.equal(await search.inputValue(),"   ");
+  assert.ok(!calls.some(d=>["call","resolve","describe","tools","preferences"].includes(d.action)));
+});
+
+for(const width of [320,1180])test("Pass17 passive app labels · available catalog and Find disclose off & enabled state at "+width,async t=>{
+  const {p,panel,find,pick,state,calls,directory,button}=await mount(t,width);
+  const {app}=state;
+  const off={...app,id:"south",name:"Release reference",enabled:false};
+  const unknown={...app,id:"west",name:"Release glossary"};delete unknown.enabled;
+  state.rows.push(...[off,unknown].map(a=>({...a,app:a.id,kind:"app",title:a.name,native:false})));
+  state.hook=data=>data.action==="catalog"?{items:[app,off,unknown],next:null,pins:[],discover:true}:null;
+  await directory();await pick(off.name).waitFor();
+  assert.match(await pick(off.name).innerText(),/Off for you/);
+  assert.match(await pick(app.name).innerText(),/Enabled for you/);
+  assert.match(await pick(unknown.name).innerText(),/Enabled state unknown/);
+  await find();await pick(off.name).waitFor();
+  assert.match(await pick(off.name).innerText(),/Off for you/);
+  assert.match(await pick(app.name).innerText(),/Enabled for you/);
+  assert.match(await pick(unknown.name).innerText(),/Enabled state unknown/);
+  assert.doesNotMatch(await pick(unknown.name).innerText(),/Off for you/);
+  await pick(off.name).click();
+  await panel.getByRole("heading",{name:off.name,exact:true}).waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Off for you/);
+  assert.equal(await button("Open app").count(),1);
+  await button("Back").click();await pick(app.name).waitFor();
+  await pick(app.name).click();
+  await panel.getByRole("heading",{name:app.name,exact:true}).waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Enabled for you/);
+  await button("Back").click();await pick(unknown.name).waitFor();
+  await pick(unknown.name).click();
+  await panel.getByRole("heading",{name:unknown.name,exact:true}).waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Enabled state unknown/);
+  assert.ok(!calls.some(d=>["call","resolve","describe","tools","preferences"].includes(d.action)));
+});

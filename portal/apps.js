@@ -25,6 +25,7 @@ const heading=text=>node("h3","ap-title",text);
 // Names and providers need not be unique. Keep the installation visible
 // from selection through review, even when it is the sole search hit.
 export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
+const appPreference=a=>a.enabled===true?"Enabled for you":a.enabled===false?"Off for you":"Enabled state unknown";
 const exact=value=>JSON.isRawJSON?.(value);
 const display=value=>exact(value)?value.rawJSON:typeof value==="boolean"?(value?"Yes":"No"):String(value);
 // Older browsers and custom clients may have already rounded an integer
@@ -51,7 +52,8 @@ const findKinds={people:["person"],methods:["method"],knowledge:["note","guide",
   lessons:["solution"],apps:["app"],operations:["operation"]};
 function sourceLabel(item){
   return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidenceLabels[item.status],
-    item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline);
+    item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline,
+    item.kind==="app"?appPreference(item):"");
 }
 function status(text=""){
   const el=hint(text);el.setAttribute("role","status");return el;
@@ -1191,12 +1193,18 @@ export function createApps(host){
       // The first catalog may finish while someone is already typing.
       if(live(token)&&discovery&&query&&filter==="all"&&query===v.query?.trim()&&v.filter===filter)
         return find(query,filter,0);
-      if(discovery&&!query&&filter==="all"&&!result.items.length)
-        return {...result,prompt:host.owner?"Find people, methods or lessons in Studio.":"Search for people in Studio."};
+      if(!query&&!result.items.length&&result.next==null&&!result.prompt){
+        if(options.includes(filter))return {...result,prompt:{
+          enabled:"No enabled apps.",pinned:"No pinned apps.",subscribed:"No subscribed apps."
+        }[filter]};
+        if(discovery&&filter==="all")
+          return {...result,prompt:host.owner?"Find people, methods or lessons in Studio.":"Search for people in Studio."};
+        return {...result,prompt:"No apps available here."};
+      }
       return result;
     }
     function item(hit){
-      if(!hit.kind)return row(hit.name,line(appSource(hit),hit.enabled?"Enabled":"",hit.description),
+      if(!hit.kind)return row(hit.name,line(appSource(hit),appPreference(hit),hit.description),
         ()=>openApp(hit),hit.name);
       const {kind,id,app,revision,operation,version}=hit;
       const ref={kind,id,app,revision,operation,version};

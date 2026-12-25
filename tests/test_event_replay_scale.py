@@ -283,6 +283,99 @@ class ReplayScaleCases:
         # The private agent's current peer scope has not been expanded.
         self.assertNotIn(prior,[r["id"] for r in f.client.events(after=0)["events"]])
 
+    def test_pair_streams_seek_only_nonempty_current_event_intervals(self):
+        from studio import org_chat, org_roster, org_store
+        f=self.fixture()
+        room=f.room(["coordinator",f.member])
+        group=f.post(room,"Current package group.")
+        dm=f.dm("Current private package question.")
+        peer=f.lead.post(f.member,"Current peer package.",operation="pair-package")["result"]["event"]
+        # The signed recipient remains in its genuine placement. Add a valid
+        # wide reporting chart with no pair history in those threads yet.
+        with f.team.db() as db:
+            db.executemany(org_roster._INSERT,(
+                (f"chart-manager-{i}","coordinator",f"Sector {i}","manager",f"Chart Manager {i}",
+                 "Reviewer","Global","","",f.team.now) for i in range(6)))
+            db.executemany(org_roster._INSERT,(
+                (f"chart-peer-{i}",f"chart-manager-{i//15}",f"Sector {i//15}","staff",f"Chart Peer {i}",
+                 "Reviewer","Global","","",f.team.now) for i in range(90)))
+            db.execute("ANALYZE")
+
+        def snapshot(*, sparse=False, idle=peer):
+            with org_store.database(f.team.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(f.member,)).fetchone()
+                checks=(
+                    lambda:org_agent_history.events(db,f.team.now,applicant,dict(after=idle,limit=20)),
+                    lambda:org_agent_history.events(db,f.team.now,applicant,dict(after=0,limit=2)),
+                    lambda:org_agent_history.page(db,f.team.now,f.member,"",limit=20,wire=True),
+                    lambda:org_agent_history.page(db,f.team.now,f.member,"package",before=peer,wire=True),
+                )
+                def all_pairs(db,params,names,indexed):
+                    return [org_chat.pair(params["actor"],other) for other in names if other!=params["actor"]]
+                def measured(read):
+                    queries=[]
+                    db.set_trace_callback(queries.append)
+                    try:return read(),len(queries)
+                    finally:db.set_trace_callback(None)
+                values=[]
+                for read in checks:
+                    with patch.object(org_agent_history,"_pair_threads",all_pairs):
+                        expected,old_queries=measured(read)
+                    actual,new_queries=measured(read)
+                    self.assertEqual(actual,expected)
+                    if sparse:
+                        self.assertLess(new_queries,old_queries-80)
+                    else:
+                        self.assertLessEqual(new_queries,old_queries+2)
+                    values.append(actual)
+                return values
+
+        small=snapshot(sparse=True)
+        self.assertEqual(small[0]["events"],[])
+        self.assertEqual([r["id"] for r in small[1]["events"]],[group,dm])
+        self.assertEqual([r["id"] for r in small[2]["items"]],[peer,dm,group])
+        self.assertEqual([r["id"] for r in small[3]["items"]],[dm,group])
+        self.assertEqual(f.client.events(after=peer),small[0])
+        self.assertEqual(f.client.history(limit=20),small[2])
+
+        with f.team.db() as db:
+            dense=[]
+            for i in range(90):
+                sender=f"chart-peer-{i}"
+                key=db.execute("""INSERT INTO org_events(member_id,peer_id,kind,title,body,created_at)
+                    VALUES(?,?,'handoff','Package','Current package report',?)""",
+                    (sender,f.member,f.team.now)).lastrowid
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                           (key,org_chat.pair(f.member,sender)))
+                dense.append(key)
+            db.execute("ANALYZE")
+        current=snapshot(idle=dense[-1])
+        self.assertEqual(current[0]["events"],[])
+        self.assertEqual([r["id"] for r in current[2]["items"]],dense[-20:][::-1])
+        self.assertEqual([r["id"] for r in f.client.history(before=current[2]["before"],limit=20)["items"]],
+                         dense[-40:-20][::-1])
+        with f.team.db() as db:
+            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id='chart-peer-89'",(f.team.now,))
+            db.execute("DROP INDEX org_chat_history")
+        # Missing optional restored-image index: no DDL during a pure read,
+        # and exactly the same visible dense page minus the retired peer.
+        with org_store.database(f.team.path) as db:
+            db.execute("PRAGMA query_only=ON")
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            fallback=org_agent_history.page(db,f.team.now,f.member,"",limit=20,wire=True)
+            self.assertEqual([r["id"] for r in fallback["items"]],dense[-21:-1][::-1])
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_chat_log') WHERE name='org_chat_history'").fetchone())
+        with f.team.db() as db:
+            db.execute("CREATE INDEX IF NOT EXISTS org_chat_history ON org_chat_log(thread,event_id DESC)")
+        self.assertEqual(f.client.history(limit=20),fallback)
+        f.act("remove_group",group_id=room,revision=1,members=[f.member])
+        f.act("add_group",group_id=room,revision=2,members=[f.member])
+        newest=f.post(room,"Current new stay package.",revision=3)
+        self.assertEqual([r["id"] for r in f.client.history(group=str(room))["items"]],[newest])
+        self.assertEqual([r["id"] for r in f.client.events(after=dense[-1])["events"]],[newest])
+
     def test_mixed_order_current_membership_and_member_alias(self):
         f=self.fixture()
         room=f.room(["coordinator"])

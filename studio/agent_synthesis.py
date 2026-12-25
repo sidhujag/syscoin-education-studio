@@ -514,8 +514,11 @@ def proposal(name, examples, *, purpose=None):
         targets.append(wasm.encode(case["output"], "string", output=True))
     program, tokens, variable = _induce(sources, targets)
     marker = _probe(examples)
+    # A fixed output token may equal one demonstrated field value. Only
+    # slice instructions can change when that input value is replaced.
     extra = dict(input=sources[0].replace(variable, marker, 1),
-                 output="".join(marker if t == variable else t for t in tokens))
+                 output="".join(marker if isinstance(step, tuple) and t == variable else t
+                                for step, t in zip(program, tokens, strict=True)))
     return dict(name=name, purpose=purpose or f"Extract {name} from text",
                 source=_compile(program, field=True), capabilities=[], dependencies=[],
                 contract=dict(input="string", output="string"), tests=[*examples, extra])

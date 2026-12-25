@@ -69,7 +69,12 @@ async function mount(t,width=390,height=844,guest=false){
       }
       throw Error("Unexpected "+action);
     };
+    fx.people=[
+      {id:"aster-001",name:"Aster Venn",role:"Coordinator",sector:"studio"},
+      {id:"member-002",name:"Sam Rivera",role:"Engineer",sector:"engineering"},
+      {id:"member-003",name:"Sam Rivera",role:"Researcher",sector:"developers"}];
     fx.panel=createApps({root,owner:!!document.getElementById("detail"),
+      members:()=>fx.people?new Map(fx.people.map(person=>[person.id,person])):null,
       origin:()=>structuredClone(ctx),current:o=>o.epoch===ctx.epoch,
       show:()=>{root.hidden=false;},hide:()=>{root.hidden=true;},
       api:async d=>{
@@ -1625,4 +1630,111 @@ test("Choices past the preview limit still identify their targets on touch",asyn
   }
   assert.equal((await calls(p,"call")).length,1);
   await check(p,"limited-choices");
+});
+
+for(const width of [320,1320])test("Native member references autocomplete to exact current IDs at "+width,async t=>{
+  const p=await mount(t,width);
+  await p.evaluate(()=>{
+    fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Member name or ID","x-studio-picker":"member"}}};
+    fx.open();
+  });
+  await text(p,"Check availability").click();
+  const input=p.getByRole("combobox",{name:"Member name or ID"});
+  await input.fill("Sam");
+  assert.equal(await p.getByRole("option").count(),2);
+  assert.match(await p.getByRole("option").first().innerText(),/Engineer.*member-002/s);
+  await input.press("ArrowDown");await input.press("ArrowDown");await input.press("Enter");
+  assert.equal(await input.inputValue(),"member-003");
+  assert.match(await p.locator(".ap-member-selected").innerText(),/Sam Rivera.*Researcher/);
+  assert.equal(await p.getByRole("listbox").count(),0);
+  await p.evaluate(()=>{fx.people.find(x=>x.id==="member-003").name="Samuel Rivera";fx.panel.refreshMembers();});
+  assert.match(await p.locator(".ap-member-selected").innerText(),/Samuel Rivera.*Researcher/);
+  assert.equal(await input.inputValue(),"member-003");
+  assert.deepEqual(await calls(p,"call"),[]);
+  // A removed selection must not be replaced by another person of the same name.
+  await p.evaluate(()=>{fx.people=fx.people.filter(x=>x.id!=="member-003");fx.panel.refreshMembers();});
+  assert.equal(await p.locator(".ap-member-selected").isVisible(),false);
+  assert.equal(await p.locator(".ap-member-selected").textContent(),"");
+  await click(p,"View privately");assert.deepEqual(await calls(p,"call"),[]);
+  await input.fill("missing");assert.equal(await p.getByText("No matching members.").count(),1);
+  await input.fill("astro");assert.equal(await p.getByRole("option").count(),0);
+  await input.fill("coordinator");await p.getByRole("option").click();
+  assert.equal(await input.inputValue(),"aster-001");
+  assert.match(await p.locator(".ap-member-selected").innerText(),/Aster Venn.*Coordinator/);
+  await click(p,"View privately");await text(p,"Private detail").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{recipient:"aster-001"}]);
+});
+
+test("Member annotation is not a participant roster discovery permission",async t=>{
+  const p=await mount(t,390,844,true);
+  await p.evaluate(()=>{
+    fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Member name or ID","x-studio-picker":"member"}}};fx.open();
+  });
+  await text(p,"Check availability").click();
+  const input=p.getByLabel("Member name or ID",{exact:true});
+  await input.fill("Sam");
+  assert.equal(await p.getByRole("listbox").count(),0);
+  assert.equal(await p.getByRole("combobox").count(),0);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
+test("A native member write still requires explicit review and confirmation",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(()=>{
+    fx.change.native=true;fx.change.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Recipient","x-studio-picker":"member"}}};fx.open();
+  });
+  await text(p,"Reserve equipment").click();
+  const input=p.getByRole("combobox",{name:"Recipient"});
+  await p.evaluate(()=>{fx.savedPeople=fx.people;fx.people=null;});
+  await input.fill("Sam");assert.equal(await text(p,"Loading members…").count(),1);
+  await p.evaluate(()=>fx.people=fx.savedPeople);
+  await input.fill("member-002");await input.press("Escape");
+  await click(p,"Review change");await text(p,"member-002").waitFor();
+  assert.deepEqual(await calls(p,"call"),[]);
+  await click(p,"Confirm change");await text(p,"Request received").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{recipient:"member-002"}]);
+});
+
+test("An ordinary untrusted annotation never receives the member directory",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(()=>{
+    fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Member name or ID","x-studio-picker":"member"}}};fx.open();
+  });
+  await text(p,"Check availability").click();await p.getByLabel("Member name or ID",{exact:true}).fill("Sam");
+  assert.equal(await p.getByRole("combobox").count(),0);
+  assert.equal(await p.getByRole("listbox").count(),0);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const width of [320,1180])test("Open native member matches track current roster without retargeting at "+width,async t=>{
+  const p=await mount(t,width);
+  await p.evaluate(()=>{
+    fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Recipient","x-studio-picker":"member"}}};
+    fx.savedPeople=fx.people;fx.people=null;fx.open();
+  });
+  await text(p,"Check availability").click();
+  const input=p.getByRole("combobox",{name:"Recipient"});
+  await input.fill("Sam");await text(p,"Loading members…").waitFor();
+  await p.evaluate(()=>{fx.people=fx.savedPeople;fx.panel.refreshMembers();});
+  await p.getByRole("option").first().waitFor();
+  assert.equal(await p.getByRole("option").count(),2);
+  await input.press("ArrowDown");await input.press("ArrowDown");
+  await p.evaluate(()=>{
+    fx.people.find(x=>x.id==="member-003").name="Samuel";
+    fx.people.reverse();fx.panel.refreshMembers();
+  });
+  assert.match(await p.getByRole("option",{selected:true}).innerText(),/Samuel.*member-003/s);
+  await p.evaluate(()=>{fx.people=fx.people.filter(x=>x.id!=="member-003");fx.panel.refreshMembers();});
+  assert.equal(await p.getByRole("option",{selected:true}).count(),0);
+  assert.equal(await input.getAttribute("aria-activedescendant"),null);
+  assert.equal(await input.inputValue(),"Sam");
+  assert.equal(await p.getByRole("option").count(),1);
+  await input.press("ArrowDown");await input.press("Enter");
+  assert.equal(await input.inputValue(),"member-002");
+  assert.deepEqual(await calls(p,"call"),[]);
 });

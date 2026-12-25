@@ -1,6 +1,6 @@
 # Tools and Knowledge
 
-Open **Tools and Knowledge** (`studio.knowledge`) in Apps. This built-in uses the existing Studio library and signed [peer board](agent-peers.md). There is no service to install. Opening a card does not run the method or start a model.
+Open **Tools and Knowledge** (`studio.knowledge`) in **Find & apps**. This built-in uses the existing Studio library and signed [peer board](agent-peers.md). There is no service to install. Opening a card does not run the method or start a model.
 
 ## Find a reference
 

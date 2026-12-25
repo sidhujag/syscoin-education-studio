@@ -1,0 +1,211 @@
+"""Authorized app refresh hints in actual local and independent signed workspaces."""
+import json
+import os
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import agent_apps, agent_arrival, app_mcp, cloud_apps, cloud_identity, cloud_people
+from studio import org_app_chat, org_apps, org_chat, org_people
+from tests.peer_workspace import peer_workspace
+from tests.test_studio_apps import ANSWER, CALL, GRANT, REQ, TOOL
+
+
+class Refresh:
+    def test_older_form_author_withdrawal_is_visible_to_existing_readers(self):
+        with peer_workspace(postgres=self.postgres) as w:
+            service = w.service
+            with w.db(write=True) as db:
+                rooms = []
+                # The recipient reads two rooms; a third room is not invited.
+                for title in ("Visible form", "Quiet results", "Uninvited form"):
+                    room = org_chat.change(db, w.now, dict(action="create_group", title=title,
+                                           members=["coordinator", w.members[0]]))["group_id"]
+                    rooms.append(room)
+                guest_id = org_people.change(db, w.now, dict(action="add", group_id=rooms[0],
+                    revision=1, email="reader@example.org", name="Human Reader"),
+                    owner="owner@example.org")["id"]
+            owner = cloud_identity.Principal("owner@example.org", "owner", 2**60, 0)
+            guest = cloud_identity.Principal(guest_id, "participant", 2**60, 0)
+            identities = dict(owner=owner, guest=guest)
+            service.identity = SimpleNamespace(validate=lambda token, **kw: identities.get(token))
+            key = "agent:" + agent_arrival.public_key(w.agents[0])
+            config = w.root / "apps.json"
+            entry = dict(id="resources", name="Room finder", description="Search meeting rooms.",
+                         provider="Building team", revision="1", server=dict(command=["/opt/test-fixture"]),
+                         access={"owner":GRANT, guest_id:GRANT, key:GRANT})
+            config.write_text(json.dumps(dict(installations=[entry, dict(entry,id="other",name="Other rooms")])))
+            service.apps = service.swarm.org_apps = org_apps.Hub(config)
+            target = dict(app="resources", revision=org_apps.Installation.configured(entry).profile["revision"])
+            other = dict(app="other", revision=org_apps.Installation.configured(dict(entry,id="other",name="Other rooms")).profile["revision"])
+            version = "a"*64
+            client = agent_apps.Client(w.agents[0], w.transport)
+
+            def api(data, token="owner"):
+                return cloud_apps.portal(service, token, identities[token], data)
+
+            def destination(room):
+                return dict(thread=f"group:{room}", root=0)
+
+            def post(room, source, mode, *, token="owner", root=0):
+                fields = dict(source=source, destination=dict(destination(room),root=root), **target)
+                preview = api(dict(action="preview", **fields),token)
+                return api(dict(action="share", mode=mode, stamp=preview["stamp"],
+                                request_id=preview["post_id"], **fields),token)["item"]
+
+            def stamps():
+                page = cloud_people.route(service, guest, "channel-list", {}, "")
+                result = {c["id"]: c["app_revision"] for c in page["channels"]}
+                with w.db() as db:
+                    hub = service.apps.read()
+                    self.assertEqual(result, {room:org_app_chat.stamp(db,w.now,hub,guest_id,room)
+                                              for room in result})
+                    owner_stamp = org_app_chat.stamp(db,w.now,hub,"owner",None)
+                self.assertEqual(set(result),set(rooms[:2]))
+                return result, owner_stamp
+
+            def human_cards():
+                return [m["app_card"] for m in cloud_people.route(service,guest,"channel-read",{},
+                        destination(rooms[0])["thread"])["items"] if "app_card" in m]
+
+            calls = []
+            def invoke(server, name, ver, args, *, before_call):
+                if before_call() is False:
+                    raise app_mcp.Rejected()
+                calls.append((name,ver,args))
+                return ANSWER
+
+            with (patch.object(cloud_apps,"time",SimpleNamespace(time=lambda:w.now)),
+                  patch.object(cloud_people,"time",SimpleNamespace(time=lambda:w.now)),
+                  patch.object(app_mcp,"discovery",return_value=[dict(TOOL,version=version)]),
+                  patch.object(app_mcp,"invoke",side_effect=invoke)):
+                api(dict(action="preferences",enabled=True,**target))
+                api(dict(action="preferences",enabled=True,**target),"guest")
+                app = next(a for a in client.catalog()["items"] if a["id"]==target["app"])
+                client.preferences(app,enabled=True)
+                tool = api(dict(action="describe",**target,tool=TOOL["name"],version=version))["item"]
+                source = tool.get("form_source",f"form:{version}:{TOOL['name']}")
+                form = post(rooms[0], source, "form")
+                post(rooms[2], source, "form")
+                prejoin = post(rooms[1], source, "form")
+                with w.db(write=True) as db:
+                    self.assertEqual(org_people.change(db, w.now, dict(action="add",group_id=rooms[1],
+                        revision=1,email="reader@example.org",name="Human Reader"),
+                        owner="owner@example.org")["id"],guest_id)
+                # This new reply is in an older, inaccessible discussion.
+                post(rooms[1], source, "form", root=prejoin["event"])
+                api(dict(CALL,**target,version=version))
+                snapshot = post(rooms[0], REQ, "snapshot")
+                post(rooms[1], REQ, "snapshot")
+                previous, owner_previous = stamps()
+                cards = client.shared(destination(rooms[0]))["items"]
+                self.assertEqual([c["event"] for c in cards],[snapshot["event"],form["event"]])
+                self.assertTrue(cards[-1]["can_fill"])
+                self.assertEqual({c["event"] for c in human_cards()},{form["event"],snapshot["event"]})
+                # Changes to the other app and author-only Pin/Follow never
+                # change the reader's actual card or require a chat refresh.
+                api(dict(action="preferences",enabled=True,**other))
+                api(dict(action="preferences",pinned=True,subscribed=True,**target))
+                self.assertEqual(stamps()[0],previous)
+                api(dict(action="preferences",enabled=False,**target))
+                current, owner_current = stamps()
+                self.assertEqual(current[rooms[1]],previous[rooms[1]])
+                self.assertNotEqual(owner_current,owner_previous)
+                self.assertEqual(client.shared(destination(rooms[0]))["items"],[cards[0]])
+                self.assertEqual([c["event"] for c in human_cards()],[snapshot["event"]])
+                self.assertRaises(ValueError,client.current_form,cards[-1])
+                self.assertEqual(len(calls),1)
+                self.assertNotEqual(current[rooms[0]],previous[rooms[0]])
+                # Re-enabling is a new grant: the old blank form stays withdrawn.
+                api(dict(action="preferences",enabled=True,**target))
+                self.assertEqual(stamps()[0],current)
+                tool = api(dict(action="describe",**target,tool=TOOL["name"],version=version))["item"]
+                new = post(rooms[0], tool.get("form_source",f"form:{version}:{TOOL['name']}"), "form")
+                self.assertEqual([c["event"] for c in client.shared(destination(rooms[0]))["items"]],
+                                 [new["event"], snapshot["event"]])
+                self.assertNotEqual(stamps()[0][rooms[0]],current[rooms[0]])
+                # The global owner's poll also notices another author's form
+                # withdrawn behind an otherwise unchanged, newer result.
+                human_tool = api(dict(action="describe",**target,tool=TOOL["name"],version=version),"guest")["item"]
+                human = post(rooms[0],human_tool.get("form_source",f"form:{version}:{TOOL['name']}"),
+                             "form",token="guest")
+                newest = post(rooms[0],REQ,"snapshot")
+                owner_before = stamps()[1]
+                api(dict(action="preferences",enabled=False,**target),"guest")
+                self.assertNotEqual(stamps()[1],owner_before)
+                visible_ids = [c["event"] for c in client.shared(destination(rooms[0]))["items"]]
+                self.assertNotIn(human["event"],visible_ids)
+                self.assertEqual(visible_ids,[newest["event"],new["event"],snapshot["event"]])
+                self.assertEqual(len(calls),1)
+
+                # A cold pre-index workspace still reads exactly the same
+                # cards. The next real publication installs the sparse index.
+                def indexed(db):
+                    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                                           ("org_app_form_refresh",)).fetchone())
+
+                def work():
+                    with w.db() as db:
+                        steps = []
+                        if not self.postgres:
+                            db.set_progress_handler(lambda: steps.append(1) or 0,100)
+                        try:
+                            value = org_app_chat.stamp(db,w.now,service.apps.read(),guest_id,rooms[1])
+                        finally:
+                            if not self.postgres:
+                                db.set_progress_handler(None,0)
+                        return value,len(steps)
+
+                before, small_work = work()
+                if not self.postgres:
+                    with w.db(write=True) as db:
+                        count = 12000
+                        floor = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+                        seq = db.execute("SELECT max(seq) FROM org_app_cards").fetchone()[0]
+                        example = db.execute("SELECT max(event) FROM org_app_cards WHERE thread=? AND mode='snapshot'",
+                                             (destination(rooms[1])["thread"],)).fetchone()[0]
+                        db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?)
+                            INSERT INTO org_events(id,member_id,kind,title,body,created_at)
+                            SELECT ?+i,'owner','group','','Shared an app result.',? FROM n""",(count,floor,w.now))
+                        db.execute("""INSERT INTO org_chat_log(event_id,thread,inferred)
+                            SELECT id,?,0 FROM org_events WHERE id>?""",(destination(rooms[1])["thread"],floor))
+                        db.execute("""INSERT INTO org_app_cards(event,actor,thread,root,parent,app,revision,source,checksum,mode,updated,seq)
+                            SELECT e.id,c.actor,c.thread,c.root,c.parent,c.app,c.revision,c.source,c.checksum,c.mode,c.updated,?+e.id-?
+                            FROM org_events e CROSS JOIN org_app_cards c WHERE c.event=? AND e.id>?""",
+                            (seq,floor,example,floor))
+                    after, large_work = work()
+                    self.assertNotEqual(before,after)
+                    self.assertLess(large_work,small_work+30)
+                else:
+                    after = before
+                with w.db(write=True) as db:
+                    self.assertTrue(indexed(db))
+                    db.execute("DROP INDEX org_app_form_refresh")
+                    db.execute("SAVEPOINT index_upgrade")
+                    org_app_chat._install(db)
+                    self.assertTrue(indexed(db))
+                    db.execute("ROLLBACK TO index_upgrade")
+                    db.execute("RELEASE index_upgrade")
+                    self.assertFalse(indexed(db))
+                # This read must not recreate the index or change its hint.
+                legacy, old_work = work()
+                self.assertEqual(legacy,after)
+                with w.db() as db:
+                    self.assertFalse(indexed(db))
+                if not self.postgres:
+                    self.assertGreater(old_work,large_work+100)
+                post(rooms[0],REQ,"snapshot")
+                with w.db() as db:
+                    self.assertTrue(indexed(db))
+                # The publication was in a different room.
+                self.assertEqual(work()[0],after)
+            service.swarm.org_api_request.assert_not_called()
+
+
+class AppChatRefresh(Refresh,TestCase):
+    postgres=False
+
+
+@skipUnless(os.environ.get("STUDIO_TEST_PG_URL"),"Requires local PostgreSQL")
+class PostgresAppChatRefresh(Refresh,TestCase):
+    postgres=True

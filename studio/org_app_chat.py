@@ -39,6 +39,7 @@ def _install(db):
     db.execute("CREATE INDEX IF NOT EXISTS org_app_updates ON org_app_cards(app,seq)")
     db.execute("CREATE INDEX IF NOT EXISTS org_app_poll ON org_app_cards(seq)")
     db.execute("CREATE INDEX IF NOT EXISTS org_app_refresh ON org_app_cards(thread,seq)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_app_form_refresh ON org_app_cards(thread,event DESC) WHERE mode='form'")
     db.execute("""CREATE TABLE IF NOT EXISTS org_app_posts(
         id INTEGER PRIMARY KEY, actor TEXT NOT NULL, request TEXT NOT NULL, checksum TEXT NOT NULL,
         event INTEGER NOT NULL REFERENCES org_app_cards(event) ON DELETE CASCADE,
@@ -588,21 +589,36 @@ def stamp(db, now, hub, actor, room_id):
     """A refresh hint for the existing chat poll. Do not reveal other rooms' activity."""
     view = _View(db, now, hub, actor)
     policy = hub.policy(db, now, actor)
+    installed = org_peer_access.installed(db, "org_app_cards")
     if room_id is None and actor == "owner":
-        rows = _rows(db, "1", (), "ORDER BY c.seq DESC")
-    else:
-        store.integer(room_id, 1, _MAX, "group")
-        rows = _channel_rows(db, room_id, _stay(db, actor, room_id))
-    return _stamp(view, policy, rows)
+        return _stamp(view, policy, "1", (), installed=installed)
+    store.integer(room_id, 1, _MAX, "group")
+    return _channel_stamp(view, policy, room_id, _stay(db, actor, room_id), installed=installed)
 
 
-def _channel_rows(db, room, after, *, installed=None):
-    return _rows(db, "c.thread=? AND c.event>?", (f"group:{room}", after),
-                 "ORDER BY c.seq DESC", installed=installed)
+def _channel_stamp(view, policy, room, after, *, installed):
+    return _stamp(view, policy, "c.thread=? AND c.event>?", (f"group:{room}", after), installed=installed)
 
 
-def _stamp(view, policy, rows):
-    return digest([policy, next((row["seq"] for row in rows if view.card(row)), 0)])
+def _stamp(view, policy, condition, args, *, installed):
+    if not installed:
+        return digest([policy, 0])
+    db = view.db
+    latest = next((row["seq"] for row in _rows(db, condition, args, "ORDER BY c.seq DESC", installed=True)
+                   if view.card(row)), 0)
+    # A snapshot survives its author's personal opt-out; an older blank form
+    # made under that grant does not. Witness only currently visible forms,
+    # once per author and app, without revisiting ordinary result history.
+    visible, enabled = set(), {}
+    for row in _rows(db, condition + " AND c.mode='form'", args,
+                     "ORDER BY c.thread,c.event DESC", installed=True):
+        key = row["actor"], row["app"]
+        if key not in enabled:
+            access = view.hub.access(db, view.now, *key)
+            enabled[key] = bool(access and access.enabled)
+        if enabled[key] and key not in visible and view.card(row):
+            visible.add(key)
+    return digest([policy, latest] + ([sorted(visible)] if visible else []))
 
 
 def channel_stamps(db, now, hub, actor, grants):
@@ -610,5 +626,4 @@ def channel_stamps(db, now, hub, actor, grants):
     view = _View(db, now, hub, actor)
     policy = hub.policy(db, now, actor)
     installed = org_peer_access.installed(db, "org_app_cards")
-    return {g["id"]: _stamp(view, policy, _channel_rows(
-                db, g["id"], g["joined_after"], installed=installed)) for g in grants}
+    return {g["id"]: _channel_stamp(view, policy, g["id"], g["joined_after"], installed=installed) for g in grants}

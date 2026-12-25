@@ -83,7 +83,7 @@ export function threadFiles({root,api,name,jump}){
   const list=node("div","shelf-list"),status=node("small","shelf-status"),nav=node("div","shelf-nav");
   const older=button("shelf-older","Earlier"),newer=button("shelf-newer","Newer"),retry=button("shelf-retry","Retry");
   const keys=Object.keys(categories);
-  let thread="",category="",pages=[],next=0,scope,busy=false,again=false,entries=new Map();
+  let thread="",category="",pages=[],next=0,scope,busy=false,again=false,entries=new Map(),linkFocus;
   const request=(op,body,query="")=>api(op,body,query,false,scope.signal);
   const viewer=mediaViewer(request,null,null,name,{root:null,readOnly:true});
   tabs.setAttribute("role","tablist");tabs.ariaLabel="Conversation attachments";
@@ -104,16 +104,57 @@ export function threadFiles({root,api,name,jump}){
   }
   nav.append(newer,retry,older);
   panel.append(list,status,nav);shell.append(tabs,panel);
+  // Links are read-only. Park focus only before its actual control disappears
+  // or is disabled, and never restore it after the reader moves elsewhere.
+  function fullyVisible(el){
+    const r=el.getBoundingClientRect(),b=root.getBoundingClientRect();
+    const left=b.left+root.clientLeft,top=b.top+root.clientTop;
+    return r.width>0&&r.height>0&&r.left>=Math.max(0,left)&&r.right<=Math.min(innerWidth,left+root.clientWidth)&&
+      r.top>=Math.max(0,top)&&r.bottom<=Math.min(innerHeight,top+root.clientHeight);
+  }
+  function clearLinkFocus(){
+    if(linkFocus)panel.removeEventListener("blur",linkFocus.moved);
+    linkFocus=null;panel.removeAttribute("tabindex");
+  }
+  function parkLinkFocus(control){
+    if(category!=="links"||document.activeElement!==control)return;
+    clearLinkFocus();
+    const parked={control,reveal:fullyVisible(control),scroll:root.scrollTop,
+      moved:()=>{if(linkFocus===parked)clearLinkFocus();}};
+    panel.tabIndex=-1;panel.focus({preventScroll:true});
+    if(document.activeElement!==panel){clearLinkFocus();return;}
+    linkFocus=parked;panel.addEventListener("blur",parked.moved);
+    return parked;
+  }
+  function rememberLinkScroll(){
+    if(!linkFocus)return;
+    linkFocus.reveal=linkFocus.reveal&&root.scrollTop===linkFocus.scroll;
+    linkFocus.scroll=root.scrollTop;
+  }
+  function restoreLinkFocus(){
+    const parked=linkFocus,owned=parked&&category==="links"&&document.activeElement===panel&&panel.isConnected;
+    clearLinkFocus();if(!owned)return;
+    const available=el=>el.isConnected&&!el.disabled&&!el.hidden&&el.getClientRects().length>0;
+    const control=parked.control;
+    const target=available(control)?control:available(retry)?retry:
+      control===older&&available(newer)?newer:control===newer&&available(older)?older:
+      tabs.querySelector('[data-category="links"]');
+    target.focus({preventScroll:true});
+    if(document.activeElement!==target)return;
+    if(parked.reveal&&!fullyVisible(target))target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    else if(!parked.reveal&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
+  }
   function dispose(){
     scope?.abort();scope=null;busy=again=false;
     for(const row of entries.values())row.release?.();
     entries.clear();viewer.reset();list.replaceChildren();
   }
   function reset(){
-    dispose();thread=category="";pages=[];next=0;
+    clearLinkFocus();dispose();thread=category="";pages=[];next=0;
     status.textContent="";shell.remove();
   }
   function render(items){
+    rememberLinkScroll();
     const rows=new Map();
     for(const item of items){
       if(item.held||item.simulated)continue;
@@ -163,6 +204,9 @@ export function threadFiles({root,api,name,jump}){
         }
       }
     }
+    const active=document.activeElement;
+    if(category==="links"&&active.matches(".shelf-link")&&
+       Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkLinkFocus(active);
     for(const [id,row] of entries)if(!rows.has(id)){row.release?.();row.remove();}
     entries=rows;
     let i=0;
@@ -173,6 +217,9 @@ export function threadFiles({root,api,name,jump}){
   }
   async function load(path,keep=false){
     if(!thread)return;
+    const active=document.activeElement;
+    const parked=category==="links"&&([older,newer,retry].includes(active)||
+      !keep&&list.contains(active)&&active.matches(".shelf-link"))?parkLinkFocus(active):null;
     if(!keep){
       dispose();scope=new AbortController();
       pages=path;next=0;older.hidden=newer.hidden=true;
@@ -181,6 +228,9 @@ export function threadFiles({root,api,name,jump}){
     const current=scope,before=path.at(-1)||0;
     busy=true;retry.hidden=true;older.disabled=newer.disabled=true;
     panel.setAttribute("aria-busy","true");
+    // Synchronous page teardown may clamp the pane before the read starts.
+    // Only a later scroll (while parked) supersedes the original reveal intent.
+    if(parked&&linkFocus===parked)parked.scroll=root.scrollTop;
     try{
       const data=await request("thread_files",null,"&member="+encodeURIComponent(thread)+
         "&category="+category+(before?"&before="+before:""));
@@ -201,12 +251,13 @@ export function threadFiles({root,api,name,jump}){
         panel.setAttribute("aria-busy","false");
         older.hidden=!next;newer.hidden=!pages.length;
         older.disabled=newer.disabled=false;
+        restoreLinkFocus();
       }
     }
   }
   function select(key){
     if(!thread||category===key)return;
-    category=list.dataset.category=key;
+    clearLinkFocus();category=list.dataset.category=key;
     for(const tab of tabs.children){
       const active=category===tab.dataset.category;
       tab.setAttribute("aria-selected",String(active));tab.tabIndex=active?0:-1;

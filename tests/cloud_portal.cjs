@@ -15367,3 +15367,162 @@ for(const [width,height] of [[320,340],[568,320],[1048,420],[1180,340]])for(cons
   assert.ok(await team.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;}));
   assert.deepEqual(posts,[]);
 });
+
+// Independent passive Links index probes: no link activation or external requests.
+async function passiveLinkIndex(t,width,mode,{height=760,long=false}={}){
+  const f=await taskChat(t,width),{p,handlers}=f;
+  await p.setViewportSize({width,height});await pauseAfterSetup(p);const source=handlers.thread_files;
+  const item=(id,url)=>({id,member_id:"eng",created_at:now-id,links:[url]});
+  const page=(thread,items,before=0)=>({thread,category:"links",items,before});
+  const state={mode,first:0,held:null};
+  state.rows=long?Array.from({length:14},(_,i)=>item(81-i,"https://guide.example.invalid/education/lesson-"+(81-i))):[item(81,"https://guide.example.invalid/education/intro")];
+  const current=()=>state.rows;
+  handlers.thread_files=(thread,prior,job,q)=>{
+    if(q.get("category")!=="links")return source(thread,prior,job,q);
+    const before=Number(q.get("before")||0);
+    if(state.held){state.held.started.resolve();return state.held.response.promise;}
+    state.first++;
+    if(state.mode==="failure")return {status:503,error:"Unavailable."};
+    if(state.mode==="empty")return page(thread,[]);
+    return !before?page(thread,current(),state.mode==="pager"?current().at(-1).id:0):
+      page(thread,[item(50,"https://guide.example.invalid/education/archive")]);
+  };
+  await p.click("#open-shared");await p.waitForSelector("#side-shared .shelf-tabs");
+  const tab=p.locator('.shelf-tab[data-category="links"]');await tab.click();
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  return {...f,tab,state,page,item,current};
+}
+async function focusedShelfControl(p){return p.evaluate(()=>{
+  const a=document.activeElement,r=a.getBoundingClientRect();
+  return {tag:a.tagName,cls:a.className,category:a.dataset.category||"",visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight};
+});}
+for(const width of [320,1180])test("Shared Links · keyboard next page preserves a safe focus at "+width,async t=>{
+  const {p,tab,state,page,item,posts,kept}=await passiveLinkIndex(t,width,"pager");
+  const earlier=p.locator(".shelf-older"),newer=p.locator(".shelf-newer");
+  await earlier.waitFor();await earlier.focus();assert.ok(await earlier.evaluate(el=>el===document.activeElement));
+  state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  const read=state.held;await p.keyboard.press("Enter");await read.started.promise;
+  const during=await focusedShelfControl(p);
+  state.held=null;read.response.resolve(page("dm:eng",[item(50,"https://guide.example.invalid/education/archive")]));
+  await p.waitForSelector('.shelf-link[href$="archive"]');await newer.waitFor();
+  const after=await focusedShelfControl(p);
+  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(posts,[]);await kept();
+  assert.ok(during.cls==="shelf-panel"&&after.cls==="shelf-newer"&&after.visible,JSON.stringify({during,after}));
+});
+for(const width of [320,1180])test("Shared Links · failed read Retry remains keyboard accessible at "+width,async t=>{
+  const {p,tab,state,page,current,posts,kept}=await passiveLinkIndex(t,width,"failure");
+  const retry=p.locator(".shelf-retry");await retry.waitFor();assert.match(await p.innerText(".shelf-status"),/Couldn’t load links/);
+  await retry.focus();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  const read=state.held;await p.keyboard.press("Enter");await read.started.promise;const during=await focusedShelfControl(p);
+  state.held=null;state.mode="ready";read.response.resolve(page("dm:eng",current()));
+  await p.waitForSelector('.shelf-link');await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await focusedShelfControl(p);
+  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(posts,[]);await kept();
+  assert.ok(during.cls==="shelf-panel"&&after.category==="links"&&after.visible,JSON.stringify({during,after}));
+});
+for(const width of [320,1180])for(const removal of ["empty","failure"])test("Shared Links · passive "+removal+" refresh retains safe focus at "+width,async t=>{
+  const {p,tab,state,posts,kept}=await passiveLinkIndex(t,width,"ready");
+  const link=p.locator(".shelf-link");await link.waitFor();await link.focus();assert.ok(await link.evaluate(el=>el===document.activeElement));
+  state.mode=removal;await p.clock.fastForward(16000);
+  await link.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await focusedShelfControl(p);
+  assert.match(await p.innerText(".shelf-status"),removal==="empty"?/No links yet/:/Couldn’t load links/);
+  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(posts,[]);await kept();
+  assert.ok((removal==="empty"?after.category==="links":after.cls==="shelf-retry")&&after.visible,JSON.stringify(after));
+});
+for(const width of [320,1180])test("Shared Links · unchanged passive refresh retains exact source DOM at "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"ready");
+  const link=p.locator(".shelf-link");await link.waitFor();await link.focus();const original=await link.elementHandle(),prior=state.first;
+  const update=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="thread_files");
+  await p.clock.fastForward(16000);await update;
+  assert.ok(state.first>prior);await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));assert.deepEqual(posts,[]);await kept();
+});
+for(const width of [320,1180])test("Shared Links · deliberate focus movement supersedes a delayed page at "+width,async t=>{
+  const {p,state,page,posts,kept}=await passiveLinkIndex(t,width,"pager");
+  await p.locator(".shelf-older").focus();state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  const read=state.held;await p.keyboard.press("Enter");await read.started.promise;
+  const outside=p.locator("#side-close");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  state.held=null;read.response.resolve(page("dm:eng",[]));await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.match(await p.innerText(".shelf-status"),/No links on this page/);
+  assert.deepEqual(posts,[]);await kept();
+});
+
+async function shelfGeometry(p,selector){return p.locator(selector).evaluate(el=>{
+  const box=document.querySelector("#side-shared"),r=el.getBoundingClientRect(),b=box.getBoundingClientRect();
+  return {top:r.top,bottom:r.bottom,paneTop:b.top+box.clientTop,paneBottom:b.top+box.clientTop+box.clientHeight,scroll:box.scrollTop,
+    height:r.height,focused:el===document.activeElement};
+});}
+for(const [width,height] of [[320,340],[1180,280]])test("Shared Links · delayed passive pager preserves a newer wheel scroll at "+width,async t=>{
+  const {p,state,page,current,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
+  const earlier=p.locator(".shelf-older");await earlier.waitFor();await earlier.focus();
+  const start=await shelfGeometry(p,".shelf-older");assert.ok(start.scroll>50&&start.focused&&start.top>=start.paneTop&&start.bottom<=start.paneBottom,JSON.stringify(start));
+  state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};const read=state.held;
+  const tick=p.clock.fastForward(16000);await read.started.promise;
+  const pane=p.locator("#side-shared"),b=await pane.boundingBox();
+  await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-3000);
+  for(let n=0;n<20&&await pane.evaluate(el=>el.scrollTop)>0;n++)await new Promise(r=>setTimeout(r,50));
+  const before=await shelfGeometry(p,".shelf-older");assert.equal(before.scroll,0,JSON.stringify(before));
+  state.held=null;read.response.resolve(page("dm:eng",current(),current().at(-1).id));await tick;
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');const after=await shelfGeometry(p,".shelf-older");
+  assert.ok(after.focused&&after.scroll===before.scroll&&after.top>=after.paneBottom,JSON.stringify({start,before,after}));
+  assert.deepEqual(posts,[]);await kept();
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Shared Links · removed clipped source preserves deliberate pane scroll at "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true});
+  const selector='.shelf-link[href$="lesson-74"]',link=p.locator(selector);await link.waitFor();await link.focus();
+  await link.evaluate(el=>{
+    const box=document.querySelector("#side-shared"),r=el.getBoundingClientRect(),b=box.getBoundingClientRect();
+    box.scrollTop+=r.top-b.top+r.height/2;
+  });
+  const before=await shelfGeometry(p,selector);assert.ok(before.focused&&before.top<before.paneTop&&before.bottom>before.paneTop&&before.scroll>50,JSON.stringify(before));
+  state.rows=state.rows.filter(r=>r.id!==74);
+  await p.clock.fastForward(16000);await link.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await shelfGeometry(p,'.shelf-tab[data-category="links"]');
+  assert.ok(after.focused&&after.scroll===before.scroll&&after.bottom<after.paneTop,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);await kept();
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Shared Links · formerly visible removed source reveals safe Links tab at "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true});
+  const selector='.shelf-link[href$="lesson-74"]',link=p.locator(selector);await link.waitFor();await link.focus();
+  const before=await shelfGeometry(p,selector);assert.ok(before.focused&&before.top>=before.paneTop&&before.bottom<=before.paneBottom&&before.scroll>50,JSON.stringify(before));
+  state.rows=state.rows.filter(r=>r.id!==74);
+  await p.clock.fastForward(16000);await link.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await shelfGeometry(p,'.shelf-tab[data-category="links"]');
+  assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);await kept();
+});
+for(const width of [320,1180])test("Shared Links · stale page cannot move focus after category switch at "+width,async t=>{
+  const {p,state,page,posts,kept}=await passiveLinkIndex(t,width,"pager");
+  await p.locator(".shelf-older").focus();state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  const read=state.held;await p.keyboard.press("Enter");await read.started.promise;
+  const files=p.locator('.shelf-tab[data-category="files"]');await files.focus();await p.keyboard.press("Enter");
+  await p.waitForSelector(".shelf-work summary");state.held=null;read.response.resolve(page("dm:eng",[]));
+  await p.clock.fastForward(1000);assert.ok(await files.evaluate(el=>el===document.activeElement&&el.getAttribute("aria-selected")==="true"));
+  assert.equal(await p.locator('.shelf-link').count(),0);assert.deepEqual(posts,[]);await kept();
+});
+for(const width of [320,1180])test("Shared Links · repeated delayed failure restores the exact Retry control at "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"failure");
+  const retry=p.locator(".shelf-retry");await retry.waitFor();await retry.focus();const prior=await retry.elementHandle();
+  state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};const read=state.held;
+  await p.keyboard.press("Enter");await read.started.promise;
+  const during=await focusedShelfControl(p);
+  state.held=null;read.response.resolve({status:503,error:"Still unavailable."});await retry.waitFor();
+  assert.equal(during.cls,"shelf-panel");
+  assert.ok(await prior.evaluate(el=>el.isConnected&&el===document.activeElement&&!el.hidden));
+  assert.match(await p.innerText(".shelf-status"),/Couldn’t load links/);assert.deepEqual(posts,[]);await kept();
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Shared Links · visible current pager stays focused and visible after read-only prepend at "+width,async t=>{
+  const {p,state,page,item,current,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
+  const earlier=p.locator(".shelf-older");await earlier.waitFor();await earlier.focus();const prior=await earlier.elementHandle();
+  const before=await shelfGeometry(p,".shelf-older");assert.ok(before.focused&&before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));
+  state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};const read=state.held;
+  const tick=p.clock.fastForward(16000);await read.started.promise;
+  state.rows=[item(82,"https://guide.example.invalid/education/new-lesson"),...current()];
+  state.held=null;read.response.resolve(page("dm:eng",current(),current().at(-1).id));await tick;
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');const after=await shelfGeometry(p,".shelf-older");
+  assert.ok(await prior.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);await kept();
+});

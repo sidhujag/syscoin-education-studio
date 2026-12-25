@@ -82,19 +82,31 @@ def attach(board, *, opportunities=None):
         if entry["kind"]=="contribution" and entry["id"] not in board._drafts:
             board.outputs[entry["target"]].append(entry)
     scope = board.scope
-    if access.installed(scope.db,"org_peer_task_events"):
-        params = dict(goal=scope.goal)
-        branch = ""
-        if opportunities is not None:
-            params["roots"] = store.compact(opportunities)
-            branch = "AND t.target IN (SELECT value FROM json_each(:roots))"
-        for row in scope.db.execute(f"""SELECT t.* FROM org_peer_task_events t
-                JOIN org_peer_entries e ON e.id=t.target WHERE e.goal=:goal {branch} ORDER BY t.id""",
-                params):
-            if row["step"]=="release" and row["output"] not in board.records:
-                continue
-            if row["target"] in board.records:
-                board.task_log[row["target"]].append(row)
+    roots = [key for key in (board.records if opportunities is None else dict.fromkeys(opportunities))
+             if key in board.records and board.records[key]["kind"]=="opportunity"]
+    rows = ()
+    if roots:
+        # The board already established each root's current goal and audience,
+        # including supervisor oversight. Seek its history, not another team's
+        # retained progress; an older indexless store keeps the original read.
+        if scope.db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+            AND name='org_peer_task' AND tbl_name='org_peer_task_events'""").fetchone():
+            rows = scope.db.execute("""SELECT t.* FROM json_each(?) roots
+                CROSS JOIN org_peer_task_events t INDEXED BY org_peer_task
+                WHERE t.target=roots.value ORDER BY t.id""", (store.compact(roots),))
+        elif access.installed(scope.db,"org_peer_task_events"):
+            params = dict(goal=scope.goal)
+            branch = ""
+            if opportunities is not None:
+                params["roots"] = store.compact(opportunities)
+                branch = "AND t.target IN (SELECT value FROM json_each(:roots))"
+            rows = scope.db.execute(f"""SELECT t.* FROM org_peer_task_events t
+                JOIN org_peer_entries e ON e.id=t.target WHERE e.goal=:goal {branch} ORDER BY t.id""",params)
+    for row in rows:
+        if row["step"]=="release" and row["output"] not in board.records:
+            continue
+        if row["target"] in board.records:
+            board.task_log[row["target"]].append(row)
     for entry in board.records.values():
         if entry["kind"]=="opportunity":
             entry["task"] = _project(board,entry)

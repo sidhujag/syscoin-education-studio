@@ -1,7 +1,8 @@
 """A never-started Studio, two independent signers and the real owner routes."""
 from copy import deepcopy
+import os
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_resources, cloud, org_knowledge, org_peer_resources, org_store
@@ -205,3 +206,107 @@ class Resources(TestCase):
         f.api(dict(action="compute_revoke",batch=self.batch,id=grant["id"],operation="cancel"))
         with self.assertRaises(ValueError):
             client.submit(grant=token,purpose=cpu.PURPOSE,program=cpu.PROGRAM,operation="other")
+
+
+class SignedReviewScope(TestCase):
+    def _review_history(self, *, postgres):
+        from tests.independent_fixtures import current
+        from tests.test_peer_records import SignedRecords
+        fixture = SignedRecords()
+        self.addCleanup(fixture.doCleanups)
+        fixture.start(postgres=postgres)
+        w = fixture.w
+        reader = Client(w.reopen(1), w.transport)
+        manager = w.leads["engineering"].work
+        other = w.leads["marketing"].work
+        root = w.founder.work
+        with w.db(write=True) as db:
+            shared = org_knowledge.remember(db, sector="engineering", title="Compiler", body="Version 22",
+                                            source="Build log", kind="note", now=w.now, shared=True)
+        visible, payloads = True, {}
+
+        def use(grant):
+            result = reader.knowledge(grant=grant, purpose="Check compiler versions", query="Compiler")
+            self.assertEqual([row["body"] for row in result["notes"]], ["Version 22"] if visible else [])
+            payloads[result["use"]] = result["notes"]
+            return result["use"]
+
+        def review(fn, *args, **kwargs):
+            # The genuine signed ingress already resolves the current full
+            # roster, current placement and shared permission in this read.
+            with patch.object(org_peer_resources, "_scope", wraps=org_peer_resources._scope) as scope:
+                result = fn(*args, **kwargs)
+            self.assertEqual(scope.call_count, 1)
+            return result
+
+        grant = reader.catalog()["resources"]["knowledge"]
+        ids = [use(grant) for _ in range(18)]
+        page = review(manager.overview)
+        self.assertEqual([r["id"] for r in page["events"]], ids[:1:-1])
+        earlier = review(manager.overview, before=page["before"])
+        self.assertEqual([r["id"] for r in earlier["events"]], ids[1::-1])
+        self.assertEqual(earlier["before"], 0)
+        receipt = review(manager.inspect, ids[0])
+        self.assertEqual(receipt["actor"], w.members[1])
+        self.assertEqual(receipt["result_digest"], agent_resources.digest(payloads[ids[0]]))
+        self.assertNotIn("Version 22", str(receipt))
+        self.assertTrue(receipt["allowed"])
+        with w.db() as db:
+            self.assertEqual(page, org_peer_resources.overview(db, None, w.now))
+            self.assertEqual(receipt, org_peer_resources.inspect(db, w.now, None, ids[0]))
+        self.assertEqual(review(other.overview), {"events": [], "before": 0})
+        fixture.reject(other.inspect, ids[0])
+        fixture.reject(reader.overview)
+        fixture.reject(reader.inspect, ids[0])
+
+        # A later signed reporting-line move must not reuse a prior request's
+        # view, transfer historical receipts or retain their executable permits.
+        fixture.move_reader("marketing")
+        with w.db(write=True) as db:
+            org_knowledge.withdraw(db, shared, now=w.now)
+        visible = False
+        self.assertEqual(review(manager.overview), {"events": [], "before": 0})
+        self.assertEqual(review(other.overview), {"events": [], "before": 0})
+        fixture.reject(manager.inspect, ids[0])
+        fixture.reject(other.inspect, ids[0])
+        historic = review(root.inspect, ids[0])
+        self.assertFalse(historic["allowed"])
+        self.assertEqual(historic["result_digest"], receipt["result_digest"])
+        fresh = use(reader.catalog()["resources"]["knowledge"])
+        self.assertEqual([r["id"] for r in review(other.overview)["events"]], [fresh])
+        self.assertTrue(review(other.inspect, fresh)["allowed"])
+
+        # The supervisor remains the same person but receives a different
+        # reporting role; old receipt keys remain historical, not permission.
+        w.now += 1
+        view = root.placements()
+        plan = current(view["packet"])
+        plan["Marketing lead"]["role"] = "Quality manager"
+        root.place(view, dict(placements=list(plan.values())), operation="new-review-role")
+        self.assertEqual(review(other.overview), {"events": [], "before": 0})
+        fixture.reject(other.inspect, fresh)
+        self.assertFalse(review(root.inspect, fresh)["allowed"])
+        renewed = use(reader.catalog()["resources"]["knowledge"])
+        self.assertEqual([r["id"] for r in review(other.overview)["events"]], [renewed])
+        self.assertTrue(review(other.inspect, renewed)["allowed"])
+
+        w.share(False)
+        fixture.reject(other.overview)
+        fixture.reject(root.inspect, renewed)
+        with w.db() as db:
+            self.assertFalse(org_peer_resources.inspect(db, w.now, None, renewed)["allowed"])
+        w.share(True)
+        latest = use(reader.catalog()["resources"]["knowledge"])
+        events = review(other.overview)["events"]
+        self.assertEqual([r["id"] for r in events], [latest, renewed])
+        self.assertEqual([r["allowed"] for r in events], [True, False])
+        self.assertFalse(review(other.inspect, renewed)["allowed"])
+        self.assertTrue(review(other.inspect, latest)["allowed"])
+        w.service.swarm.org_api_request.assert_not_called()
+
+    def test_signed_read_reuses_validated_resource_scope(self):
+        self._review_history(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_signed_read_reuses_validated_resource_scope_postgres(self):
+        self._review_history(postgres=True)

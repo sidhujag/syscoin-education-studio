@@ -4,7 +4,7 @@ from types import MethodType, SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
-from studio import agent_arrival, cloud, cloud_assembly as assembly, cloud_identity, org_arrivals
+from studio import agent_arrival, cloud, cloud_assembly as assembly, cloud_identity, org_arrivals, org_peer_compute, org_roster
 from studio.agent import Agent
 from tests.independent_fixtures import current, defer, place
 from tests.peer_workspace import peer_workspace
@@ -78,6 +78,64 @@ class AssemblyCount(TestCase):
         live = overview()[0]
         self.assertEqual(counts(live),(96,98,1,1))
         self.assertEqual(len(live["compute"]["actors"]),96)
+        with w.db() as db:
+            with patch.object(org_roster,"coordinator",wraps=org_roster.coordinator) as root:
+                view=org_peer_compute._View(db,w.now,w.service.config.deployment)
+            self.assertEqual(len(view.members),96)
+            root.assert_called_once()
+            queries=[]
+            db.set_trace_callback(queries.append)
+            try:
+                batched=view.actors()
+            finally:
+                db.set_trace_callback(None)
+            self.assertEqual(len(queries),1)  # No grant ledger exists yet.
+            self.assertEqual(batched,[view.actor(a) for a in view.members])
+            self.assertEqual(batched,live["compute"]["actors"])
+
+        # Real signed near-capacity roster with a genuine CPU permission and
+        # a retained ledger. A restored image may lack its actor/ID index.
+        from tests import test_peer_compute as sample
+        with w.db(write=True) as db:
+            sample.sample(db,w.now)
+            sample.authorize(db,w.now,actor=w.members[0],deployment=w.service.config.deployment)
+            saved=dict(db.execute("SELECT * FROM org_peer_cpu_grants LIMIT 1").fetchone())
+            fields=[k for k in saved if k!="id"]
+            def archived(i):
+                at=w.now-3600*(i+2)
+                prior=dict(saved,actor=w.members[1],created=at,expires=at+1800,
+                           revoked=at+1,revoker="owner",reason="Old permission.")
+                return tuple(prior[k] for k in fields)
+            db.executemany(f"INSERT INTO org_peer_cpu_grants({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                           (archived(i) for i in range(12000)))
+
+        def cpu_previews(indexed):
+            with w.db() as db:
+                view=org_peer_compute._View(db,w.now,w.service.config.deployment)
+                def work(read):
+                    ticks=[]
+                    db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                    try: return read(),len(ticks)
+                    finally: db.set_progress_handler(None,0)
+                expected,ordinary=work(lambda:[view.actor(a) for a in view.members])
+                actual,optimized=work(view.actors)
+                self.assertEqual(actual,expected)
+                if indexed:
+                    self.assertLess(optimized,ordinary)
+                else:
+                    # An indexless restored ledger uses the exact scalar
+                    # route, not a correlated join scanning the same archive.
+                    self.assertLessEqual(optimized,ordinary+20,(ordinary,optimized))
+                return actual
+
+        indexed=cpu_previews(True)
+        with w.db(write=True) as db:
+            db.execute("DROP INDEX org_peer_cpu_actor")
+        self.assertEqual(cpu_previews(False),indexed)
+        with w.db(write=True) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_peer_cpu_grants') WHERE name='org_peer_cpu_actor'").fetchone())
+            db.execute("CREATE INDEX org_peer_cpu_actor ON org_peer_cpu_grants(actor,id)")
+
 
         # Older restored snapshots can have an active reader classification.
         with w.db(write=True) as db:

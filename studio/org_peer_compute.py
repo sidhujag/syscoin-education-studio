@@ -129,20 +129,37 @@ class _View:
                     break
                 managers[parent] = manager.grant
                 parent = manager.parent
-            if seat.parent and org_roster.coordinator(db) not in managers:
+            if seat.parent and (self.scope._coordinator if db.in_transaction else org_roster.coordinator(db)) not in managers:
                 continue
             binding = digest(["peer-cpu-v1",workspace,batch,row["reference"],row["public_key"],
                               actor,seat.grant,managers,_LIMITS])
             self.members[actor] = (seat.name,binding,managers,row["reference"])
 
-    def actor(self, actor):
+    def actor(self, actor, *, prior=...):
         if actor not in self.members:
             raise store.Conflict(_CHANGED)
         name, binding, _, _ = self.members[actor]
-        prior = self.db.execute("SELECT * FROM org_peer_cpu_grants WHERE actor=? ORDER BY id DESC LIMIT 1",
-                                (actor,)).fetchone() if installed(self.db) else None
+        if prior is ...:
+            prior = self.db.execute("SELECT * FROM org_peer_cpu_grants WHERE actor=? ORDER BY id DESC LIMIT 1",
+                                    (actor,)).fetchone() if installed(self.db) else None
         last = [prior["id"],self.state(prior)] if prior else None
         return dict(actor=actor,name=name,scope=digest([binding,last,self.deployment]))
+
+    def actors(self):
+        if not self.db.in_transaction:
+            return [self.actor(a) for a in self.members]
+        # Only a current roster member's newest grant affects their owner
+        # approval preview, even if that grant is revoked, stale or expired.
+        prior = {}
+        if self.members and installed(self.db):
+            # A restored snapshot without the actor/ID index retains the
+            # original per-actor seek, rather than a correlated full scan.
+            if not self.db.execute("SELECT 1 FROM pragma_index_list('org_peer_cpu_grants') WHERE name='org_peer_cpu_actor'").fetchone():
+                return [self.actor(a) for a in self.members]
+            prior = {r["actor"]:r for r in self.db.execute("""SELECT g.* FROM json_each(?) a
+                JOIN org_peer_cpu_grants g ON g.id=(SELECT id FROM org_peer_cpu_grants
+                    WHERE actor=a.value ORDER BY id DESC LIMIT 1)""",(encode(list(self.members)),))}
+        return [self.actor(a, prior=prior.get(a)) for a in self.members]
 
     def manages(self, actor, grant):
         member = self.members.get(grant["actor"])
@@ -316,7 +333,7 @@ def _report(view, actor=None):
 
 def owner(db, now, *, deployment=""):
     view = _View(db,now,deployment)
-    return dict(_report(view),enabled=view.enabled,actors=[view.actor(a) for a in view.members],
+    return dict(_report(view),enabled=view.enabled,actors=view.actors(),
                 hosts=[_public_host(h) for h in view.hosts.values()] if view.enabled else [],
                 max_jobs=_JOBS,max_minutes=_MINUTES,**_LIMITS)
 

@@ -10989,6 +10989,70 @@ for(const [width,height] of [[320,340],[1180,280]])test("Pass116 diagnostic · c
  assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
 
+for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass18 passive research · unchanged reading selection through unrelated Work poll at "+width+"x"+height,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});user.briefing=true;
+  const scope={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",
+    brief:"Historical reading passage. "+"Complete public notes are available to read. ".repeat(30),
+    criterion:"Keep this exact criterion while reviewing another section.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
+  const project={id:17,category:"Project",lead_id:"eng",title:"Reference project A",status:"active",updated_at:now};
+  handlers.briefing=()=>({items:[project],threads:[],retired:[],research:[scope],research_readers:["eng"]});
+  await open("/#activity");const board=p.locator("#research-scopes");
+  await board.waitFor();await board.locator(":scope>summary").press("Enter");
+  const criterion=board.getByText("Success criterion · "+scope.criterion,{exact:true});await criterion.waitFor();
+  const original=await criterion.elementHandle();
+  const before=await criterion.evaluate(el=>{
+    el.scrollIntoView({block:"center",behavior:"instant"});
+    const range=document.createRange();range.selectNodeContents(el);
+    const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+    return {selected:selection.toString(),scroll:scrollY};
+  });
+  assert.equal(before.selected,"Success criterion · "+scope.criterion);
+  assert.ok(before.scroll>0,JSON.stringify(before));
+  project.title="Reference project B";
+  await p.clock.fastForward(16000);await p.getByText("Reference project B",{exact:true}).waitFor();
+  const after={selected:await p.evaluate(()=>getSelection().toString()),scroll:await p.evaluate(()=>scrollY),retained:await original.evaluate(el=>el.isConnected)};
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));
+  assert.ok(after.retained&&after.selected===before.selected&&Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));
+});
+
+for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass18 passive research · changed visible scope, labels and registry at "+width+"x"+height,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});user.briefing=true;
+  const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+  let scope={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",
+    brief:"Historical reading passage.",criterion:"Keep the recorded criterion.",subjects:["Reference materials"],
+    trial_rule:{minimum_executions:2,trial_check:"target",comparator:"gte",target:1},benchmark_minimums:{"Synthetic reference":1},
+    decision:"assign",reviewer:"owner"};
+  const project={id:17,category:"Project",lead_id:"eng",title:"Reference project A",status:"active",updated_at:now};
+  let measurements={"Synthetic reference":{metric:"Recorded label A",unit:"units"}};
+  handlers.briefing=()=>({items:[project],threads:[],retired:[],research:[scope],research_readers:["eng"],benchmarks:["Synthetic reference"],measurements});
+  await open("/#activity");const board=p.locator("#research-scopes");await board.waitFor();
+  await board.locator(":scope>summary").press("Enter");
+  const entry=board.locator("article.initiative");
+  await entry.getByText("Success criterion · Keep the recorded criterion.",{exact:true}).waitFor();
+  assert.ok((await entry.innerText()).includes("Measures Recorded label A (units)."));
+  const original=await entry.elementHandle();
+  scope={...scope,scope_revision:3,criterion:"Updated historical criterion."};
+  await p.clock.fastForward(16000);await entry.getByText("Success criterion · Updated historical criterion.",{exact:true}).waitFor();
+  assert.ok(!await original.evaluate(el=>el.isConnected));
+  assert.match(await entry.innerText(),/#7 v3/);
+  const beforeName=await entry.elementHandle();
+  snapshot.members[2].name="Renamed synthetic author";
+  // An unrelated Work change invokes the Research renderer with the same
+  // historical payload and a newly displayed roster label.
+  project.title="Reference project B";
+  await p.clock.fastForward(16000);await entry.getByText("Renamed synthetic author · #7 v3",{exact:true}).waitFor();
+  assert.ok(!await beforeName.evaluate(el=>el.isConnected));
+  const beforeRegistry=await entry.elementHandle();
+  measurements={"Synthetic reference":{metric:"Recorded label B",unit:"units"}};
+  await p.clock.fastForward(16000);await entry.getByText("Measures Recorded label B (units).",{exact:true}).waitFor();
+  assert.ok(!await beforeRegistry.evaluate(el=>el.isConnected));
+  assert.ok(await board.evaluate(el=>el.open));
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+
 for(const width of [320,1180])test("Earlier research only · empty board, historical amendment and exact lost receipt at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
@@ -17071,6 +17135,52 @@ for(const width of [320,1180])test("Knowledge · removed inline reference return
   assert.deepEqual(posts,[]);
 });
 
+
+for(const width of [320,1180])test("Pass18 diagnostic · unchanged Knowledge source read preserves card text nodes at "+width,async t=>{
+ const {p,row,item,handlers,reads,posts}=await libraryDesk(t,width);
+ delete item.task_key;item.source="https://example.invalid/public-reference";
+ await p.click("#top-knowledge");await row.waitFor();
+ const original=handlers.knowledge,held=Promise.withResolvers();
+ handlers.knowledge=(...args)=>args[3].has("item")?held.promise:original(...args);
+ const card=row.locator(".kb-card"),title=card.locator("strong"),trigger=row.getByRole("button",{name:"Source",exact:true});
+ const old=await title.elementHandle();
+ await card.evaluate(el=>{window.kbRemoved=0;new MutationObserver(records=>{for(const record of records)kbRemoved+=record.removedNodes.length;}).observe(el,{childList:true});});
+ const count=reads.filter(op=>op==="knowledge").length;
+ await trigger.press("Enter");await row.locator(".kb-inline:has-text('Opening')").waitFor();
+ const before=await title.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);return selection.toString();});
+ assert.equal(before,item.title);
+ held.resolve({item});await row.locator(".kb-source a").waitFor();
+ const after=await p.evaluate(()=>({removed:kbRemoved,selection:getSelection().toString()}));
+ const retained=await old.evaluate(el=>el.isConnected);
+ console.log(JSON.stringify({width,before,...after,retained}));
+ assert.deepEqual(posts,[]);assert.equal(await row.locator(".kb-source a").count(),1);
+ assert.equal(reads.filter(op=>op==="knowledge").length,count+1);
+ assert.equal(after.removed,0);assert.ok(retained);assert.equal(after.selection,before);
+});
+
+for(const width of [320,1180])test("Pass18 diagnostic · changed Knowledge card updates visible facts and disputed count at "+width,async t=>{
+ const {p,row,item,handlers,reads,posts}=await libraryDesk(t,width);
+ delete item.task_key;item.source="https://example.invalid/public-reference";
+ await p.click("#top-knowledge");await row.waitFor();
+ const original=handlers.knowledge,held=Promise.withResolvers();
+ handlers.knowledge=(...args)=>args[3].has("item")?held.promise:original(...args);
+ const card=row.locator(".kb-card"),title=card.locator("strong"),trigger=row.getByRole("button",{name:"Source",exact:true});
+ const old=await title.elementHandle(),count=reads.filter(op=>op==="knowledge").length;
+ await trigger.press("Enter");await row.locator(".kb-inline:has-text('Opening')").waitFor();
+ await p.locator("#knowledge-search").focus();
+ const changed={...item,title:"Updated public note",summary:"Updated summary",byline:"Sam",status:"contested",source:"https://example.invalid/updated"};
+ held.resolve({item:changed});await row.locator(".kb-source a").waitFor();
+ assert.equal(await title.textContent(),changed.title);assert.ok(!await old.evaluate(el=>el.isConnected));
+ assert.equal(await card.locator(".kb-summary").textContent(),changed.summary);
+ assert.match(await card.locator(".kb-meta").textContent(),/Sam/);
+ assert.equal(await card.getAttribute("data-status"),"contested");
+ assert.match(await p.textContent("#knowledge-summary"),/1 result/);assert.match(await p.textContent("#knowledge-issues"),/1 disputed/);
+ assert.equal(await row.locator(".kb-source a").getAttribute("href"),changed.source);
+ assert.ok(await p.locator("#knowledge-search").evaluate(el=>document.activeElement===el));
+ assert.equal(reads.filter(op=>op==="knowledge").length,count+1);assert.deepEqual(posts,[]);
+});
+
+
 test("Knowledge · a delayed withdrawn reference does not steal newer focus",async t=>{
   const {p,row,handlers}=await libraryDesk(t,1180);
   await p.click("#top-knowledge");await row.waitFor();
@@ -21518,6 +21628,57 @@ for(const width of [320,1180])test("Shared goal · role guard does not display o
   assert.ok(await p.isHidden("#workspace-goal"));
   assert.equal(await p.textContent("#workspace-goal-text"),"");assert.ok(await p.isHidden("#work-paused"));
   assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])for(const [kind,label,other] of [
+ ["dm","No direct conversations.","group:7"],["group","No channel conversations.","dm:eng"],
+ ["pair","No conversations between agents.","group:7"]])test("Work history · empty "+kind+" filter names its current scope at "+width,async t=>{
+ const {p,open,handlers,user,posts,reads}=await portal(t,{width});user.briefing=true;user.conversations=true;
+ const rows={retired:[],items:[],threads:[{thread:other,title:"Release notes",preview:"An existing conversation",created_at:now}]};
+ handlers.briefing=()=>rows;await open("/#activity");await enterHistory(p);await p.waitForSelector('#conversations [data-thread="'+other+'"]');
+ const count=reads.filter(x=>x==="briefing").length,filter=p.locator('#chat-filter [data-kind="'+kind+'"]');await filter.press("Enter");
+ assert.equal(await filter.getAttribute("aria-pressed"),"true");await p.waitForSelector('#conversations .empty');
+ assert.equal(await p.innerText('#conversations .empty'),label);assert.ok(await filter.evaluate(e=>e===document.activeElement));
+ await p.locator('#chat-filter [data-kind=""]').press("Enter");await p.waitForSelector('#conversations [data-thread="'+other+'"]');
+ assert.equal(reads.filter(x=>x==="briefing").length,count);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const found of [true,false])test("Work history · retained local Direct empty on incomplete newer page at "+width+" older match="+found,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});user.briefing=true;user.conversations=true;
+ const initial={retired:[],items:[],threads:[{thread:"dm:eng",preview:"An earlier direct conversation",created_at:now-200}]};
+ const first={...initial,more_threads:true,threads:Array.from({length:128},(_,i)=>({thread:"group:"+(i+1),title:"Newer channel "+i,preview:"Read-only update",created_at:now-i}))};
+ const older={...initial,more_threads:false,threads:found?initial.threads:[{thread:"group:129",title:"Earlier channel",preview:"Read-only update",created_at:now-180}]};let phase="initial",queries=[];
+ handlers.briefing=(_m,_before,_job,q)=>{queries.push(Object.fromEntries(q));return phase==="initial"?initial:q.get("page")==="2"?older:first;};
+ await open("/#activity");await enterHistory(p);await p.waitForSelector('#conversations [data-thread="dm:eng"]');
+ const direct=p.locator('#chat-filter [data-kind="dm"]');await direct.press("Enter");assert.equal(await direct.getAttribute("aria-pressed"),"true");
+ await p.locator("#history-close").press("Enter");await p.waitForSelector("#chat-history:not([open])",{state:"attached"});
+ phase="large";queries=[];await enterHistory(p);
+ await p.waitForSelector("#conversations .empty");await p.waitForSelector('#chat-more[data-older="true"]:visible');
+ assert.equal(await direct.getAttribute("aria-pressed"),"true");
+ assert.equal(await p.innerText("#conversations .empty"),"No direct conversations on this page.");
+ assert.match(await p.innerText("#chat-more"),/Older conversations/);
+ assert.deepEqual(queries,[{op:"briefing"}]);
+ await p.locator("#chat-more").press("Enter");
+ if(found){
+   await p.waitForSelector('#conversations [data-thread="dm:eng"]');
+   assert.equal(await p.locator('#conversations [data-thread="dm:eng"]').count(),1);
+   assert.equal(await p.locator("#conversations .empty").count(),0);
+ }else{
+   await p.waitForSelector('#chat-back:visible');await p.waitForSelector('#conversations .empty');
+   assert.equal(await p.innerText('#conversations .empty'),"No direct conversations on this page.");
+   assert.ok(await p.isHidden("#chat-more"));
+ }
+ assert.deepEqual(queries,[{op:"briefing"},{op:"briefing",page:"2",project_page:"1"}]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work history · complete remote Direct filter keeps global empty label at "+width,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});user.briefing=true;user.conversations=true;
+ const rows={retired:[],items:[],more_threads:true,threads:[{thread:"group:7",title:"Existing channel",preview:"Read-only update",created_at:now}]};
+ const queries=[];handlers.briefing=(_m,_before,_job,q)=>{queries.push(Object.fromEntries(q));return q.get("kind")==="dm"?{...rows,threads:[],more_threads:false}:rows;};
+ await open("/#activity");await enterHistory(p);await p.waitForSelector('#conversations [data-thread="group:7"]');queries.length=0;
+ await p.locator('#chat-filter [data-kind="dm"]').press("Enter");await p.waitForSelector('#conversations .empty:not(:has(span))');
+ assert.equal(await p.innerText('#conversations .empty'),"No direct conversations.");assert.ok(await p.isHidden("#chat-more"));
+ assert.deepEqual(queries,[{op:"briefing",kind:"dm"}]);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,390,1180])test("Workspace hierarchy · Team and Work share the compact header and reachable controls at "+width,async t=>{

@@ -30,6 +30,50 @@ class Scenarios:
         self.lead,self.ada,self.bob,self.cam,self.dan=[self.clients[n] for n in ("lead","Ada","Bob","Cam","Dan")]
         self.ids={n:c.status()["member"] for n,c in self.clients.items()}
 
+    def test_selected_contact_actions_project_only_selected_relationships(self):
+        from studio import org_arrival_mail as mail
+        room=self.create()
+        self.invite(room,self.ada,self.bob,"selected-bob")
+        self.invite(room,self.ada,self.cam,"selected-cam")
+        incoming=lambda:self.bob.chat.invitations()
+        admin=lambda:self.ada.chat.get(room)
+        expected_in,expected_room=incoming(),admin()
+        def selected(read, expected):
+            with patch.object(mail,"_contact_roster",wraps=mail._contact_roster) as roster:
+                result=read()
+            self.assertCountEqual([(call.kwargs.get("actor"),call.kwargs.get("ids")) for call in roster.call_args_list],
+                                  [(self.ids[issuer],[self.ids[target]]) for issuer,target in expected])
+            return result
+        self.assertEqual(selected(incoming,[("Ada","Bob")]),expected_in)
+        self.assertEqual(selected(admin,[("Ada","Bob"),("Ada","Cam")]),expected_room)
+        request=lambda:self.bob.post(self.ids["Dan"],"Exact selected contact.",operation="selected-contact-direct")
+        posted=selected(request,[("Bob","Dan")])
+        self.assertEqual(selected(request,[("Bob","Dan")]),posted)
+        peer=self.contact(self.bob,self.dan)
+        self.assertEqual(peer["relation"],"colleague")
+        other=self.create(self.bob)
+        view=self.bob.chat.get(other)
+        def denied_invite():
+            with self.assertRaises(ValueError):
+                self.bob.chat.invite(view,peer,operation="selected-colleague-invite")
+        selected(denied_invite,[("Bob","Dan")])
+        self.dan.chat.preference(self.contact(self.dan,self.bob),"blocked",operation="selected-block")
+        def denied_post():
+            with self.assertRaises(ValueError):
+                self.bob.post(self.ids["Dan"],"Do not deliver.",operation="selected-blocked-note")
+        selected(denied_post,[("Bob","Dan")])
+        self.assertEqual(selected(request,[("Bob","Dan")]),posted)
+        with self.team.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail WHERE operation='post:selected-contact-direct'").fetchone()[0],1)
+            self.assertFalse(db.execute("SELECT 1 FROM org_arrival_mail WHERE operation='post:selected-blocked-note'").fetchone())
+            db.execute("DROP INDEX org_active_role")
+        self.assertEqual(selected(incoming,[("Ada","Bob")]),expected_in)
+        self.assertEqual(selected(admin,[("Ada","Bob"),("Ada","Cam")]),expected_room)
+        with patch.object(mail,"_contact_roster",wraps=mail._contact_roster) as roster:
+            self.assertEqual(len(self.ada.chat.contacts()["items"]),4)
+        self.assertEqual(roster.call_count,1)
+        self.assertIsNone(roster.call_args.kwargs.get("ids"))
+
     def test_contact_projection_is_exact_and_bounded_by_current_edges(self):
         from studio import org_arrival_mail as mail
         def snapshot(db):

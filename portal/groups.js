@@ -1,4 +1,4 @@
-import { $, node, text, memberRole, memberDisambiguators, matchesMember } from "./ui.js";
+import { $, node, text, memberRole, memberDisambiguators, matchesMember, elementPlacement, watchReaderScroll } from "./ui.js";
 
 export function groups({api,opened,refresh,state,allowed,session,updated=refresh,confirmPeople}){
   const dialog=$("group-picker"),search=$("group-find"),title=$("group-name");
@@ -256,14 +256,53 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
                  ...(group?{group_id:group.id,revision:group.revision}:{title:title.value.trim()})};
     const signature=JSON.stringify(draft);
     if(signature!==pending?.signature)pending={signature,body:{...draft,version,request_id:crypto.randomUUID()}};
-    saving=true;text("group-notice","Saving…");const here=epoch;
-    const status=$("group-notice"),owned=controls().includes(document.activeElement);
-    const focus=el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"nearest",behavior:"instant"});};
-    // Disabling the submitted form must not strand keyboard focus on the
-    // body. Only return focus if the reader stayed with this status.
-    if(owned){status.tabIndex=-1;focus(status);}
-    const restore=el=>{if(owned&&document.activeElement===status&&!el.disabled)focus(el);};
+    const active=document.activeElement,status=$("group-notice"),members=$("group-people"),here=epoch;
+    let follow=controls().includes(active),reveal=follow&&elementPlacement(active)?.full;
+    saving=true;text("group-notice","Saving…");
+    const focus=(el,show=reveal)=>{
+      el.focus({preventScroll:true});
+      if(!show||document.activeElement!==el)return;
+      if(!elementPlacement(el)?.full)el.scrollIntoView({block:"nearest",behavior:"instant"});
+      // Keep the recovery reason with its action when the complete pair
+      // fits, rather than clipping a wrapped explanation below the fold.
+      const place=el!==status&&elementPlacement(el);
+      if(place){
+        const r=status.getBoundingClientRect(),top=Math.min(r.top,place.rect.top),bottom=Math.max(r.bottom,place.rect.bottom);
+        const {clip}=place;
+        if(bottom-top<=clip.bottom-clip.top){
+          const delta=top<clip.top?Math.floor(top-clip.top):bottom>clip.bottom?Math.ceil(bottom-clip.bottom):0;
+          if(delta)dialog.scrollBy({top:delta,behavior:"instant"});
+        }
+      }
+    };
+    // Park only the actual control being disabled. Keep the reader's
+    // chosen viewport if it was already clipped or subsequently moved.
+    if(follow){status.tabIndex=-1;focus(status);follow=document.activeElement===status;}
     controls().forEach(el=>el.disabled=true);
+    const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
+    const offsets=()=>[dialog.scrollTop,members.scrollTop];
+    const layout=()=>[innerWidth,innerHeight,dialog.clientWidth,dialog.clientHeight,members.clientWidth,members.clientHeight].join(":");
+    let scroll=offsets(),size=layout();
+    const reader=follow?watchReaderScroll({events:dialog,focused:()=>follow&&document.activeElement===status?status:null,
+      position:()=>dialog.scrollTop+members.scrollTop,
+      limit:()=>Math.max(0,dialog.scrollHeight-dialog.clientHeight)+Math.max(0,members.scrollHeight-members.clientHeight)}):null;
+    const remember=()=>{
+      const next=offsets(),viewport=layout(),resized=viewport!==size;
+      if(reader?.snapshot()||!resized&&next.some((n,i)=>n!==scroll[i]))reveal=false;
+      size=viewport;
+      // A native resize can move the still-owned pending status outside
+      // the dialog. Do not wait for the response to make it readable.
+      if(resized&&reveal&&follow&&document.activeElement===status&&!elementPlacement(status)?.full){
+        status.scrollIntoView({block:"nearest",behavior:"instant"});reader?.reset();
+      }
+      scroll=offsets();
+    };
+    if(follow){
+      status.addEventListener("blur",()=>{follow=reveal=false;},{once:true,signal:guard.signal});
+      dialog.addEventListener("scroll",()=>{if(layout()===size)remember();},options);
+      window.addEventListener("resize",()=>{if(layout()!==size)remember();},options);
+    }
+    const restore=el=>{if(follow&&document.activeElement===status&&!el.disabled)focus(el);};
     try{
       const received=await api("group",pending.body);
       if(here!==epoch)return;
@@ -271,6 +310,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       close();if(row)opened(row);else refresh();
     }catch(error){
       if(here!==epoch)return;
+      remember();
       saving=false;
       controls().forEach(el=>el.disabled=false);
       if(error.status===409){
@@ -281,17 +321,18 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
         controls().forEach(el=>el.disabled=el!==closeButton);
         // The only available action is now at the top of the picker.
         // Keep the existing live reason beside it, including on short displays.
-        const stayed=owned&&document.activeElement===status;
+        const reading=document.activeElement===status,stayed=follow&&reading,show=reveal;
         $("group-title").parentElement.after(status);
         closeButton.setAttribute("aria-describedby","group-notice");
         text("group-notice","The team changed or that name is taken. Close and reopen to check the latest roster.");
-        if(stayed)focus(closeButton);
+        if(stayed&&[status,document.body].includes(document.activeElement))focus(closeButton,show);
+        else if(reading&&document.activeElement===document.body)status.focus({preventScroll:true});
         return;
       }
       text("group-notice",error.status?error.message:"No confirmation. Retry to check the same request.");
       count();
       restore($("group-save"));
-    }
+    }finally{guard.abort();reader?.close();}
   };
   return {open,close};
 }

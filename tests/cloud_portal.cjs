@@ -7903,6 +7903,84 @@ for(const width of [320,1180])test("Channel picker · delayed stale conflict res
   assert.equal(posts.length,1);
 });
 
+
+for(const [width,height,failure,mode,scale=2] of [
+ ...[320,1180].flatMap(width=>[[width,240,503,"stationary"],[width,240,503,"reader top"],[width,240,409,"reader return"],
+   [width,240,503,"offscreen"],[width,240,409,"boundary"],[width,340,409,"nested reader"],
+   [width,340,503,"newer status"],[width,340,409,"newer status"],[width,340,503,"resize"]]),
+ [1180,340,503,"resize reader"],[1180,340,503,"resize raw"],[320,340,409,"touch close",1]])
+test("Channel picker reader and recovery · "+mode+" "+failure+" at "+width+"x"+height,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});await p.setViewportSize({width,height});
+ user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const snap=handlers.snapshot;handlers.snapshot=()=>{const data=snap();return {...data,members:[...data.members,...Array.from({length:12},(_,i)=>({id:"extra-"+i,manager_id:"eng",name:"Colleague "+i,sector:"engineering",role:"Independent reviewer",working:false}))]};};
+ const ready=Promise.withResolvers(),pending=Promise.withResolvers();
+ handlers.group=body=>{ready.resolve(body);return pending.promise;};
+ await open("/#activity");await enterNewChannel(p);await p.fill("#group-name","Review this release");await p.check('input[aria-label="Sam"]');
+ const dialog=p.locator("#group-picker"),save=p.locator("#group-save"),status=p.locator("#group-notice"),close=p.locator("#group-close");
+ if(scale===2)await dialog.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const geometry=()=>dialog.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),d=el.getBoundingClientRect(),list=el.querySelector("#group-people");
+   const top=Math.max(0,d.top+el.clientTop),bottom=Math.min(innerHeight,d.top+el.clientTop+el.clientHeight);
+   return {y:el.scrollTop,max:el.scrollHeight-el.clientHeight,listY:list.scrollTop,listMax:list.scrollHeight-list.clientHeight,active:a.id,top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom,
+     hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=top-.5&&r.bottom<=bottom+.5};});
+ const outerWheel=async(delta,target)=>{
+   const b=await dialog.boundingBox();await p.mouse.move(b.x+8,b.y+b.height/2);await p.mouse.wheel(0,delta);
+   if(target==="top")await p.waitForFunction(()=>document.querySelector("#group-picker").scrollTop===0);
+   if(target==="end")await p.waitForFunction(()=>{const d=document.querySelector("#group-picker");return Math.abs(d.scrollTop-d.scrollHeight+d.clientHeight)<=1;});
+   await p.waitForTimeout(150);
+ };
+ await save.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ if(mode==="offscreen")await outerWheel(-10000,"top");
+ const initial=await geometry();assert.ok(initial.active==="group-save"&&(mode==="offscreen"?!initial.hit:initial.hit&&initial.full),JSON.stringify(initial));
+ await dialog.evaluate(el=>{window.groupReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this))groupReveals.push(this.id);return native.apply(this,args);};});
+ await p.keyboard.press("Enter");const body=await ready.promise;
+ assert.equal(body.action,"create_group");assert.equal(body.title,"Review this release");assert.deepEqual(body.members,["eng"]);assert.deepEqual(body.teams,[]);assert.ok(body.request_id);
+ const parked=await geometry();assert.equal(parked.active,"group-notice");assert.ok(mode==="offscreen"?!parked.hit:parked.hit&&parked.full,JSON.stringify(parked));
+ assert.equal(posts.length,1);await p.keyboard.press("Enter");assert.equal(posts.length,1);
+ if(mode==="offscreen")assert.deepEqual(await p.evaluate(()=>groupReveals),[]);
+ if(["reader top","reader return","resize reader"].includes(mode))await outerWheel(-10000,"top");
+ if(mode==="reader return")await outerWheel(10000,"end");
+ if(mode==="boundary"){assert.equal(parked.y,parked.max);await outerWheel(10000);assert.equal((await geometry()).y,parked.y);}
+ if(mode==="nested reader"){
+   const visible=await dialog.evaluate(el=>{const l=el.querySelector("#group-people").getBoundingClientRect(),d=el.getBoundingClientRect();return {x:l.x+l.width/2,y:(Math.max(l.top,d.top)+Math.min(l.bottom,d.bottom))/2,overlap:Math.min(l.bottom,d.bottom)-Math.max(l.top,d.top)};});
+   assert.ok(visible.overlap>15,JSON.stringify(visible));await p.mouse.move(visible.x,visible.y);await p.mouse.wheel(0,120);
+   await p.waitForFunction(y=>document.querySelector("#group-people").scrollTop>y,parked.listY);await p.waitForTimeout(150);
+ }
+ if(mode==="newer status"){await p.keyboard.press("Tab");assert.ok(await status.evaluate(el=>el!==document.activeElement));await status.click();assert.ok(await status.evaluate(el=>el===document.activeElement));}
+ if(mode==="resize raw"){await dialog.evaluate(el=>el.scrollTop-=120);await p.waitForTimeout(150);assert.ok((await geometry()).y<parked.y);}
+ const revealsBeforeResize=await p.evaluate(()=>groupReveals.length);
+ if(mode.startsWith("resize")){await p.setViewportSize({width:width===320?1180:320,height:240});await p.waitForTimeout(150);}
+ const chosen=await geometry();assert.equal(chosen.active,"group-notice");
+ if(mode==="reader top")assert.ok(parked.y>0&&chosen.y===0,JSON.stringify({parked,chosen}));
+ if(mode==="reader return")assert.ok(chosen.y>0&&chosen.y===chosen.max,JSON.stringify(chosen));
+ if(mode==="nested reader")assert.ok(chosen.listY>parked.listY&&chosen.y===parked.y,JSON.stringify({parked,chosen}));
+ if(mode==="resize")assert.ok(chosen.hit&&chosen.full,JSON.stringify(chosen));
+ if(["resize reader","resize raw"].includes(mode))assert.equal(await p.evaluate(()=>groupReveals.length),revealsBeforeResize);
+ const revealsAtChoice=await p.evaluate(()=>groupReveals.length);
+ pending.resolve({status:failure,error:failure===409?"Changed":"Temporarily unavailable"});
+ await p.waitForSelector(failure===409?'#group-notice:has-text("reopen")':'#group-notice:has-text("Temporarily unavailable")');
+ const after=await geometry(),reveals=await p.evaluate(()=>groupReveals);
+ console.log("GROUP_READER_MOTION",JSON.stringify({width,height,failure,mode,initial,parked,chosen,after,revealsAtChoice,reveals}));
+ const stationary=["stationary","boundary","resize","touch close"].includes(mode);
+ assert.equal(after.active,mode==="newer status"?"group-notice":failure===409?"group-close":"group-save");
+ if(stationary){
+   assert.ok(after.hit&&after.full,JSON.stringify(after));
+   if(failure===503){
+     const info=await status.evaluate(el=>{const d=el.closest("dialog"),b=d.getBoundingClientRect(),c=d.querySelector("#group-close").getBoundingClientRect(),save=d.querySelector("#group-save"),range=document.createRange();range.selectNodeContents(el);const glyphs=[...range.getClientRects()].filter(r=>r.width&&r.height);range.selectNodeContents(save);return {glyphTop:Math.min(...glyphs.map(r=>r.top)),glyphBottom:Math.max(...glyphs.map(r=>r.bottom)),glyphHit:glyphs.every(r=>el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))),paneTop:b.top+d.clientTop,paneBottom:b.top+d.clientTop+d.clientHeight,closeWidth:c.width,closeHeight:c.height,coarse:matchMedia("(any-pointer:coarse)").matches,wordFragments:[...range.getClientRects()].filter(r=>r.width&&r.height).length,overflow:d.scrollWidth-d.clientWidth};});
+     assert.ok(info.glyphHit&&info.glyphTop>=info.paneTop-.5&&info.glyphBottom<=info.paneBottom+.5&&info.wordFragments===1&&info.overflow<=1,JSON.stringify(info));
+     if(info.coarse)assert.ok(info.closeWidth>=44&&info.closeHeight>=44,JSON.stringify(info));
+   }
+ }else{
+   assert.equal(reveals.length,revealsAtChoice,JSON.stringify(reveals));
+   if(failure===503)assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
+   if(mode==="nested reader")assert.equal(after.listY,chosen.listY,JSON.stringify({chosen,after}));
+ }
+ assert.equal(await p.inputValue("#group-name"),"Review this release");assert.ok(await p.isChecked('input[aria-label="Sam"]'));assert.equal(posts.length,1);
+ if(stationary&&failure===409&&width===320){
+   const rect=await close.boundingBox();assert.ok(rect.width>=44&&rect.height>=44,JSON.stringify(rect));await close.tap();
+   await dialog.waitFor({state:"hidden"});assert.equal(posts.length,1);
+ }
+});
+
 for(const width of [320,1180])test("Channel picker · delayed failure leaves newer focus alone at "+width,async t=>{
   const {p,open,handlers,user,posts}=await portal(t,{width});
   user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});

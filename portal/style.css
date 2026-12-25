@@ -573,6 +573,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #group-form{display:flex;flex-direction:column;gap:12px;max-height:77dvh}
 #group-label{margin:0}
 #group-form .segments{margin:0}
+#group-form>.row:has(>#group-save){flex-wrap:wrap}
+#group-save{flex:none;max-width:100%}
+@media(any-pointer:coarse){#group-close{width:44px;height:44px}}
 #group-people{overflow:auto;overscroll-behavior:contain;min-height:84px;flex:1 1 45dvh;container:group-members / inline-size}
 .contact,.contact label{display:flex;align-items:center;gap:9px;margin:0;cursor:pointer}
 .contact{border-bottom:1px solid var(--hair);padding:10px 4px}

@@ -48,6 +48,10 @@ def _targets(db,now):
 
 
 def _scope(db,now,*,deployment=""):
+    return _approval_scope(db,now,deployment=deployment)[0]
+
+
+def _approval_scope(db,now,*,deployment=""):
     roster=[dict(r,simulated=bool(r["simulated"])) for r in db.execute("""
         SELECT id,name,role,rank,parent_id AS manager_id,
                EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id) AS simulated
@@ -58,13 +62,14 @@ def _scope(db,now,*,deployment=""):
     # The display name alone does not identify a checkout, account revision or rollout plan.
     refs=[roster,offers,changes]
     service_members=[]
+    approval=None
     if deployment and any(t["action"] in org_grants.MANAGED_SERVICES and "operator" not in t for t,_ in offers):
         from . import org_peer_services
         if approval:=org_peer_services.approval(db,now,deployment):
             refs.append(approval)
             service_members=[member for member,seat in approval[1] if seat]
     scope="v1:"+_digest(refs)
-    return dict(scope=scope,roster=roster,targets=[item for item,_ in offers],service_members=service_members)
+    return dict(scope=scope,roster=roster,targets=[item for item,_ in offers],service_members=service_members),approval
 
 
 def _permissions(db,now,targets):
@@ -188,8 +193,14 @@ def decide(db,now,data,*,deployment=""):
 
 def view(db,now,*,deployment=""):
     """Always read current state, including after a retry of an older decision."""
-    from . import org_correspondence, org_cost_sources, org_outcome_costs, org_service_receipts
-    board=_scope(db,now,deployment=deployment)
+    from . import org_correspondence, org_cost_sources, org_outcome_costs, org_service_receipts, org_peer_services
+    board,approval=_approval_scope(db,now,deployment=deployment)
+    grants=_permissions(db,now,board["targets"])
+    stale=org_peer_services.stale_approvals(db,now,deployment,
+        [g["id"] for g in grants if g["status"]=="active"],current=approval)
+    for grant in grants:
+        if grant["status"]=="active" and grant["id"] in stale:
+            grant["status"]="paused"
     objectives=[]
     receipts=org_cost_sources.ReceiptWindow()
     owner_page=org_learning.view(db,now)
@@ -200,4 +211,4 @@ def view(db,now,*,deployment=""):
                 progress=org_outcome_costs.progress(db,now,studies),
                 mail=org_correspondence.view(db,now),service_reviews=org_service_receipts.reviews(db),
                 studies=[_study(s,db) for s in owner_page],
-                grants=_permissions(db,now,board["targets"]),outcomes=list(_outcomes(db,now,studies)))
+                grants=grants,outcomes=list(_outcomes(db,now,studies)))

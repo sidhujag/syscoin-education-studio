@@ -2,7 +2,7 @@
 
 For new executable operations on plain data, see [Agent-authored tools](agent-tools.md).
 
-A member can propose a local calculation when the existing library cannot answer a recurring question. By default, Studio binds the tool to the author’s team. An independent manager must supply a new example, check the observed result and separately approve the revision. Aster’s proposals go to another lead. A blind reader simulation has no tool access.
+A member can propose a local calculation when the existing library cannot answer a recurring question. By default, Studio binds the tool to the author’s team. An independent manager must supply a new example, check the observed result and separately approve the revision.
 
 Run a complete example in an empty temporary workspace.
 
@@ -15,7 +15,7 @@ The replay compares word counts across three bundled excerpts. It promotes a spr
 
 ## Authoring and use
 
-The structured `skill` action can propose a new name or revise the author’s latest settled version. Declare one source, up to three transforms in execution order, one reduction, a synthetic numerical example and its expected result. A reviewer can test a different set of measurements, reject with a reason or explicitly promote a checked version. A new manager must perform a fresh check on a pending version. Each version keeps its own author and reviewer results. The scheduler offers two pending reviews at a time and limits additional review wakes after omissions.
+The structured `skill` action can propose a new name or revise the author’s latest settled version. Declare one source, up to three transforms in execution order, one reduction, a synthetic numerical example and its expected result. A reviewer can test a different set of measurements, reject with a reason or explicitly promote a checked version. A new manager must perform a fresh check on a pending version. Each version keeps its own author and reviewer results. The earlier hosted scheduler’s automatic review offers and follow-up wakes are retired; the offline fixtures and existing review evidence remain.
 
 | Input | Meaning |
 | --- | --- |

@@ -52,7 +52,8 @@ async function mount(t,width=390,height=844,guest=false,controlledClock=false){
       const row=rows.find(r=>r.reference===key);
       if(!row)return {item:null};
       const item={...row,key,kind:row.kind==="solution"?"note":row.kind,body:"Current text for "+key,
-        scope:"Studio",summary:row.description,evidence:[],status:row.status||"reference",checks:0,uses:0};
+        scope:"Studio",summary:row.description,evidence:[],status:row.status||"reference",checks:0,uses:0,
+        ...state.knowledgeDetails?.[key]};
       return u.has("item")?{item}:{items:[item]};
     }
     case "apps":
@@ -130,6 +131,36 @@ for(const pending of ["warming","partial"]){
   });
 }
 
+for(const width of [320,1180])test("Find · exact published tool detail distinguishes release tests and later evidence at "+width,async t=>{
+  const {panel,directory,find,pick,button,rows,calls,state}=await mount(t,width);
+  const tool=rows.find(row=>row.id==="tool:1");
+  Object.assign(tool,{status:"untested",checks:0,uses:0});
+  assert.equal("published" in tool,false);
+  // The search card has only report evidence; the exact reference carries
+  // the release flag separately. Never infer it from the title or counters.
+  state.knowledgeDetails={"tool:1":{published:true,status:"untested"}};
+  await directory();await find();
+  const row=pick(tool.title);
+  await row.waitFor();
+  assert.match(await row.innerText(),/No reported checks/);
+  assert.doesNotMatch(await row.innerText(),/Tests passed/);
+  await row.click();
+  await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Tests passed/);
+  assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/No reported checks/);
+  await button("Back").click();await row.waitFor();
+  assert.match(await row.innerText(),/No reported checks/);
+  state.knowledgeDetails["tool:1"]={published:true,status:"checked",checks:1,uses:0};
+  await row.click();await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Checked by another operator/);
+  assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/Tests passed/);
+  await button("Back").click();await row.waitFor();
+  state.knowledgeDetails["tool:1"]={published:false,status:"untested",checks:0,uses:0};
+  await row.click();await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/No reported checks/);
+  assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),["tool:1","tool:1","tool:1"]);
+  assert.equal(calls.some(d=>["describe","resolve","tools","call"].includes(d.action)),false);
+});
 for(const width of [320,1180])test("Find · lesson topic is unverified text, guide source stays distinct at "+width,async t=>{
   const {panel,directory,find,pick,button,rows,calls}=await mount(t,width);
   const url="https://example.invalid/lesson-topic";
@@ -645,6 +676,48 @@ for(const width of [320,1180])test("Independent passive Find delayed appended Re
    assert.ok(after.y===0&&after.focus.includes('ap-row'),JSON.stringify(after));
  }finally{held.resolve({items:[],next:null});}
  assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
+  [320,240,2],[568,220,2]])test("Find lessons · distinguish exact educational title endings at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,panel,directory,find,pick,rows,calls}=await mount(t,width,height);
+  const titles=["Reading public educational references in English","Reading public educational references in Spanish"];
+  rows.splice(0,rows.length,...titles.map((title,i)=>({id:"report:"+(20+i),reference:"report:"+(20+i),kind:"solution",title,
+    description:"Introductory educational notes.",source:"Public educational topic",author:"lin",byline:"Lin",status:"reference"})),
+    {id:"guide:21:1",reference:"guide:21:1",kind:"guide",title:"Reference checklist",description:"Ordinary reading notes.",source:"Public guide",author:"lin",byline:"Lin",status:"reference"});
+  await directory();await find("release");
+  await pick(titles[0]).waitFor();await pick(titles[1]).waitFor();await pick("Reference checklist").waitFor();
+  const list=panel.locator(".ap-list");
+  if(scale===2)await list.evaluate(box=>{
+    const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
+  });
+  // Keep the existing title and description preview behavior of other
+  // discovery kinds; only the constrained static lesson title may expand.
+  assert.equal(await pick("Reference checklist").locator("strong").evaluate(el=>getComputedStyle(el).webkitLineClamp),"2");
+  for(const title of titles){
+    const row=pick(title),name=row.locator("strong");await row.focus();
+    const seen=await name.evaluate(el=>{
+      const row=el.closest("button"),body=row.closest(".ap-scroll"),text=el.firstChild,word=el.textContent.split(" ").at(-1),
+        range=document.createRange();range.setStart(text,text.length-word.length);range.setEnd(text,text.length);
+      const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height);
+      const rect=el.getBoundingClientRect();
+      const complete=pieces().length>0&&pieces().every(r=>r.top>=rect.top-.5&&r.bottom<=rect.bottom+.5&&r.left>=rect.left-.5&&r.right<=rect.right+.5);
+      for(let i=0;i<pieces().length;i++){
+        const r=pieces()[i],b=body.getBoundingClientRect(),top=b.top+body.clientTop,bottom=top+body.clientHeight;
+        const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+        if(delta)body.scrollBy({top:delta,behavior:"instant"});
+      }
+      const bounds=body.getBoundingClientRect(),top=Math.max(0,bounds.top+body.clientTop),bottom=Math.min(innerHeight,bounds.top+body.clientTop+body.clientHeight);
+      return {title:el.textContent,complete,visible:pieces().every(r=>r.top>=top-.5&&r.bottom<=bottom+.5&&row.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))),
+        focused:row===document.activeElement,horizontal:body.scrollWidth<=body.clientWidth&&document.documentElement.scrollWidth<=innerWidth};
+    });
+    assert.equal(seen.title,title);
+    assert.ok(seen.complete&&seen.visible&&seen.focused&&seen.horizontal,JSON.stringify(seen));
+    assert.equal(await row.locator(".ap-copy small").evaluate(el=>getComputedStyle(el).webkitLineClamp),"3");
+  }
+  assert.ok(calls.every(row=>["catalog","discover"].includes(row.action)),JSON.stringify(calls));
+  assert.equal(calls.filter(row=>row.action==="discover").length,1);
 });
 
 for(const width of [320,1180])test("Find · contact a current contribution author and keep past contributors readable at "+width,async t=>{

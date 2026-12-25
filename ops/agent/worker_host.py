@@ -29,9 +29,12 @@ def main(args):
         return 2
     mode, *options = args
     try:
-        interval = int(os.environ.get("AGENT_POLL_SECONDS", "60"))
-        if not 5 <= interval <= 3600:
-            return 2
+        # The scheduler's interval is irrelevant to manual repair and
+        # one-shot commands. Keep them available if scheduling is misconfigured.
+        if mode in ("serve", "health"):
+            interval = int(os.environ.get("AGENT_POLL_SECONDS", "60"))
+            if not 5 <= interval <= 3600:
+                return 2
         if mode == "health":
             elapsed = time.time() - int(Path("/tmp/worker-poll").read_text())
             return int(not 0 <= elapsed < 2 * interval + 180)

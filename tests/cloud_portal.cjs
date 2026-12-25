@@ -7,6 +7,36 @@ const {headers}=require("../vercel.json");
 
 const origin="https://studio.example.invalid";
 const now=1800000000;
+// The offline fixture may load on a shared, CPU-constrained test machine.
+// Only initial navigation and its readiness wait get this setup budget.
+// Normal action timeouts and the virtual-clock behavior checks stay unchanged.
+const portalSetupTimeout=Number(process.env.STUDIO_PORTAL_SETUP_TIMEOUT_MS??20000);
+assert.ok(Number.isSafeInteger(portalSetupTimeout)&&portalSetupTimeout>=4000&&portalSetupTimeout<=120000,
+  "STUDIO_PORTAL_SETUP_TIMEOUT_MS must be an integer between 4000 and 120000");
+
+async function pauseBeforeOpen(p,seconds){
+  assert.equal(p.url(),"about:blank","Set an exact fixture epoch before loading the app");
+  const at=new Date((now+seconds)*1000);
+  // No app timers exist yet. Freeze Date while setting the pause itself so
+  // slow setup cannot pass a fixture's short absolute expiry deadline.
+  await p.clock.setFixedTime(at);
+  await p.clock.pauseAt(at);
+  await p.clock.setSystemTime(at); // subsequent fastForward advances Date normally
+}
+async function pauseAfterSetup(p){
+  // The app is already running. Do not rewind it or move the pause ahead of
+  // setup: keep the ordinary starting epoch when possible, otherwise pause
+  // just after the observed page clock. Retry only a raced clock command.
+  for(let attempt=0;;attempt++){
+    const observed=await p.evaluate(()=>Date.now());
+    try{
+      await p.clock.pauseAt(new Date(Math.max((now+3)*1000,observed+500)));
+      return;
+    }catch(error){
+      if(attempt>=2||!error.message.includes("Cannot fast-forward to the past"))throw error;
+    }
+  }
+}
 const key="sk-synthetic-data-only-0001";
 const gis = `window.google={accounts:{id:{
   initialize(options){this.options=options;},
@@ -114,14 +144,51 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
     }catch(e){errors.push(e.message);return route.abort();}
   });
   async function open(page="/",{host=false}={}){
-    await p.goto(origin+page);
+    const setup=p.url()==="about:blank"?{timeout:portalSetupTimeout}:{};
+    await p.goto(origin+page,setup);
     if(page==="/#settings"&&role==="owner"){
-      await p.waitForSelector('#settings[data-ready="true"]');
+      await p.waitForSelector('#settings[data-ready="true"]',setup);
       if(host)await p.click("#hosting > summary");
-    }else await p.locator(page.startsWith("/signin")?"#google button":"#workspace").waitFor();
+    }else await p.locator(page.startsWith("/signin")?"#google button":"#workspace").waitFor(setup);
   }
   return {p,open,user,config,handlers,reads,posts,scripts};
 }
+
+test("Portal fixture · startup has its own budget without extending action waits",async t=>{
+  const {p,open,posts}=await portal(t,{role:"viewer"});
+  // Demonstrate the isolation with a small synthetic setup delay rather than
+  // making every test run spend another four seconds reproducing contention.
+  p.setDefaultTimeout(50);
+  await p.route(origin+"/",async route=>{
+    await new Promise(resolve=>setTimeout(resolve,150));
+    await route.fallback();
+  });
+  await open();
+  assert.ok(await p.isVisible("#workspace"));
+  await assert.rejects(p.waitForSelector("#missing-fixture-control"),/Timeout 50ms exceeded/);
+  assert.deepEqual(posts,[]);
+});
+
+test("Portal fixture · late setup preserves an exact initial epoch and relative timer boundaries",async t=>{
+  const {p,open,posts}=await portal(t,{role:"viewer"});
+  await p.clock.fastForward(8000);
+  assert.ok(await p.evaluate(()=>Date.now())>(now+1)*1000);
+  await pauseBeforeOpen(p,1);
+  assert.equal(await p.evaluate(()=>Date.now()),(now+1)*1000);
+  await open();
+  assert.equal(await p.evaluate(()=>Date.now()),(now+1)*1000);
+  // Once the app has loaded and its clock has elapsed, never reset its epoch.
+  await p.clock.resume();await p.clock.fastForward(8000);
+  const elapsed=await p.evaluate(()=>Date.now());
+  await pauseAfterSetup(p);
+  assert.ok(await p.evaluate(()=>Date.now())>=elapsed);
+  await p.evaluate(()=>{window.fixtureTimer=0;setTimeout(()=>window.fixtureTimer++,2000);});
+  await p.clock.fastForward(1999);
+  assert.equal(await p.evaluate(()=>window.fixtureTimer),0);
+  await p.clock.fastForward(2);
+  assert.equal(await p.evaluate(()=>window.fixtureTimer),1);
+  assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,1180])test("Opt-in contributor can report a stop, ask and withdraw at "+width,async t=>{
   const {p,open,user,handlers,reads,posts}=await portal(t,{role:"viewer",width});
@@ -808,7 +875,7 @@ test("Inbox opens a buried mention before reading it and preserves counts beyond
     before:before?null:106,items:[{id:before?100:145,member_id:"eng",body:before?"@owner verify":"Other post",created_at:now}]});
   handlers.seen=body=>body;
   // Observe the receipt before another refresh can repair a short count.
-  await p.clock.pauseAt(new Date((now+10)*1000));
+  await pauseBeforeOpen(p,10);
   await open("/#activity");await p.tap("#open-inbox");
   assert.equal(await p.locator("#inbox-items button").count(),64);
   assert.equal(await p.locator("#chat-inbox").evaluate(e=>e.scrollWidth-e.clientWidth),0);
@@ -4269,7 +4336,7 @@ for(const width of [320,1180]){
   test("Meet outage locks admission and expires Leave until a current observation "+width,async t=>{
     const {p,user,handlers,posts,open}=await portal(t,{width});
     user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
-    await p.clock.pauseAt(new Date((now+1)*1000));
+    await pauseBeforeOpen(p,1);
     let meet={reference:"old",state:"connected",actions:["leave","rejoin"],ends:now+18};
     const read=handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
     await open();await p.click('[data-member="coordinator"]');
@@ -4815,7 +4882,7 @@ test("Peer work · changing goals, unavailable data and retry never mix snapshot
 
 async function learningPage(t,width,view,configure=()=>{}){
   const page=await portal(t,{width}),{p,user,posts,handlers,open,reads,config}=page;
-  await p.clock.pauseAt(new Date((now+2)*1000));
+  await pauseBeforeOpen(p,2);
   const shared_work={enabled:true,explicit:true};
   Object.assign(config,{independent:true,founder_pending:false,shared_work});
   user.briefing=true;
@@ -10867,7 +10934,7 @@ test("Owner chats · list closes without selecting a person, expired access clea
 
 test("Owner chats · a reopened list clears on local expiry before the next poll",async t=>{
   const {p,start,user,channel,aster,posts}=await chatDesk(t,320);
-  await p.clock.pauseAt(new Date((now+1)*1000));
+  await pauseBeforeOpen(p,1);
   user.fresh_until=user.expires_at=now+3;
   await start();await p.click(aster);await p.waitForSelector("#messages:has-text('Hello from coordinator')");
   await p.click("#close");await p.click("#show-chats");
@@ -10924,7 +10991,7 @@ test("Owner chats · the closed desk stays empty after the owner becomes a viewe
 
 test("Owner chats · the phone highlights only the open conversation before a background refresh",async t=>{
   const {p,start,channel,aster,posts}=await chatDesk(t,390);
-  await p.clock.pauseAt(new Date((now+1)*1000));
+  await pauseBeforeOpen(p,1);
   await start();
   for(const [selector,key,event] of [[channel,"group:7",44],[aster,"dm:coordinator",78],[channel,"group:7",44]]){
     await p.click(selector);
@@ -11466,7 +11533,7 @@ for(const role of ["viewer","participant"])test("Opening a Channels bookmark kee
   await p.route(origin+"/api/studio?op=channel-list",route=>route.fulfill({json:{
     id:"human-"+"1".repeat(32),name:"Marie Weber",channels:[],members:[]
   }}));
-  await p.goto(origin+"/#channels");
+  await p.goto(origin+"/#channels",{timeout:portalSetupTimeout});
   await p.getByText("No channels are available.",{exact:true}).waitFor();
   assert.equal(await p.isVisible("#nav"),role==="viewer");
   assert.equal(await p.isVisible("#human-channels"),role==="viewer");
@@ -12405,7 +12472,7 @@ for(const width of [320,390,860,1320]){
 
 for(const width of [320,1180])test("Independent grants · shared services, pause and revoke at "+width,async t=>{
   const {p,open,handlers,config,posts}=await portal(t,{width});
-  await p.clock.pauseAt(new Date((now+2)*1000));
+  await pauseBeforeOpen(p,2);
   const shared={enabled:true,explicit:true},snapshot=handlers.snapshot();
   Object.assign(config,independentConfig,{founder_pending:false,shared_work:shared});
   snapshot.members.forEach(m=>m.independent=true);
@@ -12759,7 +12826,7 @@ for(const width of [320,1180])test("Slow reads · show progress only on the pend
   const {p,open,handlers,rail,posts}=await chatDesk(t,width);
   const first=Promise.withResolvers(),second=Promise.withResolvers();
   handlers.messages=member=>member==="coordinator"?first.promise:second.promise;
-  await p.clock.pauseAt(new Date((now+3)*1000));
+  await pauseBeforeOpen(p,3);
   await open();await p.click("#ask-aster");await p.waitForSelector("#messages .chat-loading");
   await p.clock.fastForward(1900);
   assert.equal(await p.locator("#messages .still-loading,#messages .empty").count(),0);
@@ -12802,7 +12869,7 @@ test("Slow reads · Work draws headings first and changes status at two seconds"
   const {p,open,handlers,posts}=await chatDesk(t,320);
   const result=Promise.withResolvers(),briefing=handlers.briefing;
   handlers.briefing=()=>result.promise;
-  await p.clock.pauseAt(new Date((now+3)*1000));
+  await pauseBeforeOpen(p,3);
   await open("/#activity");
   await p.waitForSelector("#initiatives-title");
   const top=async()=>(await p.locator("#initiatives-title").boundingBox()).y;
@@ -12855,7 +12922,7 @@ for(const width of [320,1180])test("Slow operations · a delayed DM receipt belo
   const {p,open,handlers,posts}=await chatDesk(t,width);
   const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
   handlers.message=()=>{sent.resolve();return delivery.promise;};
-  await p.clock.pauseAt(new Date((now+3)*1000));
+  await pauseBeforeOpen(p,3);
   await open();await p.click("#ask-aster");await p.waitForSelector("#messages article");
   await p.fill("#draft","Check the build.");await p.press("#draft","Enter");await sent.promise;
   await p.fill("#draft","Do not ship it.");
@@ -12881,7 +12948,7 @@ test("Slow operations · a thread read and its send have independent feedback",a
     return read(...args);
   };
   handlers["group-message"]=async body=>{await saving.promise;return save(body);};
-  await p.clock.pauseAt(new Date((now+3)*1000));
+  await pauseBeforeOpen(p,3);
   await enter();await p.fill("#draft","Separate thought");await p.click("#messages .thread-summary");
   await p.waitForSelector(".discussion-status:has-text('Loading thread')");
   await p.clock.fastForward(2001);
@@ -12902,7 +12969,7 @@ test("Slow operations · closing peer work retires its indicator and result",asy
   const {p,open,posts,handlers}=await portal(t,{width:320});
   const load=Promise.withResolvers(),began=Promise.withResolvers();
   handlers.peers=()=>{began.resolve();return load.promise;};
-  await p.clock.pauseAt(new Date((now+3)*1000));
+  await pauseBeforeOpen(p,3);
   await open("/#activity");await p.waitForSelector("#activity:not([aria-busy])");
   await p.click("#peers > summary");await began.promise;
   await p.clock.fastForward(2001);await p.waitForSelector("#peer-status .still-loading");
@@ -12930,7 +12997,7 @@ async function heldRead(p,target){
 test("Slow reads · Knowledge detail, inline evidence and a cancelled source keep the draft",async t=>{
   const {p,handlers,row,item,posts}=await libraryDesk(t,320);
   await p.setViewportSize({width:320,height:340});
-  await p.clock.pauseAt(new Date((now+3)*1000));
+  await pauseAfterSetup(p);
   await p.fill("#draft","Keep this note");await p.click("#top-knowledge");await row.waitFor();
   const evidence=Promise.withResolvers(),source=Promise.withResolvers(),record=Promise.withResolvers();
   handlers.knowledge=()=>evidence.promise;
@@ -12952,7 +13019,7 @@ test("Slow reads · Knowledge detail, inline evidence and a cancelled source kee
 
 test("Slow reads · switching away from a held file does not disturb the links tab",async t=>{
   const {p,handlers,kept,posts}=await taskChat(t,320);
-  await p.clock.pauseAt(new Date((now+3)*1000));
+  await pauseAfterSetup(p);
   const files=handlers.thread_files,first=Promise.withResolvers(),work=Promise.withResolvers();
   handlers.thread_files=async(...args)=>{
     const page=files(...args);
@@ -12971,7 +13038,7 @@ test("Slow reads · switching away from a held file does not disturb the links t
 
 test("Slow reads · a failed recording keeps its retry label",async t=>{
   const {p,handlers,kept}=await taskChat(t,320);
-  await p.clock.pauseAt(new Date((now+3)*1000));
+  await pauseAfterSetup(p);
   const audio=Promise.withResolvers();handlers.media=()=>audio.promise;
   await p.click("#open-shared");await p.click(".shelf-list .audio-file");
   await heldRead(p,".shelf-list .audio-file");
@@ -12986,7 +13053,7 @@ test("Slow reads · an inline file opens immediately after a dismissed request",
   const work={id:4,version:2,title:"Test report"},first=Promise.withResolvers();
   handlers.messages=member=>({member,items:[{id:8,member_id:member,body:"Review this.",created_at:now,work}]});
   handlers.briefing=()=>first.promise;
-  await p.clock.pauseAt(new Date((now+3)*1000));
+  await pauseBeforeOpen(p,3);
   await open();await p.click("#branches button");
   const toggle=p.locator("#messages summary");
   await toggle.click();await heldRead(p,"#messages .trace");
@@ -13045,7 +13112,7 @@ for(const width of [320,1180])test("Work return · an interrupted briefing resum
   const first=Promise.withResolvers(),sent=Promise.withResolvers();
   const board=handlers.briefing;
   handlers.briefing=()=>{sent.resolve();return first.promise;};
-  await p.clock.pauseAt(new Date((now+3)*1000));
+  await pauseBeforeOpen(p,3);
   await open("/#activity");await sent.promise;
   await p.waitForSelector("#show-chats");
   assert.ok(await p.isVisible("#open-knowledge"));
@@ -13070,7 +13137,7 @@ for(const close of ["button","Escape"])test("Work return · follow the same row 
   const row='#conversations [data-thread="dm:eng"]';
   const board={items:[],retired:[],threads:[{thread:"dm:eng",preview:"Original",created_at:now-1}]};
   handlers.briefing=()=>board;
-  await p.clock.pauseAt(new Date((now+3)*1000));
+  await pauseBeforeOpen(p,3);
   await open("/#activity");await p.waitForSelector(row);
   const top=()=>p.locator("#task-directory").evaluate(el=>el.getBoundingClientRect().top+scrollY);
   const before=await top();
@@ -13121,7 +13188,7 @@ for(const mode of ["independent","empty","managed"])test("Settings ordering · i
 test("Work return · expire an already visible DM while the briefing is still pending",async t=>{
   const {p,open,handlers,user,aster,posts}=await chatDesk(t,390);
   const first=Promise.withResolvers();
-  await p.clock.pauseAt(new Date((now+2)*1000));
+  await pauseBeforeOpen(p,2);
   user.expires_at=now+6;
   handlers.briefing=()=>first.promise;
   try{
@@ -13137,7 +13204,7 @@ test("Work return · expire an already visible DM while the briefing is still pe
 for(const renewal of [true,false])test("Work return · accept a "+(renewal?"renewed":"shorter")+" session while loading",async t=>{
   const {p,open,handlers,user,posts}=await chatDesk(t,390);
   const pending=Promise.withResolvers();
-  await p.clock.pauseAt(new Date((now+2)*1000));
+  await pauseBeforeOpen(p,2);
   user.expires_at=now+(renewal?6:14);
   await open();
   user.expires_at=now+(renewal?14:6);
@@ -13160,7 +13227,7 @@ for(const renewal of [true,false])test("Work return · accept a "+(renewal?"rene
 test("Work return · keep the fallback filter and its focus outline onscreen after a reorder",async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,320);
   await p.setViewportSize({width:320,height:568});
-  await p.clock.pauseAt(new Date((now+2)*1000));
+  await pauseBeforeOpen(p,2);
   const threads=Array.from({length:5},(_,i)=>({thread:"group:"+(i+1),title:"Team "+i,created_at:now-i}));
   threads.push({thread:"dm:eng",preview:"Earlier",created_at:now-6});
   handlers.briefing=()=>({retired:[],items:[],threads});
@@ -13213,7 +13280,7 @@ test("Owner composer · closing a pending send keeps the warning through a secon
 
 test("Live chat · delayed HTTP success cannot retire a renewed session or its draft",async t=>{
   const {p,open,user,handlers,reads,posts,until,ready}=await streamPortal(t,{width:390});
-  await p.clock.pauseAt(new Date((now+2)*1000));
+  await pauseBeforeOpen(p,2);
   user.expires_at=now+6;
   const original={...user},gate=Promise.withResolvers();
   await open();const link=await ready();
@@ -13240,7 +13307,7 @@ test("Live chat · delayed HTTP success cannot retire a renewed session or its d
 test("Work return · a focused conversation rolling off the page leaves focus on its filter",async t=>{
   const {p,open,handlers}=await chatDesk(t,320);
   await p.setViewportSize({width:320,height:480});
-  await p.clock.pauseAt(new Date((now+2)*1000));
+  await pauseBeforeOpen(p,2);
   const threads=Array.from({length:6},(_,i)=>({thread:"group:"+(i+1),title:"Team "+i,created_at:now-i}));
   handlers.briefing=()=>({retired:[],items:[],threads});
   await open("/#activity");
@@ -13313,7 +13380,7 @@ test("Owner composer · a lost receipt is visible in a long Team directory witho
 
 for(const changed of [false,true])test("Project accounts · a delayed disconnect "+(changed?"cannot replace a reopened account":"survives an unrelated settings outage"),async t=>{
   const {p,open,handlers,config,posts}=await portal(t,{width:390});
-  await p.clock.pauseAt(new Date((now+2)*1000));
+  await pauseBeforeOpen(p,2);
   Object.assign(config,independentConfig,{founder_pending:false});
   const reddit=projectAccount({provider:"reddit",state:"ready",account_id:"r43",subreddit:"sample"});
   const x=projectAccount({state:"ready",account_id:"701",revision:13});
@@ -13366,7 +13433,7 @@ test("Channel threads · switching warns about an unconfirmed reply even after i
     if(saved)return saved;
     saved=commit(body);started.resolve();await gate.promise;return "drop";
   };
-  await p.clock.pauseAt(new Date((now+7)*1000));
+  await pauseBeforeOpen(p,7);
   await open();await p.click("#show-chats");await p.click("#rail-channels [data-thread='group:4']");
   await p.fill("#draft","Keep my channel draft");
   await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");
@@ -13415,7 +13482,7 @@ test("Channel threads · a refused receipt check keeps the original timed-out re
 
 test("Delivery notices · a short outage cannot clear an unresolved send",async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,390);
-  await p.clock.pauseAt(new Date((now+2)*1000));
+  await pauseBeforeOpen(p,2);
   const gate=Promise.withResolvers(),snapshot=handlers.snapshot;
   handlers.message=()=>gate.promise;
   await open();await p.click("#ask-aster");await p.fill("#draft","First");
@@ -13460,7 +13527,7 @@ test("Delivery notices · overlapping late failures keep both names and clear in
 
 test("Delivery notices · keyboard dismissal reveals the next warning on a short phone",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:320});
-  await p.clock.pauseAt(new Date((now+2)*1000));
+  await pauseBeforeOpen(p,2);
   await p.setViewportSize({width:320,height:432});
   user.conversations=true;
   const roster=handlers.snapshot().members;

@@ -29583,3 +29583,81 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+for(const width of [320,1180])for(const kind of ["ask","resubmit","review","storyboard"])for(const mode of ["parked","fresh"])test("Independent Work prefilled request preserves exact draft "+kind+" "+mode+" "+width,async t=>{
+ const fixture=kind==="storyboard"?await storyboardPage(t,width):await chatDesk(t,width);
+ const {p,start,open,user,handlers,posts,reads}=fixture;user.conversations=user.briefing=true;
+ const actor="eng";
+ const card={id:7,category:"Project",lead_id:actor,title:"Checkout",status:"done",updated_at:now,revision:3};
+ const question=kind==="resubmit"?"Check Work #11 (v2) and explicitly attach it to Project #7 if appropriate.":
+   "Independently review Work #11 (v2) as submitted for Project #7.";
+ if(kind!=="storyboard"){
+   const item={manager_id:actor,work:{id:11,version:2,title:"Receipt",body:"Matched twice."},unconfirmed_work:kind==="resubmit",
+     reconfirmation:{stage:kind==="resubmit"?"submit":"review",actor,notice:"Credit needs an explicit confirmation.",draft:question}};
+   handlers.briefing=(_a,_b,_c,q)=>q.has("item")?{...card,...item}:{items:[card],threads:[],retired:[]};
+ }
+ if(mode==="parked"){
+   if(start)await start();else{await open("/#activity");await p.locator("#show-chats").press("Enter");}
+   const target=p.locator('#rail-dms [data-thread="dm:eng"]');await target.waitFor();await target.press("Enter");
+   await p.waitForSelector("#messages article");await p.fill("#draft","Earlier unsent note, keep it exact.");
+   await p.locator("#draft").evaluate(e=>e.setSelectionRange(8,19));await p.locator("#close").press("Enter");
+ }else await open("/#activity");
+ if(!await p.locator("#activity").isVisible())await p.locator("#workspace-work").press("Enter");
+ await p.locator("#initiatives article").first().waitFor();
+ let action;
+ if(kind==="ask")action=p.locator("#initiatives").getByRole("button",{name:"Ask lead",exact:true});
+ else if(kind==="resubmit"||kind==="review"){
+   await p.locator("#initiatives summary").press("Enter");
+   action=p.locator("#initiatives").getByRole("button",{name:kind==="resubmit"?"Draft resubmission request":"Draft review request",exact:true});
+ }else if(kind==="storyboard"){
+   await p.locator('#initiatives [data-key="Project-3"] summary').press("Enter");
+   action=p.locator(".storyboard").getByRole("button",{name:"Ask for revision",exact:true});
+ }
+ await action.waitFor();await action.press("Enter");await p.waitForSelector("#messages:has-text('"+(kind==="storyboard"?"Private note for eng":"Hello from eng")+"')");
+ if(mode==="parked"){
+   await p.waitForFunction(()=>document.querySelector("#draft").value==="Earlier unsent note, keep it exact.");
+   assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[8,19]);
+   assert.match(await p.locator("#receipt").textContent(),/existing draft is preserved/);
+ }else{
+   const expected=kind==="ask"?"Catch me up on project #7 — Checkout.":kind==="resubmit"||kind==="review"?question:null;
+   if(expected)assert.equal(await p.inputValue("#draft"),expected);
+   else assert.match(await p.inputValue("#draft"),kind==="storyboard"?/corrected storyboard|revise Work/:/experiment #11/);
+   assert.doesNotMatch(await p.locator("#receipt").textContent(),/existing draft is preserved/);
+ }
+ assert.deepEqual(posts,[]);assert.ok(await p.locator("#draft").evaluate(e=>e===document.activeElement));
+ let prompt;p.once("dialog",async d=>{prompt=d.message();await d.dismiss();});await p.locator("#close").press("Enter");
+ assert.equal(prompt,undefined);assert.equal(await p.locator("#detail").evaluate(e=>e.open),false);
+ if(mode==="parked"){
+   await p.locator("#show-chats").press("Enter");await p.locator('#rail-dms [data-thread="dm:eng"]').press("Enter");
+   await p.waitForFunction(()=>document.querySelector("#draft").value==="Earlier unsent note, keep it exact.");
+   assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[8,19]);assert.deepEqual(posts,[]);
+   if(kind==="ask"){
+     await p.fill("#draft","");await p.locator("#close").press("Enter");await action.waitFor();await action.press("Enter");
+     await p.waitForSelector("#messages:has-text('Hello from eng')");assert.equal(await p.inputValue("#draft"),"Catch me up on project #7 — Checkout.");assert.deepEqual(posts,[]);
+   }
+ }
+});
+
+for(const width of [320,1180])for(const mode of ["parked","fresh"])test("Independent Study prefilled request preserves exact draft "+mode+" "+width,async t=>{
+ const {p,inspect,posts}=await learningPage(t,width,"activity");
+ if(mode==="parked"){
+   await p.locator("#work-back").press("Enter");await p.waitForSelector("#team:visible");
+   await p.locator('#root [data-member="coordinator"]').press("Enter");await p.waitForSelector("#messages:has-text('Private note for coordinator')");
+   await p.fill("#draft","Earlier Aster note, keep it exact.");await p.locator("#draft").evaluate(e=>e.setSelectionRange(8,19));
+   await p.locator("#close").press("Enter");await p.waitForSelector("#team:visible");
+   await p.locator("#workspace-work").press("Enter");await p.waitForSelector("#experiments:visible");
+   if(!await p.locator("#experiments").evaluate(e=>e.open))await p.locator("#experiments > summary").press("Enter");
+   await p.locator("#experiments .learn-item").first().waitFor();
+ }
+ await inspect("Faster first transfer");
+ await p.locator("#experiments").getByRole("button",{name:"Ask Aster",exact:true}).first().press("Enter");
+ await p.waitForSelector("#messages:has-text('Private note for coordinator')");
+ if(mode==="parked"){
+   await p.waitForFunction(()=>document.querySelector("#draft").value==="Earlier Aster note, keep it exact.");
+   assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[8,19]);
+   assert.match(await p.locator("#receipt").textContent(),/existing draft is preserved/);
+ }else{assert.match(await p.inputValue("#draft"),/overlap.*#8.*experiment #7/);assert.doesNotMatch(await p.locator("#receipt").textContent(),/existing draft is preserved/);}
+ assert.deepEqual(posts,[]);
+ let prompt;p.once("dialog",async d=>{prompt=d.message();await d.dismiss();});
+ await p.locator("#close").press("Enter");assert.equal(prompt,undefined);assert.equal(await p.locator("#detail").evaluate(e=>e.open),false);
+});

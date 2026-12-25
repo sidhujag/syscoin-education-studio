@@ -1718,6 +1718,59 @@ async function resourcesPage(t,options={}){
   return {...scope,inventory,token,code};
 }
 
+for(const width of [320,1180])test("Resources · live reports keep the open receipt provenance and keyboard focus at "+width,async t=>{
+  const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  const receipt={device:"cpu",state:"completed",finished:now-10,artifact_sha256:"a".repeat(64),
+    purpose:"Check reproducibility",inputs:[1,2],output:"Original output",execution_id:1};
+  inventory.compute={jobs:[{...receipt,id:1},{...receipt,id:2,purpose:"Another run",execution_id:2}]};
+  await p.click("#resource-refresh");await p.waitForSelector('#compute-results [data-job="1"]',{state:"attached"});
+  await p.click("#compute-receipts>summary");
+  const row=p.locator('#compute-results [data-job="1"]'),provenance=row.locator("details"),summary=provenance.locator("summary");
+  await row.locator(":scope > summary").press("Enter");
+  await summary.press("Enter");await p.waitForSelector('#compute-results [data-job="1"] details[open]');
+  const focused=await summary.elementHandle();
+  const refresh=async()=>{
+    const count=reads.filter(op=>op==="resources").length;
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");
+    await p.clock.fastForward(31000);await response;
+    await p.waitForFunction(()=>document.getElementById("resource-refresh")&&!document.getElementById("resource-refresh").disabled);
+    assert.equal(reads.filter(op=>op==="resources").length,count+1);
+  };
+  await refresh();
+  assert.ok(await focused.evaluate(el=>el.isConnected&&document.activeElement===el&&el.parentElement.open));
+  inventory.compute.jobs[1].state="failed";
+  await refresh();await p.waitForSelector('#compute-results [data-job="2"]>summary:has-text("failed")');
+  assert.ok(await focused.evaluate(el=>el.isConnected&&document.activeElement===el&&el.parentElement.open));
+  assert.deepEqual(JSON.parse(await provenance.locator("code").textContent()).inputs,[1,2]);
+  // A display-only change to this receipt preserves its open, focused
+  // provenance while updating the actual contents.
+  inventory.compute.jobs[0].output="Updated receipt output";
+  await refresh();await row.locator(":scope > code:has-text('Updated receipt output')").waitFor();
+  assert.ok(await summary.evaluate(el=>document.activeElement===el&&el.parentElement.open));
+  // A different artifact is not the previously inspected provenance.
+  inventory.compute.jobs[0].artifact_sha256="b".repeat(64);
+  await refresh();assert.ok(await provenance.evaluate(el=>!el.open));
+  assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
+  await summary.press("Enter");
+  inventory.compute.jobs.shift();await refresh();assert.equal(await row.count(),0);
+  assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
+  // A failed resource read removes stale receipts entirely. Keep an
+  // available launcher focused and let an explicit refresh recover.
+  const second=p.locator('#compute-results [data-job="2"]');
+  await second.locator(":scope > summary").press("Enter");
+  await second.locator("details > summary").press("Enter");
+  const read=handlers.resources;
+  handlers.resources=()=>({status:503,error:"Resources temporarily unavailable"});
+  await refresh();
+  assert.equal(await p.locator("#compute-results > details").count(),0);
+  assert.ok(await p.isVisible("#resources > summary:focus"));
+  handlers.resources=read;await p.click("#resource-refresh");await second.waitFor({state:"attached"});
+  assert.ok(await second.evaluate(el=>!el.open));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+
 test("Compute receipts preserve complete numeric output and label reuse without another run",async t=>{
   const {p,inventory,posts}=await resourcesPage(t,{width:320});
   const output="["+Array(64).fill("1.2345678901234567e-12").join(",")+"]";

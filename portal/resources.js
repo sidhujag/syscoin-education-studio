@@ -296,14 +296,20 @@ export function resourcePanel({api,visible,expires,members}){
     }
     drawRetired(wait);
   }
+  const receiptStates=new WeakMap();
   function drawReceipts(jobs){
-    const list=$("compute-results"), expanded=new Set(
-      Array.from(list.querySelectorAll("details[open]"),item=>item.dataset.job));
-    $("compute-receipts").hidden=!jobs.length;
-    list.replaceChildren(...jobs.map(job=>{
+    const list=$("compute-results"),previous=new Map([...list.children].map(row=>[row.dataset.job,row]));
+    const active=document.activeElement,focused=active?.closest("#compute-results > details");
+    const nested=focused&&active.parentElement!==focused;
+    const visible=el=>{const r=el.getBoundingClientRect();return r.top>=-1&&r.bottom<=innerHeight+1;};
+    const focusVisible=focused&&visible(active);
+    const rows=jobs.map(job=>{
+      const id=String(job.id),old=previous.get(id),prior=receiptStates.get(old);
+      const signature=JSON.stringify(job);
+      if(prior?.signature===signature)return old;
       const row=node("details");
-      row.dataset.job=String(job.id);
-      row.open=expanded.has(row.dataset.job);
+      row.dataset.job=id;row.open=!!old?.open;
+      receiptStates.set(row,{signature,artifact:job.artifact_sha256});
       const state=job.reused?(job.execution_id?"reused #"+job.execution_id:"reused · original unknown"):job.state;
       row.append(node("summary",null,"#"+job.id+" · "+state+" · "+job.purpose));
       const info=[job.device,job.execution_id?"Run #"+job.execution_id:""];
@@ -320,6 +326,7 @@ export function resourcePanel({api,visible,expires,members}){
       if(job.output)row.append(node("code","pin",job.output));
       if(job.artifact_sha256){
         const provenance=node("details");
+        provenance.open=!!old?.querySelector(":scope > details")?.open&&prior?.artifact===job.artifact_sha256;
         provenance.append(node("summary",null,"Run details"),node("code","pin",JSON.stringify({
           inputs:job.inputs,seeds:job.seeds,environment:job.environment,code_commit:job.code_commit,code_sha256:job.code_sha256,
           input_sha256:job.input_sha256,artifact_sha256:job.artifact_sha256,
@@ -327,7 +334,25 @@ export function resourcePanel({api,visible,expires,members}){
         row.append(provenance);
       }
       return row;
-    }));
+    });
+    const keep=new Set(rows);
+    for(const child of [...list.children])if(!keep.has(child))child.remove();
+    rows.forEach((row,i)=>{if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);});
+    $("compute-receipts").hidden=!jobs.length;
+    // Periodic server reports must not close a receipt under inspection or
+    // leave keyboard focus in a detached row. Never transfer focus from an
+    // old artifact to the detail of a different one.
+    if(focused&&resourceVisible()){
+      const row=rows.find(item=>item.dataset.job===focused.dataset.job);
+      const sameArtifact=receiptStates.get(row)?.artifact===receiptStates.get(focused)?.artifact;
+      const target=row&&(!nested||sameArtifact)&&row.querySelector(nested?":scope > details > summary":":scope > summary");
+      if(document.activeElement!==active||!active.isConnected){
+        const fallback=$("compute-receipts").hidden?$("resources").querySelector("summary"):$("compute-receipts").querySelector("summary");
+        const next=target||fallback;
+        next.focus({preventScroll:true});
+        if(!target||focusVisible)next.scrollIntoView({block:"nearest"});
+      }else if(focusVisible&&!visible(active))active.scrollIntoView({block:"nearest"});
+    }
   }
   function drawServer(){
     const target=$("server").value, s=inventory.servers[target]||{};
@@ -359,8 +384,8 @@ export function resourcePanel({api,visible,expires,members}){
   }
   function drawResources(refreshed=false){
     projects.draw(inventory?.public,refreshed);
-    $("resource-body").hidden=!inventory;
     drawReceipts(inventory?.compute?.jobs||[]);
+    $("resource-body").hidden=!inventory;
     if(!inventory){resourceControls();return;}
     drawServer();
     const provider=$("provider").value, p=selectedProvider();

@@ -42,6 +42,10 @@ _OBSERVATION_ORDER = ("json_extract(payload,'$.at')",
 def _observation_index(db):
     # Same current-generation, source-local time order as recent recall.
     # Existing mailboxes acquire it only with an ordinary authorized writer.
+    # Once installed, avoid issuing even a no-op schema statement per poll.
+    if db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+        AND name='personal_mail_observations_recent' AND tbl_name='personal_mail_observations'""").fetchone():
+        return
     db.execute(f"""CREATE INDEX IF NOT EXISTS personal_mail_observations_recent
         ON personal_mail_observations(mailbox,generation,{",".join(_OBSERVATION_ORDER)})
         WHERE payload IS NOT NULL""")

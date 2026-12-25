@@ -392,6 +392,38 @@ class Mailbox(TestCase):
         self.assertEqual(read()[0],[])
         self.assertEqual(read()[1],{})
 
+    def test_installed_mail_recency_index_needs_no_repeated_writer_ddl(self):
+        from contextlib import contextmanager
+        self.configure()
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now+1,
+            labels=["received"],to=[INBOX],subject="Current source",text="Checked fixture.",
+            authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        with self.agent.store() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE type='index' "
+                                       "AND name='personal_mail_observations_recent'").fetchone())
+        original=self.agent.store
+        statements=[]
+        @contextmanager
+        def traced(*args,**kwargs):
+            with original(*args,**kwargs) as db:
+                db.set_trace_callback(statements.append)
+                try:
+                    yield db
+                finally:
+                    db.set_trace_callback(None)
+        with patch.object(self.agent,"store",traced):
+            self.f.now+=1
+            self.assertEqual(self.agent.mailbox.poll(),"observed")
+            self.f.now+=121
+            self.assertEqual(self.agent.mailbox.poll(),"idle")
+            self.configure(replace=True)
+        self.assertFalse([sql for sql in statements if sql.lstrip().upper().startswith("CREATE INDEX")
+                          and "personal_mail_observations_recent" in sql])
+        with self.agent.store() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE type='index' "
+                                       "AND name='personal_mail_observations_recent'").fetchone())
+            self.assertEqual(local._observations(db,self.agent,all_rows=True).fetchall(),[])
+
     def test_accepted_own_mail_is_retained_not_a_new_reply_or_wake(self):
         from studio import agent_recall
         self.configure()
@@ -1760,6 +1792,7 @@ class PostgresSent(TestCase):
     test_idle_committed_reply_unknown_receipt_does_not_retry=Mailbox.test_idle_committed_reply_unknown_receipt_does_not_retry
     test_cold_reply_dispatch_seeks_active_states_after_real_approval=Mailbox.test_cold_reply_dispatch_seeks_active_states_after_real_approval
     test_recent_mail_history_seeks_current_generation_and_installs_on_write=Mailbox.test_recent_mail_history_seeks_current_generation_and_installs_on_write
+    test_installed_mail_recency_index_needs_no_repeated_writer_ddl=Mailbox.test_installed_mail_recency_index_needs_no_repeated_writer_ddl
     test_accepted_own_mail_is_retained_not_a_new_reply_or_wake=Mailbox.test_accepted_own_mail_is_retained_not_a_new_reply_or_wake
     test_exact_recovery_captures_accepted_own_mail_once=Mailbox.test_exact_recovery_captures_accepted_own_mail_once
     test_accepted_worker_reply_retains_own_mail_before_draft_compaction=Mailbox.test_accepted_worker_reply_retains_own_mail_before_draft_compaction

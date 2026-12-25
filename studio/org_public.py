@@ -15,18 +15,6 @@ from . import (org_cases as cases, org_public_media as media, org_public_support
                org_social as social, org_store as store)
 
 
-_VIEW_INDEXES = (
-    """CREATE INDEX IF NOT EXISTS org_public_post_priority
-        ON org_public_posts((state IN ('unknown','handoff')) DESC,id DESC)""",
-    """CREATE INDEX IF NOT EXISTS org_public_post_recent
-        ON org_public_posts(provider,account_id,created)""",
-    """CREATE INDEX IF NOT EXISTS org_public_attempt_recent
-        ON org_public_attempts(provider,account_id,started)""",
-    """CREATE INDEX IF NOT EXISTS org_public_attempt_unsettled
-        ON org_public_attempts(job) WHERE operation='sample' AND ended IS NULL AND status!='waiting'""",
-)
-
-
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS org_public_accounts(
         provider TEXT PRIMARY KEY, revision INTEGER NOT NULL, account_id TEXT NOT NULL,
@@ -58,7 +46,6 @@ SCHEMA = (
         case_id INTEGER NOT NULL UNIQUE REFERENCES org_cases(id), topic TEXT NOT NULL,
         confirmed INTEGER, evidence TEXT NOT NULL DEFAULT '', PRIMARY KEY(provider,account_id,source))""",
     support.REOPEN,
-    *_VIEW_INDEXES,
 )
 STAGES = {"guide":"Guide", "proposal":"Proposal", "testnet":"Testnet", "release":"Release"}
 ACTIONS = ("", "draft", "correct", "approve", "decline")
@@ -73,13 +60,6 @@ def digest(parts):
 
 def installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_public_accounts'").fetchone() is not None
-
-
-def upgrade(db):
-    """Install read indexes on retained public history, never create new accounts."""
-    if installed(db):
-        for statement in _VIEW_INDEXES:
-            db.execute(statement)
 
 
 def _native(db,provider,remote):

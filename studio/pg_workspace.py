@@ -222,10 +222,9 @@ class Workspace:
             db.execute("BEGIN")
             if write:
                 org_guide_catalog.upgrade(db)
-                from . import org_app_forms, org_discussions, org_public, org_repairs
+                from . import org_app_forms, org_discussions, org_repairs
                 org_app_forms.install(db)
                 org_discussions.upgrade(db)
-                org_public.upgrade(db)
                 # Install empty check storage on a writer only. Never derive
                 # evidence by opening or upgrading a historical workspace.
                 if not org_repairs.installed(db):

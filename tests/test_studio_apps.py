@@ -71,7 +71,12 @@ class Apps(TestCase):
     def open(self, token="owner"):
         item, = self.api(dict(action="catalog"), token)["items"]
         target = dict(app=item["id"], revision=item["revision"])
-        self.api(dict(**target,action="preferences",enabled=True,preference_stamp=item["preference_stamp"]), token)
+        preference = dict(**target, action="preferences", enabled=True)
+        if item.get("native"):
+            self.assertNotIn("preference_stamp", item)
+        else:
+            preference["preference_stamp"] = item["preference_stamp"]
+        self.api(preference, token)
         return target
 
     def test_same_operation_and_separate_receipts(self):

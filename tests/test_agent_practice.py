@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 from importlib.util import find_spec
 from io import StringIO
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
@@ -149,3 +150,55 @@ class Practice(TestCase):
         with self.assertRaises(ValueError):
             self.agent.run(steps=0)
         self.assertEqual(self.agent.inspect()["tools"], [])
+
+
+@skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
+class CanonicalPractice(TestCase):
+    def check(self, location):
+        from studio import agent_models, agent_tools
+        agent = Agent.create(location, "Builder")
+        cases = (("Café", "Cafe\u0301", "Cafe"),
+                 ("Re\u0301sume\u0301", "Résumé", "Resume"))
+        originals = {}
+        for name, query, _ in cases:
+            tool = agent.synthesize(name, Practice.first, objective=name, purpose=name)
+            self.assertTrue(tool["ok"], tool)
+            originals[query] = tool
+
+        with patch.object(agent_models, "HTTPConnection", side_effect=AssertionError("Offline only")) as http:
+            for name, query, unaccented in cases:
+                with self.subTest(name=name, query=query):
+                    original = originals[query]
+                    source = "Failed package crate[stdio]."
+                    goal = agent.goal(query, examples=Practice.first, text=source, exact=True,
+                                      selection=source_ref.records(source, by_format=True))
+                    current = Agent(agent.path)
+                    method = current.run(goal=goal)["method"]
+                    self.assertEqual((method["decision"], method["id"], method["version"], method["digest"]),
+                                     ("reuse", original["id"], original["version"], original["digest"]))
+                    result = current.run(goal=goal, steps=3)
+                    self.assertEqual((result["state"], result["text"], result["receipt"]["delivery"]),
+                                     ("completed", "stdio", "exact"))
+                    with current.store() as db:
+                        observed = db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND phase='tool'",
+                                              (goal,)).fetchone()
+                        pin = json.loads(observed["receipt"])["tool"]
+                        self.assertEqual((pin["id"], pin["version"], pin["digest"]),
+                                         (original["id"], original["version"], original["digest"]))
+                        for term in (name, query, f"({query.upper()})"):
+                            cards = agent_tools.discover(db, current.actor, term)
+                            self.assertEqual([card["id"] for card in cards], [original["id"]])
+                        self.assertEqual(agent_tools.discover(db, current.actor, unaccented), [])
+                        self.assertEqual(agent_tools.discover(db, current.actor, query, shared_only=True), [])
+            http.assert_not_called()
+        self.assertEqual({(v["id"], v["version"], v["digest"]) for v in agent.inspect()["tools"]},
+                         {(v["id"], v["version"], v["digest"]) for v in originals.values()})
+
+    def test_local_canonical_equivalent_practice_reuses_current_method(self):
+        self.check(Path(self.enterContext(TemporaryDirectory()))/"personal")
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
+    def test_postgres_canonical_equivalent_practice_reuses_current_method(self):
+        from studio import agent_cloud
+        from tests.pg_fixture import pg_pool
+        self.check(agent_cloud.Fleet(self.enterContext(pg_pool()), os.urandom(32)).slot("personal"))

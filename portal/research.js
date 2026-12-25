@@ -153,7 +153,8 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
     const control=field==="criterion"&&amend?fields.elements.namedItem(field):
       field==="benchmark_minimums"&&minima.length?minima[0][1]:minimum?count:check;
     control.after(warning);
-    if(reveal){control.focus();control.parentElement.scrollIntoView({block:"nearest"});}
+    if(typeof reveal==="function")reveal(control);
+    else if(reveal){control.focus();control.parentElement.scrollIntoView({block:"nearest"});}
     return false;
   }
   return {group,explain,apply(body){
@@ -335,8 +336,9 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     const caption={confirm:"Confirm subjects",amend:"Save new version",decline:"Close assignment",verify:"Confirm original terms"}[decision];
     const modal=dialog=node("dialog","learn review-editor research-editor"),form=node("form"),fields=node("fieldset");
     const body=node("div","review-body"),title=node("h2","",caption);
+    let correcting=false;
     body.addEventListener("focusin",e=>{
-      if(e.target.matches("input,select,textarea"))e.target.scrollIntoView({block:"nearest"});
+      if(!correcting&&e.target.matches("input,select,textarea"))e.target.scrollIntoView({block:"nearest"});
     });
     if(item){title.tabIndex=-1;title.autofocus=true;}
     modal.setAttribute("aria-label",caption);
@@ -376,11 +378,11 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     const cancel=button("Cancel",()=>modal.close());
     body.append(fields);buttons.append(save,cancel);form.append(body,status,buttons);modal.append(form);
     let waiting=false,pending;
-    function invalid(field,message){
+    function invalid(field,message,focus=control=>{
+      control.focus();control.scrollIntoView({block:"center"});
+    }){
       status.textContent=message;
-      const control=form.elements.namedItem(field);
-      control.focus();
-      control.scrollIntoView({block:"center"});
+      focus(form.elements.namedItem(field));
     }
     fields.addEventListener("input",()=>{if(!pending)status.textContent="";});
     modal.onclose=()=>{
@@ -442,6 +444,15 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       const lock=()=>{waiting=fields.disabled=save.disabled=cancel.disabled=true;};
       if(reader)reader.park(status,lock);else lock();
       status.tabIndex=0;
+      const correct=(control,container=control,block="center")=>{
+        let preserve=false;
+        // The owned handoff, not the native input-focus handler, decides
+        // whether a submitted correction may reveal its field.
+        correcting=true;
+        try{reader?.handoff(control,()=>{preserve=true;});}
+        finally{correcting=false;}
+        if(!preserve&&document.activeElement===control)container.scrollIntoView({block});
+      };
       try{
         const result=await api("research-scope",pending);
         if(dialog!==modal)return;
@@ -467,10 +478,12 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         }else if(error.status===400){
           pending=null;receiptDialog=null;fields.disabled=save.disabled=false;save.textContent=caption;
           if(evidence&&error.code==="trial_rule"){
-            status.textContent="";
-            evidence.explain(error.message,error.field);
+            evidence.explain(error.message,error.field,control=>correct(control,control.parentElement,"nearest"));
+            // A deliberately refocused status is still a reader's control.
+            // Do not hide it merely because the detailed warning is inline.
+            status.textContent=document.activeElement===status?error.message:"";
           }else if(error.code==="research_subjects"&&["subjects","criterion"].includes(error.field)&&form.elements.namedItem(error.field)){
-            invalid(error.field,error.message);
+            invalid(error.field,error.message,correct);
           }else status.textContent="Check the fields and limits, then try again.";
         }else{
           status.textContent="Save unconfirmed. Retry to check the same request.";

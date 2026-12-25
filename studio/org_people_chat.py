@@ -36,6 +36,16 @@ def post(db, now, actor, data):
     channel = next((r for r in org_people.channels(db, actor) if r["id"] == room), None)
     if not channel or org_groups.groups(db, now, [room]).get(room, {}).get("archived", True):
         raise store.Conflict("Check the current group participants.")
+    checksum = digest(data)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_people_posts'").fetchone():
+        prior = db.execute("SELECT * FROM org_people_posts WHERE actor=? AND request=?",
+                           (actor, request)).fetchone()
+        if prior:
+            # Only acknowledge the exact committed post in this stay. A later
+            # source withdrawal still withholds its parent and conversation.
+            if prior["checksum"] != checksum or prior["event"] <= channel["joined_after"]:
+                raise store.Conflict("Use a new request ID for a different message.")
+            return dict(event_id=prior["event"], responders=json.loads(prior["responders"]))
     reply = None
     if "reply_to" in data:
         from . import org_people_view
@@ -44,14 +54,6 @@ def post(db, now, actor, data):
         actor TEXT NOT NULL REFERENCES org_people(id), request TEXT NOT NULL, checksum TEXT NOT NULL,
         event INTEGER NOT NULL REFERENCES org_events(id), responders TEXT NOT NULL,
         PRIMARY KEY(actor,request)) WITHOUT ROWID""")
-    checksum = digest(data)
-    prior = db.execute("SELECT * FROM org_people_posts WHERE actor=? AND request=?",
-                       (actor, request)).fetchone()
-    if prior:
-        # A lost receipt survives other people's joins, but never our own departure.
-        if prior["checksum"] != checksum or prior["event"] <= channel["joined_after"]:
-            raise store.Conflict("Use a new request ID for a different message.")
-        return dict(event_id=prior["event"], responders=json.loads(prior["responders"]))
     group = org_chat._group(db, room)
     if revision != group["revision"]:
         raise store.Conflict("Membership changed. Check the recipients and try again.")

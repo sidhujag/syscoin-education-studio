@@ -17,7 +17,7 @@ _CREDENTIAL = re.compile(
     r"""["']?\s*[:=]\s*\S""", re.I)
 
 
-def _local_goals(db):
+def _local_goals(db, *, exact=False):
     # Only project eligible goal text out of SQLite. An ordinary operator retry
     # can have an operation ID. Mail before the reservation marker used mail:.
     exclusions = {
@@ -30,7 +30,10 @@ def _local_goals(db):
     for name, sql in exclusions.items():
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
             sources.append(sql)
-    return " EXCEPT ".join(sources)
+    local = " EXCEPT ".join(sources)
+    # Correlate single-goal reads to the outer g.id so indexed operands
+    # seek that exact ID rather than materializing the full personal ledger.
+    return f"SELECT goal FROM ({local}) WHERE goal=g.id" if exact else local
 
 
 def _iteration(db, goal):
@@ -41,7 +44,7 @@ def _iteration(db, goal):
         return
     row = db.execute(f"""SELECT g.*,p.actor,p.identity FROM goals g CROSS JOIN person p
         WHERE g.id=? AND g.context='private' AND g.memories='[]'
-        AND g.id IN ({_local_goals(db)})""", (goal,)).fetchone()
+        AND g.id IN ({_local_goals(db, exact=True)})""", (goal,)).fetchone()
     if not row:
         return
     config = json.loads(saved["config"])

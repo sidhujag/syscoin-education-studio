@@ -197,11 +197,17 @@ class Headless(TestCase):
         self.assertEqual(self.agent().run(goal=g, route=PAID)["state"], "unknown")
         self.assertEqual(self.run_cli("--goal", g, status=1)["state"], "unknown")
         self.revoke(PAID)
-        key = self.agent().inspect()["goals"][0]["request_id"]
-        self.assertEqual(key, result["request_id"])
+        current = self.agent().inspect()["goals"][0]
+        key = current["request_id"]
+        self.assertEqual((current["state"],key), ("unknown",result["request_id"]))
         with self.a.store() as db:
-            self.assertEqual(ai.receipt(db, self.a.actor, key)["state"], "unknown")
-        self.assertEqual(self.run_cli("--goal", g, status=1)["state"], "held")
+            receipt=ai.receipt(db, self.a.actor, key)
+            self.assertEqual(receipt["state"], "unknown")
+            self.assertEqual(agent_local.decision_usage(receipt),result["receipt"])
+        # Revoking the future route does not turn its already-dispatched,
+        # unresolved original decision into a new routing hold.
+        self.assertEqual(self.run_cli("--goal", g, status=1),result)
+        self.assertEqual(self.agent().inspect()["goals"][0]["request_id"],key)
         self.h.remote.request.assert_called_once()
 
     def test_unconfirmed_decision_survives_preference_change_and_regular_recovery(self):

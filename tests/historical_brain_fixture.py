@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import json
 
 from studio import org_lab, org_roster as roster, org_work as work
-from studio import org_personality, org_agenda, org_direction, org_chat
+from studio import org_direction, org_chat
 from studio.org_direction import CHARTER, PURPOSE
 from studio.org_store import DAY, settings
 from studio.org_brain import _object, _choice, _contacts
@@ -54,12 +54,26 @@ def _perspective_schema():
         confidence=_choice("tentative","likely","confident"),evidence=text,replaces={"type":"integer"})]}
 
 
+def _agenda_schema():
+    # Archived packet field only; no current central agenda capability.
+    fields = dict(action=_choice("new","move","clear","complete"),
+                  id={"type":"integer"},title={"type":"string"},
+                  minutes={"type":"integer"},repeat_minutes={"type":"integer"})
+    return {"anyOf":[{"type":"integer"},_object(**fields)]}
+
+
+def historical_agenda(db, actor, now):
+    return [dict(id=key,title=title,due_at=due,repeat_minutes=repeat,due=due<=now)
+            for key,title,due,repeat in db.execute("""SELECT id,title,due_at,repeat_minutes
+                FROM org_agenda WHERE member_id=? ORDER BY due_at,id""",(actor,))]
+
+
 def schema(manager, reads):
     from studio import org_affect
     text = {"type":"string"}
-    spec = _object(title=text, report=text, focus=org_affect.focus_schema(), outlook=org_personality.schema(),
+    spec = _object(title=text, report=text, focus=org_affect.focus_schema(), outlook=text,
         memory=_perspective_schema(),
-        signal=_choice("progress","waiting","blocked","owner"), revisit_minutes=org_agenda.schema(),
+        signal=_choice("progress","waiting","blocked","owner"), revisit_minutes=_agenda_schema(),
         messages={"type":"array","items":_object(to=text, subject=text, body=text)},
         read=_choice("", *reads), reference=text,
         deliverable=_object(kind=_choice("",*work.KINDS), title=text, body=text, code=text, fixture=text,
@@ -133,8 +147,7 @@ def revision_choices(db, actor, context, spec):
 
 def _personal(db, who, context, now, index, trace, *, browse=False, include_history=True):
     from studio import org_spoken
-    context["agenda"] = org_agenda.describe(db,who["id"],now)
-    context["you"]["traits"] = org_personality.active(db,who["id"])
+    context["agenda"] = historical_agenda(db,who["id"],now)
     if trace is None:
         trace = []
     if context["you"].get("focus"):

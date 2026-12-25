@@ -90,7 +90,7 @@ def _messages(db, now, thread, before, query):
     if thread:
         restrictions += " AND l.thread=:thread AND l.event_id<:before"
         args.update(thread=thread,before=before or 2**63-1)
-    names, rooms = {}, {}
+    names, human_names, rooms = {}, {}, {}
     room_query = title_query = None
     def name_of(member):
         if member not in names:
@@ -159,7 +159,11 @@ def _messages(db, now, thread, before, query):
             if native and (after is None or key<=after):
                 continue
             if not name:
-                name = org_people.names(db, [source]).get(source)
+                # Display-only fallback for this read; the member/ancestry
+                # checks above and below still run for each relevant post.
+                if source not in human_names:
+                    human_names[source] = org_people.names(db, [source]).get(source)
+                name = human_names[source]
                 if not name:
                     continue
             title = room["title"]

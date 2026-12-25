@@ -3,7 +3,7 @@ import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_peer_compute, org_peer_compute as cpu
+from studio import agent_peer_compute, cloud_updates, org_peer_compute as cpu
 from tests import test_peer_compute as sample
 from tests.peer_workspace import peer_workspace
 
@@ -15,15 +15,27 @@ class LazyExpiry(TestCase):
             actor = w.members[0]
             client = agent_peer_compute.Client(w.reopen(0), w.transport)
 
-            def status(expiry_views):
-                with patch.object(cpu, "_View", wraps=cpu._View) as views:
-                    value = client.status()
-                # The real signed request always checks its current seat. A
-                # second, deployment-neutral view is only for pending jobs
-                # whose state cannot be settled from their own deadline.
-                builds = [call.args[2] if len(call.args) > 2 else call.kwargs.get("deployment", "")
+            def status(expiry_views, *, terminal=False):
+                expire = cpu.expire
+                with patch.object(cpu,"_View",wraps=cpu._View) as views, \
+                     patch.object(cloud_updates,"publish") as publish:
+                    def count_expiry(db,now):
+                        before=views.call_count
+                        result=expire(db,now)
+                        self.assertEqual(views.call_count-before,expiry_views)
+                        return result
+                    with patch.object(cpu,"expire",side_effect=count_expiry) as sweep:
+                        value=client.status()
+                    sweep.assert_called_once()
+                # The signed status has its own deployment-bound view. Only
+                # unsettled jobs may build an additional expiry view. A
+                # committed terminal receipt independently rechecks its
+                # original binding before publishing the recipient hint.
+                builds = [call.args[2] if len(call.args)>2 else call.kwargs.get("deployment","")
                           for call in views.call_args_list]
-                self.assertEqual(builds, [deployment] + [""] * expiry_views)
+                self.assertEqual(builds,[deployment]+[""]*expiry_views+[""]*int(terminal))
+                self.assertEqual([call.args[2:] for call in publish.call_args_list],
+                                 [("work",{actor:"work"})] if terminal else [])
                 return value
 
             self.assertEqual(status(0), dict(grants=[], jobs=[]))
@@ -57,7 +69,7 @@ class LazyExpiry(TestCase):
             self.assertEqual(submit("claimed"), first)
             self.assertEqual(status(1)["jobs"], [first])
             w.now = claim(first)
-            cancelled = status(0)
+            cancelled = status(0,terminal=True)
             self.assertEqual(cancelled["jobs"][0]["state"], "cancelled")
             cancelled_receipt = client.pull(first["id"], grant=token)
             self.assertEqual(cancelled_receipt["state"], "cancelled")
@@ -69,7 +81,7 @@ class LazyExpiry(TestCase):
             # Mark preflight only: the runner is never invoked, so the
             # unconfirmed dispatch must later be classified as unknown.
             w.now = claim(second, start=True)
-            unknown = status(0)
+            unknown = status(0,terminal=True)
             self.assertEqual([(j["id"], j["state"]) for j in unknown["jobs"]],
                              [(second["id"], "unknown"), (first["id"], "cancelled")])
             unknown_receipt = client.pull(second["id"], grant=token)
@@ -93,7 +105,7 @@ class LazyExpiry(TestCase):
                 self.assertEqual({r["id"] for r in pending}, {third["id"], fourth["id"]})
                 self.assertTrue(all(not r["deadline"] and r["created"] > w.now-1800 for r in pending))
             with patch.object(cpu, "_end", wraps=cpu._end) as ended:
-                self.assertEqual(status(1), dict(grants=[], jobs=[]))
+                self.assertEqual(status(1,terminal=True), dict(grants=[], jobs=[]))
             self.assertEqual([(c.args[1], c.args[3]) for c in ended.call_args_list],
                              [(r["id"], "cancelled") for r in pending])
             with w.db() as db:

@@ -95,6 +95,130 @@ class Standing(TestCase):
         c.a.withdraw(key, grant=c.grant_a, operation="remove")
         self.assertEqual(counts(), (1, 0))
 
+    def _exact_submitted_roots(self, postgres):
+        from contextlib import contextmanager
+        from sqlite3 import OperationalError
+        from studio import org_peers
+        from tests.test_event_replay_scale import instruction_count
+        c=self.fixture(tasks.Tasks)
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=c.p.path.read_bytes()):
+                c.p.path=c.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        actor=c.bob.sync()["actor"]
+        c.act(c.bob,"volunteer")
+        c.act(c.bob,"submit")
+        c.act(c.ada,"approve",c.bob)
+        selected=c.key
+        index="org_peer_task_submit_actor"
+
+        def profile():
+            with store.database(c.p.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                return instruction_count(db,lambda:org_standing.view(db,actor,c.p.now))
+
+        def installed(db):
+            return bool(db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+                AND name=? AND tbl_name='org_peer_task_events'""",(index,)).fetchone())
+
+        original,ticks=profile()
+        self.assertEqual(original["work"]["approved"],1)
+        self.assertEqual(original["work"]["latest"]["key"],f"peer:{selected}")
+        # A genuine other branch's completed workflow, and synthetic
+        # retained terminal shapes of unrelated submissions and progress.
+        c.key=c.post(c.ada,tasks.need())
+        c.act(c.dan,"volunteer")
+        updated=c.act(c.dan,"update")
+        submitted=c.act(c.dan,"submit")
+        c.ada.close(c.key,grant=c.ada.sync()["grant"],operation="close-other-work")
+        count=12000
+        with c.p.db() as db:
+            self.assertTrue(installed(db))
+            entry=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(c.key,)).fetchone())
+            entry.pop("id")
+            events=[dict(db.execute("SELECT * FROM org_peer_task_events WHERE id=?",(r["id"],)).fetchone())
+                    for r in (updated,submitted)]
+            for e in events:
+                e.pop("id")
+            base=db.execute("SELECT max(id) FROM org_peer_entries").fetchone()[0]
+            keys=range(base+1,base+count+1)
+            columns=tuple(entry)
+            db.executemany("INSERT INTO org_peer_entries(id,"+",".join(columns)+") VALUES("+
+                ",".join("?" for _ in range(len(columns)+1))+")",((key,*entry.values()) for key in keys))
+            event_columns=tuple(events[0])
+            db.executemany("INSERT INTO org_peer_task_events("+",".join(event_columns)+") VALUES("+
+                ",".join("?" for _ in event_columns)+")",(tuple(dict(events[i%2],target=key).values())
+                                                         for i,key in enumerate(keys)))
+        c.key=selected
+        exact,work=profile()
+        self.assertEqual(exact,original)
+        self.assertLessEqual(work,ticks+20,(ticks,work))
+        with c.p.db() as db:
+            db.execute("DROP INDEX org_peer_task_submit_actor")
+        legacy,legacy_work=profile()
+        self.assertEqual(legacy,original)
+        self.assertGreater(legacy_work,work*2)
+        with store.database(c.p.path) as db:
+            self.assertFalse(installed(db))
+        page=c.dan.sync()
+        task=c.dan.task_history(selected,grant=page["grant"])["task"]
+        self.assertIn("volunteer",task["offers"])
+        request=dict(target=selected,step="volunteer",member="",stamp=task["stamp"],
+                     grant=page["grant"],body="Independent undertaking",operation="new-task-writer")
+        with self.assertRaisesRegex(RuntimeError,"rollback"):
+            with c.p.db() as db:
+                scope=org_peers._current(db,page["actor"],c.p.now)
+                principal="signed:"+scope._arrivals[scope.actor][1]
+                def mutate():
+                    return org_peers._write(scope,principal,dict(request,action="task"),signed=True)
+                _,cold_work=instruction_count(db,mutate)
+                self.assertTrue(installed(db))
+                raise RuntimeError("rollback")
+        with store.database(c.p.path) as db:
+            self.assertFalse(installed(db))
+        self.assertEqual(profile()[0],original)
+        self.assertEqual(c.dan.task_history(selected,grant=page["grant"])["task"],task)
+        c.dan.task(**request)
+        with store.database(c.p.path) as db:
+            self.assertTrue(installed(db))
+            # Report actual index allocation when the SQLite build exposes dbstat.
+            indexed_rows=db.execute("SELECT count(*) FROM org_peer_task_events WHERE step='submit'").fetchone()[0]
+            try:
+                size=db.execute("SELECT sum(pgsize) FROM dbstat WHERE name=?",(index,)).fetchone()[0]
+            except OperationalError:
+                size=None
+        updated=c.dan.task_history(selected,grant=page["grant"])["task"]
+        steady=dict(request,step="submit",stamp=updated["stamp"],operation="current-task-submit")
+        statements,writer=[],[]
+        database=store.database
+        @contextmanager
+        def counted(path,write=False):
+            with database(path,write=write) as db:
+                db.set_trace_callback(statements.append)
+                db.set_progress_handler(lambda:writer.append(1) or 0,100)
+                try:
+                    yield db
+                finally:
+                    db.set_trace_callback(None)
+                    db.set_progress_handler(None,0)
+        with patch.object(store,"database",counted):
+            c.dan.task(**steady)
+        self.assertFalse(any("CREATE INDEX" in sql and index in sql for sql in statements))
+        final,final_work=profile()
+        self.assertEqual(final,original)
+        self.assertLessEqual(final_work,ticks+20,(ticks,final_work))
+        print(f"submitted roots work: {ticks} -> {legacy_work} legacy -> {final_work} indexed; "
+              f"cold writer {cold_work}, steady submit {len(writer)}, index {indexed_rows} rows/{size} bytes")
+
+    def test_owner_signed_submission_roots_seek_selected_member(self):
+        self._exact_submitted_roots(False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_owner_signed_submission_roots_seek_selected_member_postgres(self):
+        self._exact_submitted_roots(True)
+
     def test_current_owner_evidence_is_independent_of_retired_roster_size(self):
         self._bounded_owner_evidence(postgres=False)
 

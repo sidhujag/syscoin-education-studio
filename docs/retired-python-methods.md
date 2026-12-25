@@ -1483,6 +1483,15 @@ The old private hosted-model permission menu is retired. Current owner revision,
 ### `test_org_agenda.py`
 
 - `AgendaTests.test_scheduled_reader_wakes_after_early_mail_then_passes`
+- `AgendaTests.test_schema_is_strict_and_normal_revisits_are_backward_compatible`
+- `AgendaTests.test_mail_rollback_restart_and_move_keep_other_promises`
+- `AgendaTests.test_ignored_overdue_items_stay_visible_without_a_busy_loop`
+- `AgendaTests.test_deadlines_crossed_during_a_turn_are_offered_exactly_once`
+- `AgendaTests.test_first_late_completion_coalesces_imminent_slot_but_keeps_short_cadence`
+- `AgendaTests.test_repeating_plan_skips_missed_occurrences_and_can_be_cancelled`
+- `AgendaTests.test_only_the_active_holder_can_change_a_current_reminder`
+- `AgendaTests.test_invalid_entries_never_replace_or_evict_an_existing_plan`
+- `AgendaTests.test_pass_clears_only_the_reader_and_reactivation_starts_fresh`
 
 ### `test_org_agent_history.py`
 

@@ -1353,10 +1353,11 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of [
 
 
 
-for(const width of [320,1180])for(const mode of ["prepend","changed","duplicate","changed first","duplicate first","top","newer viewport"])test("Pass155 passive Inbox · outside focus wheel reader "+mode+" at "+width,async t=>{
+for(const width of [320,1180])for(const mode of ["prepend","changed","duplicate","changed first","duplicate first","top","newer viewport","count appears","count wraps","count removed","count unchanged","count at top","count newer viewport"])test("Pass155 passive Inbox · outside focus wheel reader "+mode+" at "+width,async t=>{
  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height:340});
  const latest=Array.from({length:48},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Public reference "+(i+1),sender:"eng",count:1,kind:"mention"}));
- handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,0),latest});
+ let extra=mode==="count removed"||mode==="count wraps"||mode==="count unchanged"?1:0;
+ handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,extra),latest});
  await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#open-inbox");
  const list=p.locator("#inbox-items"),close=p.locator("#inbox-close");assert.ok(await close.evaluate(el=>el===document.activeElement));
  const wheel=async delta=>{
@@ -1366,9 +1367,10 @@ for(const width of [320,1180])for(const mode of ["prepend","changed","duplicate"
    await p.waitForFunction(y=>Math.abs(document.getElementById("inbox-items").scrollTop-y)<=1,before+delta);
    assert.deepEqual(await p.evaluate(()=>realInboxWheel),{trusted:true,delta});
  };
- if(mode!=="top")await wheel(750);
+ const countOnly=mode.startsWith("count"),atTop=mode==="top"||mode==="count at top",newer=mode.endsWith("newer viewport");
+ if(!atTop)await wheel(750);
  let settle;
- if(mode==="newer viewport"){
+ if(newer){
    const snapshot=handlers.snapshot,pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
    const tick=p.clock.fastForward(5500);await started.promise;await wheel(260);settle=async()=>{pending.resolve(snapshot());await tick;};
  }
@@ -1376,22 +1378,31 @@ for(const width of [320,1180])for(const mode of ["prepend","changed","duplicate"
  const before=await list.evaluate(el=>{const b=el.getBoundingClientRect(),d=document.getElementById("chat-inbox").getBoundingClientRect();
   const rows=[...el.querySelectorAll("button[data-thread]")].map(row=>{const r=row.getBoundingClientRect(),top=Math.max(0,b.top,d.top,r.top),bottom=Math.min(innerHeight,b.bottom,d.bottom,r.bottom),left=Math.max(0,b.left,d.left,r.left),right=Math.min(innerWidth,b.right,d.right,r.right);const x=(left+right)/2,y=(top+bottom)/2;return {thread:row.dataset.thread,top:r.top,x,y,hit:top<bottom&&left<right&&row.contains(document.elementFromPoint(x,y))};}).filter(row=>row.hit);
   return {scroll:el.scrollTop,rows};});
- assert.ok(mode==="top"?before.scroll===0:before.scroll>100&&before.rows.length>0,JSON.stringify(before));
- const first=before.rows[0],mark=mode.endsWith("first")?before.rows[1]:first,beforeReads=reads.filter(op=>op==="snapshot").length-(mode==="newer viewport"?1:0);
+ assert.ok(atTop?before.scroll===0:before.scroll>100&&before.rows.length>0,JSON.stringify(before));
+ const first=before.rows[0],mark=mode.endsWith("first")?before.rows[1]:(countOnly&&!atTop?before.rows[Math.floor(before.rows.length/2)]:first),beforeReads=reads.filter(op=>op==="snapshot").length-(newer?1:0);
  if(mode.endsWith("first"))assert.ok(mark,JSON.stringify(before));
  const arrivals=Array.from({length:4},(_,i)=>({thread:"group:"+(60+i),id:250-i,title:"New public reference "+i,sender:"eng",count:1,kind:"mention"}));
  if(mode==="changed")for(const row of latest)if(before.rows.some(m=>m.thread===row.thread))row.count++;
  if(mode==="changed first")latest.find(row=>row.thread===first.thread).count++;
  if(mode==="duplicate")arrivals.unshift(...latest.filter(row=>before.rows.some(m=>m.thread===row.thread)).map((row,i)=>({...row,id:300-i,title:"Alternate public reference "+i})));
  if(mode==="duplicate first")arrivals.unshift({...latest.find(row=>row.thread===first.thread),id:300,title:"Alternate first reference"});
- latest.unshift(...arrivals);if(settle)await settle();else await p.clock.fastForward(5500);
- await list.locator('[data-thread="group:60"]').waitFor();assert.ok(await close.evaluate(el=>el===document.activeElement));
+ const handles=countOnly?await list.locator("button[data-thread]").elementHandles():[];
+ if(countOnly)extra=mode==="count wraps"?900:mode==="count removed"?0:1;
+ else latest.unshift(...arrivals);
+ if(settle)await settle();else await p.clock.fastForward(5500);
+ if(countOnly){
+  const status=p.locator("#inbox-window");
+  if(extra)await p.waitForFunction(n=>document.getElementById("inbox-window").textContent.startsWith(n+" "),extra);
+  else await status.waitFor({state:"hidden"});
+  assert.ok((await Promise.all(handles.map(h=>h.evaluate(el=>el.isConnected)))).every(Boolean));
+ }else await list.locator('[data-thread="group:60"]').waitFor();assert.ok(await close.evaluate(el=>el===document.activeElement));
  const after=await list.evaluate(el=>el.scrollTop);
- if(mode==="prepend"||mode==="newer viewport"||mode.endsWith("first")){
+ if(mode==="prepend"||newer||mode.endsWith("first")||(countOnly&&!atTop)){
   const current=await list.locator('[data-thread="'+mark.thread+'"]').evaluate((el,point)=>({top:el.getBoundingClientRect().top,hit:el.contains(document.elementFromPoint(point.x,point.y))}),mark);
   assert.ok(current.hit&&Math.abs(current.top-mark.top)<=1,JSON.stringify({before,after,current}));
  }else assert.equal(after,before.scroll);
- if(mode==="top")assert.ok(await list.locator('[data-thread="group:60"]').evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}));
+ if(mode==="count unchanged")assert.equal(after,before.scroll);
+ if(atTop)assert.ok(await list.locator('[data-thread="group:'+ (countOnly?1:60)+'"]').evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}));
  assert.equal(reads.filter(op=>op==="snapshot").length,beforeReads+1);assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
 });
 for(const width of [320,1180])test("Owner decision stays in Inbox and Work until answered at "+width,async t=>{

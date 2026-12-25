@@ -178,6 +178,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const key=JSON.stringify([current.map(r=>[r.id,r.count,name(r.sender),r.title]),!current.length&&!!offpage]);
     if(key===rendered){
       if(wasVisible&&document.activeElement===prior)reveal(prior);
+      else if(dialog.open&&document.activeElement===active&&markers.length)
+        restoreReadingMarker([...list.querySelectorAll("button[data-thread]")],markers);
       return;
     }
     rendered=key;

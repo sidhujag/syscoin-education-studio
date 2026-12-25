@@ -63,8 +63,8 @@ def _tools(db, actor, now):
     cards = []
     if not agent_tools.installed(db):
         return cards
-    for reviewing, rows in ((False, agent_tools.versions(db, actor, now=now)),
-                            (True, org_peer_methods.reviews(db, actor, now))):
+    for reviewing, rows in ((False, agent_tools.versions(db, actor, now=now, reader_metadata=False)),
+                            (True, org_peer_methods.reviews(db, actor, now, reader_metadata=False))):
         for row in rows:
             item = {k: row[k] for k in ("id", "version", "name", "state", "tested", "passed", "shared") if k in row}
             item["scope"] = "review" if reviewing else "author"
@@ -87,7 +87,7 @@ def _tools(db, actor, now):
                 if decision:
                     item["restored"] = decision[0]
             cards.append(item)
-    for row in agent_tools.discover(db, actor, shared_only=True, now=now):
+    for row in agent_tools.discover(db, actor, shared_only=True, now=now, reader_metadata=False):
         if row["author"] != actor:
             # discover already checked the exact current approval. Only read
             # counts for that release, never another author's private versions.

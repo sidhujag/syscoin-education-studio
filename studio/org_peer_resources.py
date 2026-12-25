@@ -467,7 +467,7 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
         return view.change(params) if action=="task-link" else view.read(params)
     if action=="conversations":
         from . import org_peer_dialogue
-        return org_peer_dialogue.read(db,actor,now,data)
+        return org_peer_dialogue.read(db,actor,now,data,scope=scope)
     if scope.seat(actor).rank=="staff":
         raise store.Conflict(_CHANGED)
     if action=="supervise" or action=="notice" and "grant" in data:

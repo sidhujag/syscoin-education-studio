@@ -730,8 +730,8 @@ class IterativePageRecoveryCases:
     def test_legacy_excerpt_changed_projection_cannot_recover_completed_receipt(self):
         goal,receipt=self.legacy_excerpt_offer()
         snippet=agent_recall._snippet
-        def changed(text,terms):
-            value=snippet(text,terms)
+        def changed(text,terms,**kwargs):
+            value=snippet(text,terms,**kwargs)
             return value+" Different synthetic excerpt." if value!=text else value
         self.model.side_effect=AssertionError("No repeated provider call.")
         with patch.object(agent_recall,"_snippet",side_effect=changed):

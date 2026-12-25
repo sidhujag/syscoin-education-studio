@@ -1,4 +1,5 @@
 """One exact lifetime cost projection per ordinary displayed objective."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -63,6 +64,43 @@ class InspectCosts:
         row=Agent(a.path).inspect()["costs"][REPEATED]
         self.assertEqual((row["reported_micros"],row["unknown"],row["failed"],row["pending"]),(21,0,1,0))
         self.assertEqual(row["per_outcome_micros"],21)
+
+    def test_history_reuses_existing_objective_accumulators(self):
+        a = self.agent
+        labels = (REPEATED, COMPOSED)
+        for label in labels:
+            goal = a.goal(label, text="Package amber completed.", local_only=True)
+            self.assertEqual(a.run(goal=goal, route="local:extractive", steps=3)["state"], "completed")
+        before = a.inspect()["costs"]
+        keys = [expenses.objective_id(label) for label in labels]
+        with a.store(write=True) as db:
+            for i in range(1200):
+                key = keys[i % 2]
+                state = ("completed", "failed", "unknown")[i % 3]
+                expenses.record(db, NOW+i, objective=key, actor=a.actor, kind="ordinary",
+                                usage_ref=f"fixture:history:{i}", state=state,
+                                cost_micros=7 if state == "failed" else 0 if state == "completed" else None,
+                                inputs=2 if state != "unknown" else None, outputs=1 if state != "unknown" else None)
+        # Every real objective now has many attempts but still needs just one
+        # accumulator. Keep the exact summary and its insertion order.
+        expected = Agent(a.path).inspect()
+        self.assertEqual(list(expected["costs"]), list(labels))
+        for label in labels:
+            row, prior = expected["costs"][label], before[label]
+            for field, delta in (("attempts",600),("failed",200),("pending",200),("unknown",200),
+                                 ("inputs",800),("outputs",400),("missing_usage",200),("charges",600)):
+                self.assertEqual(row[field], prior[field]+delta, field)
+            self.assertEqual(row["reported_micros"], (prior["reported_micros"] or 0)+1400)
+            self.assertIsNone(row["per_outcome_micros"])
+        allocations = []
+        def constructed(*args, **kwargs):
+            if "objective" in kwargs:
+                allocations.append(kwargs["objective"])
+            return dict(*args, **kwargs)
+        with patch.object(expenses, "dict", new=constructed, create=True):
+            current = Agent(a.path).inspect()
+        self.assertEqual(json.dumps(current, ensure_ascii=False), json.dumps(expected, ensure_ascii=False))
+        self.assertCountEqual(allocations, keys)
 
 
 class SQLiteInspectCosts(InspectCosts,TestCase):

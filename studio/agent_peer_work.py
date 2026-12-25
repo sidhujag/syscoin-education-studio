@@ -338,17 +338,20 @@ class Study:
                 # Reopen only exact pairs already supported by the current
                 # signed board and private validation. Seek each pair without
                 # scanning other historical outbox receipts under this grant.
-                saved = list(db.execute(f"""{fields} FROM json_each(?) p
+                rows = db.execute(f"""{fields} FROM json_each(?) p
                     CROSS JOIN peer_outbox o INDEXED BY {index} {where}
                     AND json_extract(payload,'$.item.target')=json_extract(p.value,'$[0]')
                     AND json_extract(payload,'$.item.receipt')=json_extract(p.value,'$[1]')
-                    ORDER BY o.rowid""",(encode(pairs),*scope)))
+                    ORDER BY o.rowid""",(encode(pairs),*scope))
             else:
-                saved = list(db.execute(f"{fields} FROM peer_outbox {where}",scope))
+                rows = db.execute(f"{fields} FROM peer_outbox {where}",scope)
+            # Keep the exact current or unresolved receipt only; even one
+            # eligible pair can have a large acknowledged archive.
+            saved = [(operation,entry,target,proof) for operation,entry,target,proof in rows
+                     if latest.get(target) and pins.get(target)==proof
+                     and (entry is None or entry==latest[target])]
         current = {}
         for operation,entry,target,proof in saved:
-            if not latest.get(target) or pins.get(target)!=proof:
-                continue
             if entry is None:
                 # An earlier worker may have lost the acknowledgement. Read
                 # the exact receipt outside the local lock, never resubmit it.

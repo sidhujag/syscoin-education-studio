@@ -172,9 +172,9 @@ const memberContact={
     if(!owner()||retired||sourceVersion!==state?.version||Date.now()>=session.expires_at*1000||!person||person.name!==expected)return null;
     return rosterContact(person,true);
   },
-  open(id,expected,restore,sourceVersion){
+  open(id,expected,restore,sourceVersion,beforeOpen){
     if(!memberContact.label(id,expected,sourceVersion))return "This person is no longer available.";
-    return openMemberContact(id,false,restore);
+    return openMemberContact(id,false,restore,beforeOpen);
   }
 };
 const peers=peerPanel({api,contact:memberContact,library:()=>hasRail()?rail.reference:null,owner:()=>!retired&&owner()&&view==="activity"&&
@@ -252,22 +252,39 @@ const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>
   }
 });
 // A current contact is a navigation action, not a send or a new permission.
-function openMemberContact(id,profile=true,restore){
+function openMemberContact(id,profile=true,restore,beforeOpen){
   if(!owner()||retired||!roster.has(id)||Date.now()>=session.expires_at*1000)return "This person is no longer available.";
   const reason=switchReason();
   if(reason)return reason;
   if(tools.hasDraft()||profileEdits()||selected!==id&&chat.hasDraft()&&!parkPlain())
     return "Finish your draft or save your changes before opening a profile.";
+  const opening=!$("detail").open;
+  beforeOpen?.();
   if(selected!==id){
-    const opening=!$("detail").open;
     inspect(id);
-    if(opening&&restore&&$("detail").open)returnMemberFocus={restore};
   }
   else{
     apps?.leave();
     if($("detail").dataset.side==="discussion")tools.collapse();
   }
+  if(restore&&(opening||beforeOpen)&&$("detail").open){returnHistory=null;returnMemberFocus={restore};}
   if(profile)tools.profile();else chat.focusComposer();
+}
+// A prefilled request is only a draft, not permission to replace another
+// message. The existing exact DM navigation restores its parked draft.
+function openDraftContact(actor,question){
+  const existing=plainDrafts.has("dm:"+actor)||conversation()==="dm:"+actor&&chat.hasDraft();
+  const reason=openMemberContact(actor,false);
+  if(reason){
+    if($("detail").open)text("receipt",reason);else notice(reason);
+    return;
+  }
+  if(existing){
+    text("receipt","Your existing draft is preserved. Finish or clear it before starting this request.");
+    return;
+  }
+  $("draft").value=question;
+  chat.resize();
 }
 function switchReason(){
   // Once the exact post is on the wire, its late receipt already belongs
@@ -289,7 +306,7 @@ function createReason(){
 function hasRail(){
   return owner()&&!retired&&session.conversations===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
 }
-const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>roster,thread:conversation,seen:()=>inbox.seen(),
+const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>roster,thread:conversation,seen:()=>inbox.seen(),contact:memberContact,
   addCitation(item,line){
     if(pendingPost)return pendingPost.uncertain?"Check the previous delivery before adding a reference.":
       "Wait for the current message to send.";
@@ -364,12 +381,7 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
 });
 const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&!retired,
   reviewSharing:()=>hosting.reviewGoal(),sharingState:()=>hosting.goalState(),
-  ask(actor,question){
-    if(!roster.has(actor)||busy||retired||!owner())return;
-    inspect(actor);
-    $("draft").value=question;
-    chat.resize();$("draft").focus();
-  }
+  ask:openDraftContact
 });
 let openSharing=false;
 const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings",
@@ -1214,8 +1226,30 @@ function memberName(id){
   return roster.get(id)?.name||briefing?.retired.find(p=>p.id===id)?.name||
     (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
 }
-let openingHistory;
+let openingHistory,historyPager;
+function clearHistoryPager(){historyPager?.reader?.close();historyPager=null;}
+// A later deliberate focus on the temporary status does not inherit the
+// launcher's reveal entitlement. Repair only an exact focused retiring node.
+function retiringHistoryFocus(pager){
+  const active=document.activeElement;
+  return pager?.current()&&pager.loading.contains(active)?active:null;
+}
+function retireHistoryFocus(pager,prior,target){
+  if(!prior||prior.isConnected||!pager.current()||document.activeElement!==document.body||
+     !target.getClientRects().length||target.disabled)return false;
+  target.focus({preventScroll:true});
+  return document.activeElement===target;
+}
+function parkHistoryPage(preferred,origin,loading,current,mount,finish){
+  clearHistoryPager();
+  const reader=origin&&ownedReader(origin,{port:$("chat"),current});
+  mount();
+  const lock=()=>{finish?.();$("pages").inert=true;};
+  if(reader)reader.park(loading.firstChild,lock);else lock();
+  if(preferred)historyPager={preferred,reader,current,loading};
+}
 function resetThread(){
+  clearHistoryPager();
   delete $("reports").dataset.pairSource;
   draftTouched=false;
   apps?.leave();
@@ -1260,14 +1294,31 @@ function loadingMessages(){
 function chatUnavailable(){
   const loading=$("messages").querySelector(".chat-loading");
   if(!loading)return;
+  const pager=historyPager?.loading===loading&&historyPager.current()?historyPager:null;
+  if(pager&&loading.querySelector(".read-retry"))return;
+  const retiring=retiringHistoryFocus(pager);
+  pager?.reader?.beforeApply();
   const line=node("div","read-retry"),retry=node("button","","Retry");
   retry.type="button";
-  retry.onclick=()=>{
-    loading.replaceWith(loadingMessages());
+  retry.onclick=e=>{
+    if(pager&&(!loading.isConnected||!pager.current()))return;
+    const next=loadingMessages();
+    if(pager)parkHistoryPage(pager.preferred,e.detail===0?retry:null,next,pager.current,()=>loading.before(next),()=>loading.remove());
+    else loading.replaceWith(next);
     requestHistory();
   };
   line.append("Couldn’t load messages.",retry);
   loading.replaceChildren(line);
+  if(pager){
+    pager.reader?.handoff(retry);pager.reader?.close();
+    // A newer focus on the retiring status gets a nonrevealing Retry, not
+    // renewed ownership of the original navigation on passive recovery.
+    const retired=retireHistoryFocus(pager,retiring,retry);
+    // A later authorized poll may recover without pressing Retry. Track
+    // an originally owned keyboard stop without replacing or disabling it.
+    pager.reader=retired?null:ownedReader(retry,{port:$("chat"),current:pager.current});
+    pager.reader?.park(retry,()=>retry.removeAttribute("tabindex"));
+  }
 }
 function openConversation(fresh=false){
   if(!$("detail").open){
@@ -1673,9 +1724,7 @@ function drawBriefing(next){
         review:id=>{focusJob=id;issues.select(id);location.hash="engineering";},
         ask(actor,ref,title,prompt){
           if(!roster.has(actor))return;
-          inspect(actor);
-          $("draft").value=prompt||"Catch me up on "+ref+" — "+title+".";
-          chat.resize();$("draft").focus();
+          openDraftContact(actor,prompt||"Catch me up on "+ref+" — "+title+".");
         }
       },returningWork);
       returningWork=undefined;
@@ -2082,15 +2131,22 @@ function openQuote(id,reply){
   inboxTarget={thread:conversation(),id,quote:true};
   openPage(id+1,[...pageTrail,{cursor:messageCursor,id:Number(reply.dataset.message),offset,pageStart,pageEnd}]);
 }
-function openPage(cursor,trail=[]){
+function openPage(cursor,trail=[],preferred=null,keyboard=false){
   pageTrail=trail;
   meetRead=null;
   clearSchedule();
   text("latest","Back to latest");
-  // Preserve the log height. Loading a page must not look like a resize
-  // at the end of an empty chat when Back will restore the very top.
-  chat.page();messageCursor=cursor;version++;$("pages").inert=true;
-  $("messages").replaceChildren(loadingMessages());
+  // Preserve the log height and the exact keyboard launcher before it
+  // becomes inert. Quote and inbox routes own their own source focus.
+  const v=version+1,member=selected,loading=loadingMessages();
+  const current=()=>v===version&&member===selected&&cursor===messageCursor&&owner()&&!retired&&$("detail").open&&!document.hidden;
+  const replace=()=>{
+    chat.page();messageCursor=cursor;version++;
+    if(!preferred)$("pages").inert=true;
+    $("messages").replaceChildren(loading);
+  };
+  if(preferred)parkHistoryPage(preferred,keyboard?preferred:null,loading,current,replace);
+  else{clearHistoryPager();replace();}
   requestHistory();
 }
 function setFormer(value){
@@ -2211,6 +2267,9 @@ function stoppedReceipt(ids){
 }
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
+  const pager=historyPager;historyPager=null;
+  const retiring=retiringHistoryFocus(pager);
+  if(pager?.current())pager.reader?.beforeApply();else pager?.reader?.close();
   // Showing the first history controls shrinks the message pane. Capture
   // the reading position before that resize, including an owner at the end.
   const hidePages=!list.before&&!messageCursor;
@@ -2249,13 +2308,13 @@ function drawMessages(list,auth=session){
   const previous=pageTrail.at(-1);
   $("newer").hidden=!previous?.id&&!previous?.cursor;
   text("newer",previous?.id?"Back to reply":"Newer");
-  $("older").onclick=()=>openPage(list.before,[...pageTrail,{cursor:messageCursor}]);
-  $("newer").onclick=()=>{
+  $("older").onclick=e=>openPage(list.before,[...pageTrail,{cursor:messageCursor}],$("older"),e.detail===0);
+  $("newer").onclick=e=>{
     if(!previous)return;
     if(previous.id)inboxTarget={thread:conversation(),...previous};
-    openPage(previous.cursor,pageTrail.slice(0,-1));
+    openPage(previous.cursor,pageTrail.slice(0,-1),previous.id?null:$("newer"),e.detail===0);
   };
-  $("latest").onclick=()=>openPage(null);
+  $("latest").onclick=e=>openPage(null,[],$("latest"),e.detail===0);
   const last=list.reports?.[0];
   const expanded=$("recent").querySelector(".learning")?.open;
   $("recent").replaceChildren();
@@ -2299,6 +2358,17 @@ function drawMessages(list,auth=session){
     chat.draw(list,tools.decoratePosts);
     restore?.();
   }
+  if(pager?.reader&&pager.current()){
+    // A disappearing action must not turn into its opposite on repeated Enter.
+    // The nearby neutral pager group remains reachable even in short chats.
+    const next=[pager.preferred,$("pages")].find(el=>el.getClientRects().length)||$("messages");
+    if(next===$("messages"))next.tabIndex=-1;
+    pager.reader.handoff(next);
+  }
+  if(retiring&&!retiring.isConnected&&pager.current()&&document.activeElement===document.body){
+    const next=$("messages");next.tabIndex=-1;retireHistoryFocus(pager,retiring,next);
+  }
+  pager?.reader?.close();
   tools.updateSide(list);
   apps?.check();
   inbox.seen();
@@ -2445,7 +2515,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
   let pending=true,sharedScroll;
   const seq=++refreshNumber, v=version, member=selected;
   const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
-  const contactReader=owner()&&view==="activity"?(tools.watchWorkContacts()||peers.watchContacts()):null;
+  const contactReader=owner()?(rail.watchContacts()||(view==="activity"?(tools.watchWorkContacts()||peers.watchContacts()):null)):null;
   const findReader=owner()?apps?.watchContacts():null;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
@@ -2478,7 +2548,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       if(!pending||v!==version||seq!==refreshNumber||!currentSession(user))return;
       adoptRoster(next);
       inbox.update(next.inbox);
-      rail.update();
+      rail.update(contactReader);
     });
     const [user,next,prefs,,engineering,brief]=await Promise.all([auth,snapshot,
       owner()&&view==="settings"?read("settings"):null,
@@ -2508,7 +2578,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     tools.update(view==="activity",overview,contactReader);
     if(!early){
       inbox.update(next.inbox);
-      rail.update();
+      rail.update(contactReader);
     }
     decisions.check(next.inbox,brief?.items);
     showWorkspace(user);

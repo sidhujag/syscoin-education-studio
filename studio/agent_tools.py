@@ -736,10 +736,15 @@ def withdraw(db, actor, tool_id, version, *, now, reason):
                     tool_id))
 
 
-def _card(row, manifest, shared):
+def _card(row, manifest, shared, *, reader_metadata=True):
     card = dict(id=row["id"], version=row["version"], digest=row["digest"], author=row["author"],
                 name=row["name"], purpose=manifest["purpose"], contract=manifest["contract"],
                 abi=manifest["abi"], shared=shared, capabilities=manifest["capabilities"])
+    # Status-only Inspection has already verified the manifest and current
+    # approval. It does not display or dispatch a learned reader. A
+    # status projection must never be mistaken for an automatic selector.
+    if not reader_metadata:
+        return dict(card, manual_only=True)
     try:
         # A probe can restrict automation after transfer. Only a matching
         # executable can establish which fields the reader actually uses.
@@ -765,7 +770,7 @@ def _available(db, actor, row, shared_only, now):
     return None
 
 
-def discover(db, actor, query="", *, shared_only=False, now=None):
+def discover(db, actor, query="", *, shared_only=False, now=None, reader_metadata=True):
     """Only approved active versions leave an author's private inventory."""
     _actor(db, actor)
     if not installed(db):
@@ -777,10 +782,10 @@ def discover(db, actor, query="", *, shared_only=False, now=None):
                          WHERE v.tool=t.id AND v.version IN (
                              t.shared,CASE WHEN t.author=? AND NOT ? THEN t.personal END)
                          ORDER BY v.created DESC,v.version DESC,t.id""", (actor, shared_only))
-    return _discover_rows(db, actor, rows, terms, shared_only, now)
+    return _discover_rows(db, actor, rows, terms, shared_only, now, reader_metadata=reader_metadata)
 
 
-def _discover_rows(db, actor, rows, terms, shared_only, now):
+def _discover_rows(db, actor, rows, terms, shared_only, now, *, reader_metadata=True):
     """Apply the same version, availability and card checks to selected rows."""
     matches = []
     for item in rows:
@@ -793,11 +798,11 @@ def _discover_rows(db, actor, rows, terms, shared_only, now):
         topic = text_rules.canonical_casefold(" ".join([row["name"], manifest["purpose"], row["id"]]))
         score = len(terms.intersection(re.findall(r"[^\W_]+", topic)))
         if not terms or score:
-            matches.append((score, _card(row, manifest, scope == "shared")))
+            matches.append((score, _card(row, manifest, scope == "shared", reader_metadata=reader_metadata)))
     return [card for _, card in sorted(matches, key=lambda pair: -pair[0])]
 
 
-def versions(db, actor, *, review=False, now=None):
+def versions(db, actor, *, review=False, now=None, reader_metadata=True):
     """Return scoped status and aggregate tests only, never someone's examples."""
     _actor(db, actor)
     if not installed(db):
@@ -815,7 +820,7 @@ def versions(db, actor, *, review=False, now=None):
             continue
         check = json.loads(row["validation"])
         scope = _available(db, actor, row, False, now)
-        card = _card(row, manifest, scope == "shared")
+        card = _card(row, manifest, scope == "shared", reader_metadata=reader_metadata)
         card.update(state=row["state"], parent=row["parent"], rollback=row["fallback"],
                     reviewer=row["reviewer"], tested=check["total"], passed=check["passed"],
                     personal=bool(scope) and row["personal"] == row["version"], created=row["created"])

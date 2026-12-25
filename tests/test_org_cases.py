@@ -74,6 +74,29 @@ class DailyQueue(TestCase):
         with self.assertRaises(store.Conflict):
             self.send(action="case_update",operation="link",case_id=1,revision=2,url=POST,approved=True)
 
+    def test_github_namespace_is_exact_and_not_project_specific(self):
+        external="https://github.com/Other-Team/Project/issues/123"
+        self.create(external)
+        self.create(external.replace("issues","pull")+"#issuecomment-42")
+        self.create(ISSUE)
+        with store.database(self.r.path) as db:
+            threads=dict(db.execute("SELECT thread,url FROM org_case_threads"))
+        self.assertEqual(threads,{"github:other-team/project#123":external.lower(),
+                                  "github:syscoin/syscoin#123":ISSUE})
+        self.assertEqual(cases._public(ISSUE),("github:syscoin/syscoin#123","github:syscoin/syscoin#123",ISSUE))
+        self.assertEqual(cases._public(external+"?utm_source=public"),
+                         ("github:other-team/project#123","github:other-team/project#123",external.lower()))
+        with store.database(self.r.path,write=True) as db:
+            cases.act(db,self.r.now,dict(action="case_update",case_id=1,revision=2,operation="draft",draft=ANSWER,evidence=EVIDENCE))
+            # The same number and anchor in another namespace cannot verify the reply.
+            with self.assertRaises(ValueError):
+                cases.act(db,self.r.now,dict(action="case_update",case_id=1,revision=3,operation="verify",
+                    url=external,reply_url=ISSUE+"#issuecomment-43",approved=True,observed=ANSWER))
+            cases.act(db,self.r.now,dict(action="case_update",case_id=1,revision=3,operation="verify",
+                url=external,reply_url=external+"#issuecomment-43",approved=True,observed=ANSWER))
+            self.assertEqual(db.execute("SELECT status FROM org_cases WHERE id=1").fetchone()[0],"answered")
+            self.assertEqual(db.execute("SELECT status FROM org_cases WHERE id=2").fetchone()[0],"unanswered")
+
     def test_handoff_owner_decision_overdue_restart_and_stale_update(self):
         self.create()
         self.change("evidence",note="Reproduced on a clean checkout.",evidence=EVIDENCE)
@@ -182,7 +205,7 @@ class DailyQueue(TestCase):
         from tests.test_org_readers import start_panel
         start_panel(self.r.path)
         reader = self.r.rows("SELECT id FROM org_members WHERE sector='community' AND rank='staff'")[0][0]
-        for url in ("https://github.com/other/project/issues/1","http://x.com/i/status/1",
+        for url in ("https://github.com/-other/project/issues/1","http://x.com/i/status/1",
                     "https://user@x.com/i/status/1",ISSUE+"#private","https://github.com.evil.invalid/"+ISSUE):
             with self.assertRaises(ValueError):
                 self.create(url)

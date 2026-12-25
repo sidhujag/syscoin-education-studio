@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS org_case_history(
 
 MAX_ID = 2**63-1
 LEADS = "active=1 AND id NOT IN (SELECT member_id FROM org_reading)"
-ISSUE = re.compile(r"/syscoin/([a-z0-9][a-z0-9_.-]{0,79})/(issues|pull)/([1-9][0-9]{0,18})/?")
+ISSUE = re.compile(r"/([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/([a-z0-9][a-z0-9_.-]{0,79})/(issues|pull)/([1-9][0-9]{0,18})/?")
 COMMENT = re.compile(r"(?:issuecomment-|discussion_r|pullrequestreview-)[1-9][0-9]{0,19}")
 POST = re.compile(r"/(?:[a-z0-9_]{1,15}|i/web)/status/([1-9][0-9]{0,19})/?")
 
@@ -68,10 +68,10 @@ def _public(raw):
     path = u.path.lower()
     issue = ISSUE.fullmatch(path)
     if u.hostname=="github.com" and issue and (not u.fragment or COMMENT.fullmatch(u.fragment)):
-        repo,kind,number = issue.groups()
-        root = f"github:syscoin/{repo}#{number}"
+        owner,repo,kind,number = issue.groups()
+        root = f"github:{owner}/{repo}#{number}"
         anchor = "#"+u.fragment if u.fragment else ""
-        return root,root+anchor,f"https://github.com/syscoin/{repo}/{kind}/{number}"+anchor
+        return root,root+anchor,f"https://github.com/{owner}/{repo}/{kind}/{number}"+anchor
     post = POST.fullmatch(path)
     if u.hostname in ("x.com","twitter.com","www.twitter.com","www.x.com") and post and not u.fragment:
         key = "x:"+post[1]
@@ -81,7 +81,7 @@ def _public(raw):
         sub, post, ident = comment.groups()
         key = f"reddit:{sub}:{post}:{ident}"
         return key,key,f"https://www.reddit.com/r/{sub}/comments/{post}/_/{ident}/"
-    raise ValueError("Use a Syscoin GitHub link, a public X post or a canonical Reddit comment link.")
+    raise ValueError("Use a GitHub issue or pull request, a public X post or a canonical Reddit comment link.")
 
 
 def _evidence(raw):

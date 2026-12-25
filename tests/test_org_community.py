@@ -2,6 +2,7 @@
 import asyncio
 from importlib.util import find_spec
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -81,6 +82,34 @@ class Community(TestCase):
         with self.assertRaises(store.Conflict):
             self.act(self.b,"join",entry,consent=True)
         self.assertEqual(self.read(self.a)[0]["members"][0]["state"],"declined")
+
+    def test_general_project_accepts_exact_external_github_source(self):
+        project=self.invite(self.b,kind="general")
+        self.invite(self.c,project)
+        self.submit(self.b,"join",consent=True)
+        self.submit(self.c,"join",consent=True)
+        source="https://github.com/Other-Team/Project/pull/123#discussion_r42"
+        for invalid in ("https://user@github.com/other/project/issues/123",
+                        "https://github.com/other/project/issues/123#private",
+                        "https://github.com.evil.invalid/other/project/issues/123",
+                        "https://github.com/../project/issues/123"):
+            with self.assertRaises(ValueError):
+                self.submit(self.b,"question",body="Private report",source=invalid)
+        self.submit(self.b,"question",body="Private report",source=source)
+        question,=self.member(self.b)["posts"]
+        self.assertEqual(question["source"],source.lower())
+        self.assertNotIn(source.lower(),str(self.read(self.c)))
+        self.assertNotIn("Private report",str(self.read(self.c)))
+        with self.assertRaises(PermissionError):
+            self.submit(self.c,"resolve",post=question["id"])
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_community_posts").fetchone()[0],1)
+            self.assertFalse(db.execute("SELECT 1 FROM org_case_threads").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        self.assertEqual(self.submit(self.b,"withdraw"),[])
+        with store.database(self.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_community_posts").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_cases WHERE id=?",(question["ticket"],)).fetchone())
 
     def test_signed_in_public_question_is_real_and_confirmation_is_requester_only(self):
         project=self.invite(self.b)
@@ -416,3 +445,21 @@ class Community(TestCase):
         call("owner","contribute",revoke)
         service.config.viewers=(self.b.email,)
         self.assertEqual(call("allowed")["projects"],[])
+
+
+class PostgresCommunityReference(TestCase):
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable PostgreSQL")
+    def test_general_project_uses_same_exact_reference_and_scope(self):
+        from tests.independent_pg_fixture import IndependentService
+        f=IndependentService()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        community=Community()
+        community.path=f.owner.swarm.db_path
+        community.now=community.start=f.now
+        community.a=cloud_identity.Principal(f.config.owner,"owner",f.now+3600,f.now+300)
+        community.b=cloud_identity.Principal("reader@example.org","viewer",f.now+3600,f.now+300)
+        community.c=cloud_identity.Principal("second@example.org","viewer",f.now+3600,f.now+300)
+        community.s=SimpleNamespace(swarm=f.owner.swarm,config=SimpleNamespace(owner=community.a.email,
+                                          viewers=(community.b.email,community.c.email)))
+        community.test_general_project_accepts_exact_external_github_source()

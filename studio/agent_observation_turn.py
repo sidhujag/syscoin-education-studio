@@ -142,7 +142,9 @@ def _call_body(original):
         if body["role"] in ("user_complete","user_partial") and body["end"]==body["start"]:
             body["timing"]="unobserved"
         body["role"]="user"
-    elif body["role"] in ("draft","assistant"):
+    elif body["role"] in ("draft","assistant","draft_partial","draft_provider","draft_interrupted"):
+        from . import agent_call_memory
+        agent_call_memory.output_status(body,body["role"],body["start"],body["end"])
         body.update(role="draft",speech="playback_unconfirmed")
     elif body["role"]=="context":
         body["speech"]="context_sent"
@@ -167,10 +169,12 @@ def _projection(original,source):
     return _call_body(original) if source in _CALL_CHANNELS else _body(original,source)
 
 
-def _shared_source(source):
+def _shared_source(source, *, recent=False):
     # A signed callback is a distinct source even when only chat attention
     # is approved. Never give the same original a different disposition ID.
-    card="coalesce(json_extract(payload,'$.coordination.type'),'')='card.response'"
+    from .agent_messages import OBSERVATION_CARD as card
+    if recent:
+        return f"({card})={int(source=='studio_callbacks')}"
     return card if source=="studio_callbacks" else "NOT ("+card+")"
 
 
@@ -208,12 +212,17 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
             args.append(exact)
         # Split sources before ordering or any bounded recent lookup; an
         # approved callback must not be hidden behind unrelated chat records.
-        where+=" AND "+_shared_source(source)
+        # The mixed-status recent view can seek the source/time expression
+        # index. Keep the existing pending index plan for status-specific
+        # reads, including a large pending archive with very few retained rows.
+        indexed = (recent is not None and pending is None and exact is None and
+                   db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations_recent'").fetchone())
+        where+=" AND "+_shared_source(source,recent=bool(indexed))
         where=" FROM arrival_observations WHERE workspace=? AND reference=? AND member=?"+where
         if count_only:
             yield db.execute("SELECT count(*)"+where,args).fetchone()[0]
             return
-        chronological="coalesce(json_extract(payload,'$.at'),observed)"
+        chronological=events.OBSERVATION_TIME
         if recent is not None and pending is not True and exact is None:
             order=f" ORDER BY {chronological} DESC,observed DESC,event DESC LIMIT ?"
             args.append(recent)
@@ -247,7 +256,7 @@ def _direction(original,source,scope):
         role=original["role"]
         if role in ("user","user_complete","user_partial"):
             return "incoming"
-        if role in ("draft","assistant"):
+        if role in ("draft","assistant","draft_partial","draft_provider","draft_interrupted"):
             return "outgoing"
         return "context"  # Forwarded context is not an authored/played utterance.
     if original.get("kind")=="coordination":
@@ -377,7 +386,9 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         # placement may change without changing a device-owned source. Fence
         # just those original source pins, not unrelated new observations.
         # Recovery of the original goal restores its durable offer directly.
-        # Filter the goal/standing first, not the actor's entire run archive.
+        # A new approval can reconsider settled sources, not an unknown call
+        # or an unreconciled result still missing its disposition checkpoint.
+        # Start with exact attention goals, not the run archive.
         from . import agent_local, agent_outcomes
         if agent_outcomes.installed(db):
             for goal,offer,request in db.execute("""SELECT g.id,l.offer,r.request_id
@@ -385,10 +396,10 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
                 CROSS JOIN agent_model_steps s ON s.goal=g.id AND s.actor=? AND s.task='iteration'
                 CROSS JOIN agent_model_runs r ON r.actor=s.actor AND r.usage_ref=s.usage_ref
                 WHERE json_extract(l.config,'$.local_attention')=1
-                  AND json_extract(l.config,'$.standing')=?
                   AND g.step=0 AND l.offer!=''
-                  AND (r.state IN ('unknown','completed') OR
-                       (r.state='failed' AND coalesce(r.cost,r.reserve)>0))""",
+                  AND (r.state='unknown' OR (r.state='completed' AND r.reconciled IS NULL)
+                       OR (json_extract(l.config,'$.standing')=? AND (r.state='completed' OR
+                            (r.state='failed' AND coalesce(r.cost,r.reserve)>0))))""",
                 (agent.actor,saved["generation"])):
                 if request!=agent_local.decision_key(agent.identity,goal,0):
                     continue
@@ -549,8 +560,8 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only
     """Generic source-labelled local recall. No provider, network or shared projection."""
     from heapq import nlargest
     from . import client_terms
-    def terms_of(text,*,index=False):
-        return set(client_terms._terms(text,index=index,subphrases=index))
+    def terms_of(text):
+        return set(client_terms._terms(text))
     if (type(limit) is not int or not 1<=limit<=128 or type(query) is not str
             or len(query)>2000 or retained not in (None,True,False)):
         raise ValueError("Choose a topic and a bounded history count.")
@@ -561,7 +572,7 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only
         # Typed callback fields have already passed the projection's prose gate.
         text=" ".join([*(str(body.get(k,"")) for k in ("title","name","text")),
                        *(str(v) for v in values.values() if type(v) in (str,int,float,bool))])
-        words=terms_of(text,index=True)
+        words=terms_of(text)
         return len(terms & words)
     items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,speech_only=speech_only,exclude_ticket=exclude_ticket)
     if not terms:

@@ -25,6 +25,26 @@ def approval(db, now, deployment):
             for member in org_coord_events.current_placements(db, view._members)]]
 
 
+def stale_approvals(db, now, deployment, keys, *, current=None, actor=None):
+    """Qualify only the displayed grants, using the same binding as execution."""
+    if not keys or not access.installed(db, "org_peer_service_grants"):
+        return set()
+    rows = db.execute("""SELECT p.grant_id,p.deployment,p.seat,g.actor
+        FROM org_peer_service_grants p JOIN org_grants g ON g.id=p.grant_id
+        WHERE p.grant_id IN (SELECT value FROM json_each(?))
+        AND g.status='active' AND g.expires_at>?""", (store.compact(keys),now)).fetchall()
+    if not rows:
+        return set()
+    if current is None:
+        # The profile needs only its member's current seat. Learning may
+        # reuse the exact approval snapshot already built for its owner form.
+        current = (approval(db,now,deployment) if actor is None else
+                   [deployment,[(actor,binding(uses._scope(db,now,actor),deployment))]])
+    deployed, seats = current if current else ("",())
+    seats = dict(seats)
+    return {r["grant_id"] for r in rows if r["deployment"]!=deployed or seats.get(r["actor"])!=r["seat"]}
+
+
 def bind(db, now, grant_id, actor, deployment):
     """Only the owner route may extend a new direct approval to this exact outside seat."""
     if (not deployment or not access.sharing(db) or not org_coord_events.current_placements(db, [actor])):

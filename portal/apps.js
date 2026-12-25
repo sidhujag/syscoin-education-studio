@@ -40,6 +40,37 @@ function rounded(value){
 const lossless=()=>JSON.rawJSON&&JSON.isRawJSON&&JSON.parse("0",(_,v,context)=>context?.source==="0");
 const lostDigits=r=>!lossless()&&rounded(r.data);
 const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
+// Keep readable labels for ordinary facts, but don't turn two different
+// saved keys into the same visible name (or an empty-looking field name).
+function factNames(entries){
+  const names=entries.map(([key])=>[key,label(key)]);
+  // Canonically equivalent text and default-ignorable characters can
+  // produce indistinguishable labels. Keep the raw keys in the data and
+  // use visible JSON escapes only when an exact quoted label is needed.
+  const visible=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
+  // Space is escaped in exact labels too: accessible names collapse
+  // repeated spaces even when the visible quoted text differs.
+  const exactName=key=>JSON.stringify(key).replace(/[^\x21-\x7e]/g,ch=>
+    "\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"));
+  const counts=new Map(),quoted=new Set(),used=new Set();
+  for(const [,name] of names){
+    const text=visible(name);counts.set(text,(counts.get(text)||0)+1);
+  }
+  for(const [key,name] of names){
+    const text=visible(name);
+    if(!text||counts.get(text)>1){quoted.add(key);used.add(visible(exactName(key)));}
+  }
+  // Literal quotation marks can themselves appear in a key. Don't let a
+  // humanized label collide with one of the newly explicit exact names.
+  let changed;
+  do{
+    changed=false;
+    for(const [key,name] of names)if(!quoted.has(key)&&used.has(visible(name))){
+      quoted.add(key);used.add(visible(exactName(key)));changed=true;
+    }
+  }while(changed);
+  return new Map(names.map(([key,name])=>[key,quoted.has(key)?{name:exactName(key),exact:true}:{name,exact:false}]));
+}
 const id=()=>crypto.randomUUID();
 const identity=app=>({app:app.id,revision:app.revision});
 const when=time=>time?new Date(time*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}):"";
@@ -51,8 +82,10 @@ const findKind={person:"Person",method:"Method",tool:"Tool",guide:"Guide",note:"
   solution:"Lesson",app:"App",operation:"Operation"};
 const findKinds={people:["person"],methods:["method"],knowledge:["note","guide","tool"],
   lessons:["solution"],apps:["app"],operations:["operation"]};
-function sourceLabel(item){
-  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidenceLabels[item.status],
+function sourceLabel(item,{exactKnowledge=false,opening=false}={}){
+  // Only the exact Knowledge detail includes release publication evidence.
+  const evidence=exactKnowledge?evidenceLabel(item):evidenceLabels[item.status];
+  return line(opening?"Open "+findKind[item.kind].toLowerCase():findKind[item.kind],item.kind==="solution"?"Unverified":evidence,
     item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline,
     item.kind==="app"?appPreference(item):"");
 }
@@ -214,7 +247,7 @@ function resultBody(result,choose){
       extra.append(toggle,render(details,depth,true));row.append(extra);
     }
   }
-  function render(value,depth=0,inArray=false,group=null,choices=[]){
+  function render(value,depth=0,inArray=false,group=null,choices=[],groupLabel=null){
     if(value===null)return node("span","ap-empty","Not provided");
     if(value==="")return node("span","ap-empty","Empty text");
     if(typeof value!=="object"||exact(value))return display(value);
@@ -234,7 +267,7 @@ function resultBody(result,choose){
          new Set(columns).size===columns.length&&rows.every(r=>Array.isArray(r)&&r.length===columns.length&&r.every(scalar))){
         remaining-=cells+rows.length;
         const headers=node("tr"),head=node("thead"),body=node("tbody"),table=node("table");
-        table.ariaLabel=group?label(group):"Data table";
+        table.ariaLabel=groupLabel??(group?label(group):"Data table");
         for(const title of columns){
           const cell=node("th","",title);cell.scope="col";headers.append(cell);
         }
@@ -287,7 +320,7 @@ function resultBody(result,choose){
       }
       return ordered?series(value,list):list;
     }
-    const values=node("dl","ap-values");
+    const values=node("dl","ap-values"),names=factNames(entries);
     for(const [key,item] of entries){
       if(!depth&&result.choices&&Array.isArray(item)&&item.length===result.choices.length&&
         item.every((v,i)=>v===result.choices[i]))continue;
@@ -295,11 +328,11 @@ function resultBody(result,choose){
          choices.some(a=>a.arguments[key]===item||
            /^[a-f0-9]{64}$/i.test(item)&&Object.values(a.arguments).includes(item)))continue;
       if(!depth&&choose&&key==="before"&&typeof item==="string"&&(!item||actions.some(a=>a.arguments.before===item)))continue;
-      const detail=node("dd");
+      const detail=node("dd"),fact=names.get(key);
       const time=(!depth||depth===2&&inArray)&&times.has(key)&&timestamp(item);
-      detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null));
-      const plain=key==="items"&&detail.firstElementChild?.classList.contains("ap-articles");
-      values.append(node("dt",plain?"ap-articles-label":"",label(key)),detail);
+      detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null,undefined,depth===0?fact.name:null));
+      const plain=key==="items"&&!fact.exact&&detail.firstElementChild?.classList.contains("ap-articles");
+      values.append(node("dt",[plain?"ap-articles-label":"",fact.exact?"ap-exact-key":""].filter(Boolean).join(" "),fact.name),detail);
     }
     return values;
   }
@@ -1269,10 +1302,14 @@ export function createApps(host){
         ()=>openApp(hit),hit.name);
       const {kind,id,app,revision,operation,version}=hit;
       const ref={kind,id,app,revision,operation,version};
+      // Native results already show the exact source and description. An
+      // explicit Open needs no intermediate duplicate detail. Remote metadata
+      // still requires the separate deliberate Open on its source detail.
+      const openNative=hit.native===true&&(kind==="app"||kind==="operation"&&hit.enabled===true);
       const result=row(hit.title,hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
-        ()=>push({kind:"match",title:findKind[kind],ref}));
+        ()=>push({kind:"match",title:openNative?hit.title:findKind[kind],ref,openNative}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
-      result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
+      result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit,{opening:openNative})));
       if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
         node("small","",operatorGroupEvidence(hit.checks,hit.uses)));
       if(kind!=="person")return result;
@@ -1405,7 +1442,28 @@ export function createApps(host){
     contactChecks.set(direct,check);
     return [direct,info];
   }
-  async function matchPage({ref},token){
+  async function openMatch(hit,token){
+    const {kind,id}=hit,changed=changedMatch;
+    if(kind==="app"){
+      const app=await lookup(hit.app);
+      if(!live(token))return;
+      if(app.revision!==hit.revision||app.enabled!==hit.enabled||!!app.native!==!!hit.native)throw changed();
+      return openApp(app,true);
+    }
+    // One current grant and schema check. Don't ask a remote app for
+    // metadata until the user explicitly opens the operation.
+    const {app,item}=await host.api({action:"resolve",app:hit.app,revision:hit.revision,
+      tool:hit.operation,reference:id,...(hit.version?{version:hit.version}:{})});
+    if(!live(token))return;
+    if(app?.id!==hit.app||app.revision!==hit.revision||!!app.native!==!!hit.native||
+      !app.enabled||!app.permissions?.invoke||item?.name!==hit.operation||!item.version||
+      (hit.version!=null&&hit.version!==item.version))throw changed();
+    const {name,version,title:toolTitle,effect,fresh}=item;
+    const tool={name,version,title:toolTitle,effect,fresh};
+    host.rememberApp?.(app);
+    push({kind:"tool",title:app.name,app,tool,prepared:item},true);
+  }
+  async function matchPage({ref,openNative},token){
     const {kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
     function action(title,go){
       const info=status(),open=button(title,async()=>{
@@ -1433,7 +1491,7 @@ export function createApps(host){
       const {item}=await host.knowledge(id);
       if(!live(token))return;
       if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
-      main.append(node("span","ap-kind",sourceLabel({...item,kind})),heading(item.title),
+      main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(item.title),
         node("p","ap-reading",item.body));
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
@@ -1441,6 +1499,19 @@ export function createApps(host){
       if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+author.name}));
       if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
       return;
+    }
+    if(openNative){
+      try{
+        const hit=await exact();
+        if(!live(token))return;
+        if(hit.native!==true||kind==="operation"&&hit.enabled!==true)throw changed();
+        return await openMatch(hit,token);
+      }catch(e){
+        if(!live(token))return;
+        if(!definite(e))throw e;
+        main.append(hint(message(e)),button("Back to results",back,"ap-primary"));
+        return;
+      }
     }
     const hit=await exact();
     if(!live(token))return;
@@ -1461,26 +1532,7 @@ export function createApps(host){
     if(operation&&hit.operation!==hit.title)main.append(hint(hit.operation));
     const title=operation?"Open operation":"Open app";
     if(!hit.native&&hit.enabled)main.append(hint("To open, Studio requests details from "+hit.provider+". Your chat stays here."));
-    action(title,async()=>{
-      if(!operation){
-        const app=await lookup(hit.app);
-        if(!live(token))return;
-        if(app.revision!==hit.revision||app.enabled!==hit.enabled)throw changed();
-        return openApp(app,true);
-      }
-      // One current grant and schema check. Don't ask a remote app for
-      // metadata until the user explicitly opens the operation.
-      const {app,item}=await host.api({action:"resolve",app:hit.app,revision:hit.revision,
-        tool:hit.operation,reference:id,...(hit.version?{version:hit.version}:{})});
-      if(!live(token))return;
-      if(app?.id!==hit.app||app.revision!==hit.revision||!!app.native!==!!hit.native||
-        !app.enabled||!app.permissions?.invoke||item?.name!==hit.operation||!item.version||
-        (hit.version!=null&&hit.version!==item.version))throw changed();
-      const {name,version,title:toolTitle,effect,fresh}=item;
-      const tool={name,version,title:toolTitle,effect,fresh};
-      host.rememberApp?.(app);
-      push({kind:"tool",title:app.name,app,tool,prepared:item},true);
-    });
+    action(title,()=>openMatch(hit,token));
   }
   async function findApp(id){
     const data=await catalog({query:id});
@@ -2394,7 +2446,7 @@ export function createApps(host){
 
   function formButton(c,box,notice,open){
     const toggle=button("Fill privately",fill,"ap-open");
-    toggle.ariaExpanded="false";
+    toggle.dataset.returnKey="fill-card";toggle.ariaExpanded="false";
     open.addEventListener("click",hide);
     function hide(){
       toggle.ariaExpanded="false";toggle.textContent="Fill privately";
@@ -2501,7 +2553,7 @@ export function createApps(host){
     }else if(livePoll)notice.textContent="Only the shared summary is available.";
     if(!full){
       const open=button("Open",e=>{if(session===entry)openCard(c,false,e.currentTarget);},"ap-open");
-      open.ariaDescription=source;
+      open.dataset.returnKey="open-card";open.ariaDescription=source;
       if(blank&&c.can_fill)box.append(div("foot",formButton(c,box,notice,open),open));
       else box.append(div("foot",time,open));
     }
@@ -2596,12 +2648,16 @@ export function createApps(host){
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
     let sent=c.sent===true,editing=null;
     if(interactive)box.append(actions,editor,notice);
-    if(!full)box.append(button("Open",e=>openCard(c,false,e.currentTarget),"ap-open"));
+    if(!full){
+      const open=button("Open",e=>openCard(c,false,e.currentTarget),"ap-open");
+      open.dataset.returnKey="open-card";box.append(open);
+    }
     slot.replaceChildren(box);
     const bound=host.origin(slot);
     const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&valid(bound);
     for(const action of c.actions||[]){
-      const b=button(action.label,()=>choose(action,b),"ap-choice");buttons.push(b);actions.append(b);
+      const b=button(action.label,()=>choose(action,b),"ap-choice");
+      b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
     }
     cards.set(slot,render);
     render();

@@ -274,19 +274,17 @@ def _memory_marker(request,pin):
     return "local1|"+request+"|"+agent_recall.encode_page_pin(pin)
 
 
-def _memory_chain(db,agent,key,check,*,private_text,validate=True):
-    """One existing private receipt chain: selector in model receipt, page pin only in arrival_reads."""
-    from . import agent_recall, agent_memory_mail
-    requests=[]
-    latest=None
+def _memory_receipts(db, actor, key, check):
+    """Resolve only the original completed lookup receipts, without opening a private page."""
+    seen=set()
     while check:
         fields=check.split("|")
         if len(fields)!=3 or fields[0]!="local1":
             raise ValueError("Check the selected local history page.")
         request,stamp=fields[1:]
-        if request in requests:
+        if request in seen:
             raise ValueError("Local memory receipt cycle.")
-        receipt=ai.receipt(db,agent.actor,request)
+        receipt=ai.receipt(db,actor,request)
         proposal=(receipt or {}).get("proposal") or {}
         parent=proposal.get("history_parent")
         selector=proposal.get("local_history")
@@ -294,6 +292,17 @@ def _memory_chain(db,agent,key,check,*,private_text,validate=True):
             raise ValueError("Check the original memory lookup receipt.")
         if request!=(_memory_request(key,parent) if parent else "mail-choose:"+key):
             raise ValueError("The local memory receipt belongs to another message.")
+        seen.add(request)
+        yield request,selector,stamp
+        check=parent
+
+
+def _memory_chain(db,agent,key,check,*,private_text,validate=True):
+    """One existing private receipt chain: selector in model receipt, page pin only in arrival_reads."""
+    from . import agent_recall, agent_memory_mail
+    requests=[]
+    latest=None
+    for request,selector,stamp in _memory_receipts(db,agent.actor,key,check):
         requests.append(request)
         if validate:
             if not agent_memory_mail.current(db,request,private_text=private_text):
@@ -301,7 +310,6 @@ def _memory_chain(db,agent,key,check,*,private_text,validate=True):
             page=agent_recall.restore_page(db,agent,selector,agent_recall.decode_page_pin(stamp))
             if latest is None:
                 latest=page
-        check=parent
     return latest,requests
 
 

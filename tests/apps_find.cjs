@@ -52,7 +52,8 @@ async function mount(t,width=390,height=844,guest=false,controlledClock=false){
       const row=rows.find(r=>r.reference===key);
       if(!row)return {item:null};
       const item={...row,key,kind:row.kind==="solution"?"note":row.kind,body:"Current text for "+key,
-        scope:"Studio",summary:row.description,evidence:[],status:row.status||"reference",checks:0,uses:0};
+        scope:"Studio",summary:row.description,evidence:[],status:row.status||"reference",checks:0,uses:0,
+        ...state.knowledgeDetails?.[key]};
       return u.has("item")?{item}:{items:[item]};
     }
     case "apps":
@@ -130,6 +131,36 @@ for(const pending of ["warming","partial"]){
   });
 }
 
+for(const width of [320,1180])test("Find · exact published tool detail distinguishes release tests and later evidence at "+width,async t=>{
+  const {panel,directory,find,pick,button,rows,calls,state}=await mount(t,width);
+  const tool=rows.find(row=>row.id==="tool:1");
+  Object.assign(tool,{status:"untested",checks:0,uses:0});
+  assert.equal("published" in tool,false);
+  // The search card has only report evidence; the exact reference carries
+  // the release flag separately. Never infer it from the title or counters.
+  state.knowledgeDetails={"tool:1":{published:true,status:"untested"}};
+  await directory();await find();
+  const row=pick(tool.title);
+  await row.waitFor();
+  assert.match(await row.innerText(),/No reported checks/);
+  assert.doesNotMatch(await row.innerText(),/Tests passed/);
+  await row.click();
+  await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Tests passed/);
+  assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/No reported checks/);
+  await button("Back").click();await row.waitFor();
+  assert.match(await row.innerText(),/No reported checks/);
+  state.knowledgeDetails["tool:1"]={published:true,status:"checked",checks:1,uses:0};
+  await row.click();await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Checked by another operator/);
+  assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/Tests passed/);
+  await button("Back").click();await row.waitFor();
+  state.knowledgeDetails["tool:1"]={published:false,status:"untested",checks:0,uses:0};
+  await row.click();await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/No reported checks/);
+  assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),["tool:1","tool:1","tool:1"]);
+  assert.equal(calls.some(d=>["describe","resolve","tools","call"].includes(d.action)),false);
+});
 for(const width of [320,1180])test("Find · lesson topic is unverified text, guide source stays distinct at "+width,async t=>{
   const {panel,directory,find,pick,button,rows,calls}=await mount(t,width);
   const url="https://example.invalid/lesson-topic";
@@ -334,13 +365,18 @@ for(const change of ["revision","version","name","scope"])test("Operation blocke
   const {panel,directory,find,pick,button,rows,state,calls}=await mount(t);
   const hit=rows.at(-1);
   hit.version="v1";hit.native=true;
-  await directory();await find();await pick("Read:Dates").click();
-  await button("Open operation").waitFor();
-  if(change==="revision")state.app.revision="r2";
-  if(change==="version")state.tool.version="v2";
-  if(change==="name")state.tool.name="read:dates";
-  if(change==="scope")rows.pop();
-  await button("Open operation").click();
+  await directory();await find();await pick("Read:Dates").waitFor();
+  // Native Open is now explicit on the result. Change the state after
+  // the exact discovery read, at the same resolver boundary as before.
+  state.hook=d=>{
+    if(d.action!=="resolve")return null;
+    if(change==="revision")state.app.revision="r2";
+    if(change==="version")state.tool.version="v2";
+    if(change==="name")state.tool.name="read:dates";
+    if(change==="scope")rows.pop();
+    return null;
+  };
+  await pick("Read:Dates").click();
   await panel.getByText(/changed or is no longer available/).waitFor();
   assert.deepEqual(calls.at(-1),{action:"resolve",app:"north",revision:"r1",tool:"Read:Dates",reference:"opaque-ID",version:"v1"});
   assert.equal(calls.filter(d=>["describe","call"].includes(d.action)).length,0);
@@ -823,4 +859,58 @@ for(const width of [320,1180])for(const move of ["scroll","focus"])test("Find ·
   }finally{resolve?.({syntheticReadFailure:true});}
   assert.equal(calls.filter(d=>d.action==="discover"&&d.query==="sam").length,1);
   assert.ok(!await p.isVisible("#detail"));
+});
+
+for(const width of [320,1180])for(const kind of ["app","operation"])test("Native Find · one explicit Open returns to the same result "+kind+" at "+width,async t=>{
+  const {p,panel,directory,find,pick,state,rows,calls,button,search,shot}=await mount(t,width,856);
+  state.app.native=true;
+  state.tool.effect="read";
+  for(const r of rows.filter(x=>["app","operation"].includes(x.kind))){r.native=true;if(r.kind==="operation")r.version="v1";}
+  await directory();await find();
+  const title=kind==="app"?state.app.name:state.tool.name,target=pick(title);
+  await target.waitFor();
+  assert.match(await target.innerText(),new RegExp("Open "+kind));
+  assert.ok(!calls.some(d=>["resolve","describe","tools","call"].includes(d.action)));
+  await target.focus();await target.press("Enter");
+  if(kind==="app")await panel.getByLabel("Find an operation").waitFor();
+  else await panel.getByLabel("Project").waitFor();
+  assert.match(await panel.innerText(),new RegExp(state.app.name));
+  assert.ok(!calls.some(d=>d.action==="call"));
+  assert.equal(calls.filter(d=>d.action==="resolve").length,kind==="operation"?1:0);
+  await shot("native-"+kind);
+  await button("Back").click();await target.waitFor();
+  assert.equal(await search.inputValue(),"release");
+  assert.ok(await target.evaluate(e=>document.activeElement===e));
+});
+
+for(const width of [320,1180])for(const mode of ["native changes","withdrawn","delayed Back"])test("Native Find · exact Open respects current authority and Back "+mode+" at "+width,async t=>{
+  const {p,panel,directory,find,pick,state,rows,calls,button,search}=await mount(t,width,568);
+  const hit=rows.find(r=>r.kind==="operation");hit.native=true;hit.version="v1";
+  state.app.native=true;
+  await directory();await find();const target=pick(hit.title);await target.waitFor();
+  if(mode==="native changes")hit.native=false;
+  if(mode==="withdrawn")rows.splice(rows.indexOf(hit),1);
+  let settle;
+  if(mode==="delayed Back")state.hook=d=>d.action==="resolve"?new Promise(resolve=>{
+    settle=()=>resolve({app:state.app,item:state.tool});
+  }):null;
+  await target.focus();await target.press("Enter");
+  if(mode==="delayed Back"){
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-heading")?.textContent==="Read:Dates");
+    for(let i=0;!settle&&i<40;i++)await p.waitForTimeout(25);
+    assert.ok(settle);
+    await button("Back").click();await target.waitFor();
+    await search.fill("new question");await search.focus();
+    settle();await p.waitForTimeout(150);
+    assert.equal(await search.inputValue(),"new question");
+    assert.ok(await search.evaluate(e=>document.activeElement===e));
+    assert.equal(calls.filter(d=>d.action==="resolve").length,1);
+  }else{
+    await panel.getByText(/changed or is no longer available/).waitFor();
+    assert.equal(calls.filter(d=>d.action==="resolve").length,0);
+    await button("Back to results").click();await search.waitFor();
+    assert.equal(await search.inputValue(),"release");
+  }
+  assert.equal(await panel.getByLabel("Project").count(),0);
+  assert.ok(!calls.some(d=>["call","describe","tools"].includes(d.action)));
 });

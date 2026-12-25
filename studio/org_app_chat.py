@@ -4,6 +4,7 @@ The caller authenticates the actor and owns the workspace transaction. A card
 points to a published receipt or a blank form, never a copy of private inputs.
 """
 import re
+from heapq import merge
 
 from . import org_agent_history, org_arrival_mail, org_channel_media, org_chat, org_discussions
 from . import org_founder, org_groups, org_peer_access, org_people, org_people_chat, org_people_view
@@ -39,6 +40,7 @@ def _install(db):
     db.execute("CREATE INDEX IF NOT EXISTS org_app_updates ON org_app_cards(app,seq)")
     db.execute("CREATE INDEX IF NOT EXISTS org_app_poll ON org_app_cards(seq)")
     db.execute("CREATE INDEX IF NOT EXISTS org_app_refresh ON org_app_cards(thread,seq)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_app_form_refresh ON org_app_cards(thread,actor,app,event DESC) WHERE mode='form'")
     db.execute("""CREATE TABLE IF NOT EXISTS org_app_posts(
         id INTEGER PRIMARY KEY, actor TEXT NOT NULL, request TEXT NOT NULL, checksum TEXT NOT NULL,
         event INTEGER NOT NULL REFERENCES org_app_cards(event) ON DELETE CASCADE,
@@ -345,8 +347,8 @@ class _View:
                 interactive_scope = self._interactive_scope
             return org_interactive.project(self,row,audience,scope=interactive_scope)
         event, author, app = row["event"], row["actor"], row["app"]
-        source = self.hub.card_source(db, now, author, app, row["revision"], row["source"], published=True)
-        if not source or digest(source) != row["checksum"]:
+        source = self.source(row)
+        if not source:
             return
         viewer = self.hub.viewer(db, now, actor, app, tool=source["tool"])
         eligible = bool(viewer and viewer["revision"] == row["revision"] and viewer["permissions"]["invoke"])
@@ -386,6 +388,12 @@ class _View:
             from . import org_app_views
             org_app_views.shared(self, row, card)
         return card
+
+    def source(self, row):
+        source = self.hub.card_source(self.db, self.now, row["actor"], row["app"],
+                                      row["revision"], row["source"], published=True)
+        if source and digest(source) == row["checksum"]:
+            return source
 
     def exact(self, event):
         row = next(_rows(self.db, "c.event=?", (event,)), None)
@@ -432,12 +440,12 @@ class _View:
         return self.exact(event)
 
 
-def _rows(db, condition, args, order="", *, installed=None):
+def _rows(db, condition, args, order="", *, installed=None, columns="c.*"):
     if installed is None:
         installed = org_peer_access.installed(db, "org_app_cards")
     if installed:
         # A moved/removed post or an edited reply is no longer the share authorized here.
-        yield from db.execute(f"""SELECT c.* FROM org_app_cards c
+        yield from db.execute(f"""SELECT {columns} FROM org_app_cards c
             CROSS JOIN org_chat_log l ON l.event_id=c.event AND NOT l.inferred
             CROSS JOIN org_events e ON e.id=c.event AND e.member_id=c.actor AND e.reply_to IS c.parent
             WHERE ({condition}) AND e.body=CASE c.mode WHEN 'form' THEN ? WHEN 'interactive' THEN ? ELSE ? END AND e.work_id IS NULL
@@ -454,9 +462,18 @@ def _page(view, data):
     if updates:
         after = store.integer(data.get("after", 0), 0, _MAX, "update position")
         apps = view.hub.subscriptions(db, view.now, view.actor)
-        floor = max(after, min(apps.values(), default=0))
-        rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?",
-                     (store.compact(sorted(apps)), floor), "ORDER BY c.seq") if apps else ()
+        # Equal effective floors share the same indexed range and ordered
+        # cursor. Different floors must not backfill unrelated old cards.
+        floors = {max(after, value) for value in apps.values()}
+        if len(floors) == 1:
+            rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?",
+                         (store.compact(sorted(apps)), floors.pop()), "ORDER BY c.seq")
+        else:
+            live = db.execute("""SELECT key,max(?,value) FROM json_each(?) f WHERE EXISTS(
+                SELECT 1 FROM org_app_cards c WHERE c.app=f.key AND c.seq>max(?,f.value)) ORDER BY key""",
+                (after,store.compact(apps),after)) if apps and org_peer_access.installed(db,"org_app_cards") else ()
+            rows = merge(*(_rows(db,"c.app=? AND c.seq>?",(app,floor),"ORDER BY c.seq")
+                           for app,floor in live),key=lambda row:row["seq"])
         terms = []
     else:
         thread, root = _address(data["destination"])
@@ -588,21 +605,73 @@ def stamp(db, now, hub, actor, room_id):
     """A refresh hint for the existing chat poll. Do not reveal other rooms' activity."""
     view = _View(db, now, hub, actor)
     policy = hub.policy(db, now, actor)
+    installed = org_peer_access.installed(db, "org_app_cards")
     if room_id is None and actor == "owner":
-        rows = _rows(db, "1", (), "ORDER BY c.seq DESC")
-    else:
-        store.integer(room_id, 1, _MAX, "group")
-        rows = _channel_rows(db, room_id, _stay(db, actor, room_id))
-    return _stamp(view, policy, rows)
+        return _stamp(view, policy, installed=installed)
+    store.integer(room_id, 1, _MAX, "group")
+    return _stamp(view, policy, f"group:{room_id}", _stay(db, actor, room_id), installed=installed)
 
 
-def _channel_rows(db, room, after, *, installed=None):
-    return _rows(db, "c.thread=? AND c.event>?", (f"group:{room}", after),
-                 "ORDER BY c.seq DESC", installed=installed)
+def _form_values(db, column, **prefix):
+    """Seek each distinct leading-index key, without passing its duplicates."""
+    condition = "c.mode='form'" + "".join(f" AND c.{name}=?" for name in prefix)
+    args = tuple(prefix.values())
+    cursor, extra = (), ""
+    while row := db.execute(f"""SELECT c.{column} FROM org_app_cards c WHERE {condition}{extra}
+                                ORDER BY c.{column} LIMIT 1""", (*args, *cursor)).fetchone():
+        cursor = (row[0],)
+        yield row[0]
+        extra = f" AND c.{column}>?"
 
 
-def _stamp(view, policy, rows):
-    return digest([policy, next((row["seq"] for row in rows if view.card(row)), 0)])
+def _form_keys(db, thread):
+    for room in ((thread,) if thread else _form_values(db, "thread")):
+        for author in _form_values(db, "actor", thread=room):
+            for app in _form_values(db, "app", thread=room, actor=author):
+                yield room, author, app
+
+
+def _visible_form(view, thread, author, app, after):
+    db = view.db
+    condition = "c.mode='form' AND c.thread=? AND c.actor=? AND c.app=? AND c.event>?"
+    args = (thread, author, app, after)
+    head = next(_rows(db, condition, args, "ORDER BY c.event DESC LIMIT 1", installed=True), None)
+    if not head:
+        return False
+    if view.card(head):
+        return True
+    # The newest form may be in a hidden branch or from an old grant. Check
+    # distinct exact sources first, not every older duplicate's audience.
+    condition += " AND c.event<?"
+    args += (head["event"],)
+    valid = {row["checksum"] for row in _rows(db, condition, args, installed=True,
+                 columns="DISTINCT c.actor,c.app,c.revision,c.source,c.checksum") if view.source(row)}
+    if not valid:
+        return False
+    condition += " AND c.checksum IN (SELECT value FROM json_each(?))"
+    args += (store.compact(sorted(valid)),)
+    return any(view.card(row) for row in _rows(db, condition, args, "ORDER BY c.event DESC", installed=True))
+
+
+def _stamp(view, policy, thread=None, after=0, *, installed):
+    if not installed:
+        return digest([policy, 0])
+    db = view.db
+    condition, args = ("c.thread=? AND c.event>?", (thread, after)) if thread else ("1", ())
+    latest = next((row["seq"] for row in _rows(db, condition, args, "ORDER BY c.seq DESC", installed=True)
+                   if view.card(row)), 0)
+    # A snapshot survives its author's personal opt-out; an older blank form
+    # made under that grant does not. Witness only currently visible forms,
+    # once per author and app, without revisiting ordinary result history.
+    visible, enabled = set(), {}
+    for room, author, app in _form_keys(db, thread):
+        key = author, app
+        if key not in enabled:
+            access = view.hub.access(db, view.now, *key)
+            enabled[key] = bool(access and access.enabled)
+        if enabled[key] and key not in visible and _visible_form(view, room, author, app, after):
+            visible.add(key)
+    return digest([policy, latest] + ([sorted(visible)] if visible else []))
 
 
 def channel_stamps(db, now, hub, actor, grants):
@@ -610,5 +679,4 @@ def channel_stamps(db, now, hub, actor, grants):
     view = _View(db, now, hub, actor)
     policy = hub.policy(db, now, actor)
     installed = org_peer_access.installed(db, "org_app_cards")
-    return {g["id"]: _stamp(view, policy, _channel_rows(
-                db, g["id"], g["joined_after"], installed=installed)) for g in grants}
+    return {g["id"]: _stamp(view, policy, f"group:{g['id']}", g["joined_after"], installed=installed) for g in grants}

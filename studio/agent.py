@@ -70,7 +70,9 @@ class Agent:
                               (self.identity, self.actor)).fetchone():
                 raise ValueError("The file belongs to a different agent.")
             if write:
+                from . import agent_activity
                 agent_store.install_queue(db)
+                agent_activity.install(db)
             yield db
 
     async def screen_request(self):
@@ -181,7 +183,7 @@ class Agent:
             matches = []
             for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
                 # Expand the note only. A phrase in the query stays one concept.
-                indexed = _terms(row["text"], index=True, subphrases=True)
+                indexed = _terms(row["text"])
                 score = len(terms.intersection(indexed))
                 if score:
                     matches.append((score, dict(row)))
@@ -781,6 +783,7 @@ class Agent:
 
     def withdraw(self, operation):
         """Cancel delivery locally before requesting a durable Studio withdrawal."""
+        from .client_connector import WorkspaceOffline
         with self.store(write=True) as db:
             item = db.execute("""SELECT * FROM selected WHERE operation=?
                 AND kind IN ('memory','tool','result')""", (operation,)).fetchone()
@@ -790,7 +793,10 @@ class Agent:
                 db.execute("""UPDATE selected SET state='withdrawing',
                     reason='Reconnect to confirm the withdrawal.' WHERE operation=?""", (operation,))
         if item:
-            return self._withdraw_selected(item)
+            try:
+                return self._withdraw_selected(item)
+            except WorkspaceOffline:
+                return False  # The local withdrawal is durable, but Studio is unavailable.
         return self._connected().withdraw(self._binding, operation)
 
 

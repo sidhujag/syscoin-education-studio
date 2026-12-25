@@ -1,10 +1,10 @@
-import { $, node, button, localTimestamp as stamp } from "./ui.js";
+import { $, node, button, elementPlacement, localTimestamp as stamp } from "./ui.js";
 import { dollars, operations } from "./learning.js";
 
 const names={...operations,private_patch:"Prepare a private patch",ordinary:"Historical hosted model calls",helper:"Historical hosted child calls",
   tasks:"Reviewed tasks",unscored:"Other tasks",tools:"Tool adoptions",tool_runs:"Tool runs",
   voice:"Voice",studies:"Studies",compute:"Compute",rentals:"Rentals"};
-const state={active:"Granted",daily_limit:"Daily limit reached",budget_limit:"Budget limited",
+const state={active:"Granted",paused:"Needs new approval",daily_limit:"Daily limit reached",budget_limit:"Budget limited",
   unavailable:"Target unavailable",private:"Private",pending:"Awaiting review",checked:"Awaiting approval",
   rejected:"Rejected",approved:"Approved",rolled_back:"Rolled back",withdrawn:"Withdrawn",failed:"Tests failed"};
 const decision={next:"Next turn",objective:"Objective",measured:"Based on checks",submit:"Submitted",
@@ -107,6 +107,10 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
   form.append(body);dialog.append(form);
   buttons.append(close);
   let pending,waiting=false,done=false,confirmed,scope=repairScope(item,version);
+  function focusFeedback(target,reveal){
+    target.focus({preventScroll:true});
+    if(reveal&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",inline:"nearest"});
+  }
   function update(data){
     const latest=data?.calculation_repairs?.find(row=>row.work===item.work&&row.failed_work===item.failed_work);
     if(!active()||!latest){done=true;dialog.close();return;}
@@ -114,13 +118,18 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
     const next=repairScope(latest,data.version);
     if(scope===next)return;
     scope=next;
+    const prior=document.activeElement,removing=content.contains(prior)||fields.contains(prior)||prior===submit;
+    const reveal=removing&&elementPlacement(prior)?.full;
     title.textContent=repairLabel(latest);
     content.replaceChildren(repairResults(latest));
     if(!done||(confirmed&&latest.status!==confirmed)){
       confirmed=null;
       status.textContent="This evidence changed. Reopen the review to use the latest version.";
       done=true;fields.hidden=submit.hidden=true;
-      close.focus();
+      // Only a control removed by this revision needs the safe Close
+      // launcher. A reader already on the title or receipt stays there.
+      if(removing&&[prior,document.body].includes(document.activeElement)&&!prior.getClientRects().length)
+        focusFeedback(close,reveal);
     }
   }
   const replace=item.status==="checked"&&item.can_recheck===true;
@@ -191,17 +200,32 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
         pending={request_id:crypto.randomUUID(),work:item.work,failed_work:item.failed_work,version,
           revision:item.revision,expected:expected.value.trim(),controls:"["+controls.join(",")+"]"};
       }
-      waiting=fields.disabled=submit.disabled=close.disabled=true;
+      const prior=document.activeElement;
+      let owned=prior===submit||fields.contains(prior),reveal=owned&&elementPlacement(prior)?.full;
+      const moved=()=>{owned=false;};
       status.textContent="Checking…";
+      // Park only the submitted focus, revealing it if the prior control
+      // was in view. A short or enlarged form can also scroll its footer.
+      if(owned){
+        status.tabIndex=-1;focusFeedback(status,reveal);
+        owned=document.activeElement===status;
+        if(owned)status.addEventListener("blur",moved,{once:true});
+      }
+      waiting=fields.disabled=submit.disabled=close.disabled=true;
+      const outer=dialog.scrollTop,inner=body.scrollTop;
+      // Capture before rendering the result: a changed status or hidden
+      // fields can reflow the form without a newer reading action.
+      const keepReveal=()=>{reveal=reveal&&dialog.scrollTop===outer&&body.scrollTop===inner;};
       try{
         const result=await api("calculation-check",pending);
         if(!active()||!dialog.open)return;
         if(!result?.ok||result.work!==item.work||typeof result.passed!=="boolean"||result.version!==version)throw Error();
-        done=true;fields.hidden=submit.hidden=true;
+        keepReveal();done=true;fields.hidden=submit.hidden=true;
         confirmed=result.passed?"checked":"mismatch";
         status.textContent=result.passed?"All results matched.":"Results differed. Repair credit remains on hold.";
       }catch(error){
         if(!active()||!dialog.open)return;
+        keepReveal();
         if(error.status===409){
           done=true;fields.hidden=submit.hidden=true;
           status.textContent="The work changed. Reopen the review to check the latest version.";
@@ -212,9 +236,11 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
         else unconfirmed();
       }finally{
         waiting=close.disabled=false;
+        status.removeEventListener("blur",moved);
       }
-      if(done){close.focus();refresh();}
-      else submit.focus();
+      if(owned&&document.activeElement===status&&active()&&dialog.open)
+        focusFeedback(done?close:submit,reveal);
+      if(done)refresh();
     };
   }
   form.append(status,buttons);

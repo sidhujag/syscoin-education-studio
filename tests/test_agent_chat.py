@@ -166,6 +166,85 @@ class Scenarios:
         with self.assertRaises(ValueError):
             self.ada.work.sync()
 
+    def test_current_work_scope_skips_departed_roster_without_changing_placement_history(self):
+        from studio import org_peer_access as access, org_worklog
+        from tests.test_peer_records import need
+        from contextlib import contextmanager
+        task=self.ada.work.publish(need(),grant=self.ada.work.sync()["grant"],operation="scope-current-work")["id"]
+        def read():
+            work=[]
+            database=store.database
+            @contextmanager
+            def measured(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:
+                        yield db
+                    finally:
+                        db.set_progress_handler(None,0)
+            with patch.object(store,"database",measured):
+                page=self.ada.work.sync()
+                with store.database(self.team.path) as db:
+                    owner=org_worklog.View(db,self.team.now,"owner").page()
+            self.assertIn(task,{row["id"] for row in page["records"]})
+            self.assertIn(f"peer:{task}",{row["key"] for row in owner["items"]})
+            return (page,owner),len(work)
+        before,small=read()
+        prior=self.lead.work.placements()
+        with self.team.db() as db:
+            # A departed seat retains its real application, position and
+            # reading history. These are not current reporting-lineage facts.
+            count=6000
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                personality,interests,active,created_at,retired_at)
+                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                ((f"scope-old-{i}",self.ids["Ada"],f"Former colleague {i}") for i in range(count)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,?,?,?, 'old',1)""",
+                ((self.team.batch,"left" if i%2 else "placed",f"scope-old-{i}",f"old-scope-ref-{i}")
+                 for i in range(count)))
+            db.executemany("INSERT INTO org_peer_positions VALUES(?,2)",
+                ((f"scope-old-{i}",) for i in range(count)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",
+                ((f"scope-old-{i}",) for i in range(count)))
+        after,large=read()
+        self.assertEqual(after,before)
+        self.assertLessEqual(large,small+40)
+        current=self.lead.work.placements()
+        self.assertCountEqual([p["name"] for p in prior["packet"]["applications"]],
+                         [p["name"] for p in current["packet"]["applications"]])
+        # Existing placement drafts still pin the complete position history.
+        self.assertNotEqual(prior["stamp"],current["stamp"])
+        with self.team.db() as db:
+            db.execute("UPDATE org_peer_positions SET revision=3 WHERE actor='scope-old-0'")
+            scope=access.Scope(db,self.team.now,self.ids["Ada"])
+            self.assertIsNone(scope.seat("scope-old-0"))
+            self.assertTrue(set(scope._changes)<=set(scope._members))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_positions WHERE actor LIKE 'scope-old-%'").fetchone()[0],count)
+        updated=self.lead.work.placements()
+        self.assertEqual(updated["packet"],current["packet"])
+        self.assertNotEqual(updated["stamp"],current["stamp"])
+        self.assertEqual(read()[0],before)
+
+    def test_current_work_scope_reads_legacy_indexless_roster_without_upgrading(self):
+        from studio import org_peer_access as access
+        def snapshot(db):
+            scope=access.Scope(db,self.team.now,self.ids["Ada"])
+            communication=access.Scope(db,self.team.now,self.ids["Ada"],read_only=True)
+            return (list(scope._members), scope._arrivals, scope._ops, scope.grant,
+                    {actor:scope.seat(actor) for actor in scope._members},
+                    {actor:communication.seat(actor) for actor in communication._members})
+        with self.team.db() as db:
+            before=snapshot(db)
+            db.execute("DROP INDEX org_active_role")
+            db.execute("DROP INDEX org_arrival_member_latest")
+        with store.database(self.team.path) as db:
+            db.execute("PRAGMA query_only=ON")
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            self.assertEqual(snapshot(db),before)
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('org_active_role','org_arrival_member_latest')").fetchone())
+
     def test_contact_directory_reads_one_current_relationship_snapshot(self):
         from studio import org_arrival_mail
         from tests.independent_fixtures import place
@@ -1561,11 +1640,19 @@ class Scenarios:
             current,work=read(db)
             self.assertEqual(current,initial)
             self.assertLessEqual(work,baseline+20)
-            # Current authority never loads a retired revision. Placement
-            # offers bind the original full ledger separately.
+            # Placement offers still bind the original full revision map,
+            # independently of the active communication and Work scopes.
+            from studio import org_peer_placement
             broad=org_peer_access.Scope(db,self.team.now,None,owner=True)
             self.assertNotIn("archive-scope-11999",broad._changes)
             self.assertEqual(org_peer_access.position_revisions(db)["archive-scope-11999"],1)
+            founder=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",
+                               (self.ids["lead"],)).fetchone()
+            with patch.object(org_peer_placement,"digest",wraps=org_peer_placement.digest) as pin:
+                preview=org_peer_placement._preview(db,self.team.now,founder,False)
+            basis=pin.call_args.args[0]
+            self.assertEqual(basis[3]["archive-scope-11999"],1)
+            self.assertEqual(preview["stamp"],org_peer_placement.digest(basis))
             # The latest application is authoritative even when an older
             # application was placed. Neither scope may revive its seat.
             db.execute("SAVEPOINT superseded_scope")

@@ -567,6 +567,36 @@ test("A task linked to a reply reopens the canonical thread and recovers its dra
   assert.equal(await p.evaluate(()=>home.hasDraft()),false);
 });
 
+for(const width of [320,1180])test("Pass27 passive participant person pane retains unchanged visible task metadata at "+width,async t=>{
+  const p=await mount(t,width);
+  if(width<500)await button(p,"Workspace").click();
+  await p.locator('.ph-nav[data-anchor="tasks"]').click();
+  if(width<500)await button(p,"Workspace").click();
+  await p.locator('.ph-list [data-anchor="member:ana"]').click();
+  const side=p.locator(".ph-side"),task=side.locator('[data-anchor="task:peer:3"]'),head=side.locator(".ph-heading h2");
+  await task.waitFor();await task.focus();
+  assert.ok(await task.evaluate(el=>el===document.activeElement));
+  const old=await task.elementHandle(),previous=await head.elementHandle();
+  const selected=await head.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();});
+  assert.equal(selected,"Ana Cruz");
+  await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.members[1].name="Updated unrelated public member";await home.refresh();});
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+  assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.ok(await previous.evaluate(el=>el.isConnected));
+  assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
+  await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.tasks[0].title="Updated educational note";await home.refresh();});
+  assert.match(await task.innerText(),/Updated educational note/);
+  assert.ok(!await old.evaluate(el=>el.isConnected));
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+  await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.tasks[0].workers.push("kai");await home.refresh();});
+  assert.match(await task.innerText(),/Updated unrelated public member/);
+  const worker=await task.elementHandle();
+  await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.members[1].name="Updated visible worker";await home.refresh();});
+  assert.match(await task.innerText(),/Updated visible worker/);
+  assert.ok(!await worker.evaluate(el=>el.isConnected));
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+});
+
 for(const width of [320,1180])test("Independent participant public Tasks retains unchanged keyboard row at "+width,async t=>{
  const p=await mount(t,width);
  if(width<500)await button(p,"Workspace").click();

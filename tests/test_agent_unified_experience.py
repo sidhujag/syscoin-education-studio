@@ -395,6 +395,68 @@ class UnifiedExperience(TestCase):
             found=attention.observations(db,self.agent,["studio_chat"],query="Juniper",limit=12)
             self.assertTrue(any(DM in i["body"].get("text","") for i in found))
 
+    def test_recent_studio_sources_seek_signed_history_without_changing_retained_scope(self):
+        from studio import agent_store
+        dm,_,_=self.seed_shared()
+        self.seed_callback()
+        agent_messages.consume_observations(self.agent,[dm],retain=True)
+        with self.agent.store(write=True) as db:
+            scope=agent_messages._scope(db)
+            message=json.loads(db.execute("SELECT payload FROM arrival_observations WHERE event=?",(dm,)).fetchone()[0])
+            # Old indexless restored image: many current pending observations,
+            # scarce retained items, another placement and discarded originals.
+            db.execute("DROP INDEX IF EXISTS arrival_observations_recent")
+            for i in range(12000):
+                key=10000+i
+                observed=self.live.now-1000-i%5
+                body=dict(message,id=key,at=observed-i%7)
+                if i%7==0:
+                    body.pop("at",None)
+                db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                    (*(scope if i%10 else ("other-workspace",*scope[1:])),key,
+                     agent_store.encode(body) if i%9 else None,observed,1))
+
+        def read(approved,retained=None):
+            with self.agent.store() as db:
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    page=attention.observations(db,self.agent,approved,limit=12,retained=retained)
+                finally:
+                    db.set_progress_handler(None,0)
+                return page,len(ticks)
+
+        def indexed(event=None):
+            with self.agent.store() as db:
+                return (bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations_recent'").fetchone()),
+                        db.execute("SELECT count(*) FROM arrival_observations WHERE event=?",(event,)).fetchone()[0])
+
+        both=["studio_chat","studio_callbacks"]
+        old,work=read(both)
+        callbacks,callback_work=read(["studio_callbacks"])
+        retained,retained_work=read(both,True)
+        self.assertGreater(work,1000)
+        self.assertEqual(indexed(),(False,0))  # Opening old state is read-only.
+        new=self.owner("message",member_id="coordinator",body="Latest signed observation.")["event_id"]
+        with patch.object(agent_messages,"_acknowledge_events",side_effect=RuntimeError("Local rollback")):
+            with self.assertRaises(RuntimeError):
+                self.catch()
+        self.assertEqual(indexed(new),(False,0))
+        self.assertEqual(self.catch(),"caught_up")
+        self.assertEqual(indexed(new),(True,1))
+        now,new_work=read(both)
+        latest=next(i for i in now if i["source_id"]==new)
+        self.assertEqual(now,sorted([*old,latest],key=attention._chronological,reverse=True)[:12])
+        self.assertLess(new_work,work//20)
+        current,callback_now=read(["studio_callbacks"])
+        self.assertEqual(current,callbacks)
+        self.assertLess(callback_now,callback_work//20)
+        current,retained_now=read(both,True)
+        self.assertEqual(current,retained)
+        self.assertLess(retained_now,retained_work+30)
+        self.assertEqual(self.catch(),"caught_up")
+        self.assertEqual(indexed(new),(True,1))
+
     def test_bounded_pending_inbox_matches_all_scoped_sources(self):
         from studio import agent_mailbox,agent_store
         self.seed_shared()

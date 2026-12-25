@@ -15,7 +15,14 @@ _TEXT = ("title", "body", "source", "name")
 
 def _entry(key, kind, text, at, *, scope="Studio", status="reference", task_key="",
            version="", checked="", revision=0, example="", published=False):
-    summary = " ".join(text["body"].split())
+    body = text["body"]
+    # A 180-codepoint preview needs at most 91 complete words: even
+    # one-codepoint words separated by spaces then occupy 181 codepoints.
+    # split's last part is the unprocessed remainder, not another full word.
+    words = body.split() if len(body) <= 180 else body.split(None, 91)
+    if len(words) > 91:
+        words.pop()
+    summary = " ".join(words)
     return dict(key=key, kind=kind, title=text["title"], byline=text["name"],
                 summary=summary if len(summary)<=180 else summary[:179].rstrip()+"…",
                 body=text["body"], source=text["source"], scope=scope, timestamp=int(at),
@@ -147,9 +154,11 @@ def _entries(db, now, scope, kind, detail):
         yield from _guides(db, now, scope if family!="starter" else None, ref)
 
 
-def _rank(entries, query):
-    terms = set(islice(dict.fromkeys(knowledge._terms(query)), knowledge.MAX_TERMS))
-    for item in entries:
+def _ranker(query):
+    """Prepare lexical terms once for the caller's current reference search."""
+    terms = set(islice(dict.fromkeys(knowledge._terms(query)), knowledge.MAX_TERMS)) if query else set()
+
+    def rank(item):
         exact = score = 0
         if query:
             title = library.title_key(item["title"])
@@ -157,10 +166,19 @@ def _rank(entries, query):
             for field, weight in (("title", 4), ("byline", 3), ("source", 2), ("body", 1), ("example", 1)):
                 text = item[field]
                 if text:
-                    score += weight * len(terms.intersection(knowledge._terms(text, index=True, subphrases=True)))
+                    score += weight * len(terms.intersection(knowledge._terms(text)))
             if not exact and not score and query not in title:
-                continue
-        yield (exact, score, item["timestamp"], item["key"]), item
+                return None
+        return exact, score, item["timestamp"], item["key"]
+
+    return rank
+
+
+def _rank(entries, query):
+    rank = _ranker(query)
+    for item in entries:
+        if match := rank(item):
+            yield match, item
 
 
 def _scope(db, now):

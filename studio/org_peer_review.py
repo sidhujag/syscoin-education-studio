@@ -57,12 +57,12 @@ def _view(db, actor, now, *, standing=False, deployment=None):
         return empty
     if scope.seat(actor).rank=="staff":
         return empty
-    external = {r[0] for r in db.execute(
-        "SELECT member FROM org_arrivals WHERE sponsor='' AND state='placed' AND member!=''")}
+    external = {member for member,row in scope._arrivals.items()
+                if row[2]=='placed' and scope._ops[member]!='hosted'}
     if not external:
         return empty
     from . import org_peer_compute, org_peer_resources
-    events = org_peer_resources.overview(db,actor,now)["events"]
+    events = org_peer_resources.overview(db,actor,now,current=(scope,external))["events"]
     grants = ()
     if (deployment is None or deployment) and org_peer_compute.installed(db):
         compute = org_peer_compute.overview(db,actor,now,deployment=_build(db,deployment))

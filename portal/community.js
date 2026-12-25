@@ -48,10 +48,12 @@ export function communityPanel(api){
       const data=payload?await api("contribute",retry.request):await api("community");
       if(call!==seq||!account||data.owner!==(account.role==="owner"))return;
       if(payload)retry=null;
-      else {readInfo.replaceChildren();readInfo.remove();}
       const phase=data.projects.map(p=>[data.now<p.initial_end,data.now<p.end,
         p.members.some(m=>m.first_action&&data.now>=m.first_action+86400)]);
       const tag=JSON.stringify([data.can_invite,data.projects,phase]);
+      // Both successful read and contribution responses contain the fresh
+      // projects view. Clear only the obsolete read warning.
+      readInfo.replaceChildren();readInfo.remove();
       if(payload||tag!==last||!passive){
         last=tag;draw(data,payload);
       }

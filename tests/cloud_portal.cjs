@@ -15323,3 +15323,26 @@ for(const width of [320,1180])test("Public receipts · changed source, labels an
   assert.equal(await p.locator("#project-receipts button").count(),0);
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Community read recovery clears stale read warning after successful contribution at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});
+ user.community=true;
+ const person={id:9,revision:1,state:"active",posts:[]};
+ const project={id:"trial",label:"Feedback",brief:"Share feedback.",kind:"general",start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
+ const fresh=()=>({owner:false,can_invite:false,now,projects:[project]});
+ handlers.community=fresh;
+ await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),note=panel.locator('[data-key="post-9"] [name=body]'),status=panel.locator("[data-community-read]");
+ await note.fill("An ordinary mocked contribution");await pauseAfterSetup(p);
+ handlers.community=()=>({status:503,error:"Unavailable"});
+ await p.clock.fastForward(23000);await status.waitFor();
+ handlers.contribute=()=>{person.posts.push({id:1,kind:"question",body:"An ordinary mocked contribution",source:"",state:"open",created:now});return fresh();};
+ await panel.locator('[data-key="post-9"] [name=action]').selectOption("question");
+ const response=p.waitForResponse(r=>r.url().endsWith("op=contribute"));
+ await panel.getByRole("button",{name:"Share with the owner"}).click();
+ assert.equal((await response).status(),200);
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ assert.equal(posts.length,1);assert.equal(posts[0].op,"contribute");
+ assert.equal(await note.inputValue(),"");
+ assert.equal(await status.count(),0,await status.allTextContents());
+});

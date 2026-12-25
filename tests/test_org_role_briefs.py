@@ -22,7 +22,7 @@ class Assignments(TestCase):
         self.team.setUp()
 
     def test_habit_follows_the_member_but_private_context_stays_out_of_meet(self):
-        from studio import client_dialogue, org_personality
+        from studio import client_dialogue
         habit="Check who is waiting before proposing a handoff."
         thought="I should ask privately about the Rowan decision."
         incident="A discussion about the cobalt rehearsal."
@@ -31,13 +31,14 @@ class Assignments(TestCase):
             assign(db,actor)
             turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
                 VALUES(?,1,?,?,?,'completed')""",(actor,self.team.now,self.team.now+30,"test")).lastrowid
-            view=org_personality.apply(db,store.member(db,actor),turn,self.team.now,
-                dict(action="add",kind="habit",id=0,perspective=thought,text=habit,why=incident))
-            self.assertEqual(view,thought)
-            db.execute("UPDATE org_minds SET outlook=? WHERE id=?",(view,actor))
+            hosted.seed_trait(db,actor,turn,self.team.now,habit,incident,thought)
+            db.execute("UPDATE org_minds SET outlook=? WHERE id=?",(thought,actor))
             db.execute("UPDATE org_members SET name='Brook' WHERE id=?",(actor,))
         self.team.restart()
         with store.database(self.team.path) as db:
+            self.assertEqual(tuple(db.execute("SELECT member_id,text,why FROM org_traits WHERE id=?",(turn,)).fetchone()),
+                             (actor,habit,incident))
+            self.assertEqual(db.execute("SELECT body FROM org_outlooks WHERE id=?",(turn,)).fetchone()[0],thought)
             for shared in (True,False):
                 for name in (actor,"auxpow"):
                     who=store.member(db,name)

@@ -13741,17 +13741,17 @@ for(const [width,height] of [[320,340],[1180,280]])test("Pass116 diagnostic · c
  assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const scale of [1,2])for(const mode of ["amend","review subjects","earlier evidence","close control","clipped","wheel","wheel return","first blur","newer focus"])test("Pass65 earlier Research last card passive keyboard retirement "+width+" text="+scale+" "+mode,async t=>{
+for(const width of [320,1180])for(const scale of [1,2])for(const mode of ["amend","review subjects","earlier evidence","close control","clipped","wheel","wheel return","first blur","newer focus",...(scale===1?["revision refresh","label refresh","stationary refresh","refocus refresh","changed witness"]:[])])test("Pass65 earlier Research last card passive keyboard retirement "+width+" text="+scale+" "+mode,async t=>{
  const {p,open,user,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
  await p.setViewportSize({width,height:420});await pauseBeforeOpen(p,2);
  const scope={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",brief:"A static educational reference passage.",criterion:"Compare the current public educational notes.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
  if(mode==="review subjects")scope.decision="propose";
- if(mode==="earlier evidence"){scope.decision="verify";scope.job=13;}
+ if(mode==="earlier evidence"||mode==="changed witness"){scope.decision="verify";scope.job=13;}
  let research=[scope];const items=Array.from({length:6},(_,i)=>({id:i+1,category:"Project",lead_id:"eng",title:"Earlier public education notes and independent documentation comparison "+i,status:"active",updated_at:now-i}));
  handlers.briefing=()=>({items,threads:[],retired:[],research,research_readers:["eng"]});
  await open("/#activity");const panel=p.locator("#research-scopes"),summary=panel.locator(":scope > summary"),heading=p.locator("#initiatives-title");await summary.waitFor();
  await summary.press("Enter");
- const name=mode==="review subjects"?"Review subjects":mode==="earlier evidence"?"Review earlier evidence":mode==="close control"?"Close assignment":"Amend scope";
+ const name=mode==="review subjects"?"Review subjects":["earlier evidence","changed witness"].includes(mode)?"Review earlier evidence":mode==="close control"?"Close assignment":"Amend scope";
  const action=panel.getByRole("button",{name,exact:true});await action.waitFor();
  if(scale===2){await p.emulateMedia({forcedColors:"active"});await p.evaluate(()=>{const nodes=[...document.querySelectorAll("#research-scopes summary,#research-scopes button,#research-scopes p,#research-scopes small,#initiatives-title")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));});}
  for(let i=0;i<6&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
@@ -13759,11 +13759,26 @@ for(const width of [320,1180])for(const scale of [1,2])for(const mode of ["amend
  await action.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
  const measure=()=>action.evaluate(e=>{const r=e.getBoundingClientRect(),h=document.getElementById("initiatives-title").getBoundingClientRect();return {focus:e===document.activeElement,y:scrollY,top:r.top,bottom:r.bottom,h:innerHeight,heading:[h.top,h.bottom]};});
  const before=await measure();assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
- if(["clipped","wheel","wheel return","first blur"].includes(mode)){
+ if(["clipped","wheel","wheel return","first blur","revision refresh","label refresh","refocus refresh","changed witness"].includes(mode)){
   await p.mouse.move(width/2,180);await p.mouse.wheel(0,mode==="clipped"?300:25);await p.waitForFunction(y=>scrollY>y,before.y);await p.waitForTimeout(80);
-  if(mode==="wheel return"||mode==="first blur"){await p.mouse.wheel(0,before.y-(await measure()).y);await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y);await p.waitForTimeout(80);}
+  if(["wheel return","first blur","revision refresh","label refresh","refocus refresh","changed witness"].includes(mode)){await p.mouse.wheel(0,before.y-(await measure()).y);await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y);await p.waitForTimeout(80);}
  }
- if(mode==="first blur"){
+ if(["revision refresh","label refresh","stationary refresh","refocus refresh","changed witness"].includes(mode)){
+  const previous=await measure();await action.evaluate(e=>window.p65PriorAction=e);
+  if(mode==="label refresh"){
+   const members=handlers.snapshot().members;members.find(m=>m.id===scope.author).name="Revised author";
+  }else research=[{...scope,...(mode==="changed witness"?{job:14}:{scope_revision:3})}];
+  const readCount=reads.filter(op=>op==="briefing").length;
+  await p.clock.fastForward(16000);
+  await p.waitForFunction(()=>!window.p65PriorAction.isConnected);
+  await action.waitFor();
+  assert.match(await panel.innerText(),mode==="label refresh"?/Revised author/:mode==="changed witness"?/Past work #14/:/#7 v3/);
+  const restored=await measure();
+  assert.ok(restored.focus&&restored.top>=0&&restored.bottom<=restored.h&&Math.abs(restored.y-previous.y)<=1,
+    JSON.stringify({previous,restored}));
+  assert.equal(reads.filter(op=>op==="briefing").length,readCount+1);
+ }
+ if(mode==="first blur"||mode==="refocus refresh"){
   await p.keyboard.press("Shift+Tab");assert.ok(await action.evaluate(e=>e!==document.activeElement));await p.keyboard.press("Tab");assert.ok(await action.evaluate(e=>e===document.activeElement));
   // Native first blur/refocus resets deliberate reader motion. Return to
   // the same fixture geometry without creating another wheel gesture.
@@ -13781,8 +13796,9 @@ for(const width of [320,1180])for(const scale of [1,2])for(const mode of ["amend
  console.log("PASS65_RESEARCH_RETIRE",JSON.stringify({width,scale,mode,before,chosen,after,posts}));
  if(mode==="newer focus")assert.ok(await p.evaluate(()=>p65Newer===document.activeElement));
  else assert.ok(after.focus,JSON.stringify(after));
- if(["amend","review subjects","earlier evidence","close control","first blur"].includes(mode))assert.ok(after.top>=-1&&after.bottom<=after.h+1,JSON.stringify(after));
+ if(["amend","review subjects","earlier evidence","close control","first blur","stationary refresh","refocus refresh","changed witness"].includes(mode))assert.ok(after.top>=-1&&after.bottom<=after.h+1,JSON.stringify(after));
  else assert.deepEqual(after.reveals,[]);
+ if(["stationary refresh","refocus refresh","changed witness"].includes(mode))assert.deepEqual(after.reveals,["initiatives-title"]);
  if(marker){const top=await p.locator('#initiatives [data-key="'+marker.key+'"]').evaluate(e=>e.getBoundingClientRect().top);assert.ok(Math.abs(top-marker.top)<=1,JSON.stringify({marker,top,chosen,after}));}
  assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
 });

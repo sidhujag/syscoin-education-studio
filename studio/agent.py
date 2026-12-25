@@ -41,7 +41,7 @@ class Agent:
         if action in ("deliver", "poll") and reply["state"] == "placed" and (
                 action == "deliver" or "checksum" in data):
             from . import agent_mail_outbox
-            agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"])
+            agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"],agent=self)
         if (action=="voice" and data.get("enabled") is False and reply["state"]=="placed"
                 and reply["result"].get("enabled") is False):
             from . import agent_live

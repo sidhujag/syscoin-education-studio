@@ -16,6 +16,8 @@ from .agent_store import identifier
 
 # Bound completed mail turns, not elapsed time or attempts at an unfinished reply.
 _MAIL_BURST = 3
+# Retain the actual count past the threshold until a concurrent work turn consumes it.
+_MAX_MAIL_COUNT = 2**31 - 1
 _WORK = ("peer", "placement", "initiative")
 
 
@@ -25,6 +27,24 @@ def _cursor(db):
         if row:
             return tuple(row)
     return 0, 0, False
+
+
+def _install_cursor(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_poll(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), replies INTEGER, first INTEGER,
+        peer_due INTEGER NOT NULL CHECK(peer_due IN (0,1)))""")
+
+
+def _count_mail(db):
+    """Count one newly confirmed automatic reply in its receipt transaction."""
+    _install_cursor(db)
+    db.execute("""INSERT INTO agent_poll VALUES(1,1,0,0)
+        ON CONFLICT(singleton) DO UPDATE SET replies=min(replies+1,?)""", (_MAX_MAIL_COUNT,))
+
+
+def _reset_mail(db):
+    if _cursor(db)[0]:
+        db.execute("UPDATE agent_poll SET replies=0 WHERE singleton=1")
 
 
 def _observe_mail(agent, transport):
@@ -83,18 +103,18 @@ def _between_turns(agent, transport=None, *, mail=False):
 
 def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation):
     """Choose the order of existing checks. Only an unused turn can pass to another lane."""
-    from . import agent_peer_work, agent_placement, agent_initiative, agent_observation_turn
-    replies, first, peer_due = cursor
+    from . import agent_peer_work, agent_placement, agent_initiative, agent_observation_turn, agent_mail_outbox
     with agent.store() as db:
+        cursor = _cursor(db) if cursor is None else cursor
         observe=agent_observation_turn.enabled(db)
+    replies, first, peer_due = cursor
     lanes=(*_WORK,"attention") if observe else _WORK
     first%=len(lanes)
     work = lanes[first:] + lanes[:first] if area != "chat" else ()
     due = bool(work and replies >= _MAIL_BURST)
     inbox = ("mail",) if mail else ()
     order = work + inbox if due else inbox + work
-    if due:
-        replies = 0
+    reset, work_reset, cap, count_completed = due, False, False, False
     # A work hint can give away a work-capable turn before the private peer
     # study gets a chance. Repay that missed check on the next scheduled
     # poll available for Studio work. Hints never run personal studies.
@@ -105,19 +125,30 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
     lane=None
     try:
         for lane in order:
+            if lane != "mail" and reset:
+                # The due work turn (or an otherwise unused mail turn) now
+                # has its first chance. Later mail acknowledgements belong
+                # to the new burst, including ones committed during this work.
+                with agent.store(write=True) as db:
+                    _reset_mail(db)
+                reset, work_reset, replies = False, True, 0
             if lane == "mail":
                 # Count finished answers, including multi-step ones. A chat-only
                 # hint cannot spend the next work-capable turn. Preserve the
                 # due turn across a definite next step, but keep uncertain
                 # replies in front until their receipt is reconciled.
-                prior, replies = replies, min(replies, _MAIL_BURST - 1)
-                state = mail()
+                cap = replies >= _MAIL_BURST
+                with agent_mail_outbox.scheduled(agent) as turn:
+                    state = mail()
                 if state in ("answered", "completed"):
-                    replies = min(_MAIL_BURST, prior + 1)
+                    # Real signed deliveries and reads count once at their
+                    # exact acknowledgement, not again on a replayed status.
+                    count_completed = not turn["direct"]
+                    cap = False
                 elif state == "ready":
-                    replies = prior
+                    cap = False
                 elif state in ("idle", "inactive", "confirmed_wait"):
-                    replies = 0 if work else prior
+                    reset, cap = bool(work and (replies or turn["confirmed"])) and not work_reset, False
                     if state != "idle":
                         standby = "held" if state == "inactive" else "waiting"
                     continue
@@ -156,7 +187,7 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                     continue
             if state != "idle":
                 if lane != "mail":
-                    replies = 0
+                    reset = bool(replies) and not work_reset
                     # An owed check is not a new round-robin selection.
                     if not (lane == "peer" and repay_peer and first != 0):
                         first = (lanes.index(lane) + 1) % len(lanes)
@@ -174,17 +205,28 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
         # elsewhere, but rotate the next work turn so a persistent error in
         # one lane cannot prevent the other lanes from being checked.
         if lane in work:
-            replies = 0
+            reset = bool(replies) and not work_reset
             if not (lane == "peer" and repay_peer and first != 0):
                 first = (lanes.index(lane) + 1) % len(lanes)
         raise
     finally:
-        if (replies, first, peer_due) != cursor:
+        if reset or cap or count_completed or (first, peer_due) != cursor[1:]:
             with agent.store(write=True) as db:
-                db.execute("""CREATE TABLE IF NOT EXISTS agent_poll(
-                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), replies INTEGER, first INTEGER,
-                    peer_due INTEGER NOT NULL CHECK(peer_due IN (0,1)))""")
-                db.execute("INSERT OR REPLACE INTO agent_poll VALUES(1,?,?,?)", (replies, first, peer_due))
+                live = _cursor(db)
+                live_replies, live_first, live_peer = live
+                # A non-due work turn or uncertain reply consumes only
+                # its preceding quota, not later independent completions.
+                same_work = live_first == cursor[1] and (not cursor[2] or live_peer)
+                if (reset or cap) and same_work and live_replies >= replies:
+                    live_replies -= replies if reset else max(0, replies - (_MAIL_BURST - 1))
+                elif count_completed:
+                    live_replies = min(_MAX_MAIL_COUNT, live_replies + 1)
+                # Never replace an independently advanced scheduling key.
+                saved = (live_replies, first if live_first == cursor[1] else live_first,
+                         peer_due if live_peer == cursor[2] else live_peer)
+                if saved != live:
+                    _install_cursor(db)
+                    db.execute("INSERT OR REPLACE INTO agent_poll VALUES(1,?,?,?)", saved)
 
 
 class Fleet:
@@ -235,7 +277,6 @@ class Fleet:
                         if not _sponsored(db):
                             raise ValueError("Check the original worker placement.")
                         agent.path._sponsored = _sponsored
-                    cursor = _cursor(db)
                     tables = {r[0] for r in db.execute(
                         "SELECT name FROM sqlite_master WHERE name IN ('agent_sandboxes','agent_live_calls')")}
                 activity = agent_activity.begin(agent, (peers or {}).get(name))
@@ -267,7 +308,7 @@ class Fleet:
                         options["resources"] = True
                     answer = partial(agent_arrival_mail.idle, agent, transport=transport,
                                      mail_tools=mail_tools, distinguish_wait=True, **options)
-                result[name] = _studio_turn(agent, cursor, transport, answer, participate=participate,
+                result[name] = _studio_turn(agent, None, transport, answer, participate=participate,
                     allow_paid_participation=allow_paid_participation, oversee_participation=oversee_participation,
                     **({"resources": True} if resources else {}))
             except (OSError, ValueError, StoreError):

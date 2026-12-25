@@ -1,5 +1,22 @@
 """Pin automatic deliveries without keeping a parallel transcript."""
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from . import agent_arrival as wire, agent_local, agent_store
+
+
+_SCHEDULED = ContextVar("scheduled_mail", default=None)
+
+
+@contextmanager
+def scheduled(agent):
+    """Only the worker's current mail lane counts an exact confirmed delivery."""
+    turn = {"agent": agent, "direct": False, "confirmed": False}
+    token = _SCHEDULED.set(turn)
+    try:
+        yield turn
+    finally:
+        _SCHEDULED.reset(token)
 
 
 class DeliveryConflict(ValueError):
@@ -27,11 +44,42 @@ def stage(db, reference, payload):
         raise DeliveryConflict("Check the original Studio delivery.")
 
 
-def confirm(db, reference, action, data, result):
+def _count(db, turn):
+    from . import agent_cloud
+    agent_cloud._count_mail(db)
+    turn["confirmed"] = True
+
+
+def _silent_read(db, turn, reference, event, source):
+    if not _has(db, "arrival_reads") or not _has(db, "arrival_incoming"):
+        return
+    row = db.execute("""SELECT r.stamp,r.evidence,p.actor FROM arrival_reads r
+        JOIN arrival_incoming i USING(reference,event), person p
+        WHERE reference=? AND event=? AND i.source=? AND i.started=i.source AND NOT r.blocked""",
+        (reference,event,source)).fetchone()
+    if not row:
+        return
+    from . import agent_inference, agent_mail_context
+    stamp, check, actor = row
+    request = (agent_mail_context._memory_request(stamp,check) if check.startswith("local1|")
+               else ("mail-answer:" if check else "mail-choose:")+stamp)
+    receipt = agent_inference.receipt(db,actor,request)
+    if receipt and receipt["state"] == "completed" and receipt["proposal"] == {"action":"read"}:
+        # A confirmed silent decision is terminal too. The original turn
+        # must not be reconsidered or counted again by an overlapping worker.
+        if db.execute("UPDATE arrival_reads SET blocked=1 WHERE reference=? AND event=? AND NOT blocked",
+                      (reference,event)).rowcount:
+            _count(db,turn)
+
+
+def confirm(db, reference, action, data, result, *, agent=None):
     """Called only after verifying the signature, request, placement and serial."""
     if not isinstance(result, dict) or type(result.get("event")) is not int:
         return
     from . import agent_messages
+    turn = _SCHEDULED.get()
+    if turn is not None and turn["agent"] is not agent:
+        turn = None
     reply = result["event"]
     if action == "deliver" and result.get("state") in ("delivered","read"):
         event, checksum = data.get("event"), agent_store.digest(data)
@@ -39,6 +87,10 @@ def confirm(db, reference, action, data, result):
                 and ((reply==event and result["state"]=="read" and data.get("body")=="")
                      or (reply>event and result["state"]=="delivered" and data.get("body")))):
             agent_messages.settle_observation(db,reference,event,data.get("source"),reply)
+            if turn is not None:
+                turn["direct"] = True
+                if result["state"] == "read":
+                    _silent_read(db,turn,reference,event,data.get("source"))
         if result["state"]=="read":
             return
     elif action == "poll" and set(result) in ({"event"},{"event","observation"}) and "checksum" in data:
@@ -61,6 +113,8 @@ def confirm(db, reference, action, data, result):
         (reply,reference,event,checksum)).fetchone()
     if not row:
         return
+    if turn is not None:
+        _count(db,turn)
     agent_messages.settle_observation(db,reference,event,row[0],reply)
     from . import agent_mail_log, agent_mail_archive
     args = db, reference, event, reply, row[0], checksum

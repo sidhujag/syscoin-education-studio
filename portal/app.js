@@ -27,6 +27,33 @@ const expandedBranches=new Set();
 const directReports=id=>reportsByManager.get(id)||[];
 const coordinatorId=()=>[...roster.values()].find(p=>p.rank==="coordinator")?.id;
 let messageCursor=null,pageTrail=[];
+// Unsent plain root drafts live only in this authorized page/session.
+// Group drafts retain their confirmed audience until explicit re-review.
+const plainDrafts=new Map();
+let draftTouched=false;
+const draftWarning=e=>{if(plainDrafts.size){e.preventDefault();e.returnValue="";}};
+function forgetPlain(key){
+  plainDrafts.delete(key);
+  if(!plainDrafts.size)window.removeEventListener("beforeunload",draftWarning);
+}
+function parkable(){
+  return owner()&&!retired&&!busy&&!voice.active()&&!pendingPost&&!tools.hasDraft()&&!profileEdits()&&!plainDrafts.has(conversation())&&
+    (thread?thread.startsWith("group:")&&audience&&!waitingRoster:roster.has(selected))&&chat.plainDraft();
+}
+function parkPlain(){
+  const draft=parkable(),key=conversation();
+  if(!draft||!key)return false;
+  plainDrafts.set(key,{draft,audience:thread?audience:null});
+  window.addEventListener("beforeunload",draftWarning);
+  return true;
+}
+function restorePlain(key){
+  const saved=plainDrafts.get(key);
+  if(!saved||draftTouched||!chat.restorePlain(saved.draft))return null;
+  forgetPlain(key);
+  return saved;
+}
+
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
 let returnMember=null,returnChannel=null;
 let memberDetails=null;
@@ -78,7 +105,7 @@ function syncApps(){
         if(!allowed()||!owner()||!roster.has(id))return "This person is no longer available.";
         const reason=switchReason();
         if(reason)return reason;
-        if(tools.hasDraft()||profileEdits()||selected!==id&&chat.hasDraft())
+        if(tools.hasDraft()||profileEdits()||selected!==id&&chat.hasDraft()&&!parkPlain())
           return "Finish your draft or save your changes before opening a profile.";
         if(selected!==id)inspect(id);
         else{
@@ -155,9 +182,9 @@ const profileEdits=()=>guidance.editing();
 const inspection=memberInspection(api,currentMember);
 const meetVideo=meetVideoSettings(api,()=>Date.now()<session?.expires_at*1000?currentMember():null);
 const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,
-  session:()=>session,updated:()=>refresh(),opened:row=>showConversation(row,true),
+  session:()=>session,updated:()=>refresh(),opened:row=>{parkPlain();showConversation(row,true);},
   confirmPeople(id){
-    if(!owner()||busy||retired||selected!=="group:"+id||pendingPost||!canLeaveChat())return;
+    if(!owner()||busy||retired||selected!=="group:"+id||pendingPost||!canLeaveChat(false))return;
     if((learning.hasDraft()||community.hasDraft()||hosting.hasDraft())&&
       !confirm("Discard other unsaved edits to confirm your account?"))return;
     location.assign("/signin.html?confirm=1#channel="+encodeURIComponent(id));
@@ -181,6 +208,9 @@ function keepChatFocus(){
 }
 $("detail").addEventListener("focusin",keepChatFocus);
 $("detail").addEventListener("input",keepChatFocus);
+// New typing during a delayed authorized read wins this visit. Keep the
+// earlier parked copy for the next open; never silently overwrite either.
+$("draft").addEventListener("input",()=>{if(plainDrafts.has(conversation()))draftTouched=true;});
 const switchingBusy="Finish the current operation before switching chats.";
 const conversation=()=>selected&&(thread||"dm:"+selected);
 const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>apps,
@@ -230,7 +260,7 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
   createReason(){
     const reason=switchReason();
     if(reason)return reason;
-    if(chat.hasDraft()||tools.hasDraft()||profileEdits())return "Save or clear your draft before creating a channel.";
+    if((chat.hasDraft()&&!parkable())||tools.hasDraft()||profileEdits())return "Save or clear your draft before creating a channel.";
   },
   create:()=>picker.open(null),
   close:leaveChat,
@@ -502,6 +532,7 @@ function portalStream(){
 }
 const stream=portalStream();
 function clean(){
+  plainDrafts.clear();window.removeEventListener("beforeunload",draftWarning);
   portraits.close();
   clearTimeout(sessionTimer);
   appLoad=null;apps?.clear();apps=null;
@@ -903,6 +934,7 @@ function memberName(id){
 }
 let openingHistory;
 function resetThread(){
+  draftTouched=false;
   apps?.leave();
   openingHistory?.abort();
   openingHistory=null;
@@ -969,7 +1001,7 @@ function openConversation(fresh=false){
   // restart the dashboard or queue behind a slow read on the serial socket.
   const box=$("messages");
   if(!box.childElementCount)box.append(loadingMessages());
-  requestHistory(fresh);
+  if(!thread&&plainDrafts.has(conversation()))refresh();else requestHistory(fresh);
 }
 function requestHistory(fresh=false){
   openingHistory?.abort();
@@ -1075,6 +1107,10 @@ function drawAudience(list){
     return;
   }
   waitingRoster=null;
+  if(!audience&&owner()&&!messageCursor){
+    const saved=restorePlain(list.thread);
+    if(saved?.audience)audience=saved.audience;
+  }
   const changed=audience&&(audience.revision!==next.revision||audience.id!==next.id);
   const review=checkingDelivery(next)||changed&&!!(chat.hasDraft()||pendingPost);
   const recipients=next.members.map(memberName).concat((next.people||[]).map(p=>p.name));
@@ -1153,6 +1189,7 @@ function adoptRoster(next){
   // A reserved seat in an older snapshot is not a person the owner can contact.
   state=next.founder_pending?{...next,members:[]}:next;
   roster=new Map(state.members.map(p=>[p.id,p]));
+  for(const key of plainDrafts.keys())if(key.startsWith("dm:")&&!roster.has(key.slice(3)))forgetPlain(key);
   reportsByManager=new Map();
   for(const p of roster.values()){
     if(!p.manager_id||!roster.has(p.manager_id))continue;
@@ -1444,7 +1481,7 @@ function inspect(id,cursor=null){
   refreshComposer();
   openConversation();
 }
-function canLeaveChat(){
+function canLeaveChat(keepPlain=true){
   if(tools.busy())return false;
   const draft=chat.hasDraft()||tools.hasDraft();
   const warning=tools.uncertain()?"Delivery of your thread reply is unconfirmed. ":"";
@@ -1452,7 +1489,7 @@ function canLeaveChat(){
   if(warning||pendingPost?.uncertain)return confirm(warning+(pendingPost?.uncertain?"Message delivery is unconfirmed. ":"")+
     (chat.hasDraft()||profileEdits()?"Leave without checking and discard unsaved edits?":"Leave without checking delivery?"));
   if(guidance.editing())return confirm("Leave this chat and discard unsaved profile and message drafts?");
-  return !draft||confirm("Discard the unsent draft?");
+  return !draft||keepPlain&&parkPlain()||confirm("Discard the unsent draft?");
 }
 function leaveChat(){
   if(!canLeaveChat())return;
@@ -1479,7 +1516,7 @@ $("activity").addEventListener("click",event=>{
 $("meet-video-confirm").onclick=$("call-renew").onclick=e=>{
   e.preventDefault();
   if(!owner()||!selected||thread||busy||retired)return;
-  if(!canLeaveChat())return;
+  if(!canLeaveChat(false))return;
   // Only the roster ID travels through sign-in. Never store a private draft.
   location.assign("/signin.html?confirm=1#member="+encodeURIComponent(selected));
 };
@@ -1761,6 +1798,7 @@ async function readChat(user,signal){
     // transport failure must not mark the newly displayed chat offline.
     if(seq<shownSequence&&(!error.status||error.status>=500))return;
     if(current()){
+      if(error.status===403||error.status===404||error.status===409)forgetPlain(conversation());
       shownSequence=seq;
       if(!thread)staleMember();
       chatUnavailable();
@@ -1846,7 +1884,10 @@ async function refresh(verified,overview=false,signal){
     community.sync(view==="activity"&&user.community?user:null);
     if(member){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
-      if(!thread){memberStatus();drawReports(member);}
+      if(!thread){
+        memberStatus();drawReports(member);
+        if(owner()&&roster.has(member)&&!messageCursor)restorePlain("dm:"+member);
+      }
       refreshComposer();
       refreshReceipt();
     }
@@ -2083,7 +2124,7 @@ $("send").onsubmit=e=>{
   },!draft.fields.media);
 };
 $("logout").onclick=async()=>{
-  if(tools.busy()||((tools.hasDraft()||chat.hasDraft()||participant?.hasDraft()||hosting.hasDraft())&&!confirm("Discard your draft and sign out?")))return;
+  if(tools.busy()||((tools.hasDraft()||chat.hasDraft()||plainDrafts.size||participant?.hasDraft()||hosting.hasDraft())&&!confirm("Discard your draft and sign out?")))return;
   clean();
   try{await api("logout",{});location.replace("/signin.html");}
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}

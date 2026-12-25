@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {mentionDraft} from "./chat.js";
-import {avatarHue,avatarInitials,node,channelDisambiguators,authoredDisplayName,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {avatarHue,avatarInitials,node,channelDisambiguators,authoredDisplayName,rememberPosition,watchReaderScroll,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -90,13 +90,27 @@ function restoreRowFocus(control,reveal,pane){
   }else control.scrollIntoView({block:"nearest",behavior:"instant"});
 }
 
+// Preserve actual motion for the focused directory row, including across
+// a passive replacement of its exact key. Native blur ends that choice.
+function watchDirectoryReader(list){
+  const carried=new WeakSet();
+  const reader=watchReaderScroll({events:list,focused:()=>{
+    const active=document.activeElement;
+    return list.contains(active)&&(active.dataset.anchor||active.dataset.pageKey)?active:null;
+  },position:()=>list.scrollTop,limit:()=>Math.max(0,list.scrollHeight-list.clientHeight)});
+  return {
+    moved(control){return reader.snapshot()===control||carried.has(control);},
+    carry(control){carried.add(control);control.addEventListener("blur",()=>carried.delete(control),{once:true});},
+    close:reader.close
+  };
+}
 // Recent activity can send a channel to the top. Follow the rows that
 // stayed together, even when the moving channel was itself visible.
-function replaceDirectory(list,rows,fallback){
+function replaceDirectory(list,rows,fallback,reader){
   const scroll=list.scrollTop,bounds=list.getBoundingClientRect(),anchors=new Map();
   const active=document.activeElement,focus=list.contains(active)&&active.dataset.anchor;
   const pageFocus=list.contains(active)&&active.dataset.pageKey;
-  const reveal=(focus||pageFocus)&&fullyVisible(active,list);
+  const moved=reader.moved(active),reveal=(focus||pageFocus)&&fullyVisible(active,list)&&!moved;
   if(scroll&&bounds.height){
     for(const row of list.children){
       const box=row.getBoundingClientRect();
@@ -115,6 +129,7 @@ function replaceDirectory(list,rows,fallback){
     const row=pageFocus?[...list.querySelectorAll("[data-page-key]")].find(control=>control.dataset.pageKey===pageFocus):
       rows.find(row=>row.dataset.anchor===focus);
     restoreRowFocus(row||fallback,reveal,row?list:null);
+    if(moved&&row&&row!==active&&document.activeElement===row)reader.carry(row);
   }
 }
 
@@ -130,7 +145,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const sidebar=node("aside","ph-sidebar"),identity=node("div","ph-identity");
   const notice=status(),filter=node("label","ph-search"),input=node("input");
   const list=node("div","ph-list"),base=node("div","ph-main"),side=node("div","ph-side");
-  const space=node("div","ph-space");
+  const space=node("div","ph-space"),directoryReader=watchDirectoryReader(list);
   base.tabIndex=-1;base.setAttribute("role","region");base.setAttribute("aria-labelledby","ph-current");
   input.type="search";input.placeholder="Search workspace";
   input.setAttribute("aria-label","Search channels, members and tasks");
@@ -264,7 +279,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
     window.removeEventListener("beforeunload",warning);
     compact.removeEventListener("change",layout);
-    mast.disconnect();
+    mast.disconnect();directoryReader.close();
   }
   function showMenu(open){
     menu=open;layout();
@@ -408,7 +423,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(q)section("Tasks",tasks.map(taskButton));
     if(!rows.length)rows.push(node("p","ph-empty",q?(pages.length||overview.before?"No matches on this page.":"No matches"):"No channels or members to show."));
     if(q&&(pages.length||overview.before))rows.push(taskPager(true));
-    replaceDirectory(list,rows,input);
+    replaceDirectory(list,rows,input,directoryReader);
   }
   input.oninput=()=>{list.scrollTop=0;directory();};
   input.onkeydown=e=>{if(e.key==="Escape"&&!input.value)showMenu(false);};

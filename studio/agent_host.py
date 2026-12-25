@@ -36,6 +36,9 @@ def _description(client, cfg):
 
 
 def _forget(client, stamp, host):
+    # The cache has no receipt generation. A later renewal of these identical
+    # terms may be discarded too, requiring a fresh offer on the next sweep.
+    # Never discard a distinct offer or repeat the uncertain request now.
     with client.agent.store(write=True) as db:
         db.execute("DELETE FROM operator_host WHERE stamp=? AND host=?", (stamp, host))
 
@@ -56,20 +59,27 @@ def _offer(client, cfg, *, check_idle=False):
         except wire.Superseded:
             raise
         except (OSError, ValueError):
-            # A server downgrade can remove this optional read. Resume the
-            # original sequence next sweep, without retrying a lost request.
+            # An incomplete idle observation cannot renew this offer. Resume
+            # the original sequence next sweep, without retrying a lost request.
             _forget(client, stamp, prior["host"])
             raise
         if reply["idle"]:
             return None, offer["audience"]
-    result = client.resource(offer)
-    host = result["host"]
-    # Remember only a signed capability for these exact terms and placement.
-    # Older servers use the original offer/pull pair on every sweep.
-    if result.get("probe") is not True:
+    try:
+        result = client.resource(offer)
+        if (type(result) is not dict or set(result) != {"host", "expires", "probe"}
+                or result["probe"] is not True or not wire._hex(result["host"], 64)
+                or type(result["expires"]) is not int or result["expires"] <= 0):
+            raise ValueError("Check the signed host offer.")
+    except wire.Superseded:
+        raise
+    except (OSError, ValueError):
         if prior:
             _forget(client, stamp, prior["host"])
-    elif not prior or prior["host"] != host:
+        raise
+    host = result["host"]
+    # Remember only a signed capability for these exact terms and placement.
+    if not prior or prior["host"] != host:
         with client.agent.store(write=True) as db:
             client._guard(db)
             db.execute("""CREATE TABLE IF NOT EXISTS operator_host(

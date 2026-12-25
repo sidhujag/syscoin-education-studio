@@ -173,6 +173,7 @@ export function threadFiles({root,api,name,jump}){
     if(atClampedEnd(parked,next)&&parked.scroll-next.scroll>0&&parked.scroll-next.scroll<=1)
       parked.scroll=next.scroll;
   }
+  const boundaryWheelWindow=500; // Same bounded wheel-motion window as watchReaderScroll.
   function acceptReaderGesture(parked,event,dir,from,sample){
     // A trusted outward wheel at a resize clamp can round backwards one
     // CSS pixel. The compositor may move before or after wheel delivery.
@@ -184,7 +185,8 @@ export function threadFiles({root,api,name,jump}){
     if(!atClampedEnd(parked,next))return true;
     const origin=from===parked.scroll;
     const delayedWheel=event.type==="wheel"&&sample?.from===parked.scroll&&
-      sample.to===from&&from===next.scroll&&event.timeStamp<sample.stamp;
+      sample.to===from&&from===next.scroll&&event.timeStamp<sample.stamp&&
+      sample.stamp-event.timeStamp<=boundaryWheelWindow;
     if(origin&&next.scroll===parked.scroll&&event.type==="wheel")parked.outward=event;
     else if(origin||delayedWheel)adoptBoundaryRounding(parked,next);
     return true;
@@ -196,7 +198,7 @@ export function threadFiles({root,api,name,jump}){
     // cannot qualify.
     const wheel=parked.outward;parked.outward=null;
     if(!wheel||wheel.defaultPrevented||!sample||sample.from!==parked.scroll||
-       sample.stamp<wheel.timeStamp||sample.stamp-wheel.timeStamp>500)return;
+       sample.stamp<wheel.timeStamp||sample.stamp-wheel.timeStamp>boundaryWheelWindow)return;
     const next=panePosition();
     if(sample.to===next.scroll)adoptBoundaryRounding(parked,next);
   }

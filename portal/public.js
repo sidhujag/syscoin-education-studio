@@ -1,4 +1,4 @@
-import { $, node, text, citation, showProgress, button as baseButton, countLabel as count, elementPlacement } from "./ui.js";
+import { $, node, text, citation, showProgress, button as baseButton, countLabel as count, elementPlacement, watchReaderScroll } from "./ui.js";
 import { video } from "./storyboard.js";
 
 const editOriginal="Edit the original reply only. Do not post another.";
@@ -53,11 +53,21 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
 
   const receiptKey=row=>row.dataset.channelReceipt||row.dataset.historyReceipt;
-  function focusedReceipt(){
+  // A pending report observes only its current receipt reader.
+  function watchReader(){
+    if(!visible()||section.hidden)return;
+    const focused=()=>{
+      const active=document.activeElement;
+      return visible()&&!section.hidden&&active?.matches("#project-accounts > summary,#project-receipts > details > summary")?active:null;
+    };
+    return watchReaderScroll({events:document,scrollEvents:window,focused,
+      position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+  }
+  function focusedReceipt(motion){
     const summary=document.activeElement;
     if(!summary?.matches("#project-receipts > details > summary"))return;
     const key=receiptKey(summary.parentElement);
-    if(key)return {key,placement:elementPlacement(summary)};
+    if(key)return {key,placement:summary===motion?null:elementPlacement(summary)};
   }
   function showReceiptFocus(target,same,placement,from=null){
     const active=document.activeElement;
@@ -83,9 +93,9 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }
     }
   }
-  function reset(){
+  function reset(motion){
     const previous=document.activeElement;
-    const follow=visible()&&(focusedReceipt()||previous===section.querySelector(":scope > summary")&&{placement:elementPlacement(previous)});
+    const follow=visible()&&(focusedReceipt(motion)||previous===section.querySelector(":scope > summary")&&{placement:previous===motion?null:elementPlacement(previous)});
     ++epoch;uncertain=false;state=history=readOnlyMark=null;
     section.open=false;
     section.hidden=true;
@@ -269,7 +279,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }
     }
   }
-  function receipts(){
+  function receipts(motion){
     const list=$("project-receipts");
     const data=history||state,page=history?.page||1,total=data.question_pages?.[provider()];
     // Channel receipts are explanatory records with no receipt actions.
@@ -279,7 +289,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       JSON.stringify([state,provider(),(state.channels||[]).map(r=>[name(r.author||r.operator),r.reviewer&&name(r.reviewer)])]):null;
     if(mark!==null&&mark===readOnlyMark)return;
     readOnlyMark=null;
-    const focused=focusedReceipt();
+    const focused=focusedReceipt(motion);
     const expanded=new Set([...list.querySelectorAll("details[open]")].map(b=>b.dataset.ref));
     const expandedChannels=new Set([...list.querySelectorAll("details[data-channel-receipt][open]")].map(b=>b.dataset.channelReceipt));
     returnPageNotice();
@@ -412,10 +422,10 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       showReceiptFocus(same||section.querySelector(":scope > summary"),!!same,focused.placement);
     }
   }
-  function draw(data,refreshed=false){
-    if(!data){reset();return;}
+  function draw(data,refreshed=false,motion){
+    if(!data){reset(motion);return;}
     const first=data.accounts.find(a=>a.state!=="disconnected")||data.accounts[0]||data.posts[0]||data.questions[0];
-    if(!first&&!data.channels?.length){if(state)reset();return;}
+    if(!first&&!data.channels?.length){if(state)reset(motion);return;}
     if(!state&&first&&first.provider!==provider())selector.value=first.provider;
     if(state!==data||refreshed)history=null;
     const before=selected();
@@ -447,7 +457,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       if(rows.length!==lines.length||rows.some(row=>row.tagName!=="P"))measures.replaceChildren(...lines.map(line=>node("p","",line)));
       else lines.forEach((line,i)=>{if(rows[i].textContent!==line)rows[i].textContent=line;});
     }else if(measures.childNodes.length)measures.replaceChildren();
-    receipts();lock();
+    receipts(motion);lock();
   }
   selector.onchange=()=>{
     const id=provider();
@@ -466,5 +476,5 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   function update(data){
     if(data&&section.hidden)draw(data);
   }
-  return {draw,update,lock,editing,reset};
+  return {draw,update,lock,editing,reset,watchReader};
 }

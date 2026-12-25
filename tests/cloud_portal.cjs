@@ -25252,3 +25252,49 @@ for(const width of [320,1180])test("Pass22 historical project receipt read failu
  await p.waitForSelector("#resource-refresh:enabled");const after=await projectReceiptGeometry(p.locator("#resources > summary"));
  assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.height,JSON.stringify(after));assert.equal(count(),calls+1);assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const mode of ["changed wheel","same wheel","changed key","changed no motion","newer focus","failure wheel"])test("Pass22 receipt native motion preserves actual viewport "+mode+" at "+width,async t=>{
+ const {p,post,question,report,count,posts,handlers,inventory}=await projectReceiptFocusPage(t,width);
+ const target=p.locator('#project-receipts details[data-ref="Post #71"] > summary'),heading=p.locator('#project-accounts > summary'),outside=p.locator('#resources > summary');
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
+ const before=await projectReceiptGeometry(target),old=await target.elementHandle(),calls=count();assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=before.height&&before.open,JSON.stringify(before));
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(inventory));handlers.resources=()=>{started.resolve();return held.promise;};
+ const tick=p.clock.fastForward(31000);await started.promise;
+ if(mode==="changed no motion")await p.evaluate(()=>document.addEventListener("wheel",e=>e.preventDefault(),{once:true,passive:false}));
+ if(mode==="changed key")await p.keyboard.press("ArrowDown");
+ else{await p.mouse.move(150,150);await p.mouse.wheel(0,20);}
+ if(mode!=="changed no motion")await p.waitForFunction(y=>scrollY>y,before.scroll);
+ await p.waitForTimeout(200);
+ const chosen=await projectReceiptGeometry(target);assert.ok(chosen.focus&&chosen.hit&&chosen.top>=0&&chosen.bottom<=chosen.height,JSON.stringify({before,chosen}));
+ if(mode==="changed no motion")assert.equal(chosen.scroll,before.scroll);else assert.ok(chosen.scroll>before.scroll);
+ if(mode==="newer focus")await outside.focus();
+ await p.evaluate(()=>{window.receiptReveal=[];const reveal=Element.prototype.scrollIntoView,scroll=window.scrollBy;Element.prototype.scrollIntoView=function(...args){receiptReveal.push(["reveal",this.id||this.tagName]);return reveal.apply(this,args);};window.scrollBy=function(...args){receiptReveal.push(["scroll",...args]);return scroll.apply(this,args);};});
+ if(mode.startsWith("same"))report.posts.unshift({...post,id:70,digest:"unrelated",text:"A separate historical post"});
+ else post.digest="new-digest";
+ held.resolve(mode==="failure wheel"?{status:503,error:"Synthetic unavailable"}:inventory);await tick;await p.waitForFunction(el=>!el.isConnected,old);await p.waitForSelector("#resource-refresh:enabled");
+ const expected=mode==="newer focus"||mode==="failure wheel"?outside:mode.startsWith("same")?target:heading;
+ const after=await projectReceiptGeometry(expected),reveals=await p.evaluate(()=>window.receiptReveal);
+ console.log("PROJECT OWNED READER MOTION",JSON.stringify({width,mode,before,chosen,after,reveals,calls:[calls,count()],posts}));
+ assert.ok(after.focus,JSON.stringify(after));assert.equal(count(),calls+1);assert.deepEqual(posts,[]);
+ if(mode==="changed no motion")assert.ok(after.hit&&after.top>=0&&after.bottom<=after.height&&reveals.length>0,JSON.stringify(after));
+ else assert.deepEqual(reveals,[],"A real newer reader movement/focus must suppress explicit scroll restoration or reveal");
+ if(mode==="changed wheel"||mode==="changed key")assert.equal(after.scroll,chosen.scroll);
+});
+for(const width of [320,1180])for(const mode of ["next report","refocus same","focus different receipt"])test("Pass22 receipt native motion releases ownership for "+mode+" at "+width,async t=>{
+ const {p,post,question,inventory,handlers,count,posts}=await projectReceiptFocusPage(t,width),target=p.locator('#project-receipts details[data-ref="Post #71"] > summary'),other=p.locator('#project-receipts details[data-ref="Question #16"] > summary'),heading=p.locator('#project-accounts > summary');
+ const center=el=>el.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ await center(target);await p.keyboard.press("Enter");const before=await projectReceiptGeometry(target),calls=count();assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=before.height);
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(inventory));handlers.resources=()=>{started.resolve();return held.promise;};
+ const tick=p.clock.fastForward(31000);await started.promise;await p.mouse.move(150,150);await p.mouse.wheel(0,20);await p.waitForFunction(y=>scrollY>y,before.scroll);await p.waitForTimeout(200);
+ const moved=await projectReceiptGeometry(target);assert.ok(moved.focus&&moved.hit&&moved.top>=0&&moved.bottom<=moved.height);
+ const old=await target.elementHandle();
+ if(mode==="refocus same"){await p.locator('#resources > summary').focus();await center(target);post.digest="replacement";}
+ else if(mode==="focus different receipt"){await center(other);question.revision++;}
+ else post.issue="Updated retained observation";
+ handlers.resources=()=>inventory;held.resolve(inventory);await tick;await p.waitForFunction(el=>!el.isConnected,old);await p.waitForSelector("#resource-refresh:enabled");
+ if(mode==="next report"){
+   const settled=await projectReceiptGeometry(target);assert.ok(settled.focus&&settled.hit&&settled.top>=0&&settled.bottom<=settled.height);assert.equal(settled.scroll,moved.scroll);
+   post.digest="replacement";const next=await target.elementHandle();await p.clock.fastForward(31000);await p.waitForFunction(el=>!el.isConnected,next);await p.waitForSelector("#resource-refresh:enabled");
+ }
+ const after=await projectReceiptGeometry(heading);assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.height,JSON.stringify(after));
+ assert.equal(count(),calls+(mode==="next report"?2:1));assert.deepEqual(posts,[]);
+});

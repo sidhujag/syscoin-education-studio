@@ -1750,6 +1750,86 @@ async function resourcesPage(t,options={}){
   return {...scope,inventory,token,code};
 }
 
+for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  if(id==="provider")await p.selectOption("#provider","clore");
+  const control=p.locator("#"+id),value=await control.inputValue(),handle=await control.elementHandle();
+  await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await control.evaluate(el=>({y:scrollY,focus:el===document.activeElement,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom}));
+  assert.ok(before.focus&&before.top>=0&&before.bottom<=760,JSON.stringify(before));
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;return inventory;};
+  const count=reads.filter(op=>op==="resources").length;
+  await p.clock.fastForward(31000);await entered.promise;
+  assert.ok(await control.isDisabled());
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  const after=await control.evaluate(el=>({y:scrollY,focus:el===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,value:el.value,connected:el.isConnected}));
+  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+  assert.ok(await handle.evaluate(el=>el.isConnected));assert.equal(after.value,value);
+  assert.ok(after.focus,JSON.stringify({before,after}));
+});
+
+for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive selector read respects newer focus and deliberate scroll at "+width+" "+id,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  if(id==="provider")await p.selectOption("#provider","clore");
+  const control=p.locator("#"+id),value=await control.inputValue();
+  for(const choice of ["focus","scroll"]){
+    await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+    handlers.resources=async()=>{entered.resolve();await release.promise;return inventory;};
+    const count=reads.filter(op=>op==="resources").length;
+    await p.clock.fastForward(31000);await entered.promise;
+    assert.ok(await p.locator(`label[for="${id}"]:focus`).count());
+    if(choice==="focus")await p.focus("#prefs");
+    else await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+    release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+    assert.equal(await control.inputValue(),value);
+    if(choice==="focus")assert.ok(await p.isVisible("#prefs:focus"));
+    else assert.ok(await control.evaluate(el=>el===document.activeElement&&scrollY===0));
+    assert.equal(await p.locator(`label[for="${id}"]`).getAttribute("tabindex"),null);
+    assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+  }
+  // A manual read is not a passive selector receipt. It cannot reclaim
+  // focus which the keyboard has moved elsewhere while the read is open.
+  const started=Promise.withResolvers(),done=Promise.withResolvers();t.after(()=>done.resolve());
+  handlers.resources=async()=>{started.resolve();await done.promise;return inventory;};
+  const count=reads.filter(op=>op==="resources").length;
+  await p.locator("#resource-refresh").press("Enter");await started.promise;await p.focus("#prefs");
+  done.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  assert.ok(await p.isVisible("#prefs:focus"));assert.equal(await control.inputValue(),value);
+  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["failed","removed","moved"])test("Resources · passive selector "+mode+" report returns only the owned safe control at "+width,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const control=p.locator("#server"),value=await control.inputValue();
+  await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;
+    if(mode!=="removed")return {status:503,error:"Resources unavailable"};
+    const servers={...inventory.servers};delete servers[value];return {...inventory,servers};
+  };
+  const count=reads.filter(op=>op==="resources").length;
+  await p.clock.fastForward(31000);await entered.promise;
+  assert.ok(await p.locator('label[for="server"]:focus').count());
+  if(mode==="moved")await p.focus("#prefs");
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  if(mode==="removed")assert.notEqual(await control.inputValue(),value);
+  else assert.ok(await p.isHidden("#resource-body"));
+  if(mode==="moved")assert.ok(await p.isVisible("#prefs:focus"));
+  else assert.ok(await p.isVisible("#resource-refresh:focus"));
+  assert.equal(await p.locator('label[for="server"]').getAttribute("tabindex"),null);
+  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+  handlers.resources=()=>inventory;await p.click("#resource-refresh");await p.waitForSelector("#resource-body");
+  assert.ok(await p.waitForSelector("#resource-refresh:enabled"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Resources · live reports keep the open receipt provenance and keyboard focus at "+width,async t=>{
   const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
@@ -15424,84 +15504,4 @@ for(const [width,height] of [[320,340],[568,320],[1048,420],[1180,340]])for(cons
   const team=p.locator('#nav [data-view="team"]');await team.focus();
   assert.ok(await team.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;}));
   assert.deepEqual(posts,[]);
-});
-
-for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
-  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
-  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
-  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
-  if(id==="provider")await p.selectOption("#provider","clore");
-  const control=p.locator("#"+id),value=await control.inputValue(),handle=await control.elementHandle();
-  await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
-  const before=await control.evaluate(el=>({y:scrollY,focus:el===document.activeElement,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom}));
-  assert.ok(before.focus&&before.top>=0&&before.bottom<=760,JSON.stringify(before));
-  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
-  handlers.resources=async()=>{entered.resolve();await release.promise;return inventory;};
-  const count=reads.filter(op=>op==="resources").length;
-  await p.clock.fastForward(31000);await entered.promise;
-  assert.ok(await control.isDisabled());
-  release.resolve();await p.waitForSelector("#resource-refresh:enabled");
-  const after=await control.evaluate(el=>({y:scrollY,focus:el===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,value:el.value,connected:el.isConnected}));
-  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
-  assert.ok(await handle.evaluate(el=>el.isConnected));assert.equal(after.value,value);
-  assert.ok(after.focus,JSON.stringify({before,after}));
-});
-
-for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive selector read respects newer focus and deliberate scroll at "+width+" "+id,async t=>{
-  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
-  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now});
-  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
-  if(id==="provider")await p.selectOption("#provider","clore");
-  const control=p.locator("#"+id),value=await control.inputValue();
-  for(const choice of ["focus","scroll"]){
-    await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
-    const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
-    handlers.resources=async()=>{entered.resolve();await release.promise;return inventory;};
-    const count=reads.filter(op=>op==="resources").length;
-    await p.clock.fastForward(31000);await entered.promise;
-    assert.ok(await p.locator(`label[for="${id}"]:focus`).count());
-    if(choice==="focus")await p.focus("#prefs");
-    else await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
-    release.resolve();await p.waitForSelector("#resource-refresh:enabled");
-    assert.equal(await control.inputValue(),value);
-    if(choice==="focus")assert.ok(await p.isVisible("#prefs:focus"));
-    else assert.ok(await control.evaluate(el=>el===document.activeElement&&scrollY===0));
-    assert.equal(await p.locator(`label[for="${id}"]`).getAttribute("tabindex"),null);
-    assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
-  }
-  // A manual read is not a passive selector receipt. It cannot reclaim
-  // focus which the keyboard has moved elsewhere while the read is open.
-  const started=Promise.withResolvers(),done=Promise.withResolvers();t.after(()=>done.resolve());
-  handlers.resources=async()=>{started.resolve();await done.promise;return inventory;};
-  const count=reads.filter(op=>op==="resources").length;
-  await p.locator("#resource-refresh").press("Enter");await started.promise;await p.focus("#prefs");
-  done.resolve();await p.waitForSelector("#resource-refresh:enabled");
-  assert.ok(await p.isVisible("#prefs:focus"));assert.equal(await control.inputValue(),value);
-  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
-});
-
-for(const width of [320,1180])for(const mode of ["failed","removed","moved"])test("Resources · passive selector "+mode+" report returns only the owned safe control at "+width,async t=>{
-  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
-  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now});
-  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
-  const control=p.locator("#server"),value=await control.inputValue();
-  await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
-  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
-  handlers.resources=async()=>{entered.resolve();await release.promise;
-    if(mode!=="removed")return {status:503,error:"Resources unavailable"};
-    const servers={...inventory.servers};delete servers[value];return {...inventory,servers};
-  };
-  const count=reads.filter(op=>op==="resources").length;
-  await p.clock.fastForward(31000);await entered.promise;
-  assert.ok(await p.locator('label[for="server"]:focus').count());
-  if(mode==="moved")await p.focus("#prefs");
-  release.resolve();await p.waitForSelector("#resource-refresh:enabled");
-  if(mode==="removed")assert.notEqual(await control.inputValue(),value);
-  else assert.ok(await p.isHidden("#resource-body"));
-  if(mode==="moved")assert.ok(await p.isVisible("#prefs:focus"));
-  else assert.ok(await p.isVisible("#resource-refresh:focus"));
-  assert.equal(await p.locator('label[for="server"]').getAttribute("tabindex"),null);
-  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
-  handlers.resources=()=>inventory;await p.click("#resource-refresh");await p.waitForSelector("#resource-body");
-  assert.ok(await p.waitForSelector("#resource-refresh:enabled"));assert.deepEqual(posts,[]);
 });

@@ -14682,3 +14682,35 @@ test("Work controls · same Back and replaced pagination cursor retain safe navi
   await p.keyboard.press("Enter");await p.waitForSelector("#rail-board .task-card:focus");
   assert.deepEqual(posts,[]);
 });
+
+// A tablet keyboard can shrink only the visual viewport, even when its
+// landscape width still uses the desktop-sized chat and Knowledge dock.
+for(const width of [390,1024])test("Chat keyboard · visual viewport keeps draft actions visible at "+width,async t=>{
+  const {p,posts}=await libraryDesk(t,390);
+  await p.setViewportSize({width,height:768});
+  await p.fill("#draft","Keep this draft while typing");
+  await p.evaluate(()=>{
+    Object.defineProperties(visualViewport,{height:{configurable:true,value:340},offsetTop:{configurable:true,value:36}});
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  await p.waitForSelector("#detail.keyboard");
+  const fits=selector=>p.locator(selector).evaluate(el=>{
+    const r=el.getBoundingClientRect(),view=visualViewport;
+    return r.height>0&&r.top>=view.offsetTop-.5&&r.bottom<=view.offsetTop+view.height+.5;
+  });
+  assert.ok(await fits("#post"),"Send is inside the visible viewport");
+  assert.ok(await fits("#detail"),"Chat is inside the visible viewport");
+  await p.click("#top-knowledge");
+  await p.click("#knowledge-search");
+  await p.waitForSelector("#knowledge-search:focus");
+  assert.ok(await fits("#knowledge"),"Knowledge is inside the visible viewport");
+  assert.ok(await fits("#knowledge-close"),"Knowledge Close stays inside the visible viewport");
+  await p.click("#knowledge-close");
+  await p.evaluate(()=>{
+    delete visualViewport.height;delete visualViewport.offsetTop;
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  assert.ok(await p.locator("#detail").evaluate(el=>el.clientHeight>340));
+  assert.equal(await p.inputValue("#draft"),"Keep this draft while typing");
+  assert.deepEqual(posts,[]);
+});

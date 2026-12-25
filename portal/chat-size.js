@@ -150,10 +150,15 @@ export function sizeChat({resize}){
   const view=window.visualViewport;
   function keyboard(){
     const reduced=view.scale===1&&view.height<innerHeight-1;
-    modal.classList.toggle("keyboard",reduced);
-    if(reduced){
-      modal.style.setProperty("--visible-height",view.height+"px");
-      modal.style.setProperty("--visible-top",view.offsetTop+"px");
+    for(const dialog of [modal,$("knowledge")]){
+      dialog.classList.toggle("keyboard",reduced);
+      if(reduced){
+        dialog.style.setProperty("--visible-height",view.height+"px");
+        dialog.style.setProperty("--visible-top",view.offsetTop+"px");
+      }else{
+        dialog.style.removeProperty("--visible-height");
+        dialog.style.removeProperty("--visible-top");
+      }
     }
   }
   view?.addEventListener("resize",keyboard);

@@ -8345,6 +8345,71 @@ for(const width of [320,1180])test("Question paging restarts visibly when a new 
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });
 
+for(const width of [320,1180])for(const mode of ["final","continues","failure","newer focus","newer focus on failure","reader scroll","changed","changed single page"])test("Public questions · keyboard paging owns only its read at "+width+" · "+mode,async t=>{
+  const {p,inventory,posts,handlers,reads}=await resourcesPage(t,{width});
+  await p.setViewportSize({width,height:340});
+  const question=id=>({case_id:id,provider:"x",account_id:"42",status:"unanswered",url:"https://x.com/i/web/status/"+id});
+  const total=mode==="continues"?3:2,changed=mode.startsWith("changed"),failed=mode.includes("failure");
+  const result=(page,version="17:17:0")=>({questions:[question(page===1?17:1)],
+    question_pages:{x:mode==="changed single page"&&version==="18:18:0"?1:total},question_versions:{x:version}});
+  const retained=Array.from({length:9},(_,i)=>({id:100+i,provider:"x",account_id:"42",state:"sent",digest:"retained-"+i,
+    text:"Prior reviewed post "+i,author:"eng",reviewer:"coordinator",samples:[]}));
+  inventory.public={accounts:[projectAccount({state:"ready"})],posts:retained,...result(1)};
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.public=data=>{
+    assert.deepEqual(data,{action:"questions",provider:"x",page:data.page});
+    if(changed&&data.page===1)return result(1,"18:18:0");
+    assert.equal(data.page,2);started.resolve();return late.promise;
+  };
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  const receipts=p.locator("#project-receipts"),older=receipts.getByRole("button",{name:"Older questions",exact:true});
+  const notice=p.locator("#project-result"),outside=p.locator("#project-accounts > summary");
+  await older.scrollIntoViewIfNeeded();await older.focus();
+  const geometry=()=>p.evaluate(()=>{
+    const el=document.activeElement,r=el.getBoundingClientRect();
+    return {tag:el.tagName,txt:el.textContent.slice(0,70),direction:el.dataset.questionDirection,
+      position:el.hasAttribute("data-question-position"),y:scrollY,top:r.top,bottom:r.bottom,height:innerHeight};
+  });
+  const before=await geometry();assert.ok(before.direction==="older"&&before.top>=0&&before.bottom<=before.height);
+  const pendingReads=reads.filter(n=>n==="resources").length,oldPosts=posts.length;
+  await p.keyboard.press("Enter");await started.promise;
+  try{
+    await p.clock.fastForward(2100);await receipts.getByText("Still loading questions…",{exact:true}).waitFor();
+    const pending=await geometry();
+    assert.ok(pending.position&&pending.top>=-1&&pending.bottom<=pending.height+1,JSON.stringify({before,pending}));
+    if(mode.startsWith("newer focus"))await outside.focus();
+    if(mode==="reader scroll"){
+      await p.mouse.move(150,100);await p.mouse.wheel(0,-450);await p.waitForFunction(y=>scrollY<y-400,pending.y);
+    }
+    const chosen=await geometry();
+    late.resolve(failed?{status:503,error:"Synthetic page read unavailable"}:result(2,changed?"18:18:0":"17:17:0"));
+    if(failed)await notice.getByText(/Could not load that page/).waitFor();
+    else await receipts.getByText("Questions · "+(changed?1:2)+" of "+(mode==="changed single page"?1:total),{exact:true}).waitFor();
+    if(mode!=="changed single page")await p.waitForFunction(()=>!document.querySelector("#project-receipts button").disabled);
+    const after=await geometry();
+    assert.deepEqual(posts.slice(oldPosts),(changed?[2,1]:[2]).map(page=>({op:"public",body:{action:"questions",provider:"x",page}})));
+    assert.equal(reads.filter(n=>n==="resources").length,pendingReads);
+    if(changed)assert.match(await notice.textContent(),/Questions changed.*page 1/);
+    if(mode.startsWith("newer focus")){
+      assert.ok(await outside.evaluate(el=>el===document.activeElement));
+      assert.ok(Math.abs(after.y-chosen.y)<2,JSON.stringify({chosen,after}));
+    }else{
+      if(mode==="continues"||mode==="failure")assert.equal(after.direction,"older");else assert.equal(after.position,true);
+      if(mode==="reader scroll")assert.ok(Math.abs(after.y-chosen.y)<2&&after.top>after.height,JSON.stringify({chosen,after}));
+      else assert.ok(after.top>=-1&&after.bottom<=after.height+1,JSON.stringify({chosen,after}));
+    }
+    if(mode==="failure"||changed){
+      assert.ok(await notice.evaluate(el=>{
+        const r=el.getBoundingClientRect();return el.parentElement.id==="project-receipts"&&r.top>=-1&&r.bottom<=innerHeight+1;
+      }),"page feedback is not visible beside the retained posts and owned pager");
+      await p.click("#resource-refresh");await p.waitForFunction(()=>!document.getElementById("resource-refresh").disabled);
+      assert.ok(await notice.evaluate(el=>el.parentElement.id==="project-accounts"&&!el.textContent));
+      assert.equal(await p.locator("#project-result").count(),1);assert.equal(reads.filter(n=>n==="resources").length,pendingReads+1);
+      assert.equal(posts.slice(oldPosts).length,changed?2:1);
+    }
+  }finally{late.resolve(result(2));}
+});
+
 function memberChoices(member,revision=0,voice="",recall=6){
   return {member,revision,voice,recall,default_voice:member==="eng"?"marin":"shimmer",
     voices:["marin","shimmer","ash","cedar"]};

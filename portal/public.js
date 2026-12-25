@@ -1,4 +1,4 @@
-import { $, node, text, citation, showProgress, button as baseButton, countLabel as count } from "./ui.js";
+import { $, node, text, citation, showProgress, button as baseButton, countLabel as count, elementPlacement } from "./ui.js";
 import { video } from "./storyboard.js";
 
 const editOriginal="Edit the original reply only. Do not post another.";
@@ -41,6 +41,16 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     text("project-result",message);
     if(section.open)$("project-result").scrollIntoView({block:"nearest"});
   }
+  function returnPageNotice(){
+    const list=$("project-receipts"),notice=$("project-result");
+    if(notice.parentElement===list)list.before(notice);
+  }
+  function pageFeedback(message){
+    text("project-result",message);
+    const nav=$("project-receipts").querySelector("[data-question-position]")?.parentElement;
+    if(message&&nav)nav.before($("project-result"));
+    else returnPageNotice();
+  }
 
   function focusedChannel(){
     const summary=document.activeElement;
@@ -74,7 +84,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     ++epoch;uncertain=false;state=history=readOnlyMark=null;
     section.open=false;
     section.hidden=true;
-    form.reset();
+    form.reset();returnPageNotice();
     $("project-receipts").replaceChildren();
     $("project-totals").open=false;$("project-measures").replaceChildren();
     text("project-current","");text("project-result","");text("project-next","");
@@ -186,10 +196,26 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }
     }));
   }
-  async function browse(page){
+  async function browse(page,direction){
     const start=epoch,id=provider(),version=(history||state).question_versions?.[id];
     const current=()=>start===epoch&&visible()&&section.open&&fresh()&&id===provider();
     const load=page=>api("public",{action:"questions",provider:id,page});
+    const list=$("project-receipts"),position=list.querySelector("[data-question-position]"),source=document.activeElement;
+    const follow=source.dataset.questionDirection===direction&&source.parentElement===position?.parentElement;
+    const wasVisible=follow&&elementPlacement(source)?.full,caption=position?.textContent;
+    let parkedScroll,settledScroll,reveal=false,restore=false,restarted=false;
+    if(follow){
+      // Keep the owned read launcher beside the questions while native
+      // paging buttons are disabled. A new focus or scroll wins over it.
+      showProgress(position,"Loading questions…","Still loading questions…");
+      position.focus({preventScroll:true});
+      if(wasVisible&&!elementPlacement(position)?.full)position.scrollIntoView({block:"nearest",behavior:"instant"});
+      parkedScroll=scrollY;
+    }
+    const settle=()=>{
+      restore=follow&&document.activeElement===position&&position.isConnected;
+      settledScroll=scrollY;reveal=wasVisible&&settledScroll===parkedScroll;
+    };
     saving(true);
     try{
       let result=await load(page);
@@ -201,14 +227,27 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
         if(!current())return;
       }
       if(!result.questions?.length)throw Error();
+      settle();restarted=changed;
       history={...result,page,changed};
       receipts();
-      if(changed)feedback("Questions changed while you were browsing. Review them again from page 1.");
-      else text("project-result","");
+      pageFeedback(changed?"Questions changed while you were browsing. Review them again from page 1.":"");
     }catch{
-      if(current())feedback("Could not load that page. Refresh Resources and try again.");
+      if(current()){
+        settle();pageFeedback("Could not load that page. Refresh Resources and try again.");
+      }
     }finally{
+      if(follow&&position.isConnected)position.textContent=caption;
       if(start===epoch)saving(false);
+      if(restore&&current()&&(document.activeElement===position||document.activeElement===document.body)){
+        // Never turn a missing Older button into the opposite action.
+        const target=(!restarted&&list.querySelector(`[data-question-direction="${direction}"]:enabled`))||
+          list.querySelector("[data-question-position]")||section.querySelector(":scope > summary");
+        if(target.getClientRects().length){
+          target.focus({preventScroll:true});
+          if(reveal&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
+          else if(!reveal&&scrollY!==settledScroll)scrollBy({top:settledScroll-scrollY,behavior:"instant"});
+        }
+      }
     }
   }
   function receipts(){
@@ -224,7 +263,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     const focused=focusedChannel();
     const expanded=new Set([...list.querySelectorAll("details[open]")].map(b=>b.dataset.ref));
     const expandedChannels=new Set([...list.querySelectorAll("details[data-channel-receipt][open]")].map(b=>b.dataset.channelReceipt));
-    list.replaceChildren();
+    returnPageNotice();list.replaceChildren();
     const account=selected();
     function item(row,ref,status){
       const box=node("details"),old=row.account_id&&row.account_id!==account?.account_id;
@@ -282,11 +321,14 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }));
       list.append(block);
     }
-    if(total>1){
-      const nav=node("div","buttons");
-      nav.append(node("span","","Questions · "+page+" of "+total));
-      if(page>1)nav.append(button("Newer questions",()=>browse(page-1)));
-      if(page<total)nav.append(button("Older questions",()=>browse(page+1)));
+    if(total>1||history&&total){
+      const nav=node("div","buttons"),position=node("span","","Questions · "+page+" of "+total);
+      position.dataset.questionPosition="";position.tabIndex=-1;
+      position.setAttribute("aria-describedby","project-result");nav.append(position);
+      for(const [direction,next] of [["newer",page-1],["older",page+1]])if(next>0&&next<=total){
+        const control=button(direction==="newer"?"Newer questions":"Older questions",()=>browse(next,direction));
+        control.dataset.questionDirection=direction;control.setAttribute("aria-describedby","project-result");nav.append(control);
+      }
       list.append(nav);
     }
     for(const q of data.questions.filter(q=>q.provider===provider())){

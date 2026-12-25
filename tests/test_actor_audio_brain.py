@@ -609,6 +609,46 @@ class ActorAudio(IsolatedAsyncioTestCase):
         self.assertEqual(calls,[{}])
         await self.close()
 
+    async def test_mixed_renderer_recall_and_native_share_final_voice_boundary(self):
+        from studio import agent_observation_turn as attention
+        selected,calls=await self.native_measurement()
+        await self.native_choice(selected,"read")
+        value=await self.native_result("read")
+        self.assertEqual(value["observations"][-1]["result"]["data"],{"count":42})
+        first=self.owner("Exact recalled source beside native result.")
+        second=self.owner("Unrelated retained source during correction.")
+        self.catch()
+        with self.agent.store() as db:
+            keys={i["source_id"]:i["id"] for i in attention.observations(db,self.agent,["studio_chat"])}
+        relay=agent_live_sdk._Relay(self.grant,None,None,set(),SID,native=self.native_reader)
+        ids={f"recall-{i}" for i in range(24)}
+        for event,group in ((first,ids),(second,{"retained"})):
+            args=json.dumps(dict(query="",cursor="",open=[keys[event]]))
+            raw=self.grant.local_recall(args)
+            page=self.grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+            self.assertEqual([i["id"] for i in page["items"]],[keys[event]])
+            for key in group:
+                relay.remember_recall(key,page,raw)
+        original=agent_live.Grant.observer_current
+        def withdraw(grant,*args,**kwargs):
+            result=original(grant,*args,**kwargs)
+            self.native_source_current=False
+            with self.hiring.db() as db:
+                version=org_store.settings(db)["version"]
+            self.live_fixture.now+=1
+            organization.act(NS(db_path=self.hiring.path,model_provider="local"),
+                dict(action="message",version=version,request_id=token_hex(16),member_id="coordinator",
+                     body="Corrected source during the final voice observer.",supersedes=first),now=self.live_fixture.now)
+            return result
+        with patch.object(agent_live.Grant,"observer_current",autospec=True,side_effect=withdraw) as observer:
+            # All earlier shared and native sources are checked after the
+            # one real voice observer; an unrelated current page survives.
+            self.assertEqual(relay.current_tool_results(ids|{"read","retained"}),{"retained"})
+            observer.assert_called_once()
+        self.assertEqual(calls,[{}])
+        self.assertNotIn("Exact recalled source",str(relay.recall_results))
+        await self.close()
+
     async def test_live_native_lost_ack_reads_only_original_receipt(self):
         entered,release,calls,signed=self.native_fixture(lost=True)
         release.set()

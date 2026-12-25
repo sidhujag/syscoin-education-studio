@@ -422,8 +422,7 @@ class Grant:
         return {"result":result,"pins":pins,"shared":shared}
 
     def current_recall(self,value,pins,shared):
-        from . import agent_call_memory,agent_observation_turn as attention,agent_recall
-        unavailable={"error":"Local memory authority changed before delivery."}
+        from . import agent_call_memory
         if not self.current():
             return None
         visible=agent_call_memory.shared_context_visible(self,shared)
@@ -435,6 +434,12 @@ class Grant:
             return None
         if visible:
             visible=agent_call_memory.shared_context_visible(self,visible)
+        return self.recall_current(value,pins,visible)
+
+    def recall_current(self,value,pins,visible):
+        """Final local proof after the shared-source and voice checks."""
+        from . import agent_call_memory,agent_observation_turn as attention,agent_recall
+        unavailable={"error":"Local memory authority changed before delivery."}
         if not self.current():
             return None
         with self._agent.store() as db:

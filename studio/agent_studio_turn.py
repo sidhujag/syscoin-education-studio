@@ -788,27 +788,32 @@ class NativeReader:
         record=next((r for r in self.records if r["call_id"]==call),None)
         return bool(record and self.current() and self._source_current(record,self.current,self.current))
 
+    def approved_results(self):
+        # A prior own result can be requalified after this optional reader
+        # stopped taking new choices, but never after its approval changed.
+        with self.agent.store() as db:
+            return self.authorized(db)
+
+    def visible_results(self,ids):
+        if not self.approved_results():
+            return {}
+        return {record["call_id"]:record for record in self.records
+                if record["call_id"] in ids and self._source_current(record,self.authorized,self.approved_results)}
+
+    def confirm_results(self,visible):
+        """Requalify only still-visible exact receipts after the voice check."""
+        if not self.approved_results():
+            return set()
+        current={call for call,record in visible.items() if record["kind"]!="call"
+                 or self._source_current(record,self.authorized,self.approved_results)}
+        return current if self.approved_results() else set()
+
     def current_results(self,ids):
         """Qualify prior raw tool outputs for a fresh renderer model request."""
-        def approved():
-            with self.agent.store() as db:
-                return self.authorized(db)
-        visible={}
-        if approved():
-            for record in self.records:
-                if record["call_id"] in ids and self._source_current(record,self.authorized,approved):
-                    visible[record["call_id"]]=record
-        # Recheck the actual live grant after the potentially slow source
-        # reads, even if the optional Apps allowance was withdrawn.
+        visible=self.visible_results(ids)
         if not read_current(self.observer,lambda:True):
             raise ValueError("Check the current call authority.")
-        if not approved():
-            return set()
-        # That observer can itself outlive the shared result. Requalify
-        # only still-visible exact native source receipts before exposure.
-        current={call for call,record in visible.items() if record["kind"]!="call"
-                 or self._source_current(record,self.authorized,approved)}
-        return current if approved() else set()
+        return self.confirm_results(visible)
 
 
 def execute(agent,goal,step,plan,config,route,*,current):

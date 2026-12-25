@@ -572,25 +572,46 @@ class _Relay:
         page={"items":[{key:item[key] for key in ("id","source")} for item in value["items"]]}
         ids={item["id"] for item in page["items"]}
         self.recall_results[call]=(page,{key:pin for key,pin in result["pins"].items() if key in ids},
-                                   {key:pin for key,pin in result["shared"].items() if key in ids})
+                                   {key:pin for key,pin in result["shared"].items() if key in ids},
+                                   agent_store.digest(value))
         # The renderer's bounded conversation holds at most 96 groups.
         if len(self.recall_results)>96:
             self.recall_results.pop(next(iter(self.recall_results)))
 
     def current_tool_results(self,ids):
         """Fresh private renderer requests cannot resend withdrawn raw tool results."""
+        from . import agent_call_memory
+        from .agent_studio_turn import read_current
         _require(self.grant.current())
         recall=self.recall_results.copy()
         native=ids-recall.keys()
-        visible=self.native.current_results(native) if self.native and native else set()
-        for call in ids & recall.keys():
-            page,pins,shared=recall[call]
-            current=self.grant.current_recall(page,pins,shared)
+        # Identical ordered pages and exact source/body pins share checks
+        # only within this actual renderer request, not across model turns.
+        groups={}
+        for call in sorted(ids & recall.keys()):
+            entry=recall[call]
+            groups.setdefault(agent_store.encode(entry), (entry,set()))[1].add(call)
+        visible=[]
+        for (page,pins,shared,_),calls in groups.values():
+            visible.append((page,pins,agent_call_memory.shared_context_visible(self.grant,shared),calls))
+        native_visible=self.native.visible_results(native) if self.native and native else {}
+        # One exact voice observer after all initial remote checks, then
+        # reopen all still-visible sources before any result is exposed.
+        if (self.native and native) or any(entry[2] for entry,_ in groups.values()):
+            _require(read_current(self.grant.observer_current,self.grant.current))
+        visible=[(page,pins,agent_call_memory.shared_context_visible(self.grant,shared),calls)
+                 for page,pins,shared,calls in visible]
+        native_allowed=self.native.confirm_results(native_visible) if self.native and native else set()
+        allowed=set()
+        for page,pins,shared,calls in visible:
+            current=self.grant.recall_current(page,pins,shared)
             _require(current is not None)
             if current==page:
-                visible.add(call)
+                allowed.update(calls)
+        if native_allowed and self.native.approved_results():
+            allowed.update(native_allowed)
         _require(self.grant.current())
-        return visible
+        return allowed
 
     async def _native_read(self,item):
         import json

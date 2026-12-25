@@ -17,7 +17,7 @@ class RecallSources(TestCase):
         self.grant.media=None
         self.grant.worker_media=True
         self.grant._anam=None
-        for name in ("context_access","context_fresh","live_context","local_recall_allowed","local_recall","current_recall","live_tool"):
+        for name in ("context_access","context_fresh","live_context","local_recall_allowed","local_recall","current_recall","recall_current","live_tool"):
             setattr(self.grant,name,MethodType(getattr(agent_live.Grant,name),self.grant))
         self.signed=[]
         def transport(packet):

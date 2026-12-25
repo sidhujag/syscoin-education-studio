@@ -2524,6 +2524,9 @@ function navigate(verified){
     $(b.dataset.view).hidden=b.dataset.view!==view;
     if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
   }
+  // A browser Back/Forward can change the underlying workspace while the
+  // conversation and its draft remain open. Its exit must name that route.
+  rail.route();
   if(state&&!channelsOnly())render();
   if(enteringWork){
     if($("alert").querySelector(".opening-workspace"))notice();

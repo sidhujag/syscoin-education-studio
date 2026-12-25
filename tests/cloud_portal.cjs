@@ -20701,6 +20701,7 @@ async function assertRelocatedKnowledgeReader(box,chosen,relocated,field="result
       assert.ok(Math.abs(relocated.marker.offset-offset)<=1,JSON.stringify({chosen,relocated}));
     }
   }
+  return offset!==marker.offset;
 }
 
 for(const width of [320,568])for(const reflow of [false,true])for(const mode of reflow?(width===320?["wheel","raw","wheel return","raw return","clipped origin","key","touch","wheel failure","raw failure","stationary","failure","refocus","newer"]:[]):["stationary","failure","wheel","raw","wheel return","raw return","clipped origin","retry","refocus","newer","key","touch","post wheel","post raw","post wheel return","post raw return","post blur refocus","post newer"])test("Knowledge dock paging transfer · "+width+" "+mode+(reflow?" long reflow":""),async t=>{
@@ -20795,7 +20796,7 @@ for(const width of [320,568])test("Knowledge dock paging transfer · close reope
  assert.equal(await p.locator('[data-item="method:7"]').count(),0);assert.deepEqual(pages,["first","next:tool:18","first","next:tool:28"]);assert.equal(await p.inputValue("#draft"),"Keep exact draft.");assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,568])for(const mode of ["stationary","wheel"])test("Knowledge dock paging transfer · enlarged "+width+" "+mode,async t=>{
+for(const width of [320,568])for(const mode of ["stationary","wheel",...(width===568?["wheel shrink"]:[])])test("Knowledge dock paging transfer · enlarged "+width+" "+mode,async t=>{
  const {p,item,handlers,posts}=await libraryDesk(t,1180);await p.setViewportSize({width:1180,height:520});await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
  const pending=Promise.withResolvers(),started=Promise.withResolvers(),pages=[];t.after(()=>pending.resolve({items:[],before:"",total:0,disputed:0}));
  handlers.knowledge=(_m,before)=>{pages.push(before||"first");if(!before)return {items:Array.from({length:10},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Retained result "+(i+1)})),before:"next:tool:10",total:11,disputed:0};started.resolve();return pending.promise;};
@@ -20807,7 +20808,7 @@ for(const width of [320,568])for(const mode of ["stationary","wheel"])test("Know
   return {focus:el===document.activeElement,browser:b.scrollTop,y:p.scrollTop,max:p.scrollHeight-p.clientHeight,full:r.top>=top-.5&&r.bottom<=bottom+.5,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,clipTop:top,clipBottom:bottom,marker};});
  const origin=await geo(more);assert.ok(origin.focus&&origin.hit,JSON.stringify(origin));
  await p.keyboard.press("Enter");await started.promise;const parked=await geo(status);assert.ok(parked.focus);
- if(mode==="wheel"){const b=await results.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-180);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,parked.y);await p.waitForTimeout(180);}
+ if(mode.startsWith("wheel")){const b=await results.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,mode==="wheel shrink"?-220:-180);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,parked.y);await p.waitForTimeout(180);}
  const chosen=await geo(status);
  await p.setViewportSize({width,height:220});await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));await p.waitForTimeout(180);
  const relocated=await geo(status);assert.ok(relocated.focus);
@@ -20815,7 +20816,7 @@ for(const width of [320,568])for(const mode of ["stationary","wheel"])test("Know
  console.log("KNOWLEDGE_DOCK_PAGING_ENLARGED",JSON.stringify({width,mode,origin,parked,chosen,relocated,after}));
  assert.ok(after.focus);
  if(mode==="stationary"){assert.ok(relocated.hit,JSON.stringify(relocated));assert.ok(after.hit,JSON.stringify(after));}
- else{await assertRelocatedKnowledgeReader(box,chosen,relocated,"y");assert.equal(after.y,Math.min(relocated.y,after.max));assert.equal(after.browser,relocated.browser);assert.deepEqual(after.marker,relocated.marker);}
+ else{const clamped=await assertRelocatedKnowledgeReader(box,chosen,relocated,"y");if(mode==="wheel shrink")assert.ok(clamped,JSON.stringify({chosen,relocated}));assert.equal(after.y,Math.min(relocated.y,after.max));assert.equal(after.browser,relocated.browser);assert.deepEqual(after.marker,relocated.marker);}
  assert.deepEqual(pages,["first","next:tool:10"]);assert.deepEqual(posts,[]);
 });
 

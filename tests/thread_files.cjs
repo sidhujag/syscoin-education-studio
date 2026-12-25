@@ -6,11 +6,12 @@ const file=(id,mime="image/jpeg",size=3)=>({id,mime,size});
 const item=(id,fields={})=>({id,member_id:"owner",created_at:1800000000+id,...fields});
 const page=(items,category="media",before=0,thread="dm:ren")=>({items,category,thread,before});
 
-class Element{
-  constructor(tag){Object.assign(this,{tag,children:[],dataset:{},className:"",classList:{
+class Element extends EventTarget{
+  constructor(tag){super();Object.assign(this,{tag,children:[],dataset:{},className:"",scrollTop:0,scrollLeft:0,classList:{
     add:token=>{this.className+=" "+token;}
   }});}
   get isConnected(){return !!(this.attached||this.parent?.isConnected);}
+  get parentElement(){return this.parent??null;}
   get textContent(){return this.children.map(n=>n instanceof Element?n.textContent:n).join("");}
   set textContent(v){this.replaceChildren(String(v));}
   setAttribute(k,v){this[k]=v;}
@@ -65,11 +66,12 @@ async function fixture(t){
   const get=id=>nodes[id]??=Object.assign(new Element("div"),{id,attached:true});
   // jsdom-free fixture: a live document defaults to its body, not undefined.
   const body=new Element("body");
-  global.document={body,activeElement:body,getElementById:get,createElement:tag=>{
+  global.Element=Element;
+  global.document=Object.assign(new EventTarget(),{body,activeElement:body,scrollingElement:body,hidden:false,getElementById:get,createElement:tag=>{
     const el=new Element(tag);
     el.click=()=>{if(el.download)saved.push([el.download,blobs.get(el.href)]);else return el.onclick?.();};
     return el;
-  }};
+  }});
   global.IntersectionObserver=class{
     constructor(cb){this.cb=cb;this.targets=new Set();observers.push(this);}
     observe(target){this.targets.add(target);}
@@ -100,7 +102,7 @@ async function fixture(t){
   t.after(()=>{
     f.shelf.reset();
     assert.equal(blobs.size,0);
-    delete global.document;delete global.IntersectionObserver;
+    delete global.document;delete global.IntersectionObserver;delete global.Element;
   });
   return f;
 }

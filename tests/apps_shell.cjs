@@ -275,6 +275,58 @@ test("A catalog refresh preserves the focused pin by app ID, then falls back on 
   assert.equal(await button(p,"Apps").evaluate(el=>document.activeElement===el),true);
 });
 
+for(const offscreen of [false,true])test("Narrow pin refresh preserves focus visibility or intentional scroll · "+(offscreen?"offscreen":"visible"),async t=>{
+  const {p,app,channel,state}=await mount(t,{width:320,height:640});
+  app.pinned=true;
+  const others=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Another app "+i}));
+  let items=[app,...others];
+  state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Apps").click();await p.locator(".ap-row").first().waitFor();
+  await button(p,"Close Apps").click();
+  const nav=p.locator("#nav"),pin=p.locator('#nav .apps-pin[data-app="lab"]');
+  const inNav=el=>{
+    const box=el.getBoundingClientRect(),clip=el.closest("#nav").getBoundingClientRect();
+    return box.left>=clip.left-.5&&box.right<=clip.right+.5;
+  };
+  await pin.focus();
+  assert.ok(await pin.evaluate(inNav));
+  const poll=async()=>{
+    const res=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+    channel.app_revision++;
+    await p.clock.fastForward(6500);await res;
+  };
+  let priorScroll;
+  if(offscreen){
+    await nav.evaluate(el=>{el.scrollLeft=el.scrollWidth;});
+    priorScroll=await nav.evaluate(el=>el.scrollLeft);
+    assert.ok(!await pin.evaluate(inNav));
+    items=[app,...others.slice().reverse()];
+  }else items=[...others,app];
+  const first=items[0].id;
+  // Ensure the reorder is actually applied, including when the first stays.
+  const second=items[1].id;
+  await poll();
+  await p.waitForFunction(([first,second])=>{
+    const pins=document.querySelectorAll("#nav .apps-pin");
+    return pins[0]?.dataset.app===first&&pins[1]?.dataset.app===second;
+  },[first,second]);
+  assert.ok(await pin.evaluate(el=>document.activeElement===el));
+  if(offscreen){
+    assert.equal(await nav.evaluate(el=>el.scrollLeft),priorScroll);
+    assert.ok(!await pin.evaluate(inNav));
+  }else assert.ok(await pin.evaluate(inNav),"focused pin is clipped after reorder");
+  items=items.filter(item=>item.id!==app.id);
+  await poll();await pin.waitFor({state:"detached"});
+  const directory=button(p,"Apps");
+  assert.ok(await directory.evaluate(el=>document.activeElement===el));
+  if(offscreen){
+    // Deleting an item may clamp the native scroll range; do not jump to
+    // the directory where the user was deliberately not looking.
+    assert.ok(await nav.evaluate(el=>el.scrollLeft>0));
+    assert.ok(!await directory.evaluate(inNav));
+  }else assert.ok(await directory.evaluate(inNav),"fallback is clipped after removal");
+});
+
 test("An app picker stays inside a short panned visual viewport",async t=>{
   const {p,dm}=await mount(t,{width:390,height:844});
   await dm();await p.locator("#send .apps-add").click();

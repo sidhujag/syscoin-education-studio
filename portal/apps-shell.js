@@ -59,6 +59,31 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     rememberApp(app);
     panel.open(app,launcher);
   }
+  // A focused shortcut may still exist while the reader deliberately
+  // scrolls away from it. Only follow focus that was on screen before a
+  // catalog refresh, including within a horizontally clipped phone nav.
+  function pinVisible(pin){
+    if(!pin||!pin.getClientRects().length)return false;
+    let {left,right,top,bottom}=pin.getBoundingClientRect();
+    const vp=window.visualViewport;
+    left=Math.max(left,vp?.offsetLeft||0);
+    right=Math.min(right,vp?vp.offsetLeft+vp.width:innerWidth);
+    top=Math.max(top,vp?.offsetTop||0);
+    bottom=Math.min(bottom,vp?vp.offsetTop+vp.height:innerHeight);
+    for(let parent=pin.parentElement;parent;parent=parent.parentElement){
+      if(!parent.getClientRects().length)continue; // e.g. display:contents
+      const style=getComputedStyle(parent),box=parent.getBoundingClientRect();
+      if(style.overflowX!=="visible"){
+        left=Math.max(left,box.left+parent.clientLeft);
+        right=Math.min(right,box.left+parent.clientLeft+parent.clientWidth);
+      }
+      if(style.overflowY!=="visible"){
+        top=Math.max(top,box.top+parent.clientTop);
+        bottom=Math.min(bottom,box.top+parent.clientTop+parent.clientHeight);
+      }
+    }
+    return left<right&&top<bottom;
+  }
   function pins(items){
     if(!alive())return;
     const key=JSON.stringify(items);
@@ -67,6 +92,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const seen=new Set(),shortcuts=[];
     const previous=new Map([...nav.querySelectorAll(".apps-pin")].map(b=>[b.dataset.app,b]));
     const focused=nav.contains(document.activeElement)&&document.activeElement.closest(".apps-pin");
+    const follow=pinVisible(focused);
     for(const app of items){
       const id=String(app.id);
       if(seen.has(id))continue;
@@ -89,9 +115,12 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       if(pin!==before)nav.insertBefore(pin,before);
       before=pin.nextElementSibling;
     }
-    if(focused&&document.activeElement!==focused){
+    if(focused){
       const next=focused.isConnected?focused:directory;
-      if(next.getClientRects().length)next.focus({preventScroll:true});
+      if(next.getClientRects().length){
+        if(document.activeElement!==next)next.focus({preventScroll:true});
+        if(follow)next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      }
     }
   }
   function placeNav(){

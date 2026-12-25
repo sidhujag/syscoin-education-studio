@@ -475,17 +475,33 @@ def _page(view, data):
     if updates:
         after = store.integer(data.get("after", 0), 0, _MAX, "update position")
         apps = view.hub.subscriptions(db, view.now, view.actor)
+        destination_filter, destination_args = "", ()
+        if apps and view.actor != "owner":
+            # Discard destinations outside this transaction's current stays
+            # before opening their cards. The original per-card checks still
+            # enforce join cutoffs, authors, ancestry, holds and permissions.
+            if view.agent:
+                threads = ["owner:" + view.actor]
+                groups = db.execute("SELECT group_id FROM org_chat_members WHERE member_id=?", (view.actor,))
+            else:
+                threads = []
+                groups = ()
+                if org_people._installed(db):
+                    groups = db.execute("SELECT group_id FROM org_people_channels WHERE person=?", (view.actor,))
+            threads.extend(f"group:{room}" for room, in groups)
+            destination_filter = " AND c.thread IN (SELECT value FROM json_each(?))"
+            destination_args = (store.compact(threads),)
         # Equal effective floors share the same indexed range and ordered
         # cursor. Different floors must not backfill unrelated old cards.
         floors = {max(after, value) for value in apps.values()}
         if len(floors) == 1:
-            rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?",
-                         (store.compact(sorted(apps)), floors.pop()), "ORDER BY c.seq")
+            rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?" + destination_filter,
+                         (store.compact(sorted(apps)), floors.pop(), *destination_args), "ORDER BY c.seq")
         else:
             live = db.execute("""SELECT key,max(?,value) FROM json_each(?) f WHERE EXISTS(
                 SELECT 1 FROM org_app_cards c WHERE c.app=f.key AND c.seq>max(?,f.value)) ORDER BY key""",
                 (after,store.compact(apps),after)) if apps and org_peer_access.installed(db,"org_app_cards") else ()
-            rows = merge(*(_rows(db,"c.app=? AND c.seq>?",(app,floor),"ORDER BY c.seq")
+            rows = merge(*(_rows(db,"c.app=? AND c.seq>?" + destination_filter,(app,floor,*destination_args),"ORDER BY c.seq")
                            for app,floor in live),key=lambda row:row["seq"])
         terms = []
     else:

@@ -67,7 +67,7 @@ A worker can choose one `agent_tool` action on an eligible private turn. Leave i
 
 ## Approval, evidence and rollback
 
-An unshared personal revision must pass its own tests and the earlier examples before it becomes callable. For a tool with a shared release, successful author tests create an inactive draft. The author can inspect the draft with `implementation` and submit it for independent evaluation. The previously approved release stays selected for both author and peers until the coordinator approves the replacement. Give a specialist a separate name and purpose if it intentionally handles a narrower input format or changes the types.
+An unshared personal revision must pass its own tests and the earlier examples before it becomes callable. A revision of a verified field reader must also establish its own executable source boundaries. If it cannot, its test receipts remain inspectable and the previous verified version stays active. Use a separate tool name for different, unscoped behavior. For a tool with a shared release, successful author tests create an inactive draft. The author can inspect the draft with `implementation` and submit it for independent evaluation. The previously approved release stays selected for both author and peers until the coordinator approves the replacement. Give a specialist a separate name and purpose if it intentionally handles a narrower input format or changes the types.
 
 The first manager supplies at least two distinct observations that have never been used for training, execution or review of that tool in the workspace. Studio measures three things separately.
 

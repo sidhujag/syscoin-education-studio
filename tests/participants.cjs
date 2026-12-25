@@ -566,6 +566,60 @@ test("A task linked to a reply reopens the canonical thread and recovers its dra
   assert.equal(await p.evaluate(()=>home.hasDraft()),false);
 });
 
+for(const width of [320,1180])test("Independent participant public Tasks retains unchanged keyboard row at "+width,async t=>{
+ const p=await mount(t,width);
+ if(width<500)await button(p,"Workspace").click();
+ await p.locator('.ph-nav[data-anchor="tasks"]').click();
+ const selected=p.locator('.ph-content [data-anchor="task:peer:3"]');await selected.waitFor();await selected.focus();
+ const original=await selected.elementHandle();assert.ok(await original.evaluate(e=>e===document.activeElement));
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.tasks[1].state="working";await home.refresh();});
+ const after=await p.evaluate(()=>({tag:document.activeElement.tagName,anchor:document.activeElement.dataset.anchor||""}));
+ assert.equal(after.anchor,"task:peer:3",JSON.stringify(after));assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+});
+
+for(const width of [320,1180])test("Independent participant public Tasks replaces changed displayed row and retains its focus at "+width,async t=>{
+ const p=await mount(t,width);if(width<500)await button(p,"Workspace").click();await p.locator('.ph-nav[data-anchor="tasks"]').click();
+ const selected=p.locator('.ph-content [data-anchor="task:peer:3"]');await selected.focus();const original=await selected.elementHandle();
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.tasks[0].title="Updated read-only title";await home.refresh();});
+ assert.match(await selected.innerText(),/Updated read-only title/);assert.ok(await selected.evaluate(e=>e===document.activeElement));
+ assert.equal(await original.evaluate(e=>e.isConnected),false);assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+});
+for(const width of [320,1180])test("Independent participant public Tasks returns focused removed row to safe heading at "+width,async t=>{
+ const p=await mount(t,width);if(width<500)await button(p,"Workspace").click();await p.locator('.ph-nav[data-anchor="tasks"]').click();
+ const selected=p.locator('.ph-content [data-anchor="task:peer:3"]');await selected.focus();
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.tasks.shift();await home.refresh();});
+ assert.ok(await p.locator('#ph-current').evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&r.top>=0&&r.bottom<=innerHeight;}));
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+});
+for(const width of [320,1180])for(const position of ["clipped","offscreen"])test("Independent participant public Tasks removal preserves deliberate "+position+" scroll at "+width,async t=>{
+ const p=await mount(t,width);await p.setViewportSize({width,height:340});
+ await p.evaluate(async()=>{fixture.info.tasks=Array.from({length:20},(_,i)=>({key:"peer:"+(100+i),title:"Read-only public task "+i,state:"working",workers:["ana"],links:[]}));await home.refresh();});
+ if(width<500)await button(p,"Workspace").click();await p.locator('.ph-nav[data-anchor="tasks"]').click();
+ const selected=p.locator('.ph-content [data-anchor="task:peer:110"]');await selected.focus();
+ const before=await selected.evaluate((e,position)=>{const pane=e.closest('.ph-content'),b=pane.getBoundingClientRect(),r=e.getBoundingClientRect();
+   pane.scrollTop+=r.top-b.top+(position==="offscreen"?r.height+20:r.height/2);const a=e.getBoundingClientRect();return {y:pane.scrollTop,top:a.top,bottom:a.bottom,paneTop:b.top,focused:e===document.activeElement};},position);
+ assert.ok(before.focused&&before.top<before.paneTop&&before.y>50&&(position==="clipped"?before.bottom>before.paneTop:before.bottom<before.paneTop),JSON.stringify(before));
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.tasks=fixture.info.tasks.filter(t=>t.key!=="peer:110");await home.refresh();});
+ const after=await p.locator('#ph-current').evaluate(e=>({y:e.closest('.ph-panel').querySelector('.ph-content').scrollTop,focused:e===document.activeElement}));
+ assert.ok(after.focused&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+});
+for(const width of [320,1180])test("Independent participant public Tasks preserves deliberate newer row focus at "+width,async t=>{
+ const p=await mount(t,width);if(width<500)await button(p,"Workspace").click();await p.locator('.ph-nav[data-anchor="tasks"]').click();
+ const first=p.locator('.ph-content [data-anchor="task:peer:3"]'),second=p.locator('.ph-content [data-anchor="task:peer:4"]');await first.focus();await second.focus();const original=await second.elementHandle();
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.tasks.shift();await home.refresh();});
+ assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+});
+
+for(const width of [320,1180])test("Independent participant public Tasks removal does not move deliberate outside focus at "+width,async t=>{
+ const p=await mount(t,width);if(width<500)await button(p,"Workspace").click();await p.locator('.ph-nav[data-anchor="tasks"]').click();
+ const selected=p.locator('.ph-content [data-anchor="task:peer:3"]');await selected.focus();
+ const outside=width<500?button(p,"Workspace"):p.getByRole("searchbox");await outside.focus();
+ assert.ok(await outside.evaluate(e=>e===document.activeElement));
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.tasks.shift();await home.refresh();});
+ assert.ok(await outside.evaluate(e=>e===document.activeElement));assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+});
+
 test("Mobile viewer navigation, channel people and explicit zero states",async t=>{
   const p=await mount(t,320);
   await p.evaluate(()=>{

@@ -413,6 +413,43 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     const offset=this.page===pages.length?el.children[1]?.scrollTop:0;
     this.page=pages.length;
+    // The public Tasks panel may change because another task or member was
+    // updated. Keep exact unchanged rows in the existing scroll container.
+    if(type==="tasks"&&el.children[1]){
+      const current=el.children[1],active=document.activeElement;
+      const owned=current.contains(active)&&active.matches(".ph-task[data-anchor]");
+      const r=owned&&active.getBoundingClientRect(),b=current.getBoundingClientRect();
+      const visibleFocus=owned&&r.top>=Math.max(0,b.top+current.clientTop)&&
+        r.bottom<=Math.min(innerHeight,b.top+current.clientTop+current.clientHeight);
+      const previous=new Map([...current.children].map(row=>[row.dataset.anchor,row]));
+      const rows=[...content.children].map(row=>{
+        const old=previous.get(row.dataset.anchor);
+        return row.dataset.anchor&&old?.isEqualNode(row)?old:row;
+      });
+      el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
+      updateRows(current,rows);
+      const pager=el.querySelector(":scope > .ph-pages");
+      if(paged){
+        const next=taskPager();
+        if(!pager)el.append(next);else if(!pager.isEqualNode(next))pager.replaceWith(next);
+      }else pager?.remove();
+      current.scrollTop=offset||0;
+      if(owned&&[active,document.body].includes(document.activeElement)){
+        const target=rows.find(row=>row.dataset.anchor===active.dataset.anchor)||el.querySelector("#ph-current");
+        if(!target.matches("button"))target.tabIndex=-1;
+        if(document.activeElement!==target)target.focus({preventScroll:true});
+        if(visibleFocus&&current.contains(target)){
+          const rect=target.getBoundingClientRect(),bounds=current.getBoundingClientRect(),top=bounds.top+current.clientTop;
+          const bottom=top+current.clientHeight;
+          if(rect.top<top||rect.bottom>bottom){
+            target.scrollIntoView({block:"nearest",behavior:"instant"});
+            const after=target.getBoundingClientRect(),delta=after.top<top?Math.floor(after.top-top):after.bottom>bottom?Math.ceil(after.bottom-bottom):0;
+            if(after.height<=current.clientHeight&&delta&&Math.abs(delta)<=1)current.scrollTop+=delta;
+          }
+        }
+      }
+      return;
+    }
     el.replaceChildren(head,content);
     if(paged)el.append(taskPager());
     content.scrollTop=offset||0;

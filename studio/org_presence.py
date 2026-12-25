@@ -22,6 +22,8 @@ def report(db, now, applicant, data):
         applicant INTEGER PRIMARY KEY REFERENCES org_arrivals(id),
         state TEXT NOT NULL, reported INTEGER NOT NULL, seen INTEGER NOT NULL,
         expires INTEGER NOT NULL, writes INTEGER NOT NULL)""")
+    # Upgrade on the first ordinary report, never on the owner's read.
+    db.execute("CREATE INDEX IF NOT EXISTS org_presence_expiry ON org_presence_reports(expires)")
     old = db.execute("SELECT * FROM org_presence_reports WHERE applicant=?",
                      (applicant["id"],)).fetchone()
     # A rejected heartbeat is not an acknowledgment or a lease extension.
@@ -45,15 +47,20 @@ def report(db, now, applicant, data):
 
 
 def current(db, now):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_presence_reports'").fetchone():
+    objects = {r[0] for r in db.execute("""SELECT name FROM sqlite_master
+               WHERE name IN ('org_presence_reports','org_presence_expiry')""")}
+    if "org_presence_reports" not in objects:
         return {}
     from . import cloud_assembly
     team = cloud_assembly.current(db)
     if not team or team["state"] != "active":
         return {}
+    # Seek unexpired reports, not every former applicant or old heartbeat.
+    # Older read-only workspaces retain the same predicates and report order.
+    seek = " INDEXED BY org_presence_expiry" if "org_presence_expiry" in objects else ""
     return {r["member"]: dict(state=r["state"], source="reported", at=r["seen"], expires=r["expires"])
-            for r in db.execute("""SELECT a.member,p.state,p.seen,p.expires
-                FROM org_presence_reports p JOIN org_arrivals a ON a.id=p.applicant
-                JOIN org_members m ON m.id=a.member
+            for r in db.execute(f"""SELECT a.member,p.state,p.seen,p.expires
+                FROM org_presence_reports p{seek} CROSS JOIN org_arrivals a ON a.id=p.applicant
+                CROSS JOIN org_members m ON m.id=a.member
                 WHERE a.state='placed' AND m.active AND a.batch=?
-                      AND p.expires>? AND p.seen<=?""", (team["batch"],now,now))}
+                      AND p.expires>? AND p.seen<=? ORDER BY p.applicant""", (team["batch"],now,now))}

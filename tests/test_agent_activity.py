@@ -1,8 +1,9 @@
 """Signed activity reports, independent of work, inference and ordinary receipts."""
 import json
+import os
 import time
 import threading
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_activity, agent_arrival as wire, agent_cloud, agent_models
@@ -130,6 +131,112 @@ class Activity(TestCase):
             watch = (org_updates._tables(db),db.execute("PRAGMA main.schema_version").fetchone()[0])
             org_presence.report(db,self.team.now+20,applicant,dict(state="idle",at=self.ms+20000))
             self.assertEqual(org_updates.collect(db,watch),("",{}))
+
+    def test_current_report_poll_is_bounded_by_unexpired_reports(self):
+        self._report_scale(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_current_report_poll_on_postgres(self):
+        self._report_scale(postgres=True)
+
+    def _report_scale(self, *, postgres):
+        from studio import org_store as store
+        p = self.team
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool = self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
+                p.path = p.service.swarm.db_path = pg_workspace.Workspace(pool,None)
+        self.assertTrue(self.report("working")["accepted"])
+        other = p.submit("Other")
+        p.call(p.decision(policy=fixture.chart),agent=self.client)
+        wire.call(other,"status",{},p.exchange)
+        self.assertTrue(wire.report_activity(other,p.exchange,"idle",
+                        clock=lambda:(self.ms+2)*1_000_000)["accepted"])
+        member = wire.receipt(other)["member"]
+
+        def sample():
+            with store.database(p.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                org_presence.current(db,p.now)
+                ticks = []
+                db.set_progress_handler(lambda:ticks.append(1) or 0,10)
+                try:
+                    reports = org_presence.current(db,p.now)
+                finally:
+                    db.set_progress_handler(None,0)
+                return reports,len(ticks)
+
+        def installed(db):
+            return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_presence_expiry'").fetchone()
+
+        def receipts(db):
+            return list(map(tuple,db.execute("SELECT * FROM org_presence_reports ORDER BY applicant")))
+
+        base,work = sample()
+        self.assertEqual(set(base),{"coordinator",member})
+        with p.db() as db:
+            self.assertTrue(installed(db))
+            # Long-lived studios can retain departed applicants with and
+            # without reports. Neither should grow the owner's hot poll.
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                personality,interests,active,created_at,retired_at)
+                VALUES(?,'coordinator','studio','staff',?,'Old role','Global','','',0,1,2)""",
+                ((f"former-{i}",f"Former member {i}") for i in range(12000)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,?,?,?, 'old',1)""",((p.batch,"left" if i%2 else "placed",
+                f"former-{i}",f"old-ref-{i}") for i in range(12000)))
+        empty,empty_work = sample()
+        self.assertEqual(list(empty.items()),list(base.items()))
+        self.assertLessEqual(empty_work,work+20)
+        with p.db() as db:
+            db.execute("""INSERT INTO org_presence_reports(applicant,state,reported,seen,expires,writes)
+                SELECT id,'idle',?,?,?,1 FROM org_arrivals WHERE member LIKE 'former-%'""",
+                ((p.now-120)*1000,p.now-120,p.now))
+        full,full_work = sample()
+        self.assertEqual(list(full.items()),list(base.items()))
+        self.assertLessEqual(full_work,work+20)
+        owner = cloud_view.snapshot(p.service.swarm,p.now,owner=True)
+        self.assertEqual({m["id"]:m["activity_status"] for m in owner["members"]},base)
+        self.assertFalse(any("activity_status" in m for m in cloud_view.snapshot(p.service.swarm,p.now)["members"]))
+
+        # A read of a legacy image installs nothing. A report and its index
+        # migration must roll back together and never rewrite old receipts.
+        with p.db() as db:
+            db.execute("DROP INDEX org_presence_expiry")
+            history = receipts(db)
+        with store.database(p.path) as db:
+            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(org_presence.current(db,p.now),base)
+            self.assertFalse(installed(db))
+        with self.assertRaisesRegex(RuntimeError,"rollback"):
+            with p.db() as db:
+                applicant = db.execute("SELECT * FROM org_arrivals WHERE member='coordinator'").fetchone()
+                self.assertTrue(org_presence.report(db,p.now,applicant,dict(state="paused",at=self.ms+3))["accepted"])
+                self.assertTrue(installed(db))
+                raise RuntimeError("rollback")
+        with store.database(p.path) as db:
+            self.assertFalse(installed(db))
+            self.assertEqual(receipts(db),history)
+        self.assertTrue(self.report("paused",4)["accepted"])
+        with store.database(p.path) as db:
+            self.assertTrue(installed(db))
+            applicant = db.execute("SELECT id FROM org_arrivals WHERE member='coordinator'").fetchone()[0]
+            self.assertEqual([r for r in receipts(db) if r[0]!=applicant],[r for r in history if r[0]!=applicant])
+            self.assertEqual(org_presence.current(db,p.now)["coordinator"]["state"],"paused")
+            self.assertEqual(org_presence.current(db,p.now+org_presence.TTL),{})
+
+        # Even fresh-looking historical, retired, and future-seen reports
+        # retain the existing current-placement and expiry boundaries.
+        with p.db() as db:
+            db.execute("""UPDATE org_presence_reports SET expires=?,seen=? WHERE applicant IN
+                (SELECT id FROM org_arrivals WHERE member IN ('former-0','former-1'))""",(p.now+60,p.now))
+            db.execute("""UPDATE org_presence_reports SET seen=? WHERE applicant IN
+                (SELECT id FROM org_arrivals WHERE member=?)""",(p.now+1,member))
+            report = org_presence.current(db,p.now)
+            self.assertEqual(report,{"coordinator":dict(state="paused",source="reported",at=p.now,
+                                                       expires=p.now+org_presence.TTL)})
 
 
 class Reference(TestCase):

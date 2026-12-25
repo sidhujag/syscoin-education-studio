@@ -71,7 +71,7 @@ def _body(original,source="studio_chat"):
             if "card_content" in original:
                 try:
                     card=original["card_content"]
-                    (client_cards.read_only if original["kind"]=="group" else client_cards.reply_attachment)(card,"self",0)
+                    client_cards.reply_attachment(card,"self",0)
                     body.update(title=card["title"],text=card["text"],card_data=card["data"])
                     if card.get("actions"):
                         body["card_actions"]=card["actions"]

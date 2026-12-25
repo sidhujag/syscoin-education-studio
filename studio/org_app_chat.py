@@ -161,6 +161,7 @@ class _View:
     def __init__(self, db, now, hub, actor, page=()):
         self.db, self.now, self.hub, self.actor = db, now, hub, actor
         self.audiences = {}
+        self._interactive_scope = None
         # Resolve one native page's precise events and ancestors together.
         self.page = {k for row in page for k in (row["event"], row["parent"]) if k}
         self.direct = {}
@@ -335,6 +336,12 @@ class _View:
             return
         if row["mode"]=="interactive":
             from . import org_interactive
+            if interactive_scope is None:
+                # An app view owns exactly one workspace transaction. Reuse
+                # the existing authority resolver across cards in this read.
+                if self._interactive_scope is None:
+                    self._interactive_scope = org_peer_access.Scope(db, now, None, owner=True)
+                interactive_scope = self._interactive_scope
             return org_interactive.project(self,row,audience,scope=interactive_scope)
         event, author, app = row["event"], row["actor"], row["app"]
         source = self.hub.card_source(db, now, author, app, row["revision"], row["source"], published=True)

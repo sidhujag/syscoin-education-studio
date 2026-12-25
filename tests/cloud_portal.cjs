@@ -1529,7 +1529,7 @@ test("A withdrawn decision closes its source and cannot be submitted",async t=>{
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Identify same-subject messages and restore batches at "+width,async t=>{
+for(const width of [320,1180])test("Historical Trash batches restore exact members without retired poll controls at "+width,async t=>{
   const {p,open,handlers,posts}=await inboxFixture(t,width);
   handlers.inbox=()=>({unread:0,latest:[]});
   const recipients=["eng","dev-1"];
@@ -1540,15 +1540,13 @@ for(const width of [320,1180])test("Identify same-subject messages and restore b
     rooms:0,posts:1,id:"batch-"+n}))});
   await open("/#activity");await p.click("#open-inbox");await p.click("#organize>summary");
   const section=p.locator("#cleanup-results");
-  const choose=section.getByRole("checkbox",{name:/Aster → Alex Reed.*#22/});
-  await choose.check();
-  await section.getByRole("button",{name:"Move 1 to Trash"}).click();
-  await p.waitForFunction(()=>document.querySelector("#cleanup-results input:not(:disabled)")!==null);
+  await section.getByRole("button",{name:/Restore 1 message.*Aster → Sam.*#11/}).waitFor();
+  assert.equal(await section.getByRole("checkbox").count(),0);
+  assert.equal(await section.getByRole("button",{name:/Move .*Trash/}).count(),0);
   assert.equal(await section.evaluate(e=>e.scrollWidth-e.clientWidth),0);
   await section.getByRole("button",{name:/Restore 1 message.*Aster → Sam.*#11/}).click();
-  await p.waitForFunction(()=>document.querySelector("#cleanup-results input:not(:disabled)")!==null);
-  assert.deepEqual(posts,[{op:"cleanup",body:{digest:"reviewed",selected:["message:22"]}},
-                          {op:"cleanup",body:{restore:"batch-0"}}]);
+  await section.getByRole("button",{name:/Restore 1 message.*Aster → Sam.*#11/}).waitFor();
+  assert.deepEqual(posts,[{op:"cleanup",body:{restore:"batch-0"}}]);
 });
 
 test("Inbox opens a buried mention before reading it and preserves counts beyond 64 threads",async t=>{
@@ -1614,6 +1612,79 @@ for(const lost of [false,true])test("Inbox alerts require opt-in and keep a newe
   assert.deepEqual(posts,[1,2].map(through=>({op:"seen",body:{thread,through}})));
 });
 
+for(const [width,height] of [[320,240],[568,220],[1180,340]])for(const confirmPage of [false,true])test("Sign-in passive layout · connection failure and keyboard retry at "+width+"x"+height+" confirm="+confirmPage,async t=>{
+  const {p,handlers,posts,scripts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  const good=handlers.nonce;handlers.nonce=()=>({status:503,error:"Synthetic unavailable"});
+  await p.goto(origin+"/signin.html"+(confirmPage?"?confirm=1#activity":""),{waitUntil:"domcontentloaded"});
+  const feedback=p.locator("#feedback"),retry=p.getByRole("button",{name:"Try again"});
+  await retry.waitFor();
+  assert.match(await feedback.textContent(),/could not connect to sign-in/i);
+  assert.equal(await feedback.getAttribute("role"),"status");
+  assert.equal(await p.locator("#welcome").textContent(),confirmPage?"Confirm your account":"Team workspace");
+  assert.deepEqual(posts.map(row=>row.op),["nonce"]);assert.deepEqual(scripts,[]);
+  await p.keyboard.press("Tab");
+  const geometry=el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,doc:document.documentElement.scrollWidth,h:innerHeight,w:innerWidth};};
+  const failed=await retry.evaluate(geometry);
+  assert.ok(failed.focus&&failed.top>=0&&failed.bottom<=height&&failed.left>=0&&failed.right<=width&&failed.doc<=width,JSON.stringify(failed));
+  handlers.nonce=good;
+  await p.keyboard.press("Enter");
+  const widget=p.locator("#google button");await widget.waitFor();
+  await p.keyboard.press("Tab");const ready=await widget.evaluate(geometry);
+  assert.ok(ready.focus&&ready.top>=0&&ready.bottom<=height&&ready.left>=0&&ready.right<=width&&ready.doc<=width,JSON.stringify(ready));
+  assert.equal(await feedback.textContent(),"");assert.deepEqual(posts.map(row=>row.op),["nonce","nonce"]);
+  assert.equal(scripts.length,1); // All fixture requests, including this script, are answered offline.
+});
+
+for(const [width,height] of [[320,240],[568,220],[1180,340]])for(const outcome of ["focused-ready","moved-ready","failed"])test("Sign-in passive delayed widget · "+outcome+" at "+width+"x"+height,async t=>{
+  const {p,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  const begun=Promise.withResolvers(),held=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  await p.route("https://accounts.google.com/gsi/client",async route=>{
+    begun.resolve();await held.promise;
+    if(outcome==="failed")await route.abort();
+    else await route.fallback();
+  });
+  await p.goto(origin+"/signin.html?confirm=1#activity",{waitUntil:"domcontentloaded"});await begun.promise;
+  const feedback=p.locator("#feedback"),retry=p.getByRole("button",{name:"Try again"}),welcome=p.locator("#welcome"),widget=p.locator("#google button");
+  assert.equal(await feedback.textContent(),"Connecting to sign-in…");assert.ok(!await retry.isVisible());
+  await p.clock.fastForward(30000);
+  assert.match(await feedback.textContent(),/taking longer/i);
+  assert.ok(await retry.isVisible());assert.equal(await widget.count(),0);
+  assert.deepEqual(posts.map(row=>row.op),["nonce"]);
+  const geometry=el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,doc:document.documentElement.scrollWidth,h:innerHeight,w:innerWidth};};
+  const fullyVisible=box=>box.top>=0&&box.bottom<=height&&box.left>=0&&box.right<=width&&box.doc<=width;
+  await p.keyboard.press("Tab");
+  const waiting=await retry.evaluate(geometry);assert.ok(waiting.focus&&fullyVisible(waiting),JSON.stringify(waiting));
+  const reason=await feedback.evaluate(geometry);assert.ok(fullyVisible(reason),JSON.stringify(reason));
+  if(outcome==="moved-ready"){
+    await p.locator(".gate p").click();
+    assert.ok(!await retry.evaluate(el=>document.activeElement===el));
+  }
+  const before=await p.evaluate(()=>document.activeElement.tagName);
+  held.resolve();
+  if(outcome==="failed"){
+    await p.waitForFunction(()=>document.getElementById("feedback").textContent.includes("could not connect"));
+    assert.ok(await retry.isVisible());assert.ok(await retry.evaluate(el=>document.activeElement===el));
+  }else{
+    await widget.waitFor();await retry.waitFor({state:"hidden"});
+    if(outcome==="focused-ready"){
+      assert.match(await feedback.textContent(),/ready/i);
+      const heading=await welcome.evaluate(geometry);
+      assert.ok(heading.focus&&fullyVisible(heading),JSON.stringify(heading));
+      await p.keyboard.press("Tab");const next=await widget.evaluate(geometry);
+      assert.ok(next.focus&&fullyVisible(next),JSON.stringify(next));
+    }else{
+      assert.equal(await p.evaluate(()=>document.activeElement.tagName),before);
+      assert.equal(await feedback.textContent(),"");
+    }
+  }
+  const finalStatus=await feedback.textContent();await p.clock.fastForward(30000);
+  assert.equal(await feedback.textContent(),finalStatus);
+  assert.equal(await retry.isVisible(),outcome==="failed");
+  assert.deepEqual(posts.map(row=>row.op),["nonce"]); // No activation of the mock sign-in widget.
+});
 test("Sign-in waits for the account choice, sends the nonce to GIS, handles denial and allows retry",async t=>{
   const {p,open,posts,scripts,handlers,user}=await portal(t,{width:390});
   handlers.login=()=>({status:403,error:"Denied"});
@@ -6168,7 +6239,7 @@ for(const width of [320,1180]){
         empty_archives:deleted?remaining:original};
     };
     const panel=await openEmptyArchives(p,open),area=p.locator("#cleanup-results");
-    await area.getByRole("checkbox",{name:/Other check/}).check();
+    assert.equal(await area.getByRole("checkbox",{name:/Other check/}).count(),0);
     await area.getByText("Quiet channels (1)").click();
     await area.getByText("Select all quiet channels").click();
     const button=panel.getByRole("button",{name:/Delete selected/});
@@ -6189,7 +6260,7 @@ for(const width of [320,1180]){
     await area.getByText("Empty archives (3)",{exact:true}).waitFor();
     assert.deepEqual(posts[1],{op:"cleanup",body:{restore:"batch-7"}});
     assert.equal(posts.length,2);
-    await area.getByText("1 matching reminder").waitFor();
+    assert.equal(await area.getByText("1 matching reminder").count(),0);
   });
 
   test("Empty archives delete all uses the full count across pages at "+width,async t=>{
@@ -9525,6 +9596,74 @@ test("Prepare CPU jobs · lost receipt also survives a failed "+kind+" read",asy
   await p.click("#resource-refresh");await p.waitForSelector("#cpu-status:has-text('unconfirmed')");
   assert.ok(await p.isDisabled("#prepare-cpu"));
   assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])test("Earlier research disclosure · summary disappears after exact empty replacement at "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
+ let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
+ handlers.briefing=()=>({items:[],threads:[],retired:[],research});
+ await open("/#activity");
+ const panel=p.locator("#research-scopes"),summary=panel.locator("summary");await summary.waitFor();
+ await summary.press("Enter");await panel.getByText("Member or supporting evidence no longer available.").waitFor();
+ assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
+ const focused=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,visible:document.activeElement.getClientRects().length>0}));
+ assert.equal(focused.id,"initiatives-title",JSON.stringify(focused));
+ assert.ok(await p.locator("#initiatives-title").evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}));
+ assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Earlier research disclosure · disappearance preserves intentional outside focus at "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
+ let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
+ handlers.briefing=()=>({items:[],threads:[],retired:[],research});
+ await open("/#activity");
+ const panel=p.locator("#research-scopes"),summary=panel.locator("summary");await summary.waitFor();
+ await summary.press("Enter");const outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.evaluate(e=>document.activeElement===e));
+ research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
+ assert.ok(await outside.evaluate(e=>document.activeElement===e));assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[1180,280]])for(const position of ["offscreen","clipped"])test("Earlier research disclosure · disappearance preserves deliberately "+position+" scroll at "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;await p.setViewportSize({width,height});
+ let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
+ const items=Array.from({length:6},(_,i)=>({id:i+1,category:"Project",lead_id:"eng",title:"Historical release notes and independent documentation summary ".repeat(4)+i,status:"active",updated_at:now-i}));
+ handlers.briefing=()=>({items,threads:[],retired:[],research});
+ await open("/#activity");const panel=p.locator("#research-scopes"),summary=panel.locator("summary");await summary.waitFor();await summary.press("Enter");
+ const before=await summary.evaluate((el,position)=>{
+   const r=el.getBoundingClientRect();if(position==="offscreen")scrollTo(0,0);else scrollBy(0,r.top+r.height/2);
+   const b=el.getBoundingClientRect();return {y:scrollY,top:b.top,bottom:b.bottom,height:innerHeight,focused:el===document.activeElement};
+ },position);
+ assert.ok(before.focused&&(position==="offscreen"?before.top>before.height||before.bottom<0:before.top<0&&before.bottom>0),JSON.stringify(before));
+ research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
+ const after=await p.locator("#initiatives-title").evaluate(e=>({y:scrollY,focused:e===document.activeElement}));
+ assert.ok(after.focused&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])test("Pass116 diagnostic · focused historical Close control removal returns visible Work heading at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});user.briefing=true;await p.setViewportSize({width,height:460});
+ let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
+ handlers.briefing=()=>({items:[],threads:[],retired:[],research});
+ await open("/#activity");const panel=p.locator("#research-scopes");await panel.locator("summary").press("Enter");
+ const close=panel.getByRole("button",{name:"Close assignment",exact:true});
+ await close.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await close.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,h:innerHeight};});
+ assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
+ research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
+ const after=await p.locator("#initiatives-title").evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,h:innerHeight};});
+ assert.ok(after.focus&&after.top>=0&&after.bottom<=after.h,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Pass116 diagnostic · clipped historical Close removal preserves deliberate scroll at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});user.briefing=true;await p.setViewportSize({width,height});
+ let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
+ const items=Array.from({length:6},(_,i)=>({id:i+1,category:"Project",lead_id:"eng",title:"Earlier public release notes and independent documentation summary ".repeat(4)+i,status:"active",updated_at:now-i}));
+ handlers.briefing=()=>({items,threads:[],retired:[],research});
+ await open("/#activity");const panel=p.locator("#research-scopes");await panel.locator("summary").press("Enter");
+ const close=panel.getByRole("button",{name:"Close assignment",exact:true});await close.focus();
+ const before=await close.evaluate(el=>{const r=el.getBoundingClientRect();scrollBy(0,r.top+r.height/2);const b=el.getBoundingClientRect();return {y:scrollY,top:b.top,bottom:b.bottom,focus:el===document.activeElement};});
+ assert.ok(before.focus&&before.top<0&&before.bottom>0,JSON.stringify(before));
+ research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
+ const after=await p.locator("#initiatives-title").evaluate(el=>({y:scrollY,focus:el===document.activeElement}));
+ assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Earlier research only · empty board, historical amendment and exact lost receipt at "+width,async t=>{
@@ -19815,4 +19954,58 @@ for(const width of [320,1180])test("Task filters · an error Back remains offscr
   assert.ok(recovered.focus&&recovered.bottom<=0);
   assert.ok(Math.abs(await position()-prior)<2);
   assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const role of ["owner","viewer"])test("Member profile · current reporting line is a direct authorized contact at "+width+" "+role,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width,role});
+  if(role==="owner")handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Note from "+member,created_at:now}]});
+  await open();await p.click("#team-people");await p.click('#people [data-member="dev-1"]');
+  if(role==="owner"){await p.waitForSelector("#messages article");await p.click("#profile-toggle");}
+  await p.locator("#person-more").waitFor();
+  assert.match(await p.locator("#description").innerText(),/Reports to Sam/);
+  const manager=p.locator("#description").getByRole("button",{name:role==="owner"?"Message manager Sam":"Open manager profile Sam"});
+  await manager.waitFor();
+  if(role==="owner")await p.fill("#draft","Please review the current evidence.");
+  assert.ok((await manager.boundingBox()).height>=44);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await manager.press("Enter");
+  assert.equal(await p.locator("#person").innerText(),"Sam");
+  if(role==="owner"){
+    await p.waitForSelector("#messages article");
+    assert.ok(await p.locator("#draft").evaluate(e=>e===document.activeElement));
+    await p.click("#profile-toggle");
+  }else{
+    assert.ok(await p.isHidden("#chat"));
+    assert.ok(await p.locator("#close").evaluate(e=>e===document.activeElement));
+  }
+  await p.click("#reports button");
+  assert.equal(await p.locator("#person").innerText(),"Alex Reed");
+  if(role==="owner"){
+    await p.waitForFunction(()=>document.querySelector("#draft").value==="Please review the current evidence.");
+    assert.ok(await p.isHidden("#person-more"));
+  }else{
+    assert.ok(await p.isVisible("#person-more"));
+    assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);
+  }
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Member profile · manager changes retire exact old contact without retargeting at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width});
+  const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+  handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Note from "+member,created_at:now}]});
+  await open();await p.click("#team-people");await p.click('#people [data-member="dev-1"]');
+  await p.waitForSelector("#messages article");await p.click("#profile-toggle");
+  const manager=p.locator("#description [data-manager]");await manager.waitFor();await manager.focus();
+  const old=await manager.elementHandle();
+  snapshot.members.find(m=>m.id==="dev-1").manager_id="coordinator";
+  await p.clock.fastForward(5200);
+  await p.locator('#description [data-manager="coordinator"]').waitFor();
+  assert.equal(await old.evaluate(e=>e.isConnected),false);
+  assert.equal(await p.locator("#person").innerText(),"Alex Reed");
+  assert.ok(await p.locator("#description").evaluate(e=>document.activeElement===e));
+  await p.keyboard.press("Enter");assert.equal(await p.locator("#person").innerText(),"Alex Reed");
+  await p.locator('#description [data-manager="coordinator"]').press("Enter");
+  assert.equal(await p.locator("#person").innerText(),"Aster");
+  assert.deepEqual(posts,[]);
 });

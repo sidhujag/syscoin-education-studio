@@ -322,7 +322,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const retry=node("button","quiet","Refresh list");
     retry.onclick=()=>review(notice);
     try{
-      const {items,digest,deleted,reminders=[],quiet=[],empty_archives}=await api("cleanup",null,page>1?"&page="+page:"");
+      const {deleted,quiet=[],empty_archives}=await api("cleanup",null,page>1?"&page="+page:"");
       if(!live())return;
       if(prior&&prior!==empty_archives?.digest)
         return review("The archive list changed. Review it again from the first page.");
@@ -359,42 +359,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         section.append(archives);
       }
       if(quiet.length)section.append(quietGroups(quiet,execute));
-      section.append(node("p","",items.length?
-        "Inbox checks since the last start. Review the messages before moving them to Trash. Owner chats stay put.":
-        "No matching inbox checks since the last start."));
-      if(items.length){
-        const all=node("input");all.type="checkbox";
-        const label=node("label","trash-row");label.append(all,node("strong","","Select all ("+items.length+")"));
-        const action=node("button","danger","Move to Trash");
-        const selected=()=>boxes.filter(b=>b.checked).map(b=>b.value);
-        const count=()=>{
-          const n=selected().length;
-          all.checked=n===items.length;all.indeterminate=n>0&&!all.checked;
-          action.disabled=!n;action.textContent=n?"Move "+n+" to Trash":"Move to Trash";
-        };
-        section.append(label);
-        const boxes=items.map(item=>{
-          const row=node("div","trash-row"),box=node("input"),details=node("details");
-          const first=item.posts[0],peer=item.thread.split(":").slice(1).find(id=>id!==first.actor);
-          const title=(item.revision?"# "+item.title:name(first.actor)+" → "+name(peer)+" · "+item.title)
-            +" · #"+first.id;
-          box.type="checkbox";box.value=item.key;box.ariaLabel=title;
-          box.onchange=count;
-          details.append(node("summary","",title+" ("+item.posts.length+")"));
-          for(const post of item.posts)details.append(node("p","",name(post.actor)+" · "+post.body));
-          row.append(box,details);section.append(row);return box;
-        });
-        all.onchange=()=>{for(const box of boxes)box.checked=all.checked;count();};
-        count();
-        if(reminders.length){
-          const list=node("details");
-          list.append(node("summary","",reminders.length+" matching reminder"+(reminders.length===1?"":"s")));
-          for(const title of reminders)list.append(node("p","",title));
-          section.append(list);
-        }
-        section.append(node("small","","Stop work first. Selecting all also clears matching reminders, reflections, focus and progress updates. You can restore this batch."),action);
-        action.onclick=()=>execute({digest,selected:selected()});
-      }
+      if(!empty_archives?.total&&!quiet.length&&!deleted.length)
+        section.append(node("p","","No quiet channels or empty archives to review."));
       if(deleted.length)section.append(node("h3","","Trash"));
       for(const entry of deleted){
         const counts=[entry.rooms&&(entry.rooms+" channel"+(entry.rooms===1?"":"s")),

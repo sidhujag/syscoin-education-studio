@@ -1,12 +1,10 @@
-"""Repeated public samples and owner corrections, with synthetic provider pages only."""
+"""Historical held records and owner correction, without provider operations."""
 import unittest
 
-from studio import cloud_public, org_public, org_social, org_store as store
+from studio import cloud_public, org_store as store
 from tests import test_org_public_support as support
-from tests.test_org_social import Reply, TOKEN, X_ME, comment, listing, mentions, post
 
 
-QUESTION="Which NEVM chain ID should I use?"
 CORRECTION="Use chain ID 5700 on Tanenbaum."
 REPLY="https://www.reddit.com/r/syscoin/comments/example/_/reply/"
 
@@ -18,34 +16,18 @@ class Refresh(unittest.TestCase):
         self.project.setUp()
         self.f=self.project.f
 
-    def poll(self,since,*items):
-        article=listing(other=[dict(kind="t3",data=dict(name="t3_example",author_fullname="t2_acct123",
-            subreddit_type="public",is_self=True,subreddit="Syscoin"))])
-        self.project.http.getresponse.side_effect=[Reply([article,listing(*items)])]
-        with store.database(self.f.path,write=True) as db:
-            account=org_public.account(db,"reddit")
-            rows=org_social.discussion(account,TOKEN,"t3_example",since)
-            return org_public.collect(db,account,rows,self.f.now)
-
     def reddit(self):
-        self.project.grant("reddit")
         self.project.ready("reddit",writable=False,purpose="support")
-        self.f.now+=1
-        self.first=comment("abc",created_utc=self.f.now,parent_id="t3_example",link_id="t3_example",body=QUESTION)
-        self.assertEqual(self.poll(self.f.now-1,self.first),1)
-        self.since=self.f.now
-        self.f.now+=21600
+        self.project.historical_question("abc",provider="reddit")
 
-    def test_opt_out_during_correction_survives_restart_and_stale_page(self):
+    def test_held_correction_survives_restart(self):
         self.reddit()
         human=self.project.human
         human("draft_answer",draft=support.ANSWER,evidence=support.SOURCE)
         human("verify_answer",approved=True,observed=support.ANSWER,reply_url=REPLY)
         human("draft_answer",draft=CORRECTION,evidence=support.SOURCE,correcting=True)
         self.project.restart()
-        edited=dict(self.first,edited=self.f.now-1,body="Please do not reply to me again.")
-        self.assertEqual(self.poll(self.since,edited),0)
-        self.assertEqual(self.poll(self.since,self.first),0)
+        self.project.hold()
         self.project.restart()
         view=self.project.view()
         question,=view["questions"]
@@ -55,35 +37,14 @@ class Refresh(unittest.TestCase):
             human("verify_answer",approved=True,observed=CORRECTION,reply_url=REPLY)
         self.assertEqual(view["accounts"][0]["outcomes"]["answered"],0)
 
-    def test_visible_change_without_edit_timestamp_invalidates_offered_draft(self):
-        self.reddit()
-        packet=self.project.packet()
-        self.assertIn("support_questions",packet)
-        self.assertEqual(self.poll(self.since,dict(self.first,body="How do ChainLocks work?")),0)
-        self.project.restart()
-        self.assertNotIn("support_questions",self.project.packet())
-        self.assertIsInstance(self.project.answer(packet),store.Held)
-
-    def test_recheck_never_backfills_or_treats_unchanged_text_as_withdrawn(self):
-        self.reddit()
-        old=dict(self.first,id="def",name="t1_def",edited=self.f.now-1)
-        new=dict(self.first,id="ghi",name="t1_ghi",created_utc=self.f.now)
-        self.assertEqual(self.poll(self.since,dict(self.first,edited=self.f.now-1),old,new),1)
-        self.project.restart()
-        questions=self.project.view()["questions"]
-        self.assertEqual({q["url"].split("/")[-2] for q in questions},{"abc","ghi"})
-        self.assertFalse(any(q["held"] for q in questions))
-        self.assertEqual(len(self.project.packet()["support_questions"]),2)
-
     def test_unresolved_correction_and_verification_survive_full_newer_page(self):
-        self.project.intake()
+        self.project.seed_questions()
         human=self.project.human
         human("draft_answer",draft=support.ANSWER,evidence=support.SOURCE)
         human("verify_answer",approved=True,observed=support.ANSWER,reply_url=support.LINK)
         human("draft_answer",draft=CORRECTION,evidence=support.SOURCE,correcting=True)
         self.f.now+=21600
-        page=mentions(*(post(1001+i,at=self.f.now-i,text=support.QUESTION) for i in range(25)))
-        self.assertTrue(self.project.record_mentions(page))
+        self.project.historical_batch(1001,25)
         self.project.restart()
         questions=self.project.view()["questions"]
         self.assertEqual(len(questions),17)
@@ -100,7 +61,7 @@ class Refresh(unittest.TestCase):
         self.assertTrue(result["questions"][0]["confirmed"])
 
     def test_another_uncertain_reply_does_not_displace_earlier_checks(self):
-        self.project.intake(*([support.QUESTION]*16))
+        self.project.seed_questions(16)
         def mismatch(q):
             case=q["case_id"]
             link=support.LINK.replace("812",str(8000+case))
@@ -111,7 +72,7 @@ class Refresh(unittest.TestCase):
         for q in self.project.view()["questions"]:
             mismatch(q)
         self.f.now+=21600
-        self.assertTrue(self.project.record_mentions(mentions(post(1001,at=self.f.now,text=support.QUESTION))))
+        self.project.historical_question(1001)
         mismatch(next(q for q in self.project.view()["questions"] if q["case_id"]==17))
         self.project.restart()
         questions=self.project.view()["questions"]

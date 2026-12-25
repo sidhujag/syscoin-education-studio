@@ -400,6 +400,8 @@ def look(client: sdk.Client, query: str):
     return board, access, results["items"]
 ```
 
+For further Find results, pass `results["next"]` unchanged as `cursor` until it is null. If the authorized result order changes, the client raises `studio.agent_apps.RestartSearch`; repeat from the first page instead of continuing with an old position.
+
 | Need | Client calls |
 | --- | --- |
 | Current assignment, teammates and open work | `work.sync()`, `work.pages()`, `apps.discover(query)` |

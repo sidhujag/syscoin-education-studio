@@ -333,6 +333,11 @@ def _own_replies(db,items):
             FROM arrival_observation_receipts WHERE workspace=? AND reference=? AND member=?
             AND parent IS NOT NULL AND checksum IS NOT NULL
             AND event IN (SELECT value FROM json_each(?))""",(*scope,encode(list(own))))})
+    if "operation" in columns:
+        receipts.update({r["event"]:("chat-post",r["operation"]) for r in db.execute("""
+            SELECT event,operation FROM arrival_observation_receipts WHERE workspace=? AND reference=? AND member=?
+            AND operation IS NOT NULL AND event IN (SELECT value FROM json_each(?))""",
+            (*scope,encode(list(own))))})
     # Previously confirmed automatic replies already have the exact digest.
     missing=own.keys()-receipts.keys()
     if missing and db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_outgoing'").fetchone():
@@ -358,12 +363,16 @@ def _own_reply_visible(agent,transport,item,receipt):
                     or _own_replies(db,fresh).get(item["id"])!=receipt):
                 raise ValueError("The original authored source changed.")
     try:
-        result=wire.call(agent,"poll",dict(receipt=event,checksum=checksum),
-                         wire._bound(transport,dict(workspace=workspace,reference=reference),
-                                     before_send=current))["result"]
+        bound=wire._bound(transport,dict(workspace=workspace,reference=reference),before_send=current)
+        if event=="chat-post":
+            result=wire.call(agent,"chat",dict(action="receipt",operation=checksum),bound)["result"]
+            confirmed=(result.get("receipt") or {}).get("event_id")
+        else:
+            result=wire.call(agent,"poll",dict(receipt=event,checksum=checksum),bound)["result"]
+            confirmed=result.get("event")
         original=result.get("observation")
-        if (result.get("event")!=item["source_id"] or not isinstance(original,dict)
-                or original.get("id")!=item["source_id"] or original.get("reply_to")!=event
+        if (confirmed!=item["source_id"] or not isinstance(original,dict)
+                or original.get("id")!=item["source_id"] or event!="chat-post" and original.get("reply_to")!=event
                 or original.get("sender")!=member):
             return False
         fresh=attention._item(item["source"],item["scope"],item["source_id"],original,item["observed"])

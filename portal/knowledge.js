@@ -88,7 +88,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor;
-  let sourceFocus,pagingTransfer,authorContact;
+  let sourceFocus,readerTransfer,authorContact;
   function sourcePosition(){
     const link=document.activeElement;
     if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
@@ -214,7 +214,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       closeBox();home.append(box);dismiss();box.showModal();
       if(box.contains(focused))focused.focus({preventScroll:true});
     };
-    if(focused===status&&pagingTransfer)pagingTransfer(move);else move();
+    if(readerTransfer?.target===focused)readerTransfer.move(move);else move();
   }
   function offsetOf(card){
     if(card?.isConnected&&card.getClientRects().length)
@@ -283,12 +283,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const message=button("Message "+label,async()=>{
         if(!eligible()||message.disabled||message.hidden)return;
         const focused=document.activeElement===message,reader=ownedReader(message,{port:detail,current});
-        let owned=focused;
-        const abandon=()=>{owned=false;};
+        const transfer=reader&&{target:feedback,move:reader.relocate};
+        if(transfer)readerTransfer=transfer;
         feedback.textContent="Checking author…";
         if(reader)reader.park(feedback,()=>{message.disabled=true;});
         else message.disabled=true;
-        if(focused)feedback.addEventListener("blur",abandon,{once:true});
         try{
           const {item:latest}=await get({item:item.key},pick);
           if(!current())return;
@@ -296,10 +295,14 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
              latest.byline!==item.byline||latest.revision!==item.revision||latest.version!==item.version){
             feedback.textContent="This reference changed. Refresh it before contacting the author.";message.hidden=true;return;
           }
-          if(focused?owned&&document.activeElement===feedback:[message,document.body].includes(document.activeElement)){
+          // The shared reader accounts for a true first blur and an internal
+          // dock-to-modal transfer. Only its accepted handoff may navigate.
+          reader?.beforeApply();message.disabled=false;reader?.handoff(message);
+          if(reader?document.activeElement===message:!focused&&[message,document.body].includes(document.activeElement)){
             const saved=position();
             feedback.textContent=contact.open(item.author,item.byline,()=>show(saved),sourceVersion,()=>close(false))||"";
-          }else feedback.textContent="";
+          }else if(feedback.textContent==="Checking author…")feedback.textContent=
+            document.activeElement===feedback?"Author checked. Choose Message again to open the chat.":"";
         }catch(e){
           if(current()){
             const lost=[403,404,409].includes(e.status);
@@ -307,7 +310,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
             if(lost)message.hidden=true;
           }
         }finally{
-          feedback.removeEventListener("blur",abandon);
+          if(readerTransfer===transfer)readerTransfer=null;
           reader?.beforeApply();message.disabled=false;
           if(current())reader?.handoff(message);
           reader?.close();
@@ -536,7 +539,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         }
       }
     }:null;
-    if(transfer)pagingTransfer=transfer;
+    if(transfer)readerTransfer={target:status,move:transfer};
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
       let data;
@@ -593,7 +596,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }
     }finally{
       reader?.close();status.removeEventListener("blur",releasePaging);
-      if(pagingTransfer===transfer)pagingTransfer=null;
+      if(readerTransfer?.move===transfer)readerTransfer=null;
       if(paging){box.removeEventListener("scroll",observe,true);window.removeEventListener("resize",observe);}
     }
   }

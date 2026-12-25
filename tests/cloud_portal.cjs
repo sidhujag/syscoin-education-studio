@@ -29759,3 +29759,52 @@ for(const width of [320,1180])for(const mode of ["stationary","return"])test("In
  else assert.ok(after.bottom<=after.clipBottom);
  assert.equal(terms.filter(q=>q.item).length,count);assert.equal(reads.filter(op=>op==="messages").length,chatReads+1);assert.deepEqual(refreshThreads,["coordinator"]);assert.deepEqual(posts,[]);
 });
+
+for(const mode of ["resize","stationary desktop","stationary compact","newer","refocus","withdrawn"])test("Independent Knowledge exact Author pending internal transfer "+mode,async t=>{
+ const width=mode==="stationary compact"?320:1180;
+ const {p,row,item,handlers,posts,reads,terms,config}=await libraryDesk(t,width);
+ Object.assign(item,{version:"1",author:"eng",byline:"Sam"});
+ await p.fill("#draft","Keep the original coordinator draft.");await p.locator("#draft").evaluate(e=>e.setSelectionRange(6,15));
+ await p.locator("#top-knowledge").press("Enter");await row.waitFor();await row.locator(".kb-card").press("Enter");
+ const box=p.locator("#knowledge"),detail=p.locator("#knowledge-detail"),action=detail.getByRole("button",{name:"Message Sam",exact:true}),status=detail.locator(".kb-feedback");
+ await action.waitFor();
+ const original=handlers.knowledge,held=Promise.withResolvers(),started=Promise.withResolvers(),before=terms.filter(q=>q.item).length,targets=[];
+ const messages=handlers.messages;handlers.messages=(member,...args)=>{targets.push(member);return messages(member,...args);};
+ handlers.knowledge=async(...args)=>{if(args[3].has("item")){started.resolve();await held.promise;}return original(...args);};t.after(()=>held.resolve());
+ await action.press("Enter");await started.promise;
+ assert.ok(await status.evaluate(e=>e===document.activeElement&&e.innerText==="Checking author…"));assert.ok(await action.isDisabled());
+ if(mode==="newer"||mode==="refocus"){
+   await detail.getByRole("button",{name:"Copy reference"}).focus();
+   if(mode==="refocus")await status.focus();
+ }
+ if(!mode.startsWith("stationary")){
+   await p.setViewportSize({width:320,height:340});
+   await p.waitForFunction(()=>document.querySelector("#knowledge").matches(":modal"));
+   const current=mode==="newer"?detail.getByRole("button",{name:"Copy reference"}):status;
+   assert.ok(await current.evaluate(e=>e===document.activeElement));
+ }
+ if(mode==="withdrawn")config.missing=true;
+ held.resolve();
+ if(["newer","refocus","withdrawn"].includes(mode)){
+   if(mode==="withdrawn")await status.getByText(/no longer available/).waitFor();
+   else await p.waitForFunction(()=>!document.querySelector("#knowledge-detail .kb-actions button:nth-child(2)").disabled);
+   assert.ok(await box.evaluate(e=>e.open));assert.deepEqual(targets,[]);
+   const current=mode==="newer"?detail.getByRole("button",{name:"Copy reference"}):status;
+   assert.ok(await current.evaluate(e=>e===document.activeElement));
+   if(mode==="refocus"){assert.match(await status.textContent(),/Choose Message again/);assert.ok(await status.evaluate(e=>e.getBoundingClientRect().height>0));}
+   assert.equal(await p.inputValue("#draft"),"Keep the original coordinator draft.");
+ }else{
+   await box.waitFor({state:"hidden"});await p.waitForSelector("#messages:has-text('Hello from eng')");
+   assert.deepEqual(targets,["eng"]);assert.ok(await p.locator("#draft").evaluate(e=>e===document.activeElement));
+   assert.equal(await p.inputValue("#draft"),"");
+ }
+ assert.equal(terms.filter(q=>q.item).length,before+1);assert.deepEqual(posts,[]);
+ console.log("AUTHOR_TRANSFER",JSON.stringify({mode,targets,knowledge:await box.evaluate(e=>e.open),status:await status.count()?await status.textContent():null}));
+ if(!["newer","refocus","withdrawn"].includes(mode)){
+   await p.locator("#close").press("Enter");await detail.getByRole("heading",{name:item.title,exact:true}).waitFor();
+   await p.locator("#knowledge-close").press("Enter");await p.locator("#show-chats").press("Enter");
+   await p.locator('#rail-dms [data-thread="dm:coordinator"]').press("Enter");
+   await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep the original coordinator draft.");
+   assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[6,15]);assert.deepEqual(posts,[]);
+ }
+});

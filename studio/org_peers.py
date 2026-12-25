@@ -510,9 +510,17 @@ def _receipt(db, principal, operation, checksum):
         return json.loads(prior["result"])
 
 
+def _contribution_board(scope,key):
+    # Select only the contribution's own task branch. The Board still
+    # checks its current audience, version, ancestry and evidence.
+    parent=scope.db.execute("SELECT target FROM org_peer_entries WHERE id=? AND goal=? AND kind='contribution'",
+                            (_id(key),scope.goal)).fetchone()
+    return Board(scope,opportunities=[parent[0]] if parent else [])
+
+
 def _live_receipt(scope, prior):
     """Keep the original acknowledgement but return only its current lease."""
-    if prior and "lease" in prior and (not scope or Board(scope).claims.get(prior["id"])!=prior["lease"]):
+    if prior and "lease" in prior and (not scope or Board(scope,opportunities=[prior["id"]]).claims.get(prior["id"])!=prior["lease"]):
         prior.pop("lease")
     return prior
 
@@ -620,7 +628,7 @@ def exchange(db, now, row, request, state, *, signed=None):
                 raise store.Conflict("Current method access is required for review.")
         if action=="review_source":
             _only(data,("action","grant","target","stamp","purpose"))
-            result = methods.inspect(Board(scope),_id(data["target"]),_hash(data["stamp"]))
+            result = methods.inspect(_contribution_board(scope,data["target"]),_id(data["target"]),_hash(data["stamp"]))
             if scope.direction and not row["sponsor"]:
                 org_peer_resources.tools(db,scope,signed,data["purpose"],result)
             return result
@@ -639,7 +647,7 @@ def exchange(db, now, row, request, state, *, signed=None):
             if "artifact" not in result:
                 raise store.Conflict("Select a current public tool.")
         else:
-            result = Board(scope).fetch(data["target"])
+            result = _contribution_board(scope,data["target"]).fetch(data["target"])
         if scope.direction and not row["sponsor"]:
             from . import org_peer_resources
             if not signed:

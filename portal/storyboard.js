@@ -166,11 +166,8 @@ export function storyboardPanel(work,send,ask){
   const release=node("button","","Clear hold");
   if(!m.issues.length&&m.review!=="owner"&&m.review!=="held")actions.append(approve);
   actions.append(m.review==="held"?release:hold);
-  if(ask){
-    const revise=node("button","","Ask for revision");
-    revise.onclick=ask;
-    actions.append(revise);
-  }
+  const revise=ask?.();
+  if(revise)actions.append(revise);
   if(m.issues.length)panel.append(node("small","",m.issues.join(" ")));
   const renewal=node("small");
   renewal.setAttribute("aria-live","polite");

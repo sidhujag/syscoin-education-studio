@@ -1712,6 +1712,85 @@ for(const width of [320,1180])test("Unified work · ordinary navigation and revi
   assert.deepEqual(posts,[]);
 });
 
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const scale of [1,2])test("Pass17 passive Work directory · labels and focus at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,handlers,reads,posts,scripts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height});
+  const snapshot=handlers.snapshot();
+  snapshot.members[0].name="Coordinación 教育資料";
+  snapshot.members[1].name="María De La Torre · 教育資料";
+  snapshot.members[2].name="Alex Reed";
+  const title="Referencia científica · 教育資料比較 · "+ "LongReferenceIdentifier".repeat(3);
+  snapshot.projects=[{id:1,lead_id:"dev-1",title:"Short review",status:"active",updated_at:now-120},
+    {id:2,lead_id:"eng",title,status:"in_review",updated_at:now-150},
+    {id:3,lead_id:"dev-1",title:"Next reading",status:"checked",updated_at:now-180},
+    {id:4,lead_id:"",title:"Unassigned review",status:"pending",updated_at:now-190}];
+  snapshot.cases=[{id:1,lead_id:"coordinator",title:"Shared evidence",status:"checking",updated_at:now-130}];
+  snapshot.activity=Array.from({length:8},(_,i)=>({id:30-i,member_id:i%2?"eng":"dev-1",kind:"work",at:now-120-i}));
+  handlers.snapshot=()=>snapshot;
+  await open("/#activity");await p.waitForSelector('#jobs [data-shared-row="project:1"]');
+  if(scale!==1)await p.evaluate(scale=>{
+    // Text-only enlargement pressure, without changing viewport or controls'
+    // geometry by hand. Capture every computed size before setting any.
+    const areas=[".intro","#shared-activity"];
+    const elements=Array.from(document.querySelectorAll(areas.flatMap(a=>[a,a+" *"]).join(",")));
+    const sizes=elements.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)el.style.setProperty("font-size",size*scale+"px","important");
+  },scale);
+  const report=await p.evaluate(()=>{
+    const scope=document.getElementById("shared-activity"),errors=[];
+    const box=el=>el.getBoundingClientRect();
+    const checkText=el=>{
+      const owner=box(el),row=el.closest(".lineitem"),area=row?box(row):owner,range=document.createRange();
+      range.selectNodeContents(el);
+      const rects=Array.from(range.getClientRects()).filter(r=>r.width&&r.height);
+      if(!rects.length||rects.some(r=>r.left<area.left-.5||r.right>area.right+.5||r.left<0||r.right>innerWidth||r.left<owner.left-.5||r.right>owner.right+.5))errors.push({text:el.textContent,owner:{left:owner.left,right:owner.right},rects:rects.map(r=>({left:r.left,right:r.right,width:r.width}))});
+    };
+    for(const el of document.querySelectorAll("#shared-activity .copy strong,#shared-activity .copy small,#shared-activity .lineitem>small,.intro .stats span,.intro .stats strong,#heading,#work-back"))if(el.getClientRects().length)checkText(el);
+    return {errors,doc:document.documentElement.scrollWidth,viewport:innerWidth,panelScroll:scope.scrollWidth,client:scope.clientWidth};
+  });
+  await p.locator("#work-back").focus();
+  const back=await p.locator("#work-back").evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right};});
+  assert.ok(back.focus&&back.top>=0&&back.bottom<=height&&back.left>=0&&back.right<=width,JSON.stringify(back));
+  const first=p.locator('#jobs [data-shared-row="project:1"]'),next=p.locator('#jobs [data-shared-row="case:1"]');
+  await first.focus();const initial=await first.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,height:r.height};});
+  assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=height,JSON.stringify(initial));
+
+  await p.keyboard.press("Tab");
+  const focused=await next.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,height:r.height};});
+  // Native Tab may round the page scroll to a CSS pixel. This layout check
+  // does not require a new script to correct the browser's own scrolling.
+  assert.ok(focused.focus&&(focused.height>height?focused.bottom>0&&focused.top<height:focused.top>=-1&&focused.bottom<=height+1),JSON.stringify(focused));
+  assert.ok(report.doc<=width&&report.panelScroll<=report.client&&report.errors.length===0,JSON.stringify(report));
+  assert.equal(await p.locator('#jobs [data-shared-row="project:2"] .copy strong').textContent(),title+" · in review");
+  const ordinary=await first.evaluate(row=>{
+    const text=row.querySelector(".copy strong").firstChild,copy=row.querySelector(".copy").getBoundingClientRect(),age=row.querySelector(":scope>small").getBoundingClientRect();
+    const range=document.createRange(),offset=text.data.indexOf("review");
+    range.setStart(text,offset);range.setEnd(text,offset+6);
+    return {rects:Array.from(range.getClientRects()).filter(r=>r.width&&r.height).length,
+      copyLeft:copy.left,copyRight:copy.right,copyBottom:copy.bottom,ageTop:age.top,ageLeft:age.left,ageRight:age.right,rowHeight:row.getBoundingClientRect().height};
+  });
+  assert.equal(ordinary.rects,1,JSON.stringify(ordinary));
+  const unassigned=await p.locator('#jobs [data-shared-row="project:4"]').evaluate(row=>{
+    const copy=row.querySelector(".copy").getBoundingClientRect(),age=row.querySelector(":scope>small").getBoundingClientRect();
+    return {button:row.matches("button"),copyLeft:copy.left,copyRight:copy.right,copyBottom:copy.bottom,ageTop:age.top,ageLeft:age.left,ageRight:age.right};
+  });
+  assert.equal(unassigned.button,false);
+  for(const box of [ordinary,unassigned]){
+    if(width<=390)assert.ok(box.ageTop>=box.copyBottom&&Math.abs(box.ageLeft-box.copyLeft)<=1,JSON.stringify(box));
+    else assert.ok(box.ageLeft>=box.copyRight&&box.ageTop<box.copyBottom,JSON.stringify(box));
+  }
+  // A stable projection must not disturb the operator's deliberately
+  // scrolled reading position or replace their focused row.
+  const original=await next.elementHandle();
+  await p.evaluate(()=>window.scrollTo({top:0,behavior:"instant"}));
+  const previous=await p.textContent("#sync");
+  await p.clock.fastForward(5200);
+  await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,previous);
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.equal(await p.evaluate(()=>scrollY),0);
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});
+
 for(const width of [320,1180])test("Workspace navigation · page title and keyboard focus at "+width,async t=>{
   const {p,open,user,handlers,posts}=await engineering(t,{width});
   user.briefing=true;user.conversations=true;
@@ -1734,6 +1813,48 @@ for(const width of [320,1180])test("Workspace navigation · page title and keybo
   await p.goto(new URL("/#engineering",p.url()).href);await p.waitForSelector("#job-list button");
   assert.equal(await p.title(),"Review · Syscoin Studio");
   assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])test("Pass16 diagnostic · historical archive projection retains row identity at "+width,async t=>{
+ const {p,open,data,job,requests,posts}=await engineering(t,{width});
+ Object.assign(job,{current:false,historical:true,reviewable:false});
+ data.jobs=Array.from({length:25},(_,i)=>({...job,id:12+i,title:"Earlier record "+i}));
+ await open("/#engineering");
+ const rows=p.locator("#job-list button");await rows.first().waitFor();assert.equal(await rows.count(),25);
+ await rows.first().focus();const original=await rows.first().elementHandle();
+ await p.evaluate(()=>{window.archiveRemoved=0;new MutationObserver(records=>{for(const record of records)archiveRemoved+=record.removedNodes.length;}).observe(document.getElementById("job-list"),{childList:true});});
+ const poll=async()=>{const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="engineering");await p.clock.fastForward(5500);await (await response).finished();await p.waitForTimeout(75);};
+ await poll();
+ const first=await p.evaluate(()=>archiveRemoved);assert.equal(first,0);
+ const count=requests.length;
+ // A field only displayed in the read-only detail changes; list labels and identity remain exact.
+ data.jobs[24].detail="Updated historical note";
+ await poll();
+ const after=await p.evaluate(()=>archiveRemoved);
+ const retained=await original.evaluate(el=>el.isConnected&&document.activeElement===el);
+ console.log(JSON.stringify({width,rows:25,unchangedRemoved:first,unrelatedDetailRemoved:after,retained,readDelta:requests.length-count}));
+ assert.deepEqual(posts,[]);assert.equal(requests.length,count+1);
+ assert.equal(after,0);assert.ok(retained);
+});
+
+for(const width of [320,1180])test("Pass16 diagnostic · historical archive visible change and identity refresh at "+width,async t=>{
+ const {p,open,data,job,extra,requests,posts}=await engineering(t,{width});
+ Object.assign(job,{current:false,historical:true,reviewable:false});
+ await open("/#engineering");
+ const row=p.locator("#job-list button");await row.waitFor();
+ const before=await row.elementHandle();
+ const poll=async()=>{const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="engineering");await p.clock.fastForward(5500);await (await response).finished();await p.waitForTimeout(75);};
+ job.title="Updated historical title";await poll();
+ assert.match(await row.textContent(),/Updated historical title/);assert.ok(!await before.evaluate(el=>el.isConnected));
+ const second=await row.elementHandle();job.revision++;await poll();
+ assert.ok(!await second.evaluate(el=>el.isConnected),"identity changes invalidate the old row");
+ const newest=await row.elementHandle();extra.summary="Fresh historical summary";job.detail="Fresh historical detail";await poll();
+ assert.ok(await newest.evaluate(el=>el.isConnected),"detail-only refresh leaves the row attached");
+ const count=requests.length;await row.click();await p.waitForSelector("#job-content details");
+ assert.match(await p.textContent("#job-content"),/Fresh historical summary/);
+ assert.equal(requests.length,count+1);assert.equal(requests.at(-1).id,"12");
+ assert.deepEqual(posts,[]);
 });
 
 test("Review opens with existing work first and never offers hosted assignment on mobile",async t=>{
@@ -2243,6 +2364,23 @@ async function resourcesPage(t,options={}){
   await p.click("#resources summary");await p.waitForSelector("#resource-body");
   return {...scope,inventory,token,code};
 }
+
+
+for(const width of [320,1180])test("Resources · read without response identifies read-only retry at "+width,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  const before=reads.filter(x=>x==="resources").length;
+  handlers.resources=()=>"drop";
+  await p.locator("#resource-refresh").press("Enter");
+  await p.waitForSelector("#resource-body",{state:"hidden"});
+  await p.waitForSelector("#resource-refresh:enabled");
+  assert.equal(await p.textContent("#resource-status"),"Could not load Resources. Refresh to try again.");
+  assert.equal(reads.filter(x=>x==="resources").length,before+1);
+  handlers.resources=()=>inventory;
+  await p.locator("#resource-refresh").press("Enter");await p.waitForSelector("#resource-body");
+  assert.equal(await p.textContent("#resource-status"),"");
+  assert.equal(reads.filter(x=>x==="resources").length,before+2);
+  assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
@@ -6330,6 +6468,135 @@ for(const width of [320,1180]){
     assert.equal(new Set(posts.map(x=>x.body.request_id)).size,3);
   });
 }
+
+
+for(const width of [320,1180])test("Pass16 passive Learning · retain expanded evidence when read-only snapshot refreshes at "+width,async t=>{
+  const {p,inspect,posts,data,handlers,reads}=await learningPage(t,width,"activity");
+  await inspect("Faster first transfer");await inspect("Saved method");
+  const detail=title=>p.locator("#experiments summary").filter({hasText:title}).first().locator("..");
+  assert.equal(await detail("Faster first transfer").evaluate(el=>el.open),true);
+  assert.equal(await detail("Saved method").evaluate(el=>el.open),true);
+  const old=reads.filter(name=>name==="learning").length;
+  data.studies[3].lesson="New verified reading evidence";
+  const refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+  await refresh.click();
+  await p.waitForFunction(()=>[...document.querySelectorAll("#experiments .learn-item")].some(e=>e.textContent.includes("New verified reading evidence")));
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(reads.filter(name=>name==="learning").length,old+1);
+  assert.deepEqual(posts,[]);
+  assert.equal(await detail("Faster first transfer").evaluate(el=>el.open),true,"Unchanged current study should remain expanded");
+  assert.equal(await detail("Saved method").evaluate(el=>el.open),true,"Updated evidence should remain expanded");
+  assert.match(await detail("Saved method").innerText(),/New verified reading evidence/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
+for(const width of [320,1180])test("Pass16 passive Learning · latest reader choice survives delayed reordered snapshot at "+width,async t=>{
+  const {p,inspect,posts,data,handlers,reads}=await learningPage(t,width,"activity");
+  await inspect("Faster first transfer");
+  const summary=title=>p.locator("#experiments summary").filter({hasText:title}).first();
+  const open=title=>summary(title).locator("..").evaluate(el=>el.open);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  const refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+  const old=reads.filter(name=>name==="learning").length;
+  await refresh.click();await started.promise;
+  await summary("Faster first transfer").focus();await p.keyboard.press("Enter"); // deliberately close
+  await summary("Saved method").focus();await p.keyboard.press("Enter"); // deliberately open later
+  assert.equal(await open("Faster first transfer"),false);assert.equal(await open("Saved method"),true);
+  const saved=data.studies[3];
+  late.resolve({...data,studies:[{...saved,id:12,title:"New method",lesson:"New item"},
+    {...saved,lesson:"Fresh reading result"},...data.studies.slice(0,3)]});
+  await p.waitForFunction(()=>[...document.querySelectorAll("#experiments .learn-item")].some(e=>e.textContent.includes("Fresh reading result")));
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(reads.filter(name=>name==="learning").length,old+1);
+  assert.deepEqual(posts,[]);
+  assert.equal(await open("Faster first transfer"),false);
+  assert.equal(await open("Saved method"),true);
+  assert.equal(await open("New method"),false);
+  assert.equal(await summary("Saved method").evaluate(el=>document.activeElement===el),true);
+  assert.match(await summary("Saved method").locator("..").innerText(),/Fresh reading result/);
+});
+
+for(const width of [320,1180])test("Pass16 passive Learning · failed read retains details, removed study has safe focus at "+width,async t=>{
+  const {p,inspect,posts,data,handlers}=await learningPage(t,width,"activity");
+  const summary=title=>p.locator("#experiments summary").filter({hasText:title}).first();
+  const refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+  await inspect("Faster first transfer");await inspect("Saved method");
+  handlers.learning=()=>({status:503,error:"fixture read unavailable"});
+  await refresh.click();
+  await p.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();
+  assert.equal(await summary("Saved method").locator("..").evaluate(el=>el.open),true);
+  assert.equal(await summary("Faster first transfer").locator("..").evaluate(el=>el.open),true);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  await refresh.click();await started.promise;
+  await summary("Saved method").focus();
+  late.resolve({...data,studies:data.studies.slice(0,3).concat({...data.studies[3],id:12,title:"Replacement study"})});
+  await p.getByText("Replacement study",{exact:false}).first().waitFor();
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(await summary("Saved method").count(),0);
+  assert.equal(await summary("Replacement study").locator("..").evaluate(el=>el.open),false);
+  assert.equal(await summary("Faster first transfer").locator("..").evaluate(el=>el.open),true);
+  assert.equal(await p.locator("#experiments>summary").evaluate(el=>document.activeElement===el),true);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Pass16 passive Learning · delayed refresh respects focus outside evidence at "+width,async t=>{
+  const {p,inspect,posts,data,handlers}=await learningPage(t,width,"activity");
+  await inspect("Saved method");
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  await p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  const current=p.locator("#experiments>summary");
+  await current.focus();
+  late.resolve({...data,studies:data.studies.map(s=>s.id===10?{...s,lesson:"Refreshed evidence"}:s)});
+  await p.waitForFunction(()=>[...document.querySelectorAll("#experiments .learn-item")].some(e=>e.textContent.includes("Refreshed evidence")));
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(await current.evaluate(el=>document.activeElement===el),true);
+  assert.equal(await p.locator("#experiments summary").filter({hasText:"Saved method"}).first().locator("..").evaluate(el=>el.open),true);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["reorder","removed","offscreen","clipped","newer"])test("Pass17 passive Learning focus geometry · "+mode+" at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:"Archived study "+i}));
+  });
+  await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),summary=id=>section.locator('[data-study-id="'+id+'"]>summary');
+  const target=summary(110),outer=section.locator(":scope > summary");
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  await target.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+  const geometry=el=>el.evaluate(n=>{const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom,y:scrollY,height:innerHeight,focus:document.activeElement===n};});
+  let prior=await geometry(target);
+  assert.ok(prior.focus&&prior.top>=0&&prior.bottom<=340,JSON.stringify(prior));
+  if(mode==="offscreen"){
+    await p.mouse.move(width/2,170);await p.mouse.wheel(0,-10000);
+    await p.waitForFunction(()=>scrollY===0);
+  }
+  if(mode==="clipped")await target.evaluate(el=>scrollBy({top:el.getBoundingClientRect().top-innerHeight+10,behavior:"instant"}));
+  if(mode==="newer")await outer.evaluate(el=>el.focus({preventScroll:true}));
+  prior=await geometry(target);
+  if(mode==="offscreen")assert.ok(prior.focus&&prior.top>=340,JSON.stringify(prior));
+  if(mode==="clipped")assert.ok(prior.focus&&prior.top<340&&prior.bottom>340,JSON.stringify(prior));
+  if(mode==="newer")assert.ok(!prior.focus&&await outer.evaluate(el=>document.activeElement===el));
+  const rows=data.studies.filter(s=>s.id!==110);
+  if(mode!=="removed")rows.push({...data.studies[10],title:"Refreshed archive study"});
+  rows[0]={...rows[0],title:"Fresh snapshot marker"};
+  late.resolve({...data,studies:rows});
+  await summary(100).getByText(/Fresh snapshot marker/).waitFor({state:"attached"});
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  const after=await geometry(mode==="removed"||mode==="newer"?outer:target);
+  assert.ok(after.focus,JSON.stringify({mode,prior,after}));
+  if(mode==="reorder"||mode==="removed")
+    assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify({mode,prior,after}));
+  if(mode==="offscreen"||mode==="clipped"||mode==="newer")
+    assert.equal(after.y,prior.y,JSON.stringify({mode,prior,after}));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
+
 
 test("Learning · viewer never fetches owner data or sees the controls",async t=>{
   const {p,open,reads,posts}=await portal(t,{width:320,role:"viewer"});
@@ -14580,6 +14847,133 @@ test("Channel threads · a late inbox reply leaves typing in the channel",async 
   await p.keyboard.type("not deploy.");
   assert.equal(await p.inputValue("#draft"),"Do not deploy.");
   assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+});
+
+for(const [width,height] of [[320,240],[568,280],[1180,340]])test("Public guide reading layout · long title and complete example at "+width+"x"+height,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"a".repeat(24),kind:"guide",title:"Guía pública para aprender con ejemplos y etiquetas largas · "+"abcdefghijklmnop".repeat(5),
+    byline:"Starter library",timestamp:now-120,summary:"Guide reading · A short introduction to measurements.",
+    scope:"Public guide",status:"reference",version:"2026-12",checked:"2026-12-24",
+    body:"Read the complete passage before the example.\n\n"+"LongPublicIdentifier".repeat(14)+"\n\n"+"Read and compare the public reference. ".repeat(100),
+    example:"Example output\n"+"0123456789abcdef".repeat(50)+"\nEnd of example",
+    source:"https://example.invalid/public/guide/"+'a'.repeat(180),checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item:guide}:{items:[guide],before:"",total:1,disputed:0};
+  await open("/#activity");
+  await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),card=box.locator('[data-item="'+guide.key+'"]');
+  await card.waitFor();
+  const results=box.locator("#knowledge-results");
+  assert.ok(await results.evaluate(el=>{const r=el.getBoundingClientRect();return r.height>20&&r.top>=0&&r.bottom<=innerHeight+1;}));
+  assert.ok(await results.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await card.press("Enter");
+  const detail=box.locator("#knowledge-detail"),pre=detail.locator(".kb-example"),source=detail.getByRole("link",{name:/Open source/});
+  await pre.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
+  assert.equal(await detail.locator(".kb-text").textContent(),guide.body);
+  assert.equal(await pre.textContent(),guide.example);
+  assert.equal(await source.getAttribute("href"),guide.source);
+  assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight>el.clientHeight));
+  assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await source.focus();
+  const visible=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,clipTop:d.top,clipBottom:d.bottom};
+  });
+  assert.ok(visible.focus&&visible.left>=0&&visible.right<=width&&visible.top>=Math.max(0,visible.clipTop)-1&&visible.bottom<=Math.min(height,visible.clipBottom)+1,JSON.stringify(visible));
+  await p.locator("#knowledge-back").press("Enter");await card.waitFor();
+  await p.locator("#knowledge-close").press("Enter");await box.waitFor({state:"hidden"});
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,2);
+});
+
+for(const type of ["guide","note"])for(const [width,height] of [[568,280],[1180,340]])for(const mode of ["visible","clipped","offscreen","newer"])test("Public "+type+" reading rotation · "+mode+" source narrows at "+width+"x"+height,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"a".repeat(24),kind:"guide",title:"Guía pública para aprender con ejemplos y etiquetas largas · "+"abcdefghijklmnop".repeat(5),
+    byline:"Starter library",timestamp:now-120,summary:"Guide reading · A short introduction to measurements.",
+    scope:"Public guide",status:"reference",version:"2026-12",checked:"2026-12-24",
+    body:"Read the complete passage before the example.\n\n"+"LongPublicIdentifier".repeat(14)+"\n\n"+"Read and compare the public reference. ".repeat(100),
+    example:"Example output\n"+"0123456789abcdef".repeat(50)+"\nEnd of example",
+    source:"https://"+"long-education-example.".repeat(4)+"example.invalid/public/guide/"+'a'.repeat(180),checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  // An ordinary published note has the same source affordance but no
+  // starter-guide example, checked date, or guide-specific identity.
+  if(type==="note")Object.assign(guide,{key:"knowledge:42",kind:"note",title:"Nota pública para comparar referencias y etiquetas largas · "+"abcdefghijklmnop".repeat(5),
+    byline:"Studio",scope:"Studio",version:"",checked:"",example:"",source:guide.source.replace("/guide/","/note/")});
+  handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item:guide}:{items:[guide],before:"",total:1,disputed:0};
+  await open("/#activity");
+  await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),card=box.locator('[data-item="'+guide.key+'"]');
+  await card.waitFor();
+  const results=box.locator("#knowledge-results");
+  assert.ok(await results.evaluate(el=>{const r=el.getBoundingClientRect();return r.height>20&&r.top>=0&&r.bottom<=innerHeight+1;}));
+  assert.ok(await results.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await card.press("Enter");
+  const detail=box.locator("#knowledge-detail"),pre=detail.locator(".kb-example"),source=detail.getByRole("link",{name:/Open source/});
+  await source.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
+  assert.equal(await detail.locator(".kb-text").textContent(),guide.body);
+  if(type==="guide")assert.equal(await pre.textContent(),guide.example);
+  else assert.equal(await pre.count(),0);
+  assert.equal(await source.getAttribute("href"),guide.source);
+  assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight>el.clientHeight));
+  if(type==="guide")assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await source.focus();
+  const visible=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,clipTop:d.top,clipBottom:d.bottom,y:el.closest("#knowledge-detail").scrollTop};
+  });
+  assert.ok(visible.focus&&visible.left>=0&&visible.right<=width&&visible.top>=Math.max(0,visible.clipTop)-1&&visible.bottom<=Math.min(height,visible.clipBottom)+1,JSON.stringify(visible));
+  const frames=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await frames();
+  if(mode==="clipped")await source.evaluate(el=>{
+    const d=el.closest("#knowledge-detail"),r=el.getBoundingClientRect(),b=d.getBoundingClientRect();
+    d.scrollTop+=r.top-b.bottom+8;
+  });
+  else if(mode==="offscreen")await detail.evaluate(el=>el.scrollTo({top:0,behavior:"instant"}));
+  else if(mode==="newer")await p.locator("#knowledge-close").evaluate(el=>el.focus({preventScroll:true}));
+  await frames();
+  const prior=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail"),b=d.getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:b.top,clipBottom:b.bottom,y:d.scrollTop};
+  });
+  if(mode==="clipped")assert.ok(prior.focus&&prior.top<prior.clipBottom&&prior.bottom>prior.clipBottom,JSON.stringify(prior));
+  if(mode==="offscreen")assert.ok(prior.focus&&prior.top>=prior.clipBottom&&prior.y===0,JSON.stringify(prior));
+  if(mode==="newer")assert.ok(!prior.focus&&await p.isVisible("#knowledge-close:focus"));
+  // Native scroll anchoring may move a reading position as text reflows.
+  // Assert that only the formerly wholly visible source gets a JS correction.
+  await detail.evaluate(el=>{
+    const original=Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop"),writes=[];
+    Object.defineProperty(el,"scrollTop",{configurable:true,get(){return original.get.call(this);},set(value){writes.push(value);original.set.call(this,value);}});
+    Object.defineProperty(el,"probeWrites",{configurable:true,value:writes});
+  });
+  await p.setViewportSize({width:320,height:240});await frames();
+  const narrowed=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,clipTop:d.top,clipBottom:d.bottom,y:el.closest("#knowledge-detail").scrollTop};
+  });
+  if(mode==="visible"){
+    assert.ok(narrowed.focus&&narrowed.left>=0&&narrowed.right<=320&&narrowed.top>=Math.max(0,narrowed.clipTop)&&narrowed.bottom<=Math.min(240,narrowed.clipBottom),JSON.stringify({visible,narrowed}));
+    // Widen back without a read or a focus handoff.
+    await p.setViewportSize({width,height});await frames();
+    const restored=await source.evaluate(el=>{const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:d.top,clipBottom:d.bottom};});
+    assert.ok(restored.focus&&restored.top>=Math.max(0,restored.clipTop)&&restored.bottom<=Math.min(height,restored.clipBottom),JSON.stringify(restored));
+  }else if(mode==="newer"){
+    assert.ok(!narrowed.focus&&await p.isVisible("#knowledge-close:focus"));
+  }else if(mode==="offscreen"){
+    assert.ok(narrowed.focus&&narrowed.top>=narrowed.clipBottom&&narrowed.y===0,JSON.stringify({prior,narrowed}));
+  }else assert.ok(narrowed.focus&&(narrowed.top<narrowed.clipTop||narrowed.bottom>narrowed.clipBottom),JSON.stringify({prior,narrowed}));
+  const writes=await detail.evaluate(el=>{const values=el.probeWrites.slice();delete el.scrollTop;delete el.probeWrites;return values;});
+  if(mode==="visible")assert.ok(writes.length>0);
+  else assert.deepEqual(writes,[],JSON.stringify({prior,narrowed}));
+  await p.locator("#knowledge-back").press("Enter");await card.waitFor();
+  await p.locator("#knowledge-close").press("Enter");await box.waitFor({state:"hidden"});
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,2);
 });
 
 for(const [width,height] of [[320,340],[390,370]])test("Knowledge · short viewport keeps the focused Close button visible at "+width,async t=>{

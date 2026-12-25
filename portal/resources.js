@@ -506,7 +506,7 @@ export function resourcePanel({api,visible,expires,members}){
       const pendingImage=!action&&preparation()?.state==="unconfirmed";
       inventory=null;
       text("resource-status",pendingImage?uncertainImage+" Refresh Resources for the latest report.":
-        e.status?e.message:"No confirmation. Refresh before trying again.");
+        e.status?e.message:action?"No confirmation. Refresh before trying again.":"Could not load Resources. Refresh to try again.");
     }finally{
       if(epoch===resourceEpoch){
         const owned=parked&&readingSelector===parked&&document.activeElement===parked.label;

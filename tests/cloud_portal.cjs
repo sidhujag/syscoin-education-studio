@@ -18347,6 +18347,25 @@ for(const width of [320,1320])test("Knowledge · invalidated paging while detail
 });
 
 
+for(const width of [320,1180])test("Pass28 passive source title labels keep complete Unicode characters at "+width,async t=>{
+  const {p,open,posts,reads}=await portal(t,{width});await open("/#activity");
+  const raw="https://example.invalid/source",prefix="資料".repeat(69)+"学";
+  const labels=[prefix+"🙂続き",prefix+"e\u0301続き",prefix+"👩‍🔬続き","Éducation · 学習", "A".repeat(141)];
+  const expected=[prefix,prefix,prefix,labels[3],"A".repeat(140)].map(s=>s+" · example.invalid");
+  const beforeReads=reads.slice();
+  const values=await p.evaluate(async({raw,labels})=>{
+    const {citation}=await import("/ui.js"),region=document.createElement("section");
+    region.id="pass28-source-labels";region.setAttribute("aria-label","Synthetic educational source labels");
+    const rows=labels.map(label=>citation(raw,label));region.append(...rows);document.body.append(region);
+    return rows.map(el=>({text:el.textContent,wellFormed:el.textContent.isWellFormed(),href:el.getAttribute("href"),target:el.target,rel:el.rel}));
+  },{raw,labels});
+  assert.deepEqual(values.map(v=>v.text),expected);
+  assert.ok(values.every(v=>v.wellFormed&&v.href===raw&&v.target==="_blank"&&v.rel==="noopener noreferrer"));
+  const region=p.locator("#pass28-source-labels");
+  assert.equal(await region.getByRole("link",{name:expected[0],exact:true}).count(),3);
+  for(const name of expected.slice(3))assert.equal(await region.getByRole("link",{name,exact:true}).count(),1);
+  assert.deepEqual(posts,[]);assert.deepEqual(reads,beforeReads);
+});
 for(const width of [320,1180])test("Pass19 passive public guide metadata names UTC check date and unknown version at "+width,async t=>{
   const {p,open,handlers,user,reads,posts}=await portal(t,{width,timezoneId:"America/Los_Angeles"});
   Object.assign(user,{conversations:true,briefing:true});
@@ -19356,6 +19375,101 @@ for(const type of ["guide","note"])for(const [width,height] of [[568,280],[1180,
   await p.locator("#knowledge-back").press("Enter");await card.waitFor();
   await p.locator("#knowledge-close").press("Enter");await box.waitFor({state:"hidden"});
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,2);
+});
+
+async function passiveKnowledgeFilters(t,width,height,scale){
+  const client=await portal(t,{width}),{p,open,handlers,user}=client;
+  await p.setViewportSize({width,height});Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"e".repeat(24),kind:"guide",title:"Reading educational references",byline:"Starter library",timestamp:now-120,
+    summary:"Introductory public reading notes.",scope:"Public guide",status:"reference",version:"2026-12",body:"Read the educational notes.",checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  handlers.knowledge=()=>({items:[guide],before:"",total:123,disputed:15});
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),strip=box.locator("#knowledge-filters"),results=box.locator("#knowledge-results");
+  await box.locator("[data-item]").waitFor();
+  if(scale===2)await box.evaluate(root=>{
+    const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
+  });
+  await strip.evaluate(el=>el.scrollLeft=0);
+  const filter=kind=>strip.locator('[data-kind="'+kind+'"]');
+  return {...client,box,strip,results,filter};
+}
+async function filterPosition(control){
+  return control.evaluate(el=>{
+    const list=el.closest("#knowledge-filters"),r=el.getBoundingClientRect(),b=list.getBoundingClientRect(),left=b.left+list.clientLeft,right=left+list.clientWidth;
+    return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),left:r.left,right:r.right,clipLeft:left,clipRight:right,scroll:list.scrollLeft,
+      max:list.scrollWidth-list.clientWidth,visible:r.left>=left-.5&&r.right<=right+.5&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),
+      resultScroll:document.getElementById("knowledge-results").scrollTop,y:scrollY};
+  });
+}
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],[320,240,2]])test("Knowledge filter keyboard · genuine Tab reveals the whole focused label at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,box,strip,filter,reads,posts,scripts}=await passiveKnowledgeFilters(t,width,height,scale);
+  const notes=filter("note"),guides=filter("guide");
+  const before=await filterPosition(guides);
+  if(width===320&&scale===2)assert.ok(before.right>before.clipRight&&before.scroll===0,JSON.stringify(before));
+  await notes.focus();const note=await filterPosition(notes);assert.ok(note.focus&&note.visible&&note.scroll===before.scroll,JSON.stringify(note));
+  await p.keyboard.press("Tab");
+  const after=await filterPosition(guides);
+  assert.ok(after.focus&&after.keyboard&&after.visible,JSON.stringify({before,note,after}));
+  assert.equal(after.resultScroll,note.resultScroll);assert.equal(after.y,note.y);
+  if(before.right>before.clipRight)assert.ok(after.scroll>before.scroll,JSON.stringify({before,after}));
+  else assert.equal(after.scroll,before.scroll);
+  assert.equal(await filter("").getAttribute("aria-pressed"),"true");assert.equal(await guides.getAttribute("aria-pressed"),"false");
+  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});
+test("Knowledge filter keyboard · deliberate horizontal wheel stays put until new focus at 320 text=2",async t=>{
+  const {p,box,strip,filter,reads,posts,scripts}=await passiveKnowledgeFilters(t,320,340,2);
+  const notes=filter("note"),guides=filter("guide"),all=filter("");
+  await notes.focus();await p.keyboard.press("Tab");
+  const prior=await filterPosition(guides);assert.ok(prior.focus&&prior.keyboard&&prior.visible&&prior.scroll===prior.max&&prior.max>0,JSON.stringify(prior));
+  const point=await strip.boundingBox();await p.mouse.move(point.x+point.width/2,point.y+point.height/2);
+  await strip.evaluate(el=>{window.filterWheel=null;el.addEventListener("wheel",e=>{window.filterWheel={trusted:e.isTrusted,delta:e.deltaX};},{once:true,capture:true,passive:true});});
+  // Trusted no-motion scroll at the boundary is not a new focus choice.
+  await p.mouse.wheel(90,0);await p.waitForFunction(()=>window.filterWheel!==null);
+  assert.deepEqual(await p.evaluate(()=>window.filterWheel),{trusted:true,delta:90});
+  // Dispatch acknowledgement precedes native compositor scrolling. Hold the
+  // actual boundary through a quiet interval before a separate gesture,
+  // including platforms where a boundary wheel has no scrollend event.
+  const settleBoundary=async expected=>{
+    for(let frame=0;frame<5;frame++){
+      await p.waitForTimeout(60);
+      assert.equal(await strip.evaluate(el=>el.scrollLeft),expected);
+    }
+  };
+  await settleBoundary(prior.scroll);
+  const boundary=await filterPosition(guides);
+  assert.deepEqual(boundary,prior);
+  // The mobile-width fixture has native touch enabled. Use a separate real
+  // horizontal pan rather than reversing a compositor-latched wheel stream.
+  // Start on the actual strip and end inside it; the browser owns all motion.
+  await strip.evaluate(el=>{window.filterTouch=[];el.addEventListener("touchmove",e=>window.filterTouch.push(e.isTrusted),{capture:true,passive:true});});
+  const touch=await p.context().newCDPSession(p),startX=point.x+18,y=point.y+point.height/2;
+  const travel=Math.min(point.width-36,prior.max+70);
+  assert.ok(travel>prior.max,JSON.stringify({point,prior}));
+  await touch.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:startX,y}]});
+  for(let i=1;i<=7;i++){
+    await touch.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:startX+travel*i/7,y}]});
+    await p.waitForTimeout(55);
+  }
+  await touch.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  await touch.detach();
+  assert.ok(await p.evaluate(()=>window.filterTouch.length>0&&window.filterTouch.every(Boolean)));
+  await p.waitForFunction(previous=>document.getElementById("knowledge-filters").scrollLeft<previous,prior.scroll);
+  await p.waitForFunction(()=>document.getElementById("knowledge-filters").scrollLeft===0);
+  await settleBoundary(0);
+  const deliberate=await filterPosition(guides);assert.ok(deliberate.focus&&!deliberate.visible&&deliberate.scroll===0,JSON.stringify(deliberate));
+  await guides.evaluate(el=>el.focus({preventScroll:true}));
+  await p.clock.fastForward(5200);
+  const held=await filterPosition(guides);assert.ok(held.focus&&!held.visible&&held.scroll===deliberate.scroll,JSON.stringify(held));
+  assert.equal(held.resultScroll,prior.resultScroll);assert.equal(held.y,prior.y);
+  // New keyboard focus, unlike same-focus scrolling, owns a reveal again.
+  await p.keyboard.press("Shift+Tab");const note=await filterPosition(notes);assert.ok(note.focus&&note.visible&&note.scroll===0,JSON.stringify(note));
+  await p.keyboard.press("Tab");const again=await filterPosition(guides);assert.ok(again.focus&&again.visible&&again.scroll===prior.scroll,JSON.stringify(again));
+  for(let i=0;i<4;i++)await p.keyboard.press("Shift+Tab");
+  const first=await filterPosition(all);assert.ok(first.focus&&first.visible&&first.scroll===0,JSON.stringify(first));
+  assert.equal(await all.getAttribute("aria-pressed"),"true");assert.equal(await guides.getAttribute("aria-pressed"),"false");
+  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });
 
 for(const [width,height] of [[320,340],[390,370]])test("Knowledge · short viewport keeps the focused Close button visible at "+width,async t=>{

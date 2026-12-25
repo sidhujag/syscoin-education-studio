@@ -49,8 +49,13 @@ def _official(now,db=None,*,catalog=None):
             card=_card(item)
             checked=item.get("checked") or "unknown"
             version=store.clean(item.get("version") or "unknown",64)
-            if checked!="unknown" and date.fromisoformat(checked)>datetime.fromtimestamp(now,timezone.utc).date():
-                checked="unknown"
+            if checked!="unknown":
+                day=date.fromisoformat(checked)
+                # Only the documented exact UTC date certifies a version.
+                # Python also accepts compact and ISO week dates, including
+                # a week without a day; those must not imply a checked day.
+                if day.isoformat()!=checked or day>datetime.fromtimestamp(now,timezone.utc).date():
+                    checked="unknown"
         except (KeyError,TypeError,ValueError):
             continue
         public=dict(card,kind="official link",version=version if checked!="unknown" else "unknown",checked=checked)

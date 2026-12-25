@@ -2,7 +2,7 @@
 import os
 from unittest import TestCase, skipUnless
 
-from studio import org_chat, org_peer_dialogue as dialogue, org_store as store
+from studio import org_chat, org_chat_cleanup, org_peer_dialogue as dialogue, org_store as store
 from tests import test_agent_chat as channels
 
 
@@ -37,6 +37,48 @@ class Scale:
                 (base,sender,peer,kind,self.f.team.now))
             db.execute("""INSERT INTO org_chat_log(event_id,thread,inferred)
                 SELECT id,?,0 FROM org_events WHERE id>? AND id<=?""",(thread,base,base+4000))
+
+    def test_current_thread_names_and_rooms_ignore_unrelated_retired_history(self):
+        f = self.f
+        a,b = (f.ids[n] for n in ("Ada","Bob"))
+        pair = org_chat.pair(a,b)
+        pair_id = f.bob.post(a,"Current packaging pair report.",operation="exact-pair")["result"]["event"]
+        room = f.create()
+        f.join(room,f.ada,f.bob)
+        f.join(room,f.ada,f.lead,"lead")
+        group_id = f.ada.chat.post(f.ada.chat.get(room),"Current packaging group report.",operation="exact-group")["event_id"]
+        group = "group:"+str(room)
+        options = [dict(thread=pair),dict(thread=group),{}]
+        small = [self.read(**q) for q in options]
+        self.assertEqual([f.lead.work.conversations(**q) for q in options],[r[0] for r in small])
+        with f.team.db() as db:
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,personality,
+                interests,active,created_at,retired_at) VALUES(?,?,'studio','staff',?,'Former work','Global','','',0,1,2)""",
+                ((f"old-peer-{i}","coordinator",f"Former colleague {i}") for i in range(12000)))
+            base = db.execute("SELECT max(id) FROM org_chat_groups").fetchone()[0]
+            db.executemany("INSERT INTO org_chat_groups(id,title,creator,created_at) VALUES(?,?,?,1)",
+                ((base+i+1,f"Unrelated closed room {i}",a) for i in range(12000)))
+            db.execute("""CREATE TABLE IF NOT EXISTS org_chat_trash(id TEXT PRIMARY KEY,at INTEGER NOT NULL,
+                rooms INTEGER NOT NULL,posts INTEGER NOT NULL,originals TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS org_closed_chats(id INTEGER PRIMARY KEY REFERENCES org_chat_groups(id),
+                batch TEXT NOT NULL REFERENCES org_chat_trash(id))""")
+            db.execute("INSERT INTO org_chat_trash VALUES('unrelated-archive',1,12000,0,'{}')")
+            db.executemany("INSERT INTO org_closed_chats VALUES(?,'unrelated-archive')",
+                           ((base+i+1,) for i in range(12000)))
+        for q,(before,ticks) in zip(options,small):
+            after,work = self.read(**q)
+            self.assertEqual(after,before)
+            self.assertLessEqual(work,ticks+20)
+            self.assertEqual(f.lead.work.conversations(**q),before)
+        f.bob.leave()
+        self.assertTrue(any(r["id"]==pair_id and r["name"]=="Bob" for r in self.read(thread=pair)[0]["items"]))
+        with f.team.db() as db:
+            org_chat_cleanup._trash(db,f.team.now,"selected-archive",[room],[group_id],{})
+        self.assertEqual(self.read(thread=group)[0]["items"],[])
+        self.assertEqual(f.lead.work.conversations(thread=group)["items"],[])
+        self.assertEqual(self.read(thread="group:9999999999999999999")[0]["items"],[])
+        with self.assertRaises(ValueError):
+            f.cam.work.conversations(thread=pair)
 
     def test_short_index_seeks_exact_eligible_heads(self):
         f = self.f

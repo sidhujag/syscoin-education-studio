@@ -390,6 +390,20 @@ class Context(TestCase):
             self.assertEqual(self.wake(cold=True),"completed")
             self.assertEqual(self.requests("deliver")[-1]["lookup"],lookup)
 
+    def test_model_can_select_current_member_task_and_timeline_filters(self):
+        key=f"peer:{self.task()}"
+        for choice in (dict(member="coordinator",before=""),
+                       dict(item=key,before=0,linked_before=0,outputs_before=0)):
+            self.f.owner(body="Which current work is available?")
+            self.model.side_effect=[decision("worklog",choice),decision("answer","I checked the work.")]
+            self.assertEqual(self.wake(),"ready")
+            lookup=dict(action="worklog",**choice)
+            self.assertEqual(self.requests("poll")[-1]["lookup"],lookup)
+            self.assertEqual(self.wake(cold=True),"completed")
+            packet=json.loads(self.model.call_args.args[1])
+            self.assertIn(key,str(packet["page"]))
+            self.assertEqual(self.requests("deliver")[-1]["lookup"],lookup)
+
     def test_signed_coordinator_can_choose_a_scoped_chat_without_private_dm_replay(self):
         room = self.f.owner("create_group",title="Packing",members=["coordinator",self.f.member])["group_id"]
         self.f.owner("group_message",group_id=room,revision=1,body="Saffron shipment ready.")

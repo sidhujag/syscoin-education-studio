@@ -41,6 +41,9 @@ class _Mail(Choices):
         field = dict(type="string")
         if "worklog" in self.methods:
             guide += (" For worklog set text to a known task key, or empty for current tasks. "
+                      "To select a member, use an object with member (known ID or empty) and before "
+                      "(returned task-page cursor or empty). To inspect a known item with a previous "
+                      "timeline cursor, use item, before, linked_before and outputs_before (numbers, 0 for latest). "
                       "For task use the actual linked discussion key.")
             if "history" in self.methods:
                 guide += (" History searches your chats, shared knowledge, contributions and tools. "
@@ -54,6 +57,12 @@ class _Mail(Choices):
                     before=dict(type="integer"))
                 field = dict(anyOf=[field, dict(type="object", properties=fields, required=list(fields),
                                                additionalProperties=False)])
+            task_list = dict(member={"type":"string"},before={"type":"string"})
+            task_detail = dict(item={"type":"string"},**{k:{"type":"integer"} for k in
+                                       ("before","linked_before","outputs_before")})
+            field = dict(anyOf=[*field.get("anyOf",[field]), *[
+                dict(type="object",properties=fields,required=list(fields),additionalProperties=False)
+                for fields in (task_list,task_detail)]])
             if "search" in self.methods:
                 guide += (" For search put up to 200 characters of search terms in text or leave it "
                           "empty for recent member conversations. For thread put one group or member "
@@ -113,7 +122,7 @@ class _Mail(Choices):
             # This first read is argument-free. A redundant history selector
             # must neither become operation input nor discard the owner's turn.
             return "Private Studio read requested.", dict(lookup=dict(action=action))
-        if action != "history" and not isinstance(text, str):
+        if action not in ("history","worklog") and not isinstance(text, str):
             raise ValueError("Use a text reply or a Studio read.")
         if action == "read" and self.channel and self.can_acknowledge and text == "":
             return "No reply.", dict(action="read")
@@ -148,10 +157,24 @@ class _Mail(Choices):
                 agent_history.filters(lookup)
         elif action == "worklog":
             lookup = dict(action="worklog")
-            if text:
-                if task_key(text)[0] not in ("peer","project"):
-                    raise ValueError("Choose a shared task.")
-                lookup["item"] = text
+            if isinstance(text,str):
+                if text:
+                    if task_key(text)[0] not in ("peer","project"):
+                        raise ValueError("Choose a shared task.")
+                    lookup["item"] = text
+            elif isinstance(text,dict) and set(text)=={"member","before"}:
+                if (type(text["member"]) is not str or type(text["before"]) is not str):
+                    raise ValueError("Choose a known member and task-page cursor.")
+                if text["member"]:
+                    agent_store.identifier(text["member"])
+                lookup.update(text)
+            elif isinstance(text,dict) and set(text)=={"item","before","linked_before","outputs_before"}:
+                if (task_key(text["item"])[0] not in ("peer","project") or any(type(text[k]) is not int
+                        for k in ("before","linked_before","outputs_before"))):
+                    raise ValueError("Choose a shared task and current timeline cursors.")
+                lookup.update(text)
+            else:
+                raise ValueError("Choose a shared task or member page.")
         elif action == "search":
             lookup = dict(action="conversations",query=_text(text,200,optional=True))
         else:

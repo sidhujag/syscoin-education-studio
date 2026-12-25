@@ -74,6 +74,17 @@ class MixedPrivacy(TestCase):
         self.assertFalse(any(x in str(self.f.f.sent) for x in ("Atlas sample Pecan.","Meeting sample Walnut.","Mailbox sample Cedar.")))
 
     def test_retired_source_of_settled_held_page_does_not_strand_other_observations(self):
+        self._retired_source(self.mailbox_replace)
+
+    def mailbox_replace(self):
+        self.mail.configure(recipients=[],daily=0,replace=True)
+
+    def test_locally_revoked_inbox_does_not_strand_other_observations(self):
+        from studio import agent_cloud
+        self._retired_source(lambda: self.assertTrue(
+            agent_cloud.forget_secret(self.agent,"mail","agentmail")))
+
+    def _retired_source(self,retire_mail):
         from studio import agent_iterative
         from tests.test_agent_hiring import NOW
         self.populate()
@@ -92,9 +103,9 @@ class MixedPrivacy(TestCase):
                 consider=[dict(id=r["id"],retain=True) for r in rows])),(40,12)
         original=agent_iterative.Iterative._commit
         def retire(loop,*args,**kwargs):
-            # Genuine local mailbox replacement after the original model has
+            # Genuine local mailbox retirement after the original model has
             # completed, but before the one-step decision can be committed.
-            self.mail.configure(recipients=[],daily=0,replace=True)
+            retire_mail()
             return original(loop,*args,**kwargs)
         with patch.object(agent_models,"complete",side_effect=decide) as model:
             with patch.object(agent_iterative.Iterative,"_commit",retire):
@@ -116,7 +127,37 @@ class MixedPrivacy(TestCase):
             self.assertEqual(model.call_count,2)
         self.assertFalse(self.sent)
 
+    def test_missing_or_paused_mailbox_is_not_positive_retirement(self):
+        from studio import agent_cloud
+        self.populate()
+        with self.agent.store() as db:
+            item=next(i for i in attention.iter_observations(db,self.agent,["personal_mail"]))
+            self.assertFalse(attention._retired(db,self.agent,item))
+        with self.agent.store(write=True) as db:
+            # Loss of an unversioned local record does not prove retirement.
+            # A real forget rotates the generation, rather than relying on absence.
+            with patch.object(agent_cloud,"_read",return_value=""):
+                self.assertIsNone(attention._source_scope(db,self.agent,"personal_mail"))
+                self.assertFalse(attention._retired(db,self.agent,item))
+        self.agent.pause()
+        with self.agent.store() as db:
+            self.assertIsNone(attention._source_scope(db,self.agent,"personal_mail"))
+            self.assertFalse(attention._retired(db,self.agent,item))
+        self.agent.resume()
+        self.assertTrue(agent_cloud.forget_secret(self.agent,"mail","agentmail"))
+        with self.agent.store() as db:
+            self.assertIsNone(attention._source_scope(db,self.agent,"personal_mail"))
+            self.assertTrue(attention._retired(db,self.agent,item))
+
     def test_unknown_receipt_still_blocks_new_attention_after_source_replacement(self):
+        self._unknown_after_retirement(self.mailbox_replace)
+
+    def test_unknown_receipt_still_blocks_new_attention_after_mailbox_revocation(self):
+        from studio import agent_cloud
+        self._unknown_after_retirement(lambda: self.assertTrue(
+            agent_cloud.forget_secret(self.agent,"mail","agentmail")))
+
+    def _unknown_after_retirement(self,retire_mail):
         self.populate()
         route="llama:attention-unknown-binding"
         with self.agent.store(write=True) as db:
@@ -128,7 +169,7 @@ class MixedPrivacy(TestCase):
         with patch.object(agent_models,"complete",side_effect=KeyboardInterrupt) as model:
             with self.assertRaises(KeyboardInterrupt):
                 self.agent.run()
-            self.mail.configure(recipients=[],daily=0,replace=True)
+            retire_mail()
             self.assertEqual(attention.wake(self.agent),"idle")
             self.assertEqual(self.agent.run()["state"],"unknown")
             self.assertEqual(attention.wake(self.agent),"idle")

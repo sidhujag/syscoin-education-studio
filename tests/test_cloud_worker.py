@@ -47,6 +47,9 @@ class Pairing(TestCase):
         from studio import cloud, pg_tls
         from tests.pg_fixture import pg_pool
         self.key = secrets.token_urlsafe(32)
+        # Select and pin the disposable endpoint with the original libpq
+        # defaults before isolating the simulated service environment.
+        self.pool = self.enterContext(pg_pool())
         self.enterContext(patch.dict(os.environ, clear=True, STUDIO_WORKER_PAIR=bundle(self.key),
                     VERCEL_DEPLOYMENT_ID=BUILD, VERCEL_GIT_COMMIT_SHA="a"*40,
                     STUDIO_REMOTE_WORKER="1", STUDIO_PGVECTOR="1",
@@ -54,7 +57,6 @@ class Pairing(TestCase):
                     STUDIO_PORTAL_ORIGIN=ORIGIN, STUDIO_PORTAL_ALIAS=ALIAS,
                     CLOUD_OWNER_EMAIL="owner@example.org", VERCEL_ENV="production",
                     CLOUD_GOOGLE_CLIENT_ID="fixture.apps.googleusercontent.com"))
-        self.pool = self.enterContext(pg_pool())
         with self.pool.connection() as pg:
             self.schema, = pg.execute("SELECT current_schema()").fetchone()
         self.enterContext(patch.object(pg_tls, "settings", return_value="synthetic"))
@@ -87,7 +89,7 @@ class Pairing(TestCase):
     def test_remote_client_and_separate_worker(self):
         from studio import cloud, pg_encoder, pg_store
         self.assertIsInstance(self.api.swarm.org_index.encoder, pg_encoder.Client)
-        other = pg_store.Pool(os.environ["STUDIO_TEST_PG_URL"], schema=self.schema)
+        other = pg_store.Pool(self.pool.fixture_dsn, schema=self.schema)
         self.addCleanup(other.close)
         del os.environ["CLOUD_OWNER_EMAIL"], os.environ["CLOUD_GOOGLE_CLIENT_ID"]
         with patch.object(cloud, "Pool", return_value=other):
@@ -117,7 +119,7 @@ class Pairing(TestCase):
         original = founder.status()
         namespace = self.api.swarm.db_path.record_namespace
 
-        api_pool = pg_store.Pool(os.environ["STUDIO_TEST_PG_URL"], schema=self.schema)
+        api_pool = pg_store.Pool(self.pool.fixture_dsn, schema=self.schema)
         self.addCleanup(api_pool.close)
         api_env = dict(CLOUD_API_MODEL="old-hosted-api", CLOUD_INFERENCE_ROUTES="unused-api-routes")
         with patch.dict(os.environ, api_env):
@@ -129,7 +131,7 @@ class Pairing(TestCase):
             with patch.dict(os.environ, api_env):
                 return self.relay(headers)
         self.target = api_relay
-        other = pg_store.Pool(os.environ["STUDIO_TEST_PG_URL"], schema=self.schema)
+        other = pg_store.Pool(self.pool.fixture_dsn, schema=self.schema)
         self.addCleanup(other.close)
         with patch.dict(os.environ, CLOUD_API_MODEL="old-hosted-worker", CLOUD_INFERENCE_ROUTES="unused-worker-routes"):
             # Retired settings are unrelated on the two processes. No obsolete

@@ -206,7 +206,7 @@ class EncryptedWorker(_Commands):
             schema = db.execute("SELECT current_schema()").fetchone()[0]
         root = os.urandom(32)
         env = dict(AGENT_DATABASE_URL=psycopg.conninfo.make_conninfo(
-            os.environ["STUDIO_TEST_PG_URL"], options="-csearch_path=" + schema),
+            pool.fixture_dsn, options="-csearch_path=" + schema),
             AGENT_KEY=base64.b64encode(root).decode())
         fleet = agent_cloud.Fleet(pool, root)
         self.assertEqual(self.process("absent", env=env, code=1), {"states": ["check slot"]})

@@ -1,6 +1,7 @@
 """Disposable loopback PostgreSQL only. All external provider calls are simulated."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,8 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase, skipUnless
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from studio import agent_accounts as accounts, agent_cloud
 from studio.agent import Agent
@@ -27,8 +29,10 @@ class PersonalAccounts(TestCase):
         self.root = os.urandom(32)
         self.env = dict(AGENT_ACCOUNT_SLOT="personal-one", AGENT_KEY=base64.b64encode(self.root).decode(),
                         AGENT_DATABASE_URL=psycopg.conninfo.make_conninfo(
-                            os.environ["STUDIO_TEST_PG_URL"],options="-csearch_path="+schema))
-        self.enterContext(patch.dict(os.environ,self.env))
+                            self.pool.fixture_dsn,options="-csearch_path="+schema))
+        # The certificate route has precedence over AGENT_DATABASE_URL. Do
+        # not inherit any live deployment configuration into fixture calls.
+        self.enterContext(patch.dict(os.environ,self.env,clear=True))
         self.fleet = agent_cloud.Fleet(self.pool,self.root)
         self.person = Agent.create(self.fleet.slot("personal-one"),"One")
         Agent.create(self.fleet.slot("personal-two"),"Two")
@@ -44,7 +48,7 @@ class PersonalAccounts(TestCase):
         env = dict(self.env,PYTHONPATH=os.pathsep.join(str(Path(p).resolve()) for p in sys.path if p))
         with TemporaryDirectory() as tmp:
             result = subprocess.run([sys.executable,"-B","-s","-c", """
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from studio import agent_accounts as accounts
 from tests.test_agent_accounts import PAT, Provider, USER
 p = Provider()
@@ -100,3 +104,32 @@ raise SystemExit(status)
         self.assertEqual(2,len(self.provider.calls))
         with self.person.store() as db:
             self.assertNotIn(PAT.encode(),db.serialize())
+
+
+class EnvironmentSafety(TestCase):
+    def test_account_fixture_override_cannot_inherit_an_external_tls_route(self):
+        from studio import pg_tls
+        import importlib.util
+        if not importlib.util.find_spec("psycopg"):
+            self.skipTest("Needs psycopg for DSN parsing")
+        pool = MagicMock()
+        pool.fixture_dsn = "host=localhost hostaddr=127.0.0.1 port=5544 dbname=fixture user=fixture"
+        pg = pool.connection.return_value.__enter__.return_value
+        pg.execute.return_value.fetchone.return_value = ("test_" + "a" * 32,)
+        fixture = SimpleNamespace(pg_pool=lambda: nullcontext(pool))
+        trial = PersonalAccounts()
+        # Stop at the first fleet construction: the setup's real environment
+        # is installed, but no database, provider or worker is ever opened.
+        with patch.dict(os.environ, {"AGENT_DATABASE_MTLS":"external-fixture", "DATABASE_URL":"outside"}), \
+                patch.dict(sys.modules, {"tests.pg_fixture":fixture}), \
+                patch.object(agent_cloud,"Fleet",side_effect=RuntimeError("stop before connection")):
+            try:
+                with self.assertRaisesRegex(RuntimeError,"stop before connection"):
+                    trial.setUp()
+                self.assertEqual(pg_tls.settings(os.environ,personal=True),trial.env["AGENT_DATABASE_URL"])
+                self.assertNotIn("AGENT_DATABASE_MTLS",os.environ)
+                self.assertNotIn("DATABASE_URL",os.environ)
+            finally:
+                trial.doCleanups()
+            self.assertEqual(os.environ["AGENT_DATABASE_MTLS"],"external-fixture")
+            self.assertEqual(os.environ["DATABASE_URL"],"outside")

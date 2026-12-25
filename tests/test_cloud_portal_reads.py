@@ -215,6 +215,21 @@ class PortalReads(TestCase):
         self.assertEqual(self.get("messages",member="coordinator").status_code,401)
         self.assertEqual(self.pg.checkouts,[["auth"],["auth"]])
 
+    def test_owner_attachment_reads_recheck_exact_session_after_projection(self):
+        for op in ("media", "thread_files"):
+            with self.subTest(op=op):
+                self.pg.user=self.web.user
+                original=cloud.response({"private":"Synthetic attachment result"})
+                with patch.object(self.service,"owner_action",return_value=original):
+                    self.assertIs(self.service.handle(op,{},portal.TOKEN,None,""),original)
+                def revoked(*args):
+                    self.pg.user=None
+                    return original
+                with patch.object(self.service,"owner_action",side_effect=revoked):
+                    result=self.service.handle(op,{},portal.TOKEN,None,"")
+                self.assertEqual(result.status_code,401)
+                self.assertNotIn(b"Synthetic attachment result",result.body)
+
     def test_socket_retains_before_and_after_checks_including_mid_read_logout(self):
         with self.web.ready() as ws:
             self.pg.checkouts.clear()

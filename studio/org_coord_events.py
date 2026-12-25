@@ -76,18 +76,20 @@ def visible(db, now, applicant, key, payload, pin, *, scope=None):
     return False
 
 
-def items(db, now, applicant, after, limit, *, scope):
+def items(db, now, applicant, after, limit, *, scope,ids=None):
     if not org_peer_access.installed(db,"org_coord_events"):
         return
     if scope.owner or scope.db is not db or scope.actor!=applicant["member"] or scope.now!=now:
         raise ValueError("Check the current replay scope.")
     # The validated numeric expiry is a safe lower bound; visibility below
     # still rechecks the exact live source, grant, recipient and pin.
+    exact="" if ids is None else " AND a.event IN (SELECT value FROM json_each(?))"
+    args=(applicant["id"],after,now) if ids is None else (applicant["id"],after,now,store.compact(ids))
     for row in db.execute("""SELECT e.id,e.created_at,e.member_id,c.payload,a.pin
         FROM org_coord_audience a JOIN org_coord_events c ON c.event=a.event
         JOIN org_events e ON e.id=a.event WHERE a.applicant=? AND a.event>?
         AND coalesce(json_extract(c.payload,'$.expires'),0) NOT BETWEEN 1 AND ?
-        ORDER BY a.event""",(applicant["id"],after,now)):
+        """+exact+" ORDER BY a.event",args):
         payload = json.loads(row["payload"])
         # Work leases and interactive result permissions are epoch-bound.
         # Pause invalidates those grants; do not expose their payloads or

@@ -238,6 +238,39 @@ def events(agent, transport, *, after=None, cursor=None, limit=20, before_dispat
     return page
 
 
+# A renderer retains at most 96 result groups (6 sources each), plus
+# its bounded ambient page. This exact read returns only source digests.
+_EVENT_STAMP_LIMIT = 640
+
+
+def event_ids(ids):
+    if (not isinstance(ids,list) or not 1<=len(ids)<=_EVENT_STAMP_LIMIT
+            or any(type(key) is not int or not 0<key<=_MAX_EVENT for key in ids)
+            or len(set(ids))!=len(ids)):
+        raise ValueError("Choose distinct exact event references.")
+    return sorted(ids)
+
+
+def event_body_stamp(scope,item):
+    """A shared projection pin independent of the worker's observation time."""
+    from . import agent_observation_turn as attention
+    source="studio_callbacks" if item.get("coordination",{}).get("type")=="card.response" else "studio_chat"
+    return attention._item(source,scope,item["id"],item,0)["body_stamp"]
+
+
+def event_stamps(agent,transport,ids):
+    """Requalify selected shared sources in one signed read, without a cursor."""
+    ids=event_ids(ids)
+    client=agent_arrival.Connection(agent,transport,require_placement=True)
+    result=client._exchange("events",dict(ids=ids))
+    keys={str(key) for key in ids}
+    if (set(result)!={"stamps"} or not isinstance(result["stamps"],dict)
+            or not result["stamps"].keys()<=keys
+            or any(not agent_arrival._hex(stamp,64) for stamp in result["stamps"].values())):
+        raise ValueError("Check the exact signed event stamps.")
+    return {int(key):stamp for key,stamp in result["stamps"].items()}
+
+
 def _acknowledge_events(db, cursor):
     link = agent_arrival._link(db)
     if not link or link["state"]!="placed" or not link["member"]:

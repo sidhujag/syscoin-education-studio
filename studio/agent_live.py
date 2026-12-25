@@ -244,12 +244,14 @@ class Grant:
                             + encode([c["view"] for c in cards]), client_live.MAX_BACKGROUND)
         return replace(self, instructions=instructions, _verified=replace(self._plan, cards=cards))
 
-    def _check(self, dispatch, *, ended=False):
+    def _check(self, dispatch, *, ended=False, db=None):
+        from contextlib import nullcontext
+        _require(db is None or not dispatch)
         child = self._agent is not self._parent
         if child:
             _, actor = _child_slot(self._parent, self._cfg, self._record, socket=self._connection is not None)
             _require(actor == self._agent.actor)
-        with self._agent.store(write=dispatch) as db:
+        with (self._agent.store(write=dispatch) if db is None else nullcontext(db)) as db:
             if self._connection is not None:
                 _require(client_stream.snapshot_from_db(db) == self._connection)
             call = _row(db, self.ticket)
@@ -327,12 +329,35 @@ class Grant:
                         WHERE ticket=? AND binding=? AND state='ready'""",
                        (int(time.time()), self.ticket, digest(self._record)))
 
-    def current(self):
+    def current(self,db=None):
         try:
-            self._check(False)
+            self._check(False,db=db)
             return True
         except (ValueError, OSError):
             return False
+
+    def native_reader(self):
+        """Use only the original standing native-read approval on this live route."""
+        from . import agent_iterative as loop, agent_studio_turn as studio
+        with self._agent.store() as db:
+            saved=loop._standing(db)
+            if not saved or saved["config"]=="null":
+                return None
+            config=json.loads(saved["config"])
+            if ("apps" not in studio.capabilities(config) or config["steps"]<3
+                    or not studio._scope_matches(db,config)
+                    or self._cfg.live_route not in loop._routes(db,self._agent.actor,config)):
+                return None
+            generation=saved["generation"]
+        def current(db):
+            fresh=loop._standing(db)
+            return bool(fresh and fresh["generation"]==generation
+                        and studio._scope_matches(db,config) and self.current(db))
+        # No service, channel mutation or previously authorized private
+        # argument is implied by access to the live voice route.
+        config=dict(config,studio_actions=["apps"])
+        return studio.NativeReader(self._agent,wire.https(self._cfg.origin),config,current=current,
+                                   observer=self.observer_current,ticket=self.ticket,snapshot=self.source_snapshot)
 
     def cooldown(self, seconds):
         _require(type(seconds) is int and 0 < seconds <= 2**31)
@@ -372,8 +397,11 @@ class Grant:
 
     def context_fresh(self,pins):
         """Reopen exact authority for newly exposed or changed shared context."""
-        from . import agent_call_memory
-        return agent_call_memory.shared_context_current(self,pins)
+        from .agent_studio_turn import read_current
+        try:
+            return read_current(lambda:self.source_snapshot(pins,[]),self.current)[0]==pins
+        except (OSError,ValueError,TypeError,KeyError):
+            return False
 
     def local_recall_allowed(self):
         return self.context_access()
@@ -401,16 +429,48 @@ class Grant:
         # Local metadata stays in the relay; only the selected result travels.
         return {"result":result,"pins":pins,"shared":shared}
 
+    def source_snapshot(self,shared,native):
+        """One signed voice/selected-source proof; all raw content and turn pins remain local."""
+        from . import agent_call_memory
+        _require(self.current())
+        expected,own=agent_call_memory.shared_context_plan(self,shared)
+        checks=client_live.source_checks(dict(events=list(expected),
+            authored=[[key,*own[item["id"]]] for key,(item,_) in expected.items() if item["id"] in own],
+            native=native))
+        transport=wire.https(self._cfg.origin)
+        reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,observer=True,sources=checks),transport)
+        result=reply["result"]
+        if (reply["state"]!="placed" or reply["member"]!=self._record["member"]
+                or not isinstance(result,dict) or set(result)!={"state","seconds","final","authorized","sources"}
+                or result.get("authorized") is not True or result.get("state")!="open"):
+            raise ValueError("Check the current call authority.")
+        values=result["sources"]
+        event_keys={str(key) for key in expected}
+        own_keys={str(key) for key,(item,_) in expected.items() if item["id"] in own}
+        native_keys={item["request_id"] for item in native}
+        _require(isinstance(values,dict) and set(values)=={"events","authored","native"}
+                 and all(isinstance(values[k],dict) and values[k].keys()<=keys
+                         and all(wire._hex(stamp,64) for stamp in values[k].values())
+                         for k,keys in (("events",event_keys),("authored",own_keys)))
+                 and isinstance(values["native"],list) and all(isinstance(key,str) for key in values["native"])
+                 and set(values["native"])<=native_keys and len(set(values["native"]))==len(values["native"])
+                 and self.current())
+        return agent_call_memory.match_shared(expected,values["events"],values["authored"]),set(values["native"])
+
     def current_recall(self,value,pins,shared):
-        from . import agent_call_memory,agent_observation_turn as attention,agent_recall
-        unavailable={"error":"Local memory authority changed before delivery."}
         if not self.current():
             return None
-        visible=agent_call_memory.shared_context_visible(self,shared)
-        # Shared audience lookup can outlive the original voice observer.
-        # Reopen that receipt once; private-only recall adds no signed read.
-        if shared and not self.observer_current():
+        try:
+            from .agent_studio_turn import read_current
+            visible=read_current(lambda:self.source_snapshot(shared,[]),self.current)[0] if shared else {}
+        except (OSError,ValueError,TypeError,KeyError):
             return None
+        return self.recall_current(value,pins,visible)
+
+    def recall_current(self,value,pins,visible):
+        """Final local proof after the shared-source and voice checks."""
+        from . import agent_call_memory,agent_observation_turn as attention,agent_recall
+        unavailable={"error":"Local memory authority changed before delivery."}
         if not self.current():
             return None
         with self._agent.store() as db:

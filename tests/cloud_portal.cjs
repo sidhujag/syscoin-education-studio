@@ -17541,3 +17541,40 @@ for(const width of [320,1180])test("Workspace history · Back and Forward retain
   assert.ok(await p.locator("#work-back").evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Pass19 passive public guide metadata names UTC check date and unknown version at "+width,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width,timezoneId:"America/Los_Angeles"});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"a".repeat(24),kind:"guide",title:"Verified reference date",byline:"Starter library",
+    timestamp:Date.parse("2026-12-24T00:00:00Z")/1000,summary:"Public reading.",scope:"Public guide",status:"reference",
+    version:"2026-12",checked:"2026-12-24",body:"Read the reference.",source:"https://example.invalid/guide",
+    checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  const unknown={...guide,key:"starter:"+"b".repeat(24),title:"Reference with unknown date",timestamp:0,version:"unknown",checked:""};
+  const member={...guide,key:"guide:4:2",title:"Member guide",scope:"Studio",byline:"Sam",revision:2,version:"",checked:""};
+  const rows=[guide,unknown,member];
+  handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item:rows.find(r=>r.key===q.get("item"))}:{items:rows,before:"",total:3,disputed:0};
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),card=r=>box.locator('[data-item="'+r.key+'"]');
+  await card(guide).waitFor();
+  assert.match(await card(guide).innerText(),/Checked Dec 24, 2026/);
+  assert.match(await card(unknown).innerText(),/Check date unknown/);
+  assert.doesNotMatch(await card(member).innerText(),/Checked|Check date unknown/);
+  assert.match(await card(member).innerText(),/Dec 23, 2026/);
+  await card(guide).press("Enter");
+  const detail=box.locator("#knowledge-detail");await detail.getByText(guide.title,{exact:true}).waitFor();
+  assert.match(await detail.locator(".kb-intro").innerText(),/Version 2026-12/);
+  assert.match(await detail.locator(".kb-intro").innerText(),/Checked Dec 24, 2026/);
+  assert.equal(await detail.getByRole("link",{name:/Open source/}).getAttribute("href"),guide.source);
+  await p.locator("#knowledge-back").press("Enter");
+  await card(unknown).press("Enter");await detail.getByText(unknown.title,{exact:true}).waitFor();
+  assert.match(await detail.locator(".kb-intro").innerText(),/Version unknown/);
+  assert.match(await detail.locator(".kb-intro").innerText(),/Check date unknown/);
+  await p.locator("#knowledge-back").press("Enter");
+  await card(member).press("Enter");await detail.getByText(member.title,{exact:true}).waitFor();
+  assert.match(await detail.locator(".kb-intro").innerText(),/Revision 2/);
+  assert.match(await detail.locator(".kb-intro").innerText(),/Dec 23, 2026/);
+  assert.doesNotMatch(await detail.locator(".kb-intro").innerText(),/Check date unknown|Version unknown/);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,4);
+});

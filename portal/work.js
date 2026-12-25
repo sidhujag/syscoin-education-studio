@@ -1,4 +1,4 @@
-import { $, node, text, answerWithSources, waitTime, showProgress, watchReaderScroll } from "./ui.js";
+import { $, node, text, answerWithSources, waitTime, showProgress, watchReaderScroll, ownedReader } from "./ui.js";
 import { storyboardPanel } from "./storyboard.js";
 import { researchEvidence } from "./research.js";
 
@@ -331,10 +331,11 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   async function open(source,inbox,cards){
     if(!ready()||current)return;
     const {id,revision}=source,who=memberName(source.lead_id);
-    let data,request,unconfirmed=false;
+    let data,request,pinned,unconfirmed=false;
     const dialog=node("dialog","site-request"),content=node("div"),status=showProgress(node("p"),"Loading…","Still loading the decision…");
     const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
-    const send=node("button","primary","Send decision"),input=node("textarea");
+    const send=node("button","primary","Send decision"),input=node("textarea"),retry=node("button","quiet","Retry");
+    retry.type="button";
     const item=current={source,dialog,stale(){
       item.changed=true;
       content.replaceChildren();
@@ -345,11 +346,13 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       send.disabled=!unconfirmed;
       send.textContent=unconfirmed?"Retry same answer":"Send decision";
       later.textContent=unconfirmed?"Close":"Later";
-      status.textContent=unconfirmed?"Answer unconfirmed. Check "+who+"’s private chat or retry the original answer.":
-        "This request is no longer current. Check Work before answering.";
+      const reader=retry.isConnected?ownedReader(retry,{port:dialog,current:live}):null;
+      const draw=()=>{status.textContent=unconfirmed?"Answer unconfirmed. Check "+who+"’s private chat or retry the original answer.":
+        "This request is no longer current. Check Work before answering.";};
+      if(reader){reader.park(status,draw);reader.beforeApply();reader.handoff(later);}
+      else draw();
     }};
     const live=()=>item===current;
-    const pinned=version();
     function dismiss(){
       if(item.sending)return;
       close();
@@ -365,31 +368,54 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     buttons.append(later,send);form.append(content,status,buttons);dialog.append(form);
     document.body.append(dialog);dialog.showModal();later.focus();
     check(inbox,cards);
-    if(item.changed)return;
-    try{data=await api("briefing",null,"&item=decision:"+id);}
-    catch(e){if(live()&&!item.changed)status.textContent=e.message||"Reopen this request to try again.";return;}
-    if(!live()||item.changed)return;
-    const direct=data.route==="direct"&&revision===id&&data.recommendation==="";
-    if(!matches(item.source,data)||!validId(id)||!validId(revision)||(!direct&&revision<=id)||!data.lead_id)return item.stale();
-    const linked=data.work?validId(data.work_id)&&validId(data.work_version):data.work_id===0&&data.work_version===0;
-    if(!linked)return item.stale();
-    item.source=data;
-    content.append(node("small","",who+" · Decision #"+id),node("h2","",data.title),
-       node("p","",data.question));
-    if(!direct)content.append(node("strong","","Coordinator’s recommendation"),node("p","",data.recommendation));
-    if(data.work){
-      const work=node("details","trace");
-      work.append(node("summary","","Work #"+data.work_id+" · Revision "+data.work_version+" · "+data.work.title),
-                  node("p","answer",data.work.body));
-      content.append(work);
+    async function read(trigger){
+      if(!live()||item.changed||!ready()||trigger&&!trigger.isConnected)return;
+      // No answer exists yet. A deliberate retry rechecks the same question,
+      // just as reopening did; a later submitted receipt keeps this pin.
+      pinned=version();
+      const reader=trigger?ownedReader(trigger,{port:dialog,current:live}):null;
+      const loading=()=>showProgress(status,"Loading…","Still loading the decision…");
+      if(reader)reader.park(status,loading);
+      else if(trigger)loading();
+      try{data=await api("briefing",null,"&item=decision:"+id);}
+      catch(e){
+        if(!live()||item.changed){reader?.close();return;}
+        reader?.beforeApply();
+        status.textContent=e.message||"Couldn’t load this request.";
+        if(!e.status||e.status===408||e.status===429||e.status>=500){
+          status.append(" ",retry);reader?.handoff(retry);
+        }else reader?.handoff(later);
+        return;
+      }
+      if(!live()||item.changed){reader?.close();return;}
+      reader?.beforeApply();
+      const direct=data.route==="direct"&&revision===id&&data.recommendation==="";
+      if(!matches(item.source,data)||!validId(id)||!validId(revision)||(!direct&&revision<=id)||!data.lead_id){
+        item.stale();reader?.handoff(later);return;
+      }
+      const linked=data.work?validId(data.work_id)&&validId(data.work_version):data.work_id===0&&data.work_version===0;
+      if(!linked){item.stale();reader?.handoff(later);return;}
+      item.source=data;
+      content.append(node("small","",who+" · Decision #"+id),node("h2","",data.title),
+         node("p","",data.question));
+      if(!direct)content.append(node("strong","","Coordinator’s recommendation"),node("p","",data.recommendation));
+      if(data.work){
+        const work=node("details","trace");
+        work.append(node("summary","","Work #"+data.work_id+" · Revision "+data.work_version+" · "+data.work.title),
+                    node("p","answer",data.work.body));
+        content.append(work);
+      }
+      const label=node("label","","Your answer to "+who);
+      label.append(input);
+      content.append(label,node("small","","Private direction only. Permissions and external systems stay unchanged."));
+      status.textContent="";
+      reader?.handoff(input);
     }
-    const label=node("label","","Your answer to "+who);
-    label.append(input);
-    content.append(label,node("small","","Private direction only. Permissions and external systems stay unchanged."));
-    status.textContent="";
+    retry.onclick=()=>read(retry);
+    await read();
     form.onsubmit=async e=>{
       e.preventDefault();
-      if(!live()||!ready()||item.sending||(item.changed&&!unconfirmed))return;
+      if(!live()||!ready()||!data||item.sending||(item.changed&&!unconfirmed))return;
       const body=item.changed?request.body:input.value.trim();
       if(!body)return;
       if(request?.body!==body){

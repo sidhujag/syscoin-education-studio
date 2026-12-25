@@ -357,8 +357,13 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(!valid()||request!==read||request.signal.aborted)return;
       const handoff=ownsFocus();
       if([403,409].includes(e.status)){
+        // A changed library removes the results, details and their controls,
+        // including any result reached while this page was pending.
+        const focused=document.activeElement;
+        const losesFocus=[first,more,back,issues].includes(focused)||
+          list.contains(focused)||detail.contains(focused)||status.contains(focused);
         reset();status.textContent="The library changed. Refresh to see current results.";
-        if(handoff)$("knowledge-refresh").focus();
+        if(handoff||losesFocus)$("knowledge-refresh").focus();
       }else{
         const retry=button("Try again",()=>load(append,saved,retry));
         status.textContent="Couldn’t load results. ";status.append(retry);

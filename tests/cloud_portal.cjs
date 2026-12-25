@@ -11735,6 +11735,88 @@ test("Knowledge · invalidated page offers refresh without retrying the stale cu
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1320])test("Knowledge · invalidated paging while existing result owns focus at "+width,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.knowledge=(_member,before)=>{
+    if(!before)return {items:[{...item,key:"tool:1",title:"First result"}],before:"next:tool:1",total:2,disputed:0};
+    started.resolve();return pending.promise;
+  };
+  await p.fill("#draft","Retain my draft.");
+  await p.click("#top-knowledge");const more=p.locator("#knowledge-more"),first=p.locator('[data-item="tool:1"]');
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await started.promise;
+  await first.focus();assert.ok(await first.evaluate(el=>el===document.activeElement));
+  pending.resolve({status:409,error:"Library changed."});
+  await p.waitForSelector("#knowledge-status:has-text('The library changed')");
+  assert.equal(await first.count(),0);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"knowledge-refresh");
+  const refresh=await p.locator("#knowledge-refresh").boundingBox();
+  assert.ok(refresh.y>=0&&refresh.y+refresh.height<=p.viewportSize().height,JSON.stringify(refresh));
+  assert.equal(await p.inputValue("#draft"),"Retain my draft.");
+  assert.deepEqual(posts,[]);
+});
+for(const width of [320,1320])test("Knowledge · duplicate final page returns focus to existing row at "+width,async t=>{
+  const {p,item,handlers}=await libraryDesk(t,width);
+  handlers.knowledge=(_member,before)=>({items:[item],before:before?"":"next:method:2",total:1,disputed:0});
+  await p.click("#top-knowledge");const more=p.locator("#knowledge-more"),card=p.locator('[data-item="method:2"]');
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");
+  await more.waitFor({state:"hidden"});
+  await p.waitForFunction(()=>document.activeElement.dataset.item==="method:2");
+  assert.equal(await card.count(),1);
+  const b=await card.boundingBox();assert.ok(b.y+b.height>0&&b.y<p.viewportSize().height);
+});
+
+for(const width of [320,1320])test("Knowledge · invalidated paging preserves surviving search focus at "+width,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.knowledge=(_member,before)=>{
+    if(!before)return {items:[item],before:"next:method:2",total:2,disputed:0};
+    started.resolve();return pending.promise;
+  };
+  await p.click("#top-knowledge");const more=p.locator("#knowledge-more"),search=p.locator("#knowledge-search");
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await started.promise;
+  await search.focus();pending.resolve({status:409,error:"Library changed."});
+  await p.waitForSelector("#knowledge-status:has-text('The library changed')");
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1320])test("Knowledge · invalidated paging while details own focus at "+width,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.knowledge=(_member,before,_job,q)=>{
+    if(q.has("item"))return {item};
+    if(!before)return {items:[item],before:"next:method:2",total:2,disputed:0};
+    started.resolve();return pending.promise;
+  };
+  await p.click("#top-knowledge");const more=p.locator("#knowledge-more"),card=p.locator('[data-item="method:2"]');
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await started.promise;
+  await card.focus();await p.keyboard.press("Enter");
+  const cite=p.getByRole("button",{name:"Cite in draft",exact:true});
+  await cite.waitFor();await cite.focus();assert.ok(await cite.evaluate(el=>el===document.activeElement));
+  pending.resolve({status:409,error:"Library changed."});
+  await p.waitForSelector("#knowledge-status:has-text('The library changed')");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"knowledge-refresh");
+  assert.deepEqual(posts,[]);
+});
+
+test("Knowledge · invalidated paging preserves surviving composer focus",async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,1320);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.knowledge=(_member,before)=>{
+    if(!before)return {items:[item],before:"next:method:2",total:2,disputed:0};
+    started.resolve();return pending.promise;
+  };
+  await p.fill("#draft","Retain my draft.");await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more"),draft=p.locator("#draft");
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await started.promise;
+  await draft.focus();assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  pending.resolve({status:409,error:"Library changed."});
+  await p.waitForSelector("#knowledge-status:has-text('The library changed')");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  assert.equal(await p.inputValue("#draft"),"Retain my draft.");assert.deepEqual(posts,[]);
+});
+
 test("Chat controls · touch Send stays clear and the Knowledge label fits the available header",async t=>{
   const {p,posts}=await libraryDesk(t,390);
   await p.fill("#draft","Keep this in the draft");

@@ -88,7 +88,13 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   };
   const direction={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
   const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(e.deltaY));};
-  const key=e=>{if(e.target===focused()&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&Object.hasOwn(direction,e.key))begin(e,direction[e.key]);};
+  const key=e=>{
+    // Home/End may be modified by Ctrl or Meta on the native platform.
+    // Only actual scroll motion grants ownership; other shortcuts do not.
+    const edge=e.key==="Home"||e.key==="End";
+    if(e.target===focused()&&!e.altKey&&(edge||!e.ctrlKey&&!e.metaKey)&&Object.hasOwn(direction,e.key))
+      begin(e,direction[e.key]);
+  };
   const startTouch=e=>{
     const row=focused();
     touch=e.isTrusted&&e.touches.length===1&&row&&accepts(e,row)?{row,y:e.touches[0].clientY,scroll:viewport}:null;

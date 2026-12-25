@@ -861,7 +861,7 @@ for(const width of [320,1180])for(const move of ["scroll","focus"])test("Find ·
   assert.ok(!await p.isVisible("#detail"));
 });
 
-for(const [width,height] of [[320,340],[320,240],[1180,300]])for(const mode of ["owned","reader scroll","clipped","newer focus",...(width===320?["small wheel","refocus","untrusted"]:[])])test("Independent passive contact withdrawal at "+width+"x"+height+" "+mode,async t=>{
+for(const [width,height] of [[320,340],[320,240],[1180,300]])for(const mode of ["owned","reader scroll","clipped","newer focus",...(width===320?["small wheel","refocus","untrusted","ctrl-end","ctrl-end boundary","meta-end"]:[])])test("Independent passive contact withdrawal at "+width+"x"+height+" "+mode,async t=>{
  const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,height,false,true);
  await p.addStyleTag({content:".ap-panel .ap-hint{font-size:26px!important}.ap-panel .ap-reading{font-size:30px!important;min-height:360px}.ap-panel .ap-btn{font-size:28px!important}"});
  await directory();await find();await pick("Release helper").press("Enter");
@@ -890,6 +890,19 @@ for(const [width,height] of [[320,340],[320,240],[1180,300]])for(const mode of [
    assert.ok((await placement(contact)).full,JSON.stringify(await placement(contact)));
    if(mode==="refocus"){await newer.evaluate(e=>e.focus({preventScroll:true}));await contact.evaluate(e=>e.focus({preventScroll:true}));}
  }
+ let keyMotion=false;
+ if(["ctrl-end","ctrl-end boundary","meta-end"].includes(mode)){
+   if(mode==="ctrl-end boundary"){await pane.evaluate(e=>e.scrollTop=e.scrollHeight);await p.waitForTimeout(100);}
+   const start=await pane.evaluate(e=>e.scrollTop);
+   await p.keyboard.press(mode==="meta-end"?"Meta+End":"Control+End");
+   await p.waitForTimeout(350);
+   const end=await pane.evaluate(e=>e.scrollTop);
+   assert.ok((await placement(contact)).full,JSON.stringify(await placement(contact)));
+   keyMotion=end!==start;
+   if(mode==="ctrl-end"&&process.platform==="linux")assert.ok(keyMotion,"Native Linux Control+End must actually move the pane");
+   if(mode==="ctrl-end boundary")assert.equal(keyMotion,false,"A boundary key does not move the pane");
+   if(process.env.STUDIO_TEST_GEOMETRY)console.log("PASSIVE_KEY",JSON.stringify({width,height,mode,start,end,keyMotion}));
+ }
  if(mode==="newer focus")await newer.focus();
  const oldScroll=await pane.evaluate(e=>e.scrollTop);
  const before=calls.filter(c=>["knowledge","discover"].includes(c.action)).length;
@@ -898,8 +911,8 @@ for(const [width,height] of [[320,340],[320,240],[1180,300]])for(const mode of [
  await notice.waitFor();assert.ok(!await contact.isVisible());assert.equal(calls.filter(c=>["knowledge","discover"].includes(c.action)).length,before);
  const geo=await notice.evaluate(e=>{const b=e.closest(".ap-scroll").getBoundingClientRect(),r=e.getBoundingClientRect(),range=document.createRange();range.setStart(e.firstChild,e.firstChild.length-1);range.setEnd(e.firstChild,e.firstChild.length);const last=range.getBoundingClientRect();return {height:r.height,available:b.height,visible:Math.min(b.bottom,r.bottom)-Math.max(b.top,r.top),last:last.bottom,bottom:b.bottom,hit:e.contains(document.elementFromPoint((last.left+last.right)/2,(last.top+last.bottom)/2)),focus:e===document.activeElement};});
  if(process.env.STUDIO_TEST_GEOMETRY)console.log("PASSIVE_CONTACT",JSON.stringify({width,height,mode,geo,oldScroll,newScroll:await pane.evaluate(e=>e.scrollTop)}));
- if(["owned","refocus","untrusted"].includes(mode)){assert.ok(geo.focus&&geo.hit&&geo.visible>=Math.min(geo.height,geo.available)-1,JSON.stringify(geo));}
- if(["reader scroll","clipped","small wheel"].includes(mode)){assert.ok(geo.focus);assert.equal(await pane.evaluate(e=>e.scrollTop),oldScroll);}
+ if(["owned","refocus","untrusted","ctrl-end boundary"].includes(mode)||["ctrl-end","meta-end"].includes(mode)&&!keyMotion){assert.ok(geo.focus&&geo.hit&&geo.visible>=Math.min(geo.height,geo.available)-1,JSON.stringify(geo));}
+ if(["reader scroll","clipped","small wheel"].includes(mode)||keyMotion){assert.ok(geo.focus);assert.equal(await pane.evaluate(e=>e.scrollTop),oldScroll);}
  if(mode==="newer focus")assert.ok(await newer.evaluate(e=>e===document.activeElement));
  assert.ok(!await p.isVisible("#detail"));assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
 });

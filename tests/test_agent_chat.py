@@ -121,6 +121,59 @@ class Scenarios:
         self.assertFalse(any(e.get("coordination",{}).get("type")=="channel.mention"
                              for page in self.bob.event_pages(limit=7) for e in page["events"]))
 
+    def test_coordination_hint_seeks_current_recipients_not_archived_audiences(self):
+        from studio import org_coord_events as coord, org_updates
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.ada.chat.post(self.ada.chat.get(room),"Current report.",operation="hint-probe",
+                           mentions=[self.ids["Bob"]])
+        with self.team.db() as db:
+            row=db.execute("SELECT event,payload FROM org_coord_events ORDER BY event DESC LIMIT 1").fetchone()
+            event=row["event"]
+            sample=db.execute("SELECT applicant,pin FROM org_coord_audience WHERE event=?",(event,)).fetchone()
+            sender=db.execute("SELECT member_id FROM org_events WHERE id=?",(event,)).fetchone()[0]
+            placed=org_updates._placed(db)
+            def check():
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    self.assertEqual(list(coord.recipients(db,self.team.now,event,placed)),[self.ids["Bob"]])
+                finally:
+                    db.set_progress_handler(None,0)
+                return len(ticks)
+            baseline=check()
+            db.execute("ANALYZE")
+            count=4000
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                ((f"hint-archive-{i}",self.ids["Ada"],f"Archived member {i}") for i in range(count)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'placed',?,?,?,1)""",
+                ((self.team.batch,f"hint-archive-{i}",f"hint-ref-{i}","old") for i in range(count)))
+            people=[r[0] for r in db.execute("SELECT id FROM org_arrivals WHERE reference LIKE 'hint-ref-%' ORDER BY id")]
+            db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
+                VALUES(?,?,'coordination','Coordination update','',?)""",
+                ((base+i+1,sender,self.team.now-100) for i in range(count)))
+            db.executemany("INSERT INTO org_coord_events VALUES(?,?)",
+                ((base+i+1,row["payload"]) for i in range(count)))
+            db.executemany("INSERT INTO org_coord_audience VALUES(?,?,?)",
+                ((applicant,base+i+1,sample["pin"]) for i,applicant in enumerate(people)))
+            # An old, no longer active recipient of this exact event is not
+            # a wake, even if its historical arrival is still marked placed.
+            db.execute("INSERT INTO org_coord_audience VALUES(?,?,?)",(people[0],event,sample["pin"]))
+            check() # exact visibility also holds with stale query statistics
+            db.execute("ANALYZE")
+            self.assertEqual(org_updates._placed(db),placed)
+            self.assertLessEqual(check(),baseline+30)
+        self.bob.chat.leave(self.bob.chat.get(room),operation="hint-leave")
+        with self.team.db() as db:
+            self.assertEqual(list(coord.recipients(db,self.team.now,event,org_updates._placed(db))),[])
+        self.join(room,self.ada,self.bob,"hint-rejoin")
+        with self.team.db() as db:
+            self.assertEqual(list(coord.recipients(db,self.team.now,event,org_updates._placed(db))),[])
+
     def test_signed_contacts_and_replay_without_optional_active_index(self):
         self.bob.post(self.ids["Dan"],"A current private DM.",operation="legacy-index-dm")
         room=self.create()

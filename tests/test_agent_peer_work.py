@@ -851,6 +851,92 @@ class Collaboration(Workers):
         pilot._reconcile(self.team, 1, first["attempts"] + later["attempts"])
         pilot._reconcile(self.team, 2, adverse["attempts"])
 
+    def _study_reuses_same_writer_revision(self, *, postgres=False):
+        self.start(postgres=postgres)
+        from studio import agent_peer_tools as methods
+        a=self.team.reopen(0)
+        for i in range(20):
+            result=a.synthesize(pilot.TOPIC,TRAIN,objective="Prior private revision exercise",request_id=f"prior-{i}")
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["version"],i+1)
+        tool=result["id"]
+        self.approve(0,"tiny",[diagnostic("report")],examples=BLIND,batches=1,share=False)
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as runner:
+            held=self.finish(0,"tiny",state="held")
+            self.assertEqual(held["tool_calls"],0)
+            runner.assert_not_called()
+        self.approve(0,"revision",[diagnostic("report")],examples=BLIND,batches=3,share=False)
+        self.assertEqual(self.tick(0),"ready")  # Initial ordinary inference.
+        original=methods._create
+        def change_parent(db,*args,**kwargs):
+            # A changed exact parent is never allowed to consume the preflight
+            # suite, even in this writer. The surrounding transaction rolls back.
+            db.execute("UPDATE agent_tools SET personal=19 WHERE id=?",(tool,))
+            return original(db,*args,**kwargs)
+        with patch.object(methods,"_create",side_effect=change_parent), \
+                patch.object(agent_wasm,"run",side_effect=AssertionError("Stale parent cannot run.")):
+            self.assertEqual(self.tick(0),"check slot")
+        with a.store() as db:
+            self.assertEqual(db.execute("SELECT personal FROM agent_tools WHERE id=?",(tool,)).fetchone()[0],20)
+            self.assertEqual(db.execute("SELECT max(version) FROM agent_tool_versions WHERE tool=?",(tool,)).fetchone()[0],20)
+        seen=[]
+        history=agent_tools._history
+        with a.store() as db:
+            prior=history(db,tool,20,dict(input="string",output="string"),self.team.now)
+            self.assertTrue(all(case in prior for case in TRAIN))
+            suite=agent_wasm.digest(prior)
+        def measured(db,tool_id,prior,contract,now):
+            with patch.object(agent_tools,"_version",wraps=agent_tools._version) as versions:
+                cases=history(db,tool_id,prior,contract,now)
+            seen.append((tool_id,prior,agent_wasm.digest(cases),versions.call_count))
+            return cases
+        with patch.object(agent_tools,"_history",side_effect=measured), \
+                patch.object(agent_wasm,"run",wraps=agent_wasm.run) as runner, \
+                patch.object(agent_models,"complete",side_effect=AssertionError("Do not repeat inference.")):
+            allowed=self.finish(0,"revision")
+            self.assertEqual(seen,[(tool,20,suite,20)])
+            self.assertEqual(allowed["attempts"][1]["calls"],2)
+            self.assertEqual(allowed["tool_calls"],runner.call_count)
+            self.assertEqual(runner.call_count,3)
+            self.assertEqual(work.advance(self.team.reopen(0),operation="revision"),"completed")
+            self.assertEqual(runner.call_count,3)
+        with a.store() as db:
+            saved=db.execute("SELECT parent,validation FROM agent_tool_versions WHERE tool=? AND version=21",(tool,)).fetchone()
+            self.assertEqual(saved["parent"],20)
+            regression=json.loads(saved["validation"])["regression"]
+            self.assertEqual((regression["suite_sha256"],regression["total"],regression["passed"]),
+                             (suite,len(prior),len(prior)))
+            receipt=methods.receipt(db,a.actor,allowed["attempts"][1]["receipt"])
+            self.assertEqual(receipt["regression"],regression)
+        pilot._reconcile(self.team,0,held["attempts"]+allowed["attempts"])
+        self.assertEqual(self.authority(),self.grants)
+        self.assertFalse(self.packets)
+        # The reused suite is evidence, not an approval shortcut. A candidate
+        # that passes new examples but fails the old parser leaves v21 active.
+        changed=[dict(c,input=c["input"].replace("first","second")) for c in TRAIN]
+        self.approve(0,"bad-revision",[diagnostic("anotherCase")],examples=changed,batches=3,share=False)
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as runner:
+            failed=self.finish(0,"bad-revision",state="completed")
+            self.assertEqual(failed["passed"],0)
+            self.assertIn("No more authorized attempts",failed["waiting"])
+            self.assertEqual(failed["attempts"][1]["kind"],"create")
+            self.assertFalse(failed["attempts"][1]["ok"])
+            self.assertEqual(failed["tool_calls"],2)
+            self.assertEqual(runner.call_count,2)
+        with a.store() as db:
+            self.assertEqual(db.execute("SELECT personal FROM agent_tools WHERE id=?",(tool,)).fetchone()[0],21)
+            self.assertEqual(db.execute("SELECT state FROM agent_tool_versions WHERE tool=? AND version=22",(tool,)).fetchone()[0],"failed")
+        pilot._reconcile(self.team,0,held["attempts"]+allowed["attempts"]+failed["attempts"])
+        self.assertEqual(self.authority(),self.grants)
+        self.assertFalse(self.packets)
+
+    def test_study_reuses_same_writer_revision(self):
+        self._study_reuses_same_writer_revision()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
+    def test_study_reuses_same_writer_revision_postgres(self):
+        self._study_reuses_same_writer_revision(postgres=True)
+
     def test_historical_regression_runs_must_fit_within_batch_allowance(self):
         self.start()
         self.approve(0, "first", BLIND[:1], examples=TRAIN, share=False)

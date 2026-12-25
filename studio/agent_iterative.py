@@ -669,7 +669,7 @@ class Iterative(agent_local.Personal):
         from . import agent_recall, agent_memory
         history_available=bool(not public and agent_memory.settings(db)
                                and agent_recall.iteration_current(db,self.goal))
-        memory_page=None
+        memory_page=memory_page_pin=None
         if row["step"] and (previous_memory:=db.execute(
                 "SELECT value FROM checkpoints WHERE goal=? AND step=? AND phase='iterate'",
                 (self.goal,row["step"]-1)).fetchone()):
@@ -682,7 +682,15 @@ class Iterative(agent_local.Personal):
                 if not lookup or digest(lookup)!=last_memory:
                     raise _Wait("held","Check the original memory lookup receipt.")
                 try:
-                    memory_page=agent_recall.model_page(db,self.agent,lookup)
+                    if saved["offer"]:
+                        # The original private page, not a new top match, is
+                        # the input to this already-reserved decision. Older
+                        # offers keep their original source digest fence.
+                        memory_page_pin=json.loads(saved["offer"]).get("history_page")
+                        memory_page=(agent_recall.restore_page(db,self.agent,lookup,memory_page_pin)
+                                     if memory_page_pin is not None else agent_recall.model_page(db,self.agent,lookup))
+                    else:
+                        memory_page,memory_page_pin=agent_recall.capture_page(db,self.agent,lookup)
                 except ValueError:
                     raise _Wait("held","Reopen the current private memory history.") from None
                 material.append(digest(memory_page))
@@ -749,6 +757,8 @@ class Iterative(agent_local.Personal):
                 prefs={}
             offer = dict(methods=methods, preferences=prefs, again=not config.get("local_attention") and remaining >= (3 if public else 2),
                          source=digest(material), step=row["step"])
+            if memory_page_pin is not None:
+                offer["history_page"]=memory_page_pin
             if standing:
                 offer["pause"] = not config.get("local_attention") and remaining >= (3 if public else 2)
             if local_pin:

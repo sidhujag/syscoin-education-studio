@@ -1202,6 +1202,66 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of [
   assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
 });
 
+
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of ["prepend while reading","remove offscreen while reading","unchanged geometry"])test("Pass24 passive Inbox visual reader · "+mode+" at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const latest=Array.from({length:32},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Educational reference "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,0),latest});
+  await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#open-inbox");
+  const dialog=p.locator("#chat-inbox"),list=p.locator("#inbox-items"),focused=list.locator('[data-thread="group:5"]'),marker=list.locator('[data-thread="group:20"]'),close=p.locator("#inbox-close");
+  const geometry=el=>{const d=document.getElementById("chat-inbox"),b=document.getElementById("inbox-items"),r=el.getBoundingClientRect(),br=b.getBoundingClientRect(),dr=d.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:Math.max(0,br.top+b.clientTop,dr.top+d.clientTop),clipBottom:Math.min(innerHeight,br.bottom-b.clientTop,dr.bottom-d.clientTop),scroll:b.scrollTop,outer:d.scrollTop};};
+  await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const initial=await focused.evaluate(geometry);assert.ok(initial.focus&&initial.top>=initial.clipTop&&initial.bottom<=initial.clipBottom,JSON.stringify(initial));
+  await marker.evaluate(el=>{const list=el.closest("#inbox-items"),r=el.getBoundingClientRect(),b=list.getBoundingClientRect(),d=document.getElementById("chat-inbox").getBoundingClientRect();const top=Math.max(0,b.top,d.top),bottom=Math.min(innerHeight,b.bottom,d.bottom);list.scrollTop+=(r.top+r.bottom-top-bottom)/2;});
+  const before=await focused.evaluate(geometry),prior=await marker.evaluate(geometry);
+  const point=await marker.evaluate(el=>{const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {x,y,hit:el.contains(document.elementFromPoint(x,y))};});
+  assert.ok(before.focus&&before.bottom<before.clipTop&&before.scroll>100&&prior.top>=prior.clipTop&&prior.bottom<=prior.clipBottom&&point.hit,JSON.stringify({initial,before,prior,point}));
+  const beforeReads=reads.filter(op=>op==="snapshot").length;
+  if(mode.startsWith("prepend"))latest.unshift(...Array.from({length:4},(_,i)=>({thread:"group:"+(60+i),id:250-i,title:"New educational reference "+i,sender:"eng",count:1,kind:"mention"})));
+  else if(mode.startsWith("remove"))latest.splice(4,1);
+  else latest[0].count=2;
+  await p.clock.fastForward(5500);
+  if(mode.startsWith("prepend"))await list.locator('[data-thread="group:60"]').waitFor();
+  else if(mode.startsWith("remove"))await focused.waitFor({state:"detached"});
+  else await list.locator('[data-thread="group:1"] .count:text-is("2")').waitFor();
+  const after=await (mode.startsWith("remove")?close:focused).evaluate(geometry),markAfter=await marker.evaluate(geometry);
+  const hit=await marker.evaluate((el,pt)=>el.contains(document.elementFromPoint(pt.x,pt.y)),point);
+  assert.ok(after.focus&&hit&&Math.abs(markAfter.top-prior.top)<=1,JSON.stringify({before,prior,after,markAfter,hit}));
+  assert.ok(await dialog.isVisible()&&await list.isVisible());assert.equal(reads.filter(op=>op==="snapshot").length,beforeReads+1);
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of ["top follows new heads","changed visible heads","duplicate visible threads","newer outside focus"])test("Pass24 passive Inbox anchor safety · "+mode+" at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const latest=Array.from({length:32},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Educational reference "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,0),latest});
+  await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#open-inbox");
+  const list=p.locator("#inbox-items"),focused=list.locator('[data-thread="group:5"]'),marker=list.locator('[data-thread="group:20"]'),close=p.locator("#inbox-close");
+  await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  if(mode.startsWith("top"))await list.evaluate(el=>{el.scrollTop=0;});
+  else await marker.evaluate(el=>{const list=el.closest("#inbox-items"),r=el.getBoundingClientRect(),b=list.getBoundingClientRect();list.scrollTop+=(r.top+r.bottom-b.top-b.bottom)/2;});
+  assert.ok(await focused.evaluate(el=>{const r=el.getBoundingClientRect(),b=el.closest("#inbox-items").getBoundingClientRect();return el===document.activeElement&&(r.bottom<=b.top||r.top>=b.bottom);}));
+  const prior=await marker.evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,x:r.left+r.width/2,y:r.top+r.height/2,hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
+  const scroll=await list.evaluate(el=>el.scrollTop),beforeReads=reads.filter(op=>op==="snapshot").length;
+  if(!mode.startsWith("top"))assert.ok(prior.hit&&scroll>100,JSON.stringify({prior,scroll}));
+  const keys=await list.evaluate(el=>{const b=el.getBoundingClientRect(),d=document.getElementById("chat-inbox").getBoundingClientRect();return [...el.querySelectorAll("button[data-thread]")].filter(row=>{const r=row.getBoundingClientRect(),top=Math.max(0,b.top,d.top,r.top),bottom=Math.min(innerHeight,b.bottom,d.bottom,r.bottom),left=Math.max(0,b.left,d.left,r.left),right=Math.min(innerWidth,b.right,d.right,r.right);return top<bottom&&left<right&&row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2));}).map(row=>row.dataset.thread);});
+  if(mode.startsWith("changed"))for(const row of latest)if(keys.includes(row.thread))row.count++;
+  const arrivals=Array.from({length:4},(_,i)=>({thread:"group:"+(60+i),id:250-i,title:"New educational reference "+i,sender:"eng",count:1,kind:"mention"}));
+  if(mode.startsWith("duplicate"))arrivals.unshift(...latest.filter(row=>keys.includes(row.thread)).map((row,i)=>({...row,id:300-i,title:"Alternate reference "+i})));
+  if(mode.startsWith("newer")){
+    const snapshot=handlers.snapshot,pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(5500);await started.promise;await close.evaluate(el=>el.focus({preventScroll:true}));
+    assert.ok(await close.evaluate(el=>el===document.activeElement));latest.unshift(...arrivals);pending.resolve(snapshot());await tick;
+  }else{latest.unshift(...arrivals);await p.clock.fastForward(5500);}
+  await list.locator('[data-thread="group:60"]').waitFor();
+  assert.ok(await (mode.startsWith("newer")?close:focused).evaluate(el=>el===document.activeElement));
+  assert.equal(await list.evaluate(el=>el.scrollTop),scroll);
+  if(mode.startsWith("top"))assert.ok(await list.locator('[data-thread="group:60"]').evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}));
+  else assert.ok(await marker.last().evaluate((el,pt)=>Math.abs(el.getBoundingClientRect().top-pt.top)>1,prior));
+  assert.equal(reads.filter(op=>op==="snapshot").length,beforeReads+1);assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+
 for(const width of [320,1180])test("Owner decision stays in Inbox and Work until answered at "+width,async t=>{
   const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
   handlers.decision=()=>{if(posts.length===1)return "drop";items.pop();return receipt;};

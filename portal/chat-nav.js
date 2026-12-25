@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, showProgress, memberRole, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
+import { $, node, text, showProgress, memberRole, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -132,7 +132,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(!visible())return;
     const people=roster(),order=new Set([...(page?.recent||[]),...people.keys()]);
     const term=fold(query.value.trim());
-    const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&(!term||fold(p.name+" "+memberRole(p)).includes(term)));
+    const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matchesMember(p,term));
     const list=contacts.slice(0,limit);
     const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait]),contacts.length,[...counts]]);
     if(next===signature){highlight();return;}

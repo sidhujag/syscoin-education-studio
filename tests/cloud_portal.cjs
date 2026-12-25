@@ -10661,6 +10661,23 @@ async function chatDesk(t,width){
   return {...fixture,queries,start,channel,aster,rail};
 }
 
+for(const width of [320,1180])test("Member discovery · Team, Group and Chats agree at "+width,async t=>{
+  const {p,open,handlers,posts,reads,queries}=await chatDesk(t,width);
+  const person=handlers.snapshot().members.find(p=>p.id==="eng");person.name="Sám";
+  await open();await p.fill("#find","engineering sam");
+  assert.deepEqual(await p.locator("#people strong").allTextContents(),["Sám"]);
+  await p.click("#workspace-work");await p.click("#new-group");
+  await p.fill("#group-find","engineering sam");
+  assert.deepEqual(await p.locator("#group-people .copy strong").allTextContents(),["Sám"]);
+  await p.click("#group-close");await p.click("#show-chats");
+  await p.fill("#rail-search","engineering sam");
+  assert.deepEqual(await p.locator("#rail-dms .rail-name").allTextContents(),["Sám"]);
+  // Channel discovery still sends the original term, including punctuation.
+  await p.fill("#rail-search","Café & QA");await p.waitForSelector("#rail-channels [data-thread='group:25']");
+  assert.equal(queries.at(-1).search,"Café & QA");
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 async function deskActions(p,...selectors){
   for(const selector of selectors){
     const item=p.locator(selector);await item.scrollIntoViewIfNeeded();

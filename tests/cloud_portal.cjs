@@ -2538,6 +2538,92 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const scale of 
   assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });
 
+
+async function passiveReadingRows(t,width,surface){
+  const f=await portal(t,{role:"viewer",width}),{p,handlers,open}=f;
+  const snapshot=handlers.snapshot();
+  snapshot.activity=Array.from({length:24},(_,i)=>({id:100+i,member_id:i%2?"eng":"dev-1",kind:"work",at:now-45}));
+  snapshot.projects=Array.from({length:24},(_,i)=>({id:200+i,lead_id:i%2?"eng":"dev-1",title:"Educational review "+i,status:"in_review",updated_at:now-45-i}));
+  snapshot.cases=[];handlers.snapshot=()=>snapshot;
+  await pauseBeforeOpen(p,2);await p.setViewportSize({width,height:340});await open("/#activity");
+  const key=surface==="timeline"?"event:":"project:",base=surface==="timeline"?100:200;
+  const row=i=>p.locator(`#${surface} [data-shared-row="${key}${base+i}"]`);
+  await row(23).waitFor({state:"attached"});
+  return {...f,snapshot,row,surface};
+}
+async function passiveReadingPulse(p){
+  const previous=await p.textContent("#sync");const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+  await p.clock.fastForward(5200);await (await response).finished();
+  await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,previous);
+}
+async function passiveReadingGeometry(el){return el.evaluate(n=>{const r=n.getBoundingClientRect();return {focus:n===document.activeElement,top:r.top,bottom:r.bottom,y:scrollY,h:innerHeight};});}
+for(const width of [320,1180])for(const surface of ["timeline","jobs"])for(const mode of ["clock-only offscreen","unrelated change clipped","removed offscreen","unchanged offscreen"])test("Pass22 passive public reading · "+surface+" "+mode+" at "+width,async t=>{
+  const {p,snapshot,row,posts,reads}=await passiveReadingRows(t,width,surface),focused=row(10),marker=row(20);
+  await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const first=await passiveReadingGeometry(focused);assert.ok(first.focus&&first.top>=0&&first.bottom<=first.h,JSON.stringify(first));
+  const old=await focused.elementHandle(),oldAge=await focused.locator(":scope > small").textContent();
+  if(mode.endsWith("clipped"))await focused.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
+  else await marker.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  const before=await passiveReadingGeometry(focused);assert.ok(before.focus&&before.top<0&&(mode.endsWith("clipped")?before.bottom>0:before.bottom<=0),JSON.stringify(before));
+  const markerBefore=await passiveReadingGeometry(marker);
+  const markerPoint=mode.startsWith("removed")?await marker.evaluate(el=>{const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {x,y,hit:el.contains(document.elementFromPoint(x,y))};}):null;
+  if(markerPoint)assert.ok(markerPoint.hit);
+  if(mode.startsWith("clock-only"))await focused.evaluate(el=>{window.sharedRowsMutations=0;const watcher=new MutationObserver(records=>window.sharedRowsMutations+=records.length);watcher.observe(el.parentElement,{childList:true});window.sharedRowsWatcher=watcher;});
+  if(mode==="clock-only offscreen")snapshot.now=now+65;
+  if(mode==="unrelated change clipped"){
+    if(surface==="timeline")snapshot.activity[17].kind="progress";else snapshot.projects[17].status="checked";
+  }
+  if(mode==="removed offscreen"){
+    if(surface==="timeline")snapshot.activity.splice(10,1);else snapshot.projects.splice(10,1);
+  }
+  const beforeReads=reads.filter(op=>op==="snapshot").length;await passiveReadingPulse(p);
+  const target=mode.startsWith("removed")?p.locator(surface==="timeline"?"#shared-recent-heading":"#shared-jobs-heading"):focused;
+  const after=await passiveReadingGeometry(target),markerAfter=await passiveReadingGeometry(marker);
+  const unchanged=await old.evaluate(el=>el.isConnected);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="snapshot").length,beforeReads+1);
+  if(mode==="clock-only offscreen")assert.notEqual(await focused.locator(":scope > small").textContent(),oldAge);
+  assert.ok(after.focus,JSON.stringify({before,after,markerBefore,markerAfter}));
+  if(mode.startsWith("removed"))assert.ok(markerAfter.top>=0&&markerAfter.bottom<=markerAfter.h&&Math.abs(markerAfter.top-markerBefore.top)<=1&&await marker.evaluate((el,pt)=>el.contains(document.elementFromPoint(pt.x,pt.y)),markerPoint),JSON.stringify({before,after,markerBefore,markerAfter}));
+  else assert.equal(after.y,before.y,JSON.stringify({before,after,markerBefore,markerAfter}));
+  if(!mode.startsWith("removed"))assert.ok(unchanged,"Unchanged exact public row should retain its actual button");
+  if(mode.startsWith("clock-only"))assert.equal(await p.evaluate(()=>window.sharedRowsMutations),0,"Age-only tick must not replace row nodes");
+});
+
+for(const width of [320,1180])for(const surface of ["timeline","jobs"])for(const mode of ["visible prepend","visible removed","visible changed lead","visible duplicate","newer focus"])test("Pass22 passive public reading adjacent · "+surface+" "+mode+" at "+width,async t=>{
+  const {p,snapshot,row,posts,handlers,reads}=await passiveReadingRows(t,width,surface),focused=row(10);
+  await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const prior=await passiveReadingGeometry(focused);assert.ok(prior.focus&&prior.top>=0&&prior.bottom<=prior.h,JSON.stringify(prior));
+  const old=await focused.elementHandle(),list=surface==="timeline"?snapshot.activity:snapshot.projects;
+  const beforeReads=reads.filter(op=>op==="snapshot").length;
+  if(mode==="newer focus"){
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"),previous=await p.textContent("#sync");
+    const tick=p.clock.fastForward(5200);await started.promise;
+    const outside=p.locator("#work-back");await outside.focus();const before=await passiveReadingGeometry(outside);
+    assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
+    list.splice(10,1);pending.resolve(snapshot);await tick;await (await response).finished();
+    await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,previous);
+    const after=await passiveReadingGeometry(outside);assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));
+  }else{
+    if(mode==="visible prepend"){
+      if(surface==="timeline")list.unshift(...Array.from({length:8},(_,i)=>({id:500+i,member_id:"eng",kind:"progress",at:now-1})));
+      else list.unshift(...Array.from({length:8},(_,i)=>({id:500+i,lead_id:"eng",title:"New educational review "+i,status:"active",updated_at:now-i})));
+    }else if(mode==="visible removed")list.splice(10,1);
+    else if(mode==="visible changed lead"){
+      if(surface==="timeline")list[10].member_id="coordinator";else list[10].lead_id="coordinator";
+    }else if(mode==="visible duplicate")list.unshift({...list[10],...(surface==="timeline"?{kind:"progress"}:{title:"Different displayed report",updated_at:now})});
+    await passiveReadingPulse(p);
+    const target=mode==="visible prepend"?focused:p.locator(surface==="timeline"?"#shared-recent-heading":"#shared-jobs-heading");
+    const after=await passiveReadingGeometry(target);assert.ok(after.focus&&after.top>=0&&after.bottom<=after.h,JSON.stringify({prior,after}));
+    if(mode==="visible prepend")assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));
+    if(mode==="visible removed")assert.equal(await focused.count(),0);
+    if(mode==="visible duplicate")assert.equal(await focused.count(),2);
+    if(mode==="visible changed lead")assert.equal(await focused.getAttribute("data-member"),"coordinator");
+  }
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="snapshot").length,beforeReads+1);
+});
+
+
 for(const width of [320,1180])test("Workspace navigation · page title and keyboard focus at "+width,async t=>{
   const {p,open,user,handlers,posts}=await engineering(t,{width});
   user.briefing=true;user.conversations=true;

@@ -51,10 +51,10 @@ const findKind={person:"Person",method:"Method",tool:"Tool",guide:"Guide",note:"
   solution:"Lesson",app:"App",operation:"Operation"};
 const findKinds={people:["person"],methods:["method"],knowledge:["note","guide","tool"],
   lessons:["solution"],apps:["app"],operations:["operation"]};
-function sourceLabel(item,exactKnowledge=false){
+function sourceLabel(item,{exactKnowledge=false,opening=false}={}){
   // Only the exact Knowledge detail includes release publication evidence.
   const evidence=exactKnowledge?evidenceLabel(item):evidenceLabels[item.status];
-  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidence,
+  return line(opening?"Open "+findKind[item.kind].toLowerCase():findKind[item.kind],item.kind==="solution"?"Unverified":evidence,
     item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline,
     item.kind==="app"?appPreference(item):"");
 }
@@ -1271,10 +1271,14 @@ export function createApps(host){
         ()=>openApp(hit),hit.name);
       const {kind,id,app,revision,operation,version}=hit;
       const ref={kind,id,app,revision,operation,version};
+      // Native results already show the exact source and description. An
+      // explicit Open needs no intermediate duplicate detail. Remote metadata
+      // still requires the separate deliberate Open on its source detail.
+      const openNative=hit.native===true&&(kind==="app"||kind==="operation"&&hit.enabled===true);
       const result=row(hit.title,hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
-        ()=>push({kind:"match",title:findKind[kind],ref}));
+        ()=>push({kind:"match",title:openNative?hit.title:findKind[kind],ref,openNative}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
-      result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
+      result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit,{opening:openNative})));
       if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
         node("small","",operatorGroupEvidence(hit.checks,hit.uses)));
       if(kind!=="person")return result;
@@ -1411,7 +1415,28 @@ export function createApps(host){
     contactChecks.set(direct,check);
     return [direct,info];
   }
-  async function matchPage({ref},token){
+  async function openMatch(hit,token){
+    const {kind,id}=hit,changed=changedMatch;
+    if(kind==="app"){
+      const app=await lookup(hit.app);
+      if(!live(token))return;
+      if(app.revision!==hit.revision||app.enabled!==hit.enabled||!!app.native!==!!hit.native)throw changed();
+      return openApp(app,true);
+    }
+    // One current grant and schema check. Don't ask a remote app for
+    // metadata until the user explicitly opens the operation.
+    const {app,item}=await host.api({action:"resolve",app:hit.app,revision:hit.revision,
+      tool:hit.operation,reference:id,...(hit.version?{version:hit.version}:{})});
+    if(!live(token))return;
+    if(app?.id!==hit.app||app.revision!==hit.revision||!!app.native!==!!hit.native||
+      !app.enabled||!app.permissions?.invoke||item?.name!==hit.operation||!item.version||
+      (hit.version!=null&&hit.version!==item.version))throw changed();
+    const {name,version,title:toolTitle,effect,fresh}=item;
+    const tool={name,version,title:toolTitle,effect,fresh};
+    host.rememberApp?.(app);
+    push({kind:"tool",title:app.name,app,tool,prepared:item},true);
+  }
+  async function matchPage({ref,openNative},token){
     const {kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
     function action(title,go){
       const info=status(),open=button(title,async()=>{
@@ -1439,7 +1464,7 @@ export function createApps(host){
       const {item}=await host.knowledge(id);
       if(!live(token))return;
       if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
-      main.append(node("span","ap-kind",sourceLabel({...item,kind},true)),heading(item.title),
+      main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(item.title),
         node("p","ap-reading",item.body));
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
@@ -1447,6 +1472,19 @@ export function createApps(host){
       if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+author.name}));
       if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
       return;
+    }
+    if(openNative){
+      try{
+        const hit=await exact();
+        if(!live(token))return;
+        if(hit.native!==true||kind==="operation"&&hit.enabled!==true)throw changed();
+        return await openMatch(hit,token);
+      }catch(e){
+        if(!live(token))return;
+        if(!definite(e))throw e;
+        main.append(hint(message(e)),button("Back to results",back,"ap-primary"));
+        return;
+      }
     }
     const hit=await exact();
     if(!live(token))return;
@@ -1467,26 +1505,7 @@ export function createApps(host){
     if(operation&&hit.operation!==hit.title)main.append(hint(hit.operation));
     const title=operation?"Open operation":"Open app";
     if(!hit.native&&hit.enabled)main.append(hint("To open, Studio requests details from "+hit.provider+". Your chat stays here."));
-    action(title,async()=>{
-      if(!operation){
-        const app=await lookup(hit.app);
-        if(!live(token))return;
-        if(app.revision!==hit.revision||app.enabled!==hit.enabled)throw changed();
-        return openApp(app,true);
-      }
-      // One current grant and schema check. Don't ask a remote app for
-      // metadata until the user explicitly opens the operation.
-      const {app,item}=await host.api({action:"resolve",app:hit.app,revision:hit.revision,
-        tool:hit.operation,reference:id,...(hit.version?{version:hit.version}:{})});
-      if(!live(token))return;
-      if(app?.id!==hit.app||app.revision!==hit.revision||!!app.native!==!!hit.native||
-        !app.enabled||!app.permissions?.invoke||item?.name!==hit.operation||!item.version||
-        (hit.version!=null&&hit.version!==item.version))throw changed();
-      const {name,version,title:toolTitle,effect,fresh}=item;
-      const tool={name,version,title:toolTitle,effect,fresh};
-      host.rememberApp?.(app);
-      push({kind:"tool",title:app.name,app,tool,prepared:item},true);
-    });
+    action(title,()=>openMatch(hit,token));
   }
   async function findApp(id){
     const data=await catalog({query:id});

@@ -986,7 +986,7 @@ export function createApps(host){
     input.onkeydown=e=>{
       if(e.key==="ArrowDown"&&!e.isComposing){
         const first=out.querySelector(":scope > :not([hidden])");
-        if(first){e.preventDefault();first.focus();}
+        if(first){e.preventDefault();(first.querySelector("button")||first).focus();}
       }
     };
     search.onsubmit=e=>{e.preventDefault();if(!local&&!composing)reset();};
@@ -1040,7 +1040,7 @@ export function createApps(host){
         if(local)filterRows(true);
         if(move&&[more,document.body].includes(document.activeElement)){
           const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
-          (first||(more.hidden?input:more)).focus();
+          (first?.querySelector("button")||first||(more.hidden?input:more)).focus();
         }
       }catch(e){
         if(!live(token)||number!==seq)return;
@@ -1104,14 +1104,28 @@ export function createApps(host){
       if(!hit.kind)return row(hit.name,line(appSource(hit),hit.enabled?"Enabled":"",hit.description),
         ()=>openApp(hit),hit.name);
       const {kind,id,app,revision,operation,version}=hit;
+      const ref={kind,id,app,revision,operation,version};
       const result=row(hit.title,hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
-        ()=>push({kind:"match",title:findKind[kind],
-        ref:{kind,id,app,revision,operation,version}}));
+        ()=>push({kind:"match",title:findKind[kind],ref}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
       if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
         node("small","",line(hit.checks+" independent checks",hit.uses+" independent uses")));
-      return result;
+      if(kind!=="person"||!host.owner||!host.openPerson)return result;
+      const info=status(),direct=button("Message",async()=>{
+        if(!live(token)||!direct.isConnected||direct.disabled)return;
+        direct.disabled=true;progressInStatus(info,"Opening…","Still opening…");
+        const current=()=>live(token)&&direct.isConnected;
+        try{
+          await exactMatch(ref);
+          if(current()&&[direct,document.body].includes(document.activeElement))
+            info.textContent=host.openPerson(id,false)||"";
+          else if(current())info.textContent="";
+        }catch(e){if(current())info.textContent=message(e);}
+        finally{direct.disabled=false;if(current())recoverFocus(direct);}
+      },"ap-link");
+      direct.ariaLabel="Message "+hit.title;direct.dataset.returnKey="message:"+id;
+      return div("person-result",result,direct,info);
     }
     const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published methods or tools found.":"No apps available here."});
     if(v.searchOnOpen&&live(token)){
@@ -1154,15 +1168,17 @@ export function createApps(host){
 
   // Keep only typed identities on the stack. A search hit, a Back action
   // or a newly visible tab must never reopen the old description on trust.
+  const changedMatch=()=>Object.assign(Error("This result changed or is no longer available."),{status:409});
+  async function exactMatch(ref){
+    const {id,kind}=ref;
+    const page=await host.api({action:"discover",query:id,kinds:[kind],cursor:0});
+    const hit=page.items.find(h=>h.id===id&&h.kind===kind);
+    if(!hit||hit.app!==ref.app||hit.revision!==ref.revision||hit.operation!==ref.operation||
+      hit.version!==ref.version)throw changedMatch();
+    return hit;
+  }
   async function matchPage({ref},token){
-    const {kind,id}=ref,changed=()=>Object.assign(Error("This result changed or is no longer available."),{status:409});
-    async function exact(){
-      const page=await host.api({action:"discover",query:id,kinds:[kind],cursor:0});
-      const hit=page.items.find(h=>h.id===id&&h.kind===kind);
-      if(!hit||hit.app!==ref.app||hit.revision!==ref.revision||hit.operation!==ref.operation||
-        hit.version!==ref.version)throw changed();
-      return hit;
-    }
+    const {kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
     function action(title,go){
       const info=status(),open=button(title,async()=>{
         if(!live(token)||open.disabled)return;

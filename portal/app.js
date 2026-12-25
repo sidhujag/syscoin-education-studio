@@ -74,7 +74,7 @@ function syncApps(){
         if(!hasRail())return "Knowledge isn’t available in this view.";
         apps.leave();rail.reference(key);
       },
-      openPerson(id){
+      openPerson(id,profile=true){
         if(!allowed()||!owner()||!roster.has(id))return "This person is no longer available.";
         const reason=switchReason();
         if(reason)return reason;
@@ -85,7 +85,7 @@ function syncApps(){
           apps.leave();
           if($("detail").dataset.side==="discussion")tools.collapse();
         }
-        tools.profile();
+        if(profile)tools.profile();else chat.focusComposer();
       },
       changed(card){
         if(channelsOnly())participant?.appChanged(card);
@@ -782,7 +782,7 @@ function render(){
   $("directory").hidden=onboarding;
   $("remote-chat").hidden=$("team-chat").hidden=onboarding||!owner()||!coordinatorId();
   const first=roster.get(coordinatorId());
-  $("team-sharing").hidden=!first?.independent||roster.size!==1;
+  $("team-sharing").hidden=!first?.independent;
   text("ask-aster","Message "+(first?.name||"coordinator"));
   text("remote-chat","Chat with "+(first?.name||"coordinator"));
   const teamProjection=view==="team"?JSON.stringify([hasRail(),first?.id,plannedDepartments(),state.members.map(cardState)]):null;

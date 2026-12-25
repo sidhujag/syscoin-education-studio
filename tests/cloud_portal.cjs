@@ -8629,6 +8629,29 @@ for(const width of [320,1180])test("Coordinator · invite the first agent withou
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Team · returning owners reach recurring invitations and actual conversation history in one click at "+width,async t=>{
+  const {p,open,handlers,config,user,posts}=await portal(t,{width});
+  Object.assign(config,independentConfig,{founder_pending:false});
+  user.briefing=true;user.conversations=true;
+  handlers.snapshot().members.forEach(m=>m.independent=true);
+  hostingFixture(handlers);
+  handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+    access:{...accessView,explicit:true,enabled:true,goal:"Review the release."}});
+  handlers.briefing=()=>({retired:[],items:[],threads:[{thread:"dm:eng",preview:"Historical coordination",created_at:now-30}]});
+  await open();assert.equal(await p.innerText("#members"),"3");
+  await p.getByRole("button",{name:"Goal & invitations",exact:true}).click();
+  await p.waitForSelector("#shared-goal");
+  assert.equal(await p.inputValue("#shared-goal"),"Review the release.");
+  assert.ok(await p.isVisible("#invite-agent"));assert.equal(new URL(p.url()).hash,"#settings");
+  await p.click('[data-view="team"]');await p.waitForSelector("#team-sharing");
+  await p.getByRole("button",{name:"Conversation history",exact:true}).click();
+  await p.waitForSelector("#conversations button");
+  assert.equal(new URL(p.url()).hash,"#activity");
+  assert.match(await p.innerText("#conversations"),/Historical coordination/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Coordinator · a signed claim names the first member and keeps work paused at "+width,async t=>{
   const {p,open,config,handlers,posts,reads}=await portal(t,{width});
   const person={id:"coordinator",rank:"coordinator",sector:"studio",name:"Tala Sol",role:"Coordinator",independent:true};

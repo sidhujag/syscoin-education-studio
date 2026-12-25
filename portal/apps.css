@@ -156,6 +156,10 @@
   display:flex;gap:12px;min-height:72px;width:100%;padding:13px 5px;text-align:left;color:inherit;
   border-radius:0;border:0;border-bottom:1px solid var(--ap-line);
 }
+.ap-person-result{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;border-bottom:1px solid var(--ap-line)}
+:is(#participant-home,.ap-panel) .ap-person-result>.ap-row{border-bottom:0}
+.ap-person-result>.ap-link{min-height:44px;margin-left:4px;white-space:nowrap}
+.ap-person-result>.ap-hint{grid-column:1/-1;padding-bottom:5px}
 .ap-row .ap-copy strong,.ap-row .ap-copy small,.ap-card .ap-summary{
   display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;
 }

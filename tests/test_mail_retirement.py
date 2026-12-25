@@ -12,6 +12,25 @@ from studio import org_grants, org_inboxes, org_worker_mail, org_store as store
 
 
 class LocalHistory(TestCase):
+    def test_empty_retired_schema_and_invitation_address_do_not_offer_mail_history(self):
+        from studio import app_native
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"studio.db"; now=1000
+            store.init(path,now=now)
+            with store.database(path,write=True) as db:
+                ctx=SimpleNamespace(db=db,now=now,owner=True,actor="owner")
+                org_correspondence.install(db)
+                db.execute("CREATE TABLE org_worker_inboxes(id INTEGER PRIMARY KEY,actor TEXT,closed INTEGER)")
+                self.assertIsNone(app_native.Offered.current(app_mail.APP,ctx))
+                db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                    VALUES('coordinator','email','invitation','identity','address@example.invalid','',?)""",(now,))
+                self.assertIsNone(app_native.Offered.current(app_mail.APP,ctx))
+                db.execute("INSERT INTO org_worker_inboxes VALUES(1,'coordinator',?)",(now,))
+                self.assertEqual(set(app_native.Offered.current(app_mail.APP,ctx).tools),{"inboxes","stop_inbox","revoke_read"})
+                db.execute("""INSERT INTO org_mail_contacts(id,actor,account,source,origin,binding,address,name,purpose,confirmed_at,expires_at)
+                    VALUES(1,'coordinator','old',1,'past','old','historical@example.invalid','Prior contact','Prior consent',500,2000)""")
+                self.assertTrue({"search","read","status","cancel","withdraw"}<=app_native.Offered.current(app_mail.APP,ctx).tools.keys())
+
     def test_old_outbox_settles_without_provider_and_cannot_offer_new_actions(self):
         with TemporaryDirectory() as tmp:
             path=Path(tmp)/"studio.db"

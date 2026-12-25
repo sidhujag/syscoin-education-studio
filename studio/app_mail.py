@@ -182,10 +182,14 @@ def _inbox_tools():
 def offer(ctx):
     if not ctx.owner:
         return
-    if org_peer_access.installed(ctx.db, "org_worker_inboxes"):
+    # An empty retired schema or a verified invitation address is not mail
+    # history. Keep actual historical approvals (including closed rows) and
+    # receipts discoverable so existing exact operation receipts still open.
+    if org_peer_access.installed(ctx.db, "org_worker_inboxes") and ctx.db.execute(
+            "SELECT 1 FROM org_worker_inboxes LIMIT 1").fetchone():
         yield from _inbox_tools()
-    if not (mail.installed(ctx.db) or ctx.db.execute(
-            "SELECT 1 FROM org_accounts WHERE channel='email' LIMIT 1").fetchone()):
+    if not mail.installed(ctx.db) or not any(ctx.db.execute(
+            "SELECT 1 FROM "+table+" LIMIT 1").fetchone() for table in ("org_mail_contacts","org_mail_outbox")):
         return
     yield Tool("search", "Find mail records",
                "Search visible inquiries, opt-in contacts and delivery receipts. No message bodies.",

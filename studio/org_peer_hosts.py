@@ -200,8 +200,8 @@ def status(db, now, actor, id):
         return result
 
 
-def _result(db, now, offer, job):
-    _requester(db,now,offer,job)
+def _result(db, now, offer, job, *, requesters=None):
+    _requester(db,now,offer,job,requesters=requesters)
     result=dict(id=job["id"],state=job["state"])
     if job["state"]=="succeeded":
         if job["response"] is None:
@@ -222,7 +222,9 @@ def _request(db, now, row, scope, data, signed, offer):
         if (job["permission"]!=data["grant"] or job["applicant"]!=row["id"]
                 or data["action"]=="host_request" and job["payload"]!=digest(data)):
             raise store.Conflict(_CHANGED)
-        return _result(db, now, offer, job)
+        # The signed exchange already resolved this exact requester's
+        # current scope. Reuse it only for this transaction's receipt check.
+        return _result(db, now, offer, job, requesters={scope.actor:scope})
     if (data["action"]!="host_request" or offer["expires"]<=now
             or data["method"] not in [m["name"] for m in json.loads(offer["methods"])]):
         raise store.Conflict(_CHANGED)

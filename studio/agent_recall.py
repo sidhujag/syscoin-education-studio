@@ -436,23 +436,21 @@ def model_page(db,agent,selector):
     return result
 
 
-def _page_source(db,agent,ident):
+def _page_source_stamp(db,agent,ident):
     record=exact_record(db,ident,agent)
     if record is None:
         raise ValueError("A selected local memory is no longer available.")
-    return record
+    # Retaining an unchanged previously pending observation does not rewrite
+    # its original content. Discard, correction or authorization loss does.
+    return _record_stamp(record)
 
 
 def capture_page(db,agent,selector):
     found=model_page(db,agent,selector)
-    # Exact opens already returned the full current source. Ranked excerpts
-    # still need their original full-source pin in the same transaction.
-    view=[_record_stamp(row) for row in found["items"]]
-    stamps=view if selector["open"] else [
-        _record_stamp(_page_source(db,agent,row["id"])) for row in found["items"]]
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
-        [row["id"],stamp] for row,stamp in zip(found["items"],stamps)],
-        truncated=found["truncated"],cursor=found.get("cursor",""),view=agent_store.digest(view))
+        [record["id"],_page_source_stamp(db,agent,record["id"])] for record in found["items"]],
+        truncated=found["truncated"],cursor=found.get("cursor",""),
+        view=agent_store.digest([_record_stamp(row) for row in found["items"]]))
     return found,pin
 
 
@@ -465,27 +463,21 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
             or type(pin["truncated"])is not bool or type(pin["cursor"])is not str
             or not isinstance(pin["rows"],list) or len(pin["rows"])>6):
         raise ValueError("Check the original local history selection.")
-    ids,by_id=[],{}
+    ids=[]
     for item in pin["rows"]:
-        if (not isinstance(item,list) or len(item)!=2 or not isinstance(item[0],str) or item[0] in ids):
-            raise ValueError("A selected local memory changed.")
-        record=_page_source(db,agent,item[0])
-        if _record_stamp(record)!=item[1]:
+        if (not isinstance(item,list) or len(item)!=2 or not isinstance(item[0],str)
+                or item[0] in ids or _page_source_stamp(db,agent,item[0])!=item[1]):
             raise ValueError("A selected local memory changed.")
         ids.append(item[0])
-        if selector["open"]:
-            by_id[record["id"]]=record
     if selector["open"]:
-        selection(dict(query="",cursor="",open=ids))
-        # As in model_page, fit every original exact record with the untruncated
-        # envelope. No second source or lineage traversal in this snapshot.
-        if len(agent_store.encode(dict(items=list(by_id.values()),truncated=False)).encode())>_BUDGET:
-            raise ValueError("A selected local memory changed.")
+        current=model_page(db,agent,dict(query="",cursor="",open=ids)) if ids else dict(items=[])
+        by_id={item["id"]:item for item in current["items"]}
     else:
         # This is receipt recovery, not a new ranked search. An unchanged
         # full source needs no current query match, and its original order
         # was already selected. A newly saved page binds the exact excerpt.
         terms=set(client_terms._terms(selector["query"]))
+        by_id={}
         for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
             parts=tuple(_snippet(field,terms) for field in fields)
             if not any(parts):

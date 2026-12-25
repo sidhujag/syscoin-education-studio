@@ -503,15 +503,25 @@ def collect(db, watched):
         for author, reviewer in db.execute("SELECT actor,reviewer FROM org_patch_proposals WHERE id=?", (key,)):
             add(author)
             add(reviewer)
-    for key in changes["peer_host_jobs"]:
-        for provider, applicant, actor, state in db.execute("""SELECT provider,applicant,actor,state
-            FROM org_peer_host_jobs WHERE id=?""", (key,)):
-            if state=="queued":
+    if changes["peer_host_jobs"]:
+        from . import org_peer_hosts, org_store as store
+        for key in changes["peer_host_jobs"]:
+            job=db.execute("""SELECT id,provider,host,applicant,actor,permission,operation,method,state,outcome
+                FROM org_peer_host_jobs WHERE id=?""", (key,)).fetchone()
+            if not job:
+                continue
+            if job["state"]=="queued":
                 for member, arrival in placed.items():
-                    if arrival==provider:
+                    if arrival==job["provider"]:
                         add(member)
-            elif placed.get(actor)==applicant:
-                add(actor)
+            elif placed.get(job["actor"])==job["applicant"]:
+                # A checked effect may settle after revocation. Its audit
+                # survives, but only the exact current requester can read it.
+                try:
+                    org_peer_hosts._requester(db,now,org_peer_hosts._authorized(db,now,job["host"]),job)
+                except store.Conflict:
+                    continue
+                add(job["actor"])
     if changes["service_requests"] and org_peer_access.installed(db, "org_peer_service_jobs"):
         for key in changes["service_requests"]:
             for actor, in db.execute("""SELECT r.actor FROM org_service_requests r

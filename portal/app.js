@@ -1214,6 +1214,7 @@ function memberName(id){
 }
 let openingHistory;
 function resetThread(){
+  delete $("reports").dataset.pairSource;
   draftTouched=false;
   apps?.leave();
   openingHistory?.abort();
@@ -1472,6 +1473,10 @@ function adoptRoster(next){
   state=next.founder_pending?{...next,members:[]}:next;
   roster=new Map(state.members.map(p=>[p.id,p]));
   rosterLabels=memberDisambiguators(roster.values());
+  // A conversation read may have rendered before this authoritative roster.
+  // Reconcile only the already opened and confirmed exact pair, never an
+  // unselected, closed or still-loading historical source.
+  if(thread&&selected===thread&&$("detail").open&&$("reports").dataset.pairSource===thread)drawPairContacts(thread);
   for(const key of plainDrafts.keys())if(key.startsWith("dm:")&&!roster.has(key.slice(3)))forgetPlain(key);
   reportsByManager=new Map();
   for(const p of roster.values()){
@@ -1929,6 +1934,7 @@ function drawMemberDescription(person){
 // still be contacted individually, through the same guarded owner chat path.
 function drawPairContacts(source){
   const box=$("reports"),existing=new Map([...box.querySelectorAll("button[data-pair-contact]")].map(b=>[b.dataset.pairContact,b]));
+  box.dataset.pairSource=source;
   const desired=source.split(":").slice(1).flatMap(id=>{
     const person=roster.get(id),label=person&&memberContact.label(id,person.name);
     if(!label)return [];

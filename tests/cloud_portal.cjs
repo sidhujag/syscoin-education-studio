@@ -29514,16 +29514,23 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
 
-for(const width of [320,1180])for(const mode of ["different names","same name and role","withdrawal"])test("Historical private exchange · exact current contact and retained reader "+width+" "+mode,async t=>{
+for(const width of [320,1180])for(const mode of ["different names","same name and role","withdrawal","rename"])for(const order of (mode==="withdrawal"||mode==="rename"?["roster first","read first"]:["read first"]))test("Historical private exchange · exact current contact and retained reader "+width+" "+mode+" "+order,async t=>{
  const {p,start,handlers,posts,rail}=await chatDesk(t,width);
  const members=handlers.snapshot().members,eng=members.find(m=>m.id==="eng"),dev=members.find(m=>m.id==="dev-1");
  eng.name=mode==="same name and role"?dev.name:"Alex Green";if(mode==="same name and role")eng.role=dev.role;
  handlers.conversations=()=>({channels:[{id:7,title:"Wallet beta",updated_at:now}],recent:["dev-1","eng"],before:null});
  const pair="pair:dev-1:eng",history={thread:pair,preview:"Ready",created_at:now};
  handlers.briefing=()=>({threads:[history],items:[],retired:[]});
- const group=handlers.conversation;let updated=false;
- handlers.conversation=thread=>thread!==pair?group(thread):{thread,group:{},items:[{id:11,member_id:"dev-1",body:"Historical question",created_at:now-3},
-   {id:12,member_id:"eng",body:updated?"Historical reply updated":"Historical reply",created_at:now}]};
+ const group=handlers.conversation,snapshot=handlers.snapshot;let updated=false,hold=false;
+ const rosterStarted=Promise.withResolvers(),readStarted=Promise.withResolvers(),rosterGate=Promise.withResolvers(),readGate=Promise.withResolvers();
+ t.after(()=>{rosterGate.resolve();readGate.resolve();});
+ handlers.snapshot=async(...args)=>{if(hold){rosterStarted.resolve();await rosterGate.promise;}return snapshot(...args);};
+ handlers.conversation=async thread=>{
+   if(thread!==pair)return group(thread);
+   if(hold){readStarted.resolve();await readGate.promise;}
+   return {thread,group:{},items:[{id:11,member_id:"dev-1",body:"Historical question",created_at:now-3},
+     {id:12,member_id:"eng",body:updated?"Historical reply updated":"Historical reply",created_at:now}]};
+ };
  await start();await p.click('#rail-dms [data-thread="dm:dev-1"]');await p.waitForSelector("#messages article");
  const draft="Keep this exact colleague draft.";await p.fill("#draft",draft);await p.locator("#draft").evaluate(el=>el.setSelectionRange(4,14));
  const openPair=async()=>{await enterHistory(p);await p.click('[data-kind="pair"]');await enterHistory(p);await p.click('#conversations [data-thread="'+pair+'"]');await p.waitForSelector('#messages article[data-message="11"]');};
@@ -29535,7 +29542,19 @@ for(const width of [320,1180])for(const mode of ["different names","same name an
  assert.equal(await p.getByRole("button",{name:firstLabel,exact:true}).count(),1);assert.equal(await p.getByRole("button",{name:secondLabel,exact:true}).count(),1);
  const firstNode=await first.elementHandle(),secondNode=await second.elementHandle();await second.focus();updated=true;
  if(mode==="withdrawal")members.splice(members.indexOf(eng),1);
- await p.clock.fastForward(16000);await p.waitForSelector('#messages article[data-message="12"]:has-text("Historical reply updated")');
+ if(mode==="rename")eng.name="Alex Green updated";
+ hold=true;await p.clock.fastForward(16000);await Promise.all([rosterStarted.promise,readStarted.promise]);
+ const rosterReply=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ if(order==="roster first"){
+   rosterGate.resolve();await (await rosterReply).finished();
+   readGate.resolve();
+ }else{
+   readGate.resolve();await p.waitForSelector('#messages article[data-message="12"]:has-text("Historical reply updated")');
+   // The historical response arrived before current roster adoption.
+   assert.equal(await second.innerText(),secondLabel);rosterGate.resolve();await (await rosterReply).finished();
+ }
+ hold=false;await p.waitForSelector('#messages article[data-message="12"]:has-text("Historical reply updated")');
+ if(mode==="rename")await p.getByRole("button",{name:"Message Alex Green updated",exact:true}).waitFor();
  assert.ok(await firstNode.evaluate(el=>el.isConnected));
  if(mode==="withdrawal"){
    await second.waitFor({state:"detached"});assert.ok(await p.locator("#profile-toggle").evaluate(el=>document.activeElement===el));

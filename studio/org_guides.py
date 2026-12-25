@@ -106,7 +106,7 @@ def trial_pin(db,now,actor,artifact,*,new=False):
     return _pin(dict(row)),row["author"]
 
 
-def _methods(db,now,*,adopters=False):
+def _methods(db,now,*,adopters=False,key=None):
     """Project current verdicts, newest first. No study, vote or preference is created on read."""
     from . import org_learning as studies
     results={}
@@ -114,8 +114,14 @@ def _methods(db,now,*,adopters=False):
     if not studies.installed(db):
         return results
     evidence=None
-    for row in db.execute("""SELECT *,json_extract(design,'$.artifact') AS artifact FROM org_studies
-            WHERE json_extract(design,'$.guide_author') IS NOT NULL ORDER BY end DESC,id DESC"""):
+    # A point lookup still checks every verdict for that guide, including its fallback.
+    where="json_extract(design,'$.guide_author') IS NOT NULL"
+    args=()
+    if key is not None:
+        where+=" AND json_extract(design,'$.artifact') GLOB ?"
+        args=(f"guide:{key}/v:*",)
+    for row in db.execute(f"""SELECT *,json_extract(design,'$.artifact') AS artifact FROM org_studies
+            WHERE {where} ORDER BY end DESC,id DESC""",args):
         artifact=row["artifact"]
         if artifact in retired or (not adopters and results.get(artifact)):
             continue
@@ -243,7 +249,7 @@ def _visible(db,who,now,*,explicit=False,catalog=None,key=None):
         yield item
     if not _installed(db,"org_guides"):
         return
-    methods,bases=_methods(db,now),_bases(db,key)
+    methods,bases=_methods(db,now,key=key),_bases(db,key)
     query = "SELECT * FROM org_guides WHERE withdrawn=0"
     if key is not None:
         query += " AND id=?"
@@ -407,6 +413,14 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     return selected
 
 
+def _target_key(query):
+    topic=query.removeprefix("@guides:").strip()
+    if query.startswith("@guides:") and re.fullmatch(r"[1-9][0-9]{0,18}",topic):
+        key=int(topic)
+        if key<2**63:
+            return key
+
+
 def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation="",project=None):
     """Read public cards for a current independent seat. Never export a team's shelf."""
     from . import org_peer_resources
@@ -426,7 +440,7 @@ def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation="",
         return [card for card in _official(now,db) if "starter:"+_pin(card)[:24]==citation][:1]
     catalog={} if vector and not query.startswith("@guides") else None
     notes=shared and org_peer_resources.allowed(db,now,actor,"knowledge")
-    key=int(citation.split(":")[1]) if citation else None
+    key=int(citation.split(":")[1]) if citation else _target_key(query)
     cards=_visible(db,who,now,catalog=catalog,key=key) if notes else _official(now,db,catalog=catalog)
     public=(card for card in cards if card["kind"]=="official link" or card.get("audience")=="Studio")
     if citation:
@@ -451,7 +465,7 @@ def discover(db,who,query,inputs,now):
         return {}
     browse=query in ("@guides","@guides:mine")
     topic=query.removeprefix("@guides:").strip()
-    visible=_visible(db,who,now,explicit=topic.isdecimal() or query=="@guides:mine")
+    visible=_visible(db,who,now,explicit=topic.isdecimal() or query=="@guides:mine",key=_target_key(query))
     cards=_matches(visible,query,who["id"],4,hosted=True)
     result={}
     if cards:

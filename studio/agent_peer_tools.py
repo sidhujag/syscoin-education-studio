@@ -35,10 +35,13 @@ def validate(artifact):
     return dict(artifact, contract=contract.copy())
 
 
+def _fingerprint(checked):
+    return wasm.digest({key: checked[key] for key in _CODE})
+
+
 def fingerprint(artifact):
     """Group identical implementations even when the captions differ."""
-    checked = validate(artifact)
-    return wasm.digest({key: checked[key] for key in _CODE})
+    return _fingerprint(validate(artifact))
 
 
 def _local(db, actor):
@@ -181,12 +184,7 @@ def _head(db, actor, artifact, objective):
             ORDER BY seq DESC LIMIT 1""", (actor, identity, goal)).fetchone()
 
 
-def validation(db, actor, artifact, *, objective):
-    """Current check or hold. Changed captions do not inherit an earlier approval."""
-    row = _head(db, actor, artifact, objective)
-    if not row:
-        return None
-    check = _read(row)
+def _validation(db, actor, artifact, row, check):
     if row["kind"] == "suspend":
         return dict(check, ok=False, current=False, pinned=False)
     if row["kind"] == "pin":
@@ -195,11 +193,20 @@ def validation(db, actor, artifact, *, objective):
         return dict(check, current=check["ok"], pinned=bool(row["retained"]))
 
 
-def _checked(db, actor, artifact, objective):
-    check = validation(db, actor, artifact, objective=objective)
+def validation(db, actor, artifact, *, objective):
+    """Current check or hold. Changed captions do not inherit an earlier approval."""
+    if row := _head(db, actor, artifact, objective):
+        return _validation(db, actor, artifact, row, _read(row))
+
+
+def _require_current(check):
     if not check or not check["current"]:
         raise ValueError("Check this exact method locally for the chosen objective first.")
     return check
+
+
+def _checked(db, actor, artifact, objective):
+    return _require_current(validation(db, actor, artifact, objective=objective))
 
 
 def _seen(db, actor, artifact, hashes):
@@ -288,21 +295,25 @@ def pin(db, actor, artifact, *, objective, request_id, now):
                  artifact=method, retain=True)
 
 
-def pinned(db, actor, *, objective):
-    """List only currently checked, explicitly kept methods for this objective."""
+def _pinned_checks(db, actor, *, objective):
     _local(db, actor)
     goal = tools._request(actor, objective, "read", "peer-read", None)[2]
     if not _installed(db):
-        return []
-    results = []
+        return
     for row in db.execute("""SELECT * FROM agent_peer_tool_receipts WHERE retained!='' AND seq IN
             (SELECT max(seq) FROM agent_peer_tool_receipts WHERE actor=? AND goal=?
              AND kind IN ('evaluate','pin','suspend') GROUP BY fingerprint) ORDER BY seq""", (actor, goal)):
-        _read(row)
+        check = _read(row)
         method = validate(json.loads(row["retained"]))
-        _checked(db, actor, method, objective)
-        results.append(method)
-    return results
+        # This snapshot already selected the latest row for its fingerprint.
+        if _fingerprint(method) != row["fingerprint"]:
+            raise ValueError("Missing or damaged private method receipt.")
+        yield method, _require_current(_validation(db, actor, method, row, check))
+
+
+def pinned(db, actor, *, objective):
+    """List only currently checked, explicitly kept methods for this objective."""
+    return [method for method, _ in _pinned_checks(db, actor, objective=objective)]
 
 
 def fork(db, actor, artifact, cases, *, name, purpose, objective, request_id, now):

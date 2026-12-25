@@ -610,7 +610,7 @@ def exchange(db, now, row, request, state, *, signed=None):
         _only(data,("action","grant","target"),("before",))
         if data["grant"]!=scope.grant:
             raise store.Conflict("Check the current seat before reading.")
-        return org_peer_tasks.history(Board(scope),data["target"],data.get("before",0))
+        return org_peer_tasks.history(Board(scope,opportunities=[_id(data["target"])]),data["target"],data.get("before",0))
     if action in ("review_source","review_tool"):
         if data.get("grant")!=scope.grant or not signed or signed["data"]!=request:
             raise store.Conflict("Refresh your signed review request.")

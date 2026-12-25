@@ -1464,9 +1464,12 @@ function drawBriefing(next){
       if(!e.detail)chat.focusComposer();
     };return btn;
   });
+  // A retained local filter can reopen on an incomplete unfiltered page.
+  // An empty slice cannot establish that no older matching chats exist.
+  const pageScope=!filterRemote&&(next.more_threads||chatPage>1)?" on this page.":".";
   $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty",
-    ({archived:"No archived channels.",stale:"No stale channels.",dm:"No direct conversations.",
-      group:"No channel conversations.",pair:"No conversations between agents."})[chatKind]||"Team chats will appear here.")]));
+    ({archived:"No archived channels.",stale:"No stale channels.",dm:"No direct conversations"+pageScope,
+      group:"No channel conversations"+pageScope,pair:"No conversations between agents"+pageScope})[chatKind]||"Team chats will appear here.")]));
   $("chat-back").hidden=chatPage===1;
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);

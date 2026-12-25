@@ -17527,3 +17527,39 @@ for(const width of [320,1180])test("Workspace history · Back and Forward retain
   assert.ok(await p.locator("#work-back").evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
   assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const found of [true,false])test("Work history · retained local Direct empty on incomplete newer page at "+width+" older match="+found,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});user.briefing=true;user.conversations=true;
+ const initial={retired:[],items:[],threads:[{thread:"dm:eng",preview:"An earlier direct conversation",created_at:now-200}]};
+ const first={...initial,more_threads:true,threads:Array.from({length:128},(_,i)=>({thread:"group:"+(i+1),title:"Newer channel "+i,preview:"Read-only update",created_at:now-i}))};
+ const older={...initial,more_threads:false,threads:found?initial.threads:[{thread:"group:129",title:"Earlier channel",preview:"Read-only update",created_at:now-180}]};let phase="initial",queries=[];
+ handlers.briefing=(_m,_before,_job,q)=>{queries.push(Object.fromEntries(q));return phase==="initial"?initial:q.get("page")==="2"?older:first;};
+ await open("/#activity");await enterHistory(p);await p.waitForSelector('#conversations [data-thread="dm:eng"]');
+ const direct=p.locator('#chat-filter [data-kind="dm"]');await direct.press("Enter");assert.equal(await direct.getAttribute("aria-pressed"),"true");
+ await p.locator("#history-close").press("Enter");await p.waitForSelector("#chat-history:not([open])",{state:"attached"});
+ phase="large";queries=[];await enterHistory(p);
+ await p.waitForSelector("#conversations .empty");await p.waitForSelector('#chat-more[data-older="true"]:visible');
+ assert.equal(await direct.getAttribute("aria-pressed"),"true");
+ assert.equal(await p.innerText("#conversations .empty"),"No direct conversations on this page.");
+ assert.match(await p.innerText("#chat-more"),/Older conversations/);
+ assert.deepEqual(queries,[{op:"briefing"}]);
+ await p.locator("#chat-more").press("Enter");
+ if(found){
+   await p.waitForSelector('#conversations [data-thread="dm:eng"]');
+   assert.equal(await p.locator('#conversations [data-thread="dm:eng"]').count(),1);
+   assert.equal(await p.locator("#conversations .empty").count(),0);
+ }else{
+   await p.waitForSelector('#chat-back:visible');await p.waitForSelector('#conversations .empty');
+   assert.equal(await p.innerText('#conversations .empty'),"No direct conversations on this page.");
+   assert.ok(await p.isHidden("#chat-more"));
+ }
+ assert.deepEqual(queries,[{op:"briefing"},{op:"briefing",page:"2",project_page:"1"}]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Work history · complete remote Direct filter keeps global empty label at "+width,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});user.briefing=true;user.conversations=true;
+ const rows={retired:[],items:[],more_threads:true,threads:[{thread:"group:7",title:"Existing channel",preview:"Read-only update",created_at:now}]};
+ const queries=[];handlers.briefing=(_m,_before,_job,q)=>{queries.push(Object.fromEntries(q));return q.get("kind")==="dm"?{...rows,threads:[],more_threads:false}:rows;};
+ await open("/#activity");await enterHistory(p);await p.waitForSelector('#conversations [data-thread="group:7"]');queries.length=0;
+ await p.locator('#chat-filter [data-kind="dm"]').press("Enter");await p.waitForSelector('#conversations .empty:not(:has(span))');
+ assert.equal(await p.innerText('#conversations .empty'),"No direct conversations.");assert.ok(await p.isHidden("#chat-more"));
+ assert.deepEqual(queries,[{op:"briefing",kind:"dm"}]);assert.deepEqual(posts,[]);
+});

@@ -679,7 +679,10 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None):
     if db.execute("""SELECT count(*) FROM org_events WHERE member_id=? AND peer_id=? AND unread=1""",
                   (actor, recipient)).fetchone()[0] >= 2:
         raise store.Conflict("Two messages are already waiting with this person.")
-    if db.execute("""SELECT 1 FROM org_events WHERE member_id=? AND peer_id=? AND kind='handoff'
+    indexed = db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+        AND name='org_handoff_recent' AND tbl_name='org_events'""").fetchone()
+    source = "org_events INDEXED BY org_handoff_recent" if indexed else "org_events"
+    if db.execute(f"""SELECT 1 FROM {source} WHERE member_id=? AND peer_id=? AND kind='handoff'
               AND body=? AND reply_to IS ? AND created_at>?""", (actor, recipient, body, reply, now-3600)).fetchone():
         raise store.Conflict("This person already received that message.")
     from . import org_founder
@@ -694,6 +697,11 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None):
         # Delivery stays unread and manually replyable. The normal write
         # does not wake the recipient or schedule central inference.
         db.execute("UPDATE org_events SET unread=1 WHERE id=?",(sent,))
+    if not indexed:
+        # Only an actual new handoff upgrades the retained duplicate history.
+        # A denied send, read or rolled-back receipt never creates the index.
+        db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
+            ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
     return sent
 
 

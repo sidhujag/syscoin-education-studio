@@ -116,6 +116,25 @@ class Export(TestCase):
         self.command(*agent, "memory", "--disable")
         self.command(*agent, "reflections")
 
+    def test_local_recovery_with_retained_initiative_metadata_without_extras(self):
+        self.command(sys.executable,"-SB","-c",dedent("""
+            import sys
+            from studio.agent import Agent
+            from studio import agent_iterative
+            a = Agent.create('retained.db', 'Oren')
+            with a.store(write=True) as db:
+                agent_iterative.install(db)
+                db.execute('CREATE TABLE peer_initiative(operation TEXT PRIMARY KEY, state TEXT, run TEXT)')
+                db.execute("INSERT INTO peer_initiative VALUES('older','stopped',NULL)")
+                db.execute('CREATE TABLE goal_operations(operation TEXT PRIMARY KEY, signature TEXT, goal TEXT UNIQUE)')
+                db.execute('CREATE TABLE reserved_goals(goal TEXT PRIMARY KEY)')
+            a.pause()
+            a.resume(recover=True)
+            a.goal('What passed?',text='Linking passed. Packaging failed.')
+            assert a.run()['text']=='Linking passed.'
+            assert not any(name.startswith('cryptography') for name in sys.modules)
+        """))
+
     def sdk_only(self, artifact):
         deps = [p for p in sys.path if p and not (Path(p) / "studio").exists()]
         self.command(sys.executable, "-IB", "-c", dedent("""

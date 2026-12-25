@@ -508,10 +508,12 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             if not row:
                 raise ValueError("No such personal objective.")
         else:
-            from . import agent_assignment, agent_memory
+            from . import agent_memory
             moment=now()
             agent_memory.maintain(db,moment)
-            agent_assignment.recover_retired(db,agent,moment)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_initiative'").fetchone():
+                from . import agent_assignment
+                agent_assignment.recover_retired(db,agent,moment)
             row = next_goal(db,moment)
             if not row:
                 return {"state": "idle", "reason": "Add a goal or inspect held work."}

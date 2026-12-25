@@ -6,7 +6,7 @@ provider, inferred permission, automatic task action, or shared notebook.
 """
 import json
 
-from . import agent_inference as ai, agent_iterative, agent_local, agent_peer_work as work, peer_participation as tasks
+from . import agent_inference as ai, agent_iterative, agent_local, peer_participation as tasks
 from .agent_store import digest, encode
 
 
@@ -125,21 +125,31 @@ def hold_retired(db,agent,operation,run):
         return hold(db,agent,run,reason)
 
 
-def recover_retired(db,agent,now):
+def recover_retired(db,agent,now,*,release_all=False):
     """A cold local wake can retire abandoned leases without contacting Studio."""
     if db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
                   ('peer_initiative','goal_operations','reserved_goals','agent_goal_loops')""").fetchone()[0]!=4:
         return
+    cutoff=2**63-1 if release_all else now
+    migrate=not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone()
+    if migrate:
+        # The index is also the migration fence. Repair any earlier unleased
+        # orphan in the same transaction, once; subsequent atomic release and
+        # explicit recovery leave only outstanding leases to reconcile.
+        db.execute("""CREATE INDEX agent_assignment_leases ON goals(deadline,id)
+                      WHERE state='loop_ready' AND lease!=''""")
+    source="goals g" if migrate else "goals g INDEXED BY agent_assignment_leases"
+    eligible="(g.lease='' OR g.deadline<=?)" if migrate else "g.lease!='' AND g.deadline<=?"
     # Only ready reserved assignment goals count, not terminal goal history
-    # or other locally/cooperatively reserved work. An active exact run can
-    # still recover its own lease; its initiative row is the ownership fence.
-    rows=list(db.execute("""SELECT g.id,o.operation,l.config FROM goals g
+    # or other locally/cooperatively reserved work. Seek outstanding leases
+    # rather than the ordinary unleased future-goal queue.
+    rows=list(db.execute(f"""SELECT g.id,o.operation,l.config FROM {source}
         CROSS JOIN reserved_goals r ON r.goal=g.id
         CROSS JOIN goal_operations o ON o.goal=g.id
         CROSS JOIN agent_goal_loops l ON l.goal=g.id
-        WHERE g.state='loop_ready' AND (g.lease='' OR g.deadline<=?)
+        WHERE g.state='loop_ready' AND {eligible}
         AND o.operation GLOB 'task-work-*' AND json_type(l.config,'$.assignment')='object'
-        AND json_extract(l.config,'$.identity')=?""",(now,agent.identity)))
+        AND json_extract(l.config,'$.identity')=?""",(cutoff,agent.identity)))
     if not rows:
         return
     active=db.execute("SELECT run FROM peer_initiative WHERE state='active'").fetchone()
@@ -152,7 +162,7 @@ def recover_retired(db,agent,now):
                AND json_extract(run,'$.work_offer.operation')=?""",(row["operation"],)))
         reason=("The initiative approval was stopped." if stopped else "The original assigned work is no longer active.")
         hold(db,agent,dict(work_offer=dict(operation=row["operation"],config=json.loads(row["config"]))),
-             reason,expired=now)
+             reason,expired=cutoff)
 
 
 def _terminal(db,agent,offer,goal):
@@ -258,6 +268,9 @@ def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
         return selected(db) and _terminal(db,agent,proposed,goal)==terminal
     # Same existing signed CAS/action receipt. No second inference or release
     # of private tool observations; only the model's terminal selected text.
+    # Signed transport dependencies are needed only for actual delivery,
+    # not for cold local assignment metadata or lease recovery.
+    from . import agent_peer_work as work
     writer=work._worker(agent,client.transport,before_dispatch=before_write)
     result=writer.task(**item,grant=cfg["grant"],operation=delivery_key)
     return done("posted" if result else "stale")

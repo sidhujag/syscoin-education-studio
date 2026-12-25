@@ -89,6 +89,11 @@ class Agent:
     def _pause(self, paused, *, recover=False):
         with self.store(write=True) as db:
             if db.execute("UPDATE person SET paused=?,epoch=epoch+1 WHERE paused!=?", (paused, paused)).rowcount or recover:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_initiative'").fetchone():
+                    from . import agent_assignment
+                    # This explicit recovery already fences every lease. Preserve
+                    # retired assignments before removing their recovery key.
+                    agent_assignment.recover_retired(db,self,agent_local.now(),release_all=True)
                 db.execute("UPDATE goals SET lease='',deadline=0")
         return {"paused": paused}
 

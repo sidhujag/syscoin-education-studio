@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_inference as ai, agent_iterative, agent_models, agent_local, agent_messages
+from studio import agent_assignment, agent_inference as ai, agent_iterative, agent_models, agent_local, agent_messages
 from tests import test_peer_participation as peers, test_agent_initiative as base
 from tests.test_agent_tools import module
 from tests.test_agent_authoring import DOUBLE, CASES
@@ -516,6 +516,66 @@ class Assigned(TestCase):
         self.assertEqual(self.model.call_count,3)
         with cold.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+
+    def test_explicit_recover_retires_assignment_before_clearing_its_lease(self):
+        self.prepare();self.tools();goal=self.start()
+        self.lose_lease_release_transaction(goal,lambda: self.assertEqual(self.status(stop=True)["state"],"stopped"))
+        cold=self.w.reopen(0)
+        cold.resume(recover=True)
+        self.held_assignment(goal,"The initiative approval was stopped.")
+        with cold.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),("",0))
+
+    def test_legacy_unleased_retirement_repairs_once_with_lease_index(self):
+        self.prepare();self.tools();goal=self.start()
+        self.lose_lease_release_transaction(goal,lambda: self.assertEqual(self.status(stop=True)["state"],"stopped"))
+        cold=self.w.reopen(0)
+        with cold.store(write=True) as db:
+            db.execute("DROP INDEX agent_assignment_leases")
+            db.execute("UPDATE goals SET lease='',deadline=0 WHERE id=?",(goal,))
+            db.execute("SAVEPOINT migration")
+            agent_assignment.recover_retired(db,cold,agent_local.now())
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],"held")
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
+            db.execute("ROLLBACK TO migration")
+            db.execute("RELEASE migration")
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],agent_iterative.READY)
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
+        self.assertEqual(self.wake(),"idle")
+        self.held_assignment(goal,"The initiative approval was stopped.")
+        with cold.store() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
+
+    def test_cold_assignment_recovery_skips_unleased_and_terminal_history(self):
+        self.prepare();self.tools();goal=self.start()
+        now=agent_local.now()
+        with self.agent.store(write=True) as db:
+            agent_assignment.recover_retired(db,self.agent,now)  # complete any one-time migration
+            def work():
+                ticks=[]
+                db.set_progress_handler(lambda: ticks.append(1) or 0,100)
+                try: agent_assignment.recover_retired(db,self.agent,now)
+                finally: db.set_progress_handler(None,0)
+                return len(ticks)
+            small=work()
+            db.execute("""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<12000)
+                INSERT INTO goals SELECT 'future-'||i,objective,brief,memories,context,tool,arguments,
+                step,phase,state,reason,result,created,'',? FROM n CROSS JOIN goals WHERE id=?""",(now+7200,goal))
+            db.execute("""INSERT INTO agent_goal_loops SELECT g.id,json_remove(l.config,'$.assignment'),
+                l.route,l.effort,l.offer,'' FROM goals g CROSS JOIN agent_goal_loops l ON l.goal=?
+                WHERE g.id GLOB 'future-*'""",(goal,))
+            self.assertLess(work(),small+100)
+            db.execute("""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<12000)
+                INSERT INTO goals SELECT 'terminal-'||i,objective,brief,memories,context,tool,arguments,
+                step,'done','completed','',result,created,'',0 FROM n CROSS JOIN goals WHERE id=?""",(goal,))
+            db.execute("INSERT INTO reserved_goals SELECT id FROM goals WHERE id GLOB 'terminal-*'")
+            db.execute("""INSERT INTO goal_operations SELECT 'task-work-'||id,'fixture-terminal',id
+                FROM goals WHERE id GLOB 'terminal-*'""")
+            db.execute("""INSERT INTO agent_goal_loops SELECT g.id,l.config,l.route,l.effort,l.offer,''
+                FROM goals g CROSS JOIN agent_goal_loops l ON l.goal=? WHERE g.id GLOB 'terminal-*'""",(goal,))
+            self.assertLess(work(),small+100)
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],agent_iterative.READY)
+            self.assertEqual(db.execute("SELECT count(*) FROM goals WHERE id GLOB 'terminal-*' AND state='completed'").fetchone()[0],12000)
 
     def test_stop_preserves_completed_goal_and_lost_submission_receipt(self):
         self.prepare();self.tools();goal=self.start()

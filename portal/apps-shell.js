@@ -156,6 +156,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     plus.setAttribute("aria-expanded","true");
     menu.showModal();position();
     let reading;
+    view.pendingStatus=field=>reading?.status===field;
     const stopReading=view.stopReading=()=>{reading?.reader.close();reading=null;};
     function pending(query){
       const focused=document.activeElement;
@@ -164,7 +165,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       }
       stopReading();
       const status=showProgress(node("small"),"Looking for apps…","Still looking for apps…");
-      const reader=list.contains(focused)&&ownedReader(focused,{port:menu,current:()=>view===picker&&current(scope)});
+      const reader=list.contains(focused)&&ownedReader(focused,{port:menu,current:()=>view===picker&&current(scope),
+        // The list and the menu can scroll independently. Their current
+        // intersection may be shorter than a row that fits both scrollports.
+        revealHeight:el=>Math.min(menu.clientHeight,list.contains(el)?list.clientHeight:Infinity)+.5});
       if(!reader){list.replaceChildren(status);return;}
       reading={reader,status,query,key:focused.dataset.app,scroll:list.scrollTop};
       // Keep only the loading status, not a stale callable catalog row.
@@ -269,7 +273,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // The focused input can be clipped after a keyboard/zoom pan even
     // when the picker itself fits. Reveal it by scrolling only the menu,
     // without refocusing or moving the conversation underneath.
-    if(menu.open&&field!==menu&&menu.contains(field)&&field.getClientRects().length){
+    // A parked catalog read already owns its focus and viewport lifetime.
+    // Its reader, not this generic resize reveal, decides whether to scroll.
+    if(menu.open&&field!==menu&&menu.contains(field)&&field.getClientRects().length&&!picker.pendingStatus?.(field)){
       const r=field.getBoundingClientRect(),bounds=menu.getBoundingClientRect();
       const top=bounds.top+menu.clientTop,bottom=top+menu.clientHeight;
       if(r.top<top&&r.bottom<=bottom)menu.scrollTop+=Math.floor(r.top-top);

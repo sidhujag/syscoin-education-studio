@@ -1416,3 +1416,80 @@ for(const mode of ["inline resize","inline reader after resize","full resize","f
   assert.deepEqual([responses[0].event,responses[0].stamp,responses[0].button,responses[0].values],[39,"signed-private-card","choose",{build:"B"}]);
   assert.equal(await draft.inputValue(),"Keep this separate draft.");assert.deepEqual(writes,[]);
 });
+
+for(const [role,width,to,mode] of [
+  ["owner",320,568,"wheel"],["owner",1320,320,"wheel return"],["owner",1320,320,"stationary"],
+  ["owner",320,568,"stationary"],["participant",320,568,"wheel"],["participant",1320,320,"wheel return"],
+  ["participant",1320,320,"stationary"],["owner",320,568,"newer"],["owner",1320,320,"refocus"]
+])test("Chooser pending reader rotation · "+role+" "+width+"→"+to+" "+mode,async t=>{
+  const {p,dm,state,app,requests,writes,channel}=await mount(t,{role,width,height:240});if(role==="owner")await dm();
+  const items=[app,...Array.from({length:7},(_,i)=>({...app,id:"rotation-fixture-"+i,name:"App "+(i+1)}))];let gate;
+  state.hook=d=>{if(d.action!=="catalog")return null;if(gate){const next=gate;gate=null;next.started.resolve(d);return next.response.promise;}
+    return {items,pins:[],next:null};};
+  const selector=role==="owner"?"#send":".ph-main",draft=p.locator(role==="owner"?"#draft":".ph-main textarea");await draft.fill("Unsent synthetic draft");
+  await p.locator(selector+" .apps-add").press("Enter");
+  const chooser=p.locator(".apps-chooser"),search=chooser.getByRole("searchbox"),list=chooser.locator(".apps-found"),rows=list.locator(".apps-result");
+  await rows.nth(1).waitFor();await search.press("ArrowDown");await p.keyboard.press("Tab");
+  assert.ok(await rows.nth(1).evaluate(el=>el===document.activeElement));await rows.nth(1).scrollIntoViewIfNeeded();
+  const measure=()=>chooser.evaluate(async e=>{
+    const {elementPlacement}=await import("/ui.js"),l=e.querySelector(".apps-found"),f=document.activeElement,r=f.getBoundingClientRect(),place=elementPlacement(f);
+    const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2),m=e.getBoundingClientRect();
+    return {name:f.querySelector("strong")?.textContent,focus:f.className||f.tagName,menuY:e.scrollTop,menuMax:e.scrollHeight-e.clientHeight,
+      listY:l.scrollTop,listMax:l.scrollHeight-l.clientHeight,full:place?.full,hit:hit===f||f.contains(hit),rect:[r.top,r.bottom],clip:place?.clip,
+      menu:[m.top+e.clientTop,m.top+e.clientTop+e.clientHeight],viewport:[innerWidth,innerHeight],setters:window.chooserRotationSetters||[],
+      reveals:window.chooserRotationReveals||[],wheels:window.chooserRotationWheels||[]};
+  });
+  const initial=await measure();assert.equal(initial.name,items[1].name);assert.ok(initial.full&&initial.hit,JSON.stringify(initial));
+  const n=requests.filter(d=>d.action==="catalog").length,held=gate={started:Promise.withResolvers(),response:Promise.withResolvers()};t.after(()=>held.response.resolve({items,pins:[],next:null}));
+  channel.app_revision++;await p.clock.fastForward(6500);assert.deepEqual(await held.started.promise,{action:"catalog",query:""});
+  const parked=await measure();assert.equal(parked.focus,"SMALL");assert.ok(parked.full&&parked.hit,JSON.stringify(parked));assert.equal(await rows.count(),0);
+  await chooser.evaluate(e=>{window.chooserRotationWheels=[];e.addEventListener("wheel",event=>chooserRotationWheels.push(event.isTrusted),{capture:true,passive:true});});
+  async function wheel(target){
+    const point=await chooser.evaluate(e=>{
+      const m=e.getBoundingClientRect(),top=Math.max(0,m.top+e.clientTop),bottom=Math.min(innerHeight,m.top+e.clientTop+e.clientHeight);
+      for(const child of e.querySelectorAll("input,.apps-browse,.apps-shared")){
+        const r=child.getBoundingClientRect(),x=r.x+r.width/2,y=(Math.max(top,r.top)+Math.min(bottom,r.bottom))/2;
+        if(Math.min(bottom,r.bottom)>Math.max(top,r.top)+2&&child.contains(document.elementFromPoint(x,y)))return {x,y};
+      }
+    });assert.ok(point);const prior=await measure();await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,target>prior.menuY?1000:-1000);
+    await p.waitForFunction(y=>Math.abs(document.querySelector(".apps-chooser").scrollTop-y)<=1,target);await p.waitForTimeout(90);
+  }
+  if(mode.startsWith("wheel")){
+    assert.ok(parked.menuMax>2,JSON.stringify(parked));
+    if(mode==="wheel return"&&parked.menuY!==0)await wheel(0);
+    if(mode==="wheel return"||parked.menuY===0){await wheel(parked.menuMax);assert.ok((await measure()).menuY>2);}
+    await wheel(0);const reader=await measure();assert.equal(reader.menuY,0);
+    assert.ok(reader.wheels.length>=(mode==="wheel return"?2:1)&&reader.wheels.every(Boolean));
+  }
+  if(mode==="newer"||mode==="refocus"){
+    await p.keyboard.press("Tab");assert.match((await measure()).focus,/apps-browse/);
+    if(mode==="refocus"){await list.locator("small").click();assert.equal((await measure()).focus,"SMALL");}
+  }
+  const chosen=await measure();
+  await chooser.evaluate(e=>{
+    const desc=Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop");window.chooserRotationSetters=[];window.chooserRotationReveals=[];
+    const reveal=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){if(e.contains(this)&&this.matches(".apps-found>small,.apps-result"))chooserRotationReveals.push(this.className||this.tagName);return reveal.apply(this,args);};
+    Object.defineProperty(e,"scrollTop",{configurable:true,get(){return desc.get.call(this);},set(value){
+      chooserRotationSetters.push({from:desc.get.call(this),to:value,focus:document.activeElement.tagName});return desc.set.call(this,value);}});
+  });
+  await p.setViewportSize({width:to,height:200});await p.waitForFunction(w=>innerWidth===w&&innerHeight===200,to);await p.clock.fastForward(50);await p.waitForTimeout(100);
+  const rotated=await measure();
+  if(process.env.STUDIO_387_CAPTURE&&role==="owner")await p.screenshot({path:"/tmp/simplify-387-chooser-"+process.env.STUDIO_387_CAPTURE+"-"+width+"-"+mode.replaceAll(" ","-")+"-pending.png"});
+  const response=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="catalog");
+  held.response.resolve({items:[items[2],{...items[1],name:"Renamed exact app"},items[0],...items.slice(3)],pins:[],next:null});await response;await rows.first().waitFor();
+  const after=await measure();if(process.env.STUDIO_387_CAPTURE&&role==="owner")await p.screenshot({path:"/tmp/simplify-387-chooser-"+process.env.STUDIO_387_CAPTURE+"-"+width+"-"+mode.replaceAll(" ","-")+"-after.png"});
+  console.log("CHOOSER_PENDING_ROTATION",JSON.stringify({role,width,to,mode,initial,parked,chosen,rotated,after}));
+  assert.equal(requests.filter(d=>d.action==="catalog").length,n+1);assert.ok(requests.every(d=>["catalog","shared"].includes(d.action)));assert.deepEqual(writes,[]);assert.equal(await draft.inputValue(),"Unsent synthetic draft");
+  if(mode.startsWith("wheel")){
+    assert.equal(after.name,"Renamed exact app");assert.equal(rotated.menuY,Math.min(chosen.menuY,rotated.menuMax));
+    assert.deepEqual(rotated.setters,[]);assert.deepEqual(after.reveals,[]);
+    assert.equal(after.menuY,Math.min(chosen.menuY,after.menuMax));assert.equal(after.listY,Math.min(initial.listY,after.listMax));
+  }else if(mode==="stationary"){
+    assert.ok(rotated.full&&rotated.hit,JSON.stringify(rotated));
+    assert.equal(after.name,"Renamed exact app");assert.ok(after.full&&after.hit&&after.rect[0]>=after.menu[0]&&after.rect[1]<=after.menu[1],JSON.stringify(after));
+  }else{
+    assert.deepEqual(after.reveals,[]);
+    if(mode==="newer")assert.match(after.focus,/apps-browse/);else assert.equal(after.focus,"INPUT");
+  }
+});

@@ -3707,6 +3707,59 @@ for(const width of [320,1180])for(const mode of ["unchanged","failed recovery"])
  assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const field of ["invitation-health","calendar-health"])for(const mode of ["unchanged","repeated failure","changed"])test("Static Calendar service labels retain exact reader text · "+field+" "+mode+" at "+width,async t=>{
+ const {p,open,config,handlers,posts,reads}=await portal(t,{width});
+ config.invitation_check={state:"waiting",seen:null};config.calendar={state:"unknown",seen:null};
+ await open("/#settings");await p.setViewportSize({width,height:440});
+ const guide=p.locator("#"+field),initial=field==="invitation-health"?"Waiting for an invitation check.":"Meet unavailable. The connector has never checked in. Review Meet in Manage work & team.",
+   failedCopy=field==="invitation-health"?"Invitation status unavailable.":"Meet connector status unavailable.";
+ await guide.waitFor();assert.equal(await guide.textContent(),initial);
+ const pulse=async(failed=false)=>{
+   const count=reads.filter(op=>op==="settings").length;
+   const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="settings");
+   await p.clock.fastForward(5100);await (await response).finished();
+   if(failed)await p.waitForFunction(()=>!document.getElementById("settings").dataset.ready);
+   else await p.waitForSelector('#settings[data-ready="true"]');
+   await p.clock.runFor(100);
+   assert.equal(reads.filter(op=>op==="settings").length,count+1);
+ };
+ if(mode==="repeated failure"){
+   handlers.settings=()=>({status:503,error:"Fictional settings read unavailable."});await pulse(true);
+   assert.equal(await guide.textContent(),failedCopy);
+ }
+ const copy=mode==="repeated failure"?failedCopy:initial,word=copy.split(" ")[0];
+ await guide.scrollIntoViewIfNeeded();const point=await guide.evaluate((el,len)=>{
+   const range=document.createRange();range.setStart(el.firstChild,0);range.setEnd(el.firstChild,len);
+   const box=range.getBoundingClientRect();return {left:box.left,right:box.right,y:box.top+box.height/2};
+ },word.length);
+ await p.mouse.move(point.left+.1,point.y);await p.mouse.down();await p.mouse.move(point.right-.1,point.y,{steps:8});await p.mouse.up();
+ const before=await guide.evaluate(el=>{
+   window.connectionLabelNode=el.firstChild;window.connectionLabelChanges=0;
+   new MutationObserver(entries=>window.connectionLabelChanges+=entries.length).observe(el,{childList:true});
+   return {text:getSelection().toString(),focus:document.activeElement.id||document.activeElement.tagName};
+ });
+ assert.equal(before.text,word);
+ if(mode==="changed"){
+   config.invitation_check={state:"checked",seen:now-120,matched:2};config.calendar={state:"stale",seen:now-900};
+ }else config.last_seen=now-5;
+ await pulse(mode==="repeated failure");
+ const after=await guide.evaluate(el=>({same:el.firstChild===window.connectionLabelNode,changes:window.connectionLabelChanges,text:getSelection().toString(),focus:document.activeElement.id||document.activeElement.tagName}));
+ console.log("STATIC_CALENDAR_LABEL",JSON.stringify({width,field,mode,before,after,copy:await guide.textContent()}));
+ if(process.env.STUDIO_P66_CAPTURE&&mode==="unchanged")await guide.screenshot({path:process.env.STUDIO_P66_CAPTURE+"/calendar-label-"+field+"-"+width+".png"});
+ if(mode==="changed"){
+   assert.equal(after.same,false);
+   assert.match(await guide.textContent(),field==="invitation-health"?/Worker checked 2m ago.*2 eligible invitations/:/Connector check overdue.*Last check 15m ago/);
+ }else{
+   assert.equal(await guide.textContent(),copy);
+   assert.deepEqual(after,{same:true,changes:0,...before});
+   if(mode==="repeated failure"){
+     handlers.settings=()=>config;await pulse();assert.equal(await guide.textContent(),initial);
+     assert.equal(await guide.evaluate(el=>el.firstChild===window.connectionLabelNode),false);
+   }
+ }
+ assert.deepEqual(posts,[]);assert.ok(reads.every(op=>["session","snapshot","settings"].includes(op)));
+});
+
 for(const width of [320,1180])test("Studio services · failed read clears previous attachment usage at "+width,async t=>{
   const {p,open,config,handlers,posts}=await portal(t,{width});
   config.media={bytes:2*1048576,limit:10*1048576};

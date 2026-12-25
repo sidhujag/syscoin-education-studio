@@ -15,7 +15,8 @@ const icon=name=>pathIcon(icons[name]);
 // A citation is text, never authority. Only a complete citation line becomes
 // a shortcut. The caller still opens the exact current, permitted record.
 export function linkReferences(body,open){
-  const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)(?: · Revision [1-9]\d{0,9})?$/gm;
+  // The title bound counts codepoints, just like the source title.
+  const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)(?: · Revision [1-9]\d{0,9})?$/gmu;
   for(const segment of [...body.childNodes]){
     if(segment.nodeType!==Node.TEXT_NODE||!segment.data.includes(" · "))continue;
     const content=[],value=segment.data;

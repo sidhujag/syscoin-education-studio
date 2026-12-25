@@ -13343,6 +13343,70 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass18 passiv
 });
 
 
+for(const width of [320,1180])for(const mode of ["selection","focus","reorder","changed","same title","focus reorder","changed focus","duplicate current","removed current","newer selection"])test("Pass60 passive earlier Research card · "+mode+" at "+width,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
+  await p.setViewportSize({width,height:420});
+  const first={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",
+    brief:"A static educational reference passage.",criterion:"ExactAlpha remains the selected public criterion.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
+  const sameTitle=["same title","newer selection"].includes(mode);
+  const second={...first,scope_id:8,author:"eng",title:sameTitle?first.title:"Other earlier comparison",
+    criterion:sameTitle?first.criterion:"ExactBeta is another independent criterion."};
+  let scopes=[first,second];
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research:scopes,research_readers:["eng"]});
+  await open("/#activity");const board=p.locator("#research-scopes");await board.waitFor();await board.locator(":scope > summary").press("Enter");
+  const row=id=>board.locator("article.initiative").filter({hasText:new RegExp("#"+id+" v")});
+  const chosenID=mode==="newer selection"?8:7,reading=row(chosenID),textFor=scope=>row(scope.scope_id).getByText("Success criterion · "+scope.criterion,{exact:true});
+  const criterion=textFor(chosenID===7?first:second);await criterion.waitFor();
+  await reading.evaluate(el=>{window.p60Card=el;window.p60Detach=0;
+    new MutationObserver(records=>{for(const record of records)for(const removed of record.removedNodes)
+      if(removed===el||removed.contains?.(el))window.p60Detach++;}).observe(el.parentElement,{childList:true});});
+  const keyboard=["focus","focus reorder","changed focus"].includes(mode);
+  async function select(target){
+    await target.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+    const bounds=await target.evaluate(e=>{const r=document.createRange(),i=e.textContent.indexOf("ExactAlpha");r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+10);return r.getBoundingClientRect().toJSON();});
+    assert.ok(bounds.width>0&&bounds.top>=0&&bounds.bottom<=420,JSON.stringify(bounds));
+    await p.mouse.dblclick(bounds.left+bounds.width/2,bounds.top+bounds.height/2);
+  }
+  if(keyboard){
+    await board.locator(":scope > summary").focus();await p.keyboard.press("Tab");
+    assert.ok(await reading.getByRole("button",{name:"Amend scope",exact:true}).evaluate(e=>e===document.activeElement));
+  }else{
+    if(mode==="newer selection")await select(textFor(first));
+    await select(criterion);
+  }
+  const sample=()=>p.evaluate(()=>{
+    const s=getSelection(),a=document.activeElement,row=window.p60Card;
+    const selected=row.contains(s.anchorNode)&&row.contains(s.focusNode)&&s.rangeCount===1&&!s.isCollapsed;
+    const focused=row.contains(a)&&a.textContent==="Amend scope";
+    const ruler=selected?s.getRangeAt(0).getBoundingClientRect():focused?a.getBoundingClientRect():null;
+    return {connected:row.isConnected,detached:window.p60Detach,selected:s.toString(),ownsSelection:selected,focus:focused,
+      scroll:scrollY,top:ruler?.top??null,bottom:ruler?.bottom??null};
+  });
+  const before=await sample();
+  assert.ok(before.top>=0&&before.bottom<=420,JSON.stringify(before));
+  if(keyboard)assert.ok(before.focus);else assert.ok(before.ownsSelection&&before.selected.includes("ExactAlpha"),JSON.stringify(before));
+  const count=reads.filter(op=>op==="briefing").length;
+  const changesFirst=["changed","changed focus","newer selection"].includes(mode);
+  const changed=changesFirst?{...first,scope_revision:3,criterion:"The current visible criterion changed."}:{...second,scope_revision:3,criterion:"The other visible criterion changed."};
+  scopes=mode==="removed current"?[changed]:mode==="duplicate current"?[first,first,changed]:
+    changesFirst?[changed,second]:["reorder","focus reorder"].includes(mode)?[changed,first]:[first,changed];
+  await p.clock.fastForward(16000);await textFor(changed).waitFor();
+  const after=await sample();
+  console.log("P60_RESEARCH_CARD",JSON.stringify({width,mode,before,after}));
+  if(["changed","changed focus","removed current","duplicate current"].includes(mode)){
+    assert.ok(!after.connected&&after.detached===1&&!after.selected.includes("ExactAlpha"),JSON.stringify(after));
+    if(mode==="changed focus")assert.ok(await row(7).getByRole("button",{name:"Amend scope",exact:true}).evaluate(e=>e===document.activeElement));
+    if(mode==="removed current")assert.equal(await row(7).count(),0);
+    if(mode==="duplicate current")assert.equal(await row(7).count(),2);
+  }else{
+    assert.ok(after.connected&&after.detached===0&&after.selected===before.selected&&after.focus===keyboard&&after.ownsSelection===!keyboard,JSON.stringify(after));
+    assert.ok(await reading.evaluate(e=>e===window.p60Card));
+    assert.ok(Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+    if(!["reorder","focus reorder","newer selection"].includes(mode))assert.ok(Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));
+  }
+  assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Earlier research only · empty board, historical amendment and exact lost receipt at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;

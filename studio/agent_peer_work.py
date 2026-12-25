@@ -196,7 +196,7 @@ def report(agent, operation):
                 from . import agent_peer_choice
                 entry = agent_peer_choice.attempt(receipt,run["case"])
                 entry["state"] = receipt["state"]
-                if not progress.get("choosing") and row["state"]=="ready" and receipt["state"]=="completed":
+                if row["state"]=="ready" and receipt["state"]=="completed":
                     # Still recoverable. Count the call without prematurely
                     # treating the answer as an evaluated attempt.
                     applying.append(entry)

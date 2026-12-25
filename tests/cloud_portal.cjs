@@ -15458,3 +15458,21 @@ for(const width of [320,1180])test("Independent short Team passive · clipped re
  const after=await clear.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,y:scrollY,focus:el===document.activeElement}));
  assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const direction of ["insert","remove"])test("Team directory passive focus · fractional viewport edge is fully revealed after "+direction+" at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});const members=handlers.snapshot().members;
+  const adding=direction==="insert";
+  for(let i=0;i<(adding?30:32);i++)members.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+  await p.setViewportSize({width,height:460});await open();await p.fill("#find","Reader QA");
+  const target=p.locator('#people [data-member="reader-'+(adding?12:20)+'"]');
+  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const bounds=()=>target.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:el===document.activeElement}));
+  const before=await bounds();assert.ok(before.focus&&before.top>=0&&before.bottom<=460,JSON.stringify(before));
+  if(adding)members.splice(3,0,...Array.from({length:9},(_,i)=>({id:"added-"+i,name:"Reader QA added "+i,sector:"testing",manager_id:"eng",role:"Reviewer"})));
+  else members.splice(3,7);
+  await p.clock.fastForward(5200);
+  if(adding)await p.locator('#people [data-member="added-8"]').waitFor();
+  else await p.locator('#people [data-member="reader-0"]').waitFor({state:"detached"});
+  const after=await bounds();assert.ok(after.focus&&after.top>=0&&after.bottom<=460,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);
+});

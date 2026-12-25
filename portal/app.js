@@ -844,7 +844,18 @@ function restoreMemberFocus(anchor,passive=false){
       const bounds=target.getBoundingClientRect();
       reveal=bounds.top<0||bounds.bottom>innerHeight;
     }
-    if(reveal)target.scrollIntoView({block:"nearest",behavior:"instant"});
+    if(reveal){
+      target.scrollIntoView({block:"nearest",behavior:"instant"});
+      // Nearest scrolling can round to a CSS pixel and leave a fractional
+      // edge clipped. Finish only the attempted reveal of the same control.
+      if(passive&&same&&anchor.fullyVisible){
+        const bounds=target.getBoundingClientRect();
+        if(bounds.height<=innerHeight){
+          const correction=bounds.top<0?Math.floor(bounds.top):bounds.bottom>innerHeight?Math.ceil(bounds.bottom-innerHeight):0;
+          if(correction)scrollBy({top:correction,behavior:"instant"});
+        }
+      }
+    }
   }
   if(anchor.clear){
     if($("directory-clear").hidden)focusDirectory();

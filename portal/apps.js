@@ -1301,7 +1301,7 @@ export function createApps(host){
       if(!keys.includes(v.filter))v.filter="all";
       filter.value=v.filter;
       filter.ariaLabel=discovery?"Filter results":"Filter apps";
-      input.placeholder=input.ariaLabel=v.author?"Search published methods":discovery?"Find in Studio":"Search apps";
+      input.placeholder=input.ariaLabel=v.author?"Search published references":discovery?"Find in Studio":"Search apps";
       if(discovery)input.removeAttribute("maxlength");else input.maxLength=160;
     }
     // Returning to discovery can skip the catalog read that grants Manage.
@@ -1353,7 +1353,7 @@ export function createApps(host){
       const contact=contactAction(id,token,{ref});
       return contact.length?div("person-result",result,...contact):result;
     }
-    const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published methods or tools found.":"No apps available here."});
+    const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published references found.":"No apps available here."});
     if(v.searchOnOpen&&live(token)){
       delete v.searchOnOpen;main.querySelector(".ap-search input")?.focus({preventScroll:true});
     }
@@ -1604,7 +1604,7 @@ export function createApps(host){
       if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>
         row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
           ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
-      main.append(button("Published methods & tools",()=>push({kind:"directory",title:"Published by "+hit.title,author:id}),"ap-link"));
+      main.append(button("Published references",()=>push({kind:"directory",title:"Published by "+hit.title,author:id}),"ap-link"));
       const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary"});
       if(contact.length)bar.append(...contact);
       else main.append(hint("This published contributor is not currently in the Team."));

@@ -1280,7 +1280,7 @@ for(const [role,width] of [["owner",320],["participant",1180]])for(const root of
   assert.deepEqual(log("call"),[]);
 });
 
-for(const [role,width] of [["owner",320],["participant",1180]])for(const shape of ["root allOf","root ref","root anyOf","root oneOf","root nested ref","field allOf","field ref","field nested allOf","field nested ref"])test("Modern composed shared form stays explicitly unsupported · "+role+" "+shape,async t=>{
+for(const [role,width] of [["owner",320],["participant",1180]])for(const shape of ["root allOf","root ref","root anyOf","root oneOf","root nested ref","root dynamic ref","root conditional","root dependent schema","root dependent required","root legacy dependency","draft03 dependency","root negation","root dynamic count","field allOf","field ref","field nested allOf","field nested ref","field nested dynamic ref","field recursive ref"])test("Modern composed shared form stays explicitly unsupported · "+role+" "+shape,async t=>{
  const {p,row,log,tool}=await mount(t,role,width);
  const schema={type:"object",properties:{stage:{type:"string",title:"Stage",enum:["Test","Release"]}}};
  const build={type:"string",title:"Build",minLength:1},required={type:"object",properties:{build},required:["build"]};
@@ -1288,14 +1288,24 @@ for(const [role,width] of [["owner",320],["participant",1180]])for(const shape o
  else if(shape==="root ref"){schema.$defs={build:required};schema.$ref="#/$defs/build";}
    else if(shape==="root anyOf"||shape==="root oneOf")schema[shape.split(" ")[1]]=[required,{type:"object",properties:{commit:{type:"string"}},required:["commit"]}];
    else if(shape==="root nested ref"){schema.$defs={build:required};schema.anyOf=[{oneOf:[{$ref:"#/$defs/build"}]}];}
+   else if(shape==="root dynamic ref"){schema.$schema="https://json-schema.org/draft/2020-12/schema";schema.$defs={build:{$dynamicAnchor:"build",...required}};schema.$dynamicRef="#build";}
+   else if(shape==="root conditional"){schema.if={properties:{stage:{const:"Test"}},required:["stage"]};schema.then=required;}
+   else if(shape==="root dependent schema")schema.dependentSchemas={stage:required};
+   else if(shape==="root dependent required")schema.dependentRequired={stage:["build"]};
+   else if(shape==="root legacy dependency"){schema.$schema="http://json-schema.org/draft-07/schema#";schema.dependencies={stage:required};}
+   else if(shape==="draft03 dependency"){schema.$schema="http://json-schema.org/draft-03/schema";schema.dependencies={stage:{type:"object",properties:{build:{...build,required:true}}}};}
+   else if(shape==="root negation")schema.not={not:{required:["build"]}};
+   else if(shape==="root dynamic count"){schema.properties={};schema.minProperties=1;schema.patternProperties={"^sku_[0-9]+$":{type:"integer"}};schema.additionalProperties=false;}
  else{schema.required=["build"];schema.properties.build={type:"string",title:"Build"};
    if(shape==="field allOf")schema.properties.build.allOf=[{enum:["735"]}];
    else if(shape==="field nested allOf")schema.properties.build.anyOf=[{allOf:[{enum:["735"]}]},{allOf:[{enum:["736"]}]}];
    else if(shape==="field nested ref"){schema.$defs={build:{enum:["735"]}};schema.properties.build.oneOf=[{type:"null"},{$ref:"#/$defs/build"}];}
+     else if(shape==="field nested dynamic ref"){schema.$schema="https://json-schema.org/draft/2020-12/schema";schema.$defs={build:{$dynamicAnchor:"build",enum:["735"]}};schema.properties.build.oneOf=[{type:"null"},{$dynamicRef:"#build"}];}
+     else if(shape==="field recursive ref"){schema.$schema="https://json-schema.org/draft/2019-09/schema";schema.$recursiveAnchor=true;schema.properties.build.anyOf=[{type:"string",enum:["735"]},{$recursiveRef:"#"}];}
    else{schema.$defs={build:{enum:["735"]}};schema.properties.build.$ref="#/$defs/build";}}
  tool.inputSchema=schema;
  await button(row,"Fill privately").press("Enter");await p.locator(".ap-form").waitFor();
- await p.getByText(/can’t display yet/).waitFor();
- assert.equal(await button(p,"Run privately").count(),0);assert.equal(await p.getByLabel("Build",{exact:true}).count(),0);
+ assert.equal(await button(p,"Run privately").count(),0);await p.getByText(/can’t display yet/).waitFor();
+ assert.equal(await p.getByLabel("Build",{exact:true}).count(),0);
  assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);assert.deepEqual(log("call"),[]);
 });

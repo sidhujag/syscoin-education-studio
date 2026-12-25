@@ -254,8 +254,9 @@ class Remote(unittest.TestCase):
         self.assertEqual(self._invoke(self._version())["summary"], "OK")
 
     def test_composed_modern_inputs_remain_available_to_exact_sdk(self):
-        for shape in ("root allOf", "root ref", "root anyOf", "root oneOf", "root nested ref",
-                      "field allOf", "field ref", "field nested allOf", "field nested ref"):
+        for shape in ("root allOf", "root ref", "root anyOf", "root oneOf", "root nested ref", "root dynamic ref",
+                      "root conditional", "root dependent schema", "root dependent required", "root legacy dependency", "draft03 dependency", "root negation",
+                      "field allOf", "field ref", "field nested allOf", "field nested ref", "field nested dynamic ref", "field recursive ref"):
             with self.subTest(shape=shape):
                 schema = {"type": "object", "properties": {"stage": {"type": "string", "enum": ["Test", "Release"]}}}
                 build = {"type": "string", "enum": ["735"]}
@@ -268,6 +269,22 @@ class Remote(unittest.TestCase):
                     schema[shape.split()[1]] = [required, {"type": "object", "properties": {"commit": {"type": "string"}}, "required": ["commit"]}]
                 elif shape == "root nested ref":
                     schema.update({"$defs": {"build": required}, "anyOf": [{"oneOf": [{"$ref": "#/$defs/build"}]}]})
+                elif shape == "root dynamic ref":
+                    schema.update({"$schema": "https://json-schema.org/draft/2020-12/schema",
+                                   "$defs": {"build": {"$dynamicAnchor": "build", **required}}, "$dynamicRef": "#build"})
+                elif shape == "root conditional":
+                    schema.update({"if": {"properties": {"stage": {"const": "Test"}}, "required": ["stage"]}, "then": required})
+                elif shape == "root dependent schema":
+                    schema["dependentSchemas"] = {"stage": required}
+                elif shape == "root dependent required":
+                    schema["dependentRequired"] = {"stage": ["build"]}
+                elif shape == "root legacy dependency":
+                    schema.update({"$schema": "http://json-schema.org/draft-07/schema#", "dependencies": {"stage": required}})
+                elif shape == "draft03 dependency":
+                    schema.update({"$schema": "http://json-schema.org/draft-03/schema", "dependencies": {
+                        "stage": {"type": "object", "properties": {"build": {**build, "required": True}}}}})
+                elif shape == "root negation":
+                    schema["not"] = {"not": {"required": ["build"]}}
                 else:
                     schema["required"] = ["build"]
                     field = schema["properties"]["build"] = {"type": "string"}
@@ -278,13 +295,25 @@ class Remote(unittest.TestCase):
                     elif shape == "field nested ref":
                         schema["$defs"] = {"build": build}
                         field["oneOf"] = [{"type": "null"}, {"$ref": "#/$defs/build"}]
+                    elif shape == "field nested dynamic ref":
+                        schema.update({"$schema": "https://json-schema.org/draft/2020-12/schema",
+                                       "$defs": {"build": {"$dynamicAnchor": "build", **build}}})
+                        field["oneOf"] = [{"type": "null"}, {"$dynamicRef": "#build"}]
+                    elif shape == "field recursive ref":
+                        schema.update({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": True})
+                        field["anyOf"] = [build, {"$recursiveRef": "#"}]
                     else:
                         schema["$defs"] = {"build": build}
                         field["$ref"] = "#/$defs/build"
                 self.pages[0][0]["inputSchema"] = schema
                 version = self._version()
                 prior = len(self.calls), len(self.starts)
-                for args in ({}, {"stage": "Test"}, {"build": "other", "stage": "Test"}):
+                invalid = [{"stage": "Test"}]
+                if shape not in ("root conditional", "root dependent schema", "root dependent required", "root legacy dependency", "draft03 dependency"):
+                    invalid.append({})
+                if shape not in ("root dependent required", "root negation"):
+                    invalid.append({"build": "other", "stage": "Test"})
+                for args in invalid:
                     with self.assertRaises(app_mcp.Rejected):
                         self._invoke(version, args)
                 self.assertEqual((len(self.calls), len(self.starts)), prior)
@@ -299,6 +328,16 @@ class Remote(unittest.TestCase):
                     other = {"build": "736", "stage": "Test"}
                     self.assertEqual(self._invoke(version, other)["summary"], "OK")
                     self.assertEqual(self.calls[-1], ("lookup", other, prior[0] + 2))
+
+    def test_dynamic_minimum_keys_remain_available_to_exact_sdk(self):
+        self.pages[0][0]["inputSchema"] = {"type": "object", "minProperties": 1,
+            "patternProperties": {"^sku_[0-9]+$": {"type": "integer"}}, "additionalProperties": False}
+        version = self._version()
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(version, {})
+        self.assertFalse(self.calls or self.starts)
+        self.assertEqual(self._invoke(version, {"sku_1": 3})["summary"], "OK")
+        self.assertEqual(self.calls, [("lookup", {"sku_1": 3}, 1)])
 
     def test_extensible_contract_preserves_optional_fields_without_auth_context(self):
         del self.pages[0][0]["inputSchema"]["additionalProperties"]

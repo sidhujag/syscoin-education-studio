@@ -224,7 +224,7 @@ $("detail").addEventListener("input",keepChatFocus);
 $("draft").addEventListener("input",()=>{if(plainDrafts.has(conversation()))draftTouched=true;});
 const switchingBusy="Finish the current operation before switching chats.";
 const conversation=()=>selected&&(thread||"dm:"+selected);
-const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabels,thread:conversation,apps:()=>apps,
+const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabels,rememberAudience,thread:conversation,apps:()=>apps,
   clearInspection(){inspection.clear();meetVideo.close();},
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
   posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
@@ -1415,13 +1415,19 @@ function groupStatus(group,paused){
 function checkingDelivery(group){
   return pendingPost?.uncertain&&pendingPost.payload.revision!==group?.revision;
 }
+// Retain only display identity from the exact confirmed audience. A draft
+// may outlive an agent's current roster entry, but never its send authority.
+function rememberAudience(group){
+  return group&&{...group,knownMembers:(group.members||[]).map(id=>roster.get(id)).filter(Boolean)
+    .map(({id,name,role,sector})=>({id,name,role,sector}))};
+}
 // Keep the visible recipient review as exact as the existing roster labels.
 function audienceLabels(group,previous=audience){
-  const people=group?.people||[];
-  // The previous confirmed audience can still own the unsent root draft.
-  // Use its known human identities only to disambiguate current recipients.
-  const humans=new Map([...(previous?.id===group?.id?previous?.people||[]:[]),...people].map(p=>[p.id,p]));
-  const labels=humans.size?memberDisambiguators([...roster.values(),...humans.values()]):rosterLabels;
+  const people=group?.people||[],prior=previous?.id===group?.id?previous:null;
+  // Previous confirmed identities only distinguish current recipients.
+  const former=(prior?.knownMembers||[]).filter(p=>!roster.has(p.id));
+  const humans=new Map([...(prior?.people||[]),...people].map(p=>[p.id,p]));
+  const labels=former.length||humans.size?memberDisambiguators([...roster.values(),...former,...humans.values()]):rosterLabels;
   return [...(group?.members||[]).map(id=>({id,name:memberName(id)})),...people]
     .map(p=>[p.name,labels.get(p.id)].filter(Boolean).join(" · "));
 }
@@ -1473,7 +1479,7 @@ function drawAudience(list){
     return;
   }
   if($("receipt").textContent==="No active members. Add someone before sending.")text("receipt","");
-  if(!review){audience=next;return;}
+  if(!review){audience=rememberAudience(next);return;}
   tools.profile();
   const uncertain=pendingPost?.uncertain;
   text("receipt",uncertain?"Delivery unconfirmed. Check the original message before sending to the new members.":
@@ -1500,7 +1506,7 @@ function drawAudience(list){
       return;
     }
     if(!confirm("Use this audience?\n"+recipients.join(", ")))return;
-    audience=next;pendingPost=null;$("audience").hidden=true;$("post").disabled=next.status?.restore_required===true;
+    audience=rememberAudience(next);pendingPost=null;$("audience").hidden=true;$("post").disabled=next.status?.restore_required===true;
   };
 }
 function openDecision(source){

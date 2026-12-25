@@ -100,6 +100,10 @@
 #peer-counts .peer-flag:hover{background:#654431}
 #knowledge .kb-card strong{font-size:16px;line-height:1.32;color:#edf6f1;letter-spacing:-.018em;font-weight:600;margin:10px 0 5px}
 #knowledge .kb-card:hover strong{color:var(--accent)}
+@media(forced-colors:active){
+  /* System colors may erase the current card fill and border. Mark only its title. */
+  #knowledge .kb-card[aria-current=true]>strong{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
+}
 .kb-summary{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-size:14px;line-height:1.48;color:#cfdfd7}
 #knowledge .kb-meta{display:block;font-size:12px;line-height:1.5;color:var(--sub)}
 #knowledge .kb-card .kb-meta{margin-top:auto;padding:12px 0 7px}

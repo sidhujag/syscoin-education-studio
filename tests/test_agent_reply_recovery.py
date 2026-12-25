@@ -9,7 +9,7 @@ import sqlite3
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_inference, agent_local, agent_models, agent_relay, agent_tools, agent_wasm, org_store
+from studio import agent_inference, agent_local, agent_models, agent_relay, agent_tools, agent_wasm, client_expenses, org_store
 from studio.agent import Agent, main
 from studio.agent_connector import Studio
 from tests import test_agent_discovery as discovery
@@ -311,6 +311,7 @@ class Recovery(_Peers, TestCase):
         with patch.object(agent_models, "complete", side_effect=AssertionError("Repeated inference")):
             with patch.object(self.t.reader, "use_shared", side_effect=lost):
                 self.assertEqual(self.reopen().run(steps=3)["state"], "held")
+            self.assertRaises(ValueError,self.reopen().reply_policy,goal,recover=False)
             with patch.object(agent_wasm, "run", side_effect=AssertionError("Repeated execution")):
                 self.assertEqual(self.reopen().run(goal=goal, steps=2)["text"], "driver")
         self.assertFalse(self.agent.sync())
@@ -408,3 +409,131 @@ class Recovery(_Peers, TestCase):
         self.link.revoke(self.peer)
         self.assertEqual(self.agent.run(goal=goal)["state"], "help")
         self.assertFalse(self.record(goal)["result"])
+
+
+@skipUnless(find_spec("wasmtime"),"Install the optional local tool runtime.")
+class CurrentReplyCancellation(TestCase):
+    def fixture(self):
+        f=Recovery()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        return f
+
+    def cold(self, agent):
+        return Agent(agent.path)
+
+    def prepare(self):
+        f=self.fixture()
+        agent=f.agent
+        agent.synthesize(discovery.NAME,discovery.fixture.CASES,objective=discovery.NAME)
+        goal=f.t.goal(shared=False,exact=False,contacts={"auxpow":QUESTION})
+        self.assertEqual(agent.run(goal=goal,route="bm25:passages",steps=2)["state"],"ready")
+        previous=agent.inspect()["checkpoints"][-1]
+        self.assertEqual(previous["phase"],"tool")
+        prior=previous["receipt"]["usage_ref"]
+        # Reconsider the exact previously measured observation. The fresh
+        # question is deliberately approved, as is its one local reply wake.
+        agent.replan(goal,tool="auto",shared=False,contacts={"auxpow":QUESTION},observed=prior)
+        f.t.h.reply("ask:auxpow")
+        decision=f.t.decision(goal)
+        self.assertEqual(decision["state"],"queued")
+        agent.reply_policy(goal,recover=True)
+        f.answer(decision["operation"])
+        agent.sync()
+        self.assertEqual(f.reopen().run()["next"],"tool")
+        with agent.store() as db:
+            row=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+            current=agent_tools._request(agent.actor,client_expenses.objective_id(row["objective"]),
+                                         agent_local._step(agent.identity,row).key,"run",None)[0]
+            self.assertNotEqual(prior,current)
+            self.assertEqual([r[0] for r in db.execute("SELECT ref FROM agent_tool_runs WHERE phase='run'")],[prior])
+        return f,goal,prior,current
+
+    def accounting(self,agent,prior):
+        with agent.store() as db:
+            receipt=tuple(db.execute("SELECT * FROM agent_tool_runs WHERE ref=?",(prior,)).fetchone())
+            models=db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0]
+            tools=db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0]
+        return receipt,models,tools
+
+    def test_old_tool_receipt_does_not_prevent_cancelling_a_different_unspent_step(self):
+        f,goal,prior,current=self.prepare()
+        local=self.cold(f.agent)
+        original=self.accounting(local,prior)
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No tool authorized while disconnected")):
+            self.assertEqual(local.run()["state"],"held")
+            self.assertEqual(local.reply_policy(goal,recover=False)["reply_policy"],"manual")
+            self.assertEqual(self.cold(f.agent).run()["state"],"idle")
+            self.assertEqual(self.accounting(local,prior),original)
+            with local.store() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM agent_tool_runs WHERE ref=?",(current,)).fetchone())
+        # The explicit local-only replan needs no Studio or paid model. It
+        # runs a new operation and leaves the historical receipt intact.
+        local.replan(goal,tool="auto")
+        self.assertEqual(local.run(steps=3)["text"],"driver")
+        final=self.accounting(local,prior)
+        self.assertEqual((final[0],final[2]),(original[0],original[2]+1))
+        f.t.h.llama.request.assert_called_once()
+
+    def test_current_committed_tool_receipt_blocks_cancel_until_exact_recovery(self):
+        f,goal,prior,current=self.prepare()
+        worker=self.cold(f.agent)
+        worker.connect(f.t.reader,reconcile=False)
+        original=f.t.reader.check_reply
+        checks=[]
+        def lose_after_run(*args):
+            checks.append(1)
+            if len(checks)==2:
+                raise TimeoutError("Lost peer check after local execution")
+            return original(*args)
+        before=self.accounting(worker,prior)
+        with patch.object(f.t.reader,"check_reply",side_effect=lose_after_run):
+            self.assertEqual(worker.run(goal=goal)["state"],"held")
+        self.assertEqual(len(checks),2)
+        local=self.cold(f.agent)
+        after=self.accounting(local,prior)
+        self.assertEqual((after[0],after[1],after[2]),(before[0],before[1],before[2]+1))
+        with local.store() as db:
+            exact=tuple(db.execute("SELECT * FROM agent_tool_runs WHERE ref=?",(current,)).fetchone())
+        self.assertRaises(ValueError,local.reply_policy,goal,recover=False)
+        self.assertEqual(local.run()["state"],"idle")
+        local.connect(f.t.reader,reconcile=False)
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("Current tool must not run twice")):
+            self.assertEqual(local.run(goal=goal,steps=2)["text"],"driver")
+        with local.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT * FROM agent_tool_runs WHERE ref=?",(current,)).fetchone()),exact)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
+        f.t.h.llama.request.assert_called_once()
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresCurrentReplyCancellation(CurrentReplyCancellation):
+    def setUp(self):
+        from tests.pg_fixture import pg_pool
+        self.pool=self.enterContext(pg_pool())
+        with self.pool.connection() as pg:
+            self.schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        self.secret=os.urandom(32)
+
+    def fixture(self):
+        from studio.agent_postgres import Postgres
+        from studio.pg_workspace import Workspace
+        create=Agent.create
+        def personal(path,name,**kw):
+            return create(Postgres(self.pool,"reply-cancel",self.secret) if name=="Builder" else path,name,**kw)
+        with patch.object(Agent,"create",side_effect=personal):
+            f=super().fixture()
+        with patch("studio.pg_workspace._initial_image",return_value=f.t.team.read_bytes()):
+            f.t.team=Workspace(self.pool,None)
+        f.t.reader=Studio(f.t.team,"engineering",clock=lambda:f.t.now)
+        f.link=Studio(f.t.team,"auxpow",clock=lambda:f.t.now)
+        f.agent.connect(f.t.reader,reconcile=False)
+        f.peer.connect(f.link,reconcile=False)
+        return f
+
+    def cold(self, agent):
+        from studio.agent_postgres import Postgres
+        from studio.pg_store import Pool
+        pool=Pool(self.pool.fixture_dsn,schema=self.schema)
+        self.addCleanup(pool.close)
+        return Agent(Postgres(pool,"reply-cancel",self.secret))

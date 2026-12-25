@@ -452,9 +452,18 @@ def _cancelable_hold(db, agent, row):
         return False
     if row["phase"] == "tool":
         # Local execution records its usage before the next reply check. A
-        # dropped check must recover that receipt, not start a second run.
-        return not (_present(db, "agent_model_steps") and db.execute(
-            "SELECT 1 FROM agent_model_steps WHERE goal=? AND task='tool'", (goal,)).fetchone())
+        # dropped check must recover this exact receipt, not start a second
+        # run. Earlier tool observations on a replanned goal do not consume
+        # the new step.
+        from . import agent_tools, client_expenses
+        step = agent_local._step(agent.identity, row)
+        ref = agent_tools._request(agent.actor, client_expenses.objective_id(row["objective"]),
+                                   step.key, "run", None)[0]
+        return not ((_present(db, "agent_tool_runs") and db.execute(
+            "SELECT 1 FROM agent_tool_runs WHERE actor=? AND ref=?", (agent.actor, ref)).fetchone())
+            or (_present(db, "agent_model_steps") and db.execute(
+                "SELECT 1 FROM agent_model_steps WHERE actor=? AND goal=? AND usage_ref=? AND task='tool'",
+                (agent.actor, goal, ref)).fetchone()))
     return row["phase"] == "summarize" and not agent_inference.receipt(
         db, agent.actor, agent_local._step(agent.identity, row).key)
 

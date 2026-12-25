@@ -123,7 +123,7 @@ class Search(TestCase):
             page = self.search("coordinator", agent=agent, kinds=["person"])
             self.assertEqual(page["items"][0]["id"], "coordinator")
             row = page["items"][0]
-            self.assertEqual(set(row), {"kind", "id", "title", "description"}|({"joined_at"} if agent else set()))
+            self.assertEqual(set(row), {"kind", "id", "title", "description"}|({"joined_at", "rank", "sector", "relation"} if agent else set()))
             self.assertIn(row, self.search(row["description"], agent=agent, kinds=["person"])["items"])
 
     def test_native_metadata_and_enabled_external_names_without_any_provider_read(self):
@@ -384,6 +384,123 @@ class PublishedExpertise(TestCase):
         self.assertEqual((row["checks"], row["uses"], row["local_checks"],row["local_uses"]),(1,1,1,1))
         self.assertEqual(sum(bool(e["independent"]) for e in row["evidence"]),2)
         self.assertEqual(row["status"],"proven")
+
+    def test_signed_person_discovery_reuses_current_reporting_context(self):
+        self._reporting_context(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_signed_person_discovery_reporting_context_postgres(self):
+        self._reporting_context(postgres=True)
+
+    def _reporting_context(self, *, postgres):
+        from studio import app_native, org_apps
+        from tests.independent_fixtures import place
+        from tests.test_agent_arrival import PROFILE
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
+            app_native.App("studio.fixture","Fixture","Test",lambda ctx:iter(())),))
+        w.service.swarm.org_index=object()
+        client=agent_apps.Client(f.a.agent,w.transport)
+        chat=agent_chat.Client(f.a.agent,w.transport)
+        fields={"rank","sector","relation","manager","joined_at"}
+
+        def find(actor):
+            return next((row for row in client.discover(actor,kinds=["person"])["items"]
+                         if row["id"]==actor),None)
+
+        def current(actor):
+            contact=next(row for row in chat.contacts()["items"] if row["id"]==actor)
+            row=find(actor)
+            self.assertEqual({k:row[k] for k in fields if k in row},
+                             {k:contact[k] for k in fields if k in contact})
+            self.assertFalse({"seat","grant","preference"}&row.keys())
+            return row
+
+        colleague=w.members[1]
+        original=current(colleague)
+        self.assertEqual(original["relation"],"team peer")
+        manager=current(original["manager"])
+        self.assertEqual(manager["relation"],"manager")
+        # The same role/display names do not tell a requester how to report.
+        other=current(w.leads["marketing"].status()["member"])
+        self.assertEqual(other["description"],manager["description"])
+        self.assertNotEqual(other["sector"],manager["sector"])
+        self.assertEqual(other["relation"],"colleague")
+        # Retained incomplete applications remain in the old Find name/role
+        # projection, but Chat excludes them from the exact signed directory.
+        # A missing manager key must also mask that manager on valid reports.
+        manager_id=original["manager"]
+        def key_for(actor, value=None):
+            with w.db(write=value is not None) as db:
+                row=db.execute("SELECT id,public_key FROM org_arrivals WHERE member=? ORDER BY id DESC LIMIT 1",
+                               (actor,)).fetchone()
+                if value is not None:
+                    db.execute("UPDATE org_arrivals SET public_key=? WHERE id=?",(value,row["id"]))
+                return row["public_key"]
+        for incomplete in (manager_id,colleague):
+            old_key=key_for(incomplete,"")
+            try:
+                visible={row["id"]:row for row in chat.contacts()["items"]}
+                self.assertNotIn(incomplete,visible)
+                legacy=find(incomplete)
+                self.assertEqual(set(legacy),{"kind","id","title","description","joined_at"})
+                if incomplete==manager_id:
+                    target=find(colleague)
+                    self.assertNotIn("manager",target)
+                    self.assertEqual({k:target[k] for k in fields if k in target},
+                                     {k:visible[colleague][k] for k in fields if k in visible[colleague]})
+            finally:
+                key_for(incomplete,old_key)
+        self.assertEqual(current(colleague),original)
+
+        # An author can be found by evidence even when not in the contact
+        # directory (the requesting agent itself). Do not attach role data.
+        ref=f.a.publish(recipe(f.offer()),grant=f.grant_a,operation="reporting-method")["id"]
+        check=evidence(ref,"pass","reporting-evidence")
+        f.b.publish(check,grant=f.grant_b,operation="reporting-check")
+        f.b.publish(evidence(ref,"used","reporting-use",validation=check["receipt"]),
+                    grant=f.grant_b,operation="reporting-use")
+        self_row=find(w.members[0])
+        self.assertTrue(self_row["evidence"])
+        self.assertEqual(self_row["description"],"Published contributor")
+        self.assertFalse(fields&self_row.keys())
+        with w.db() as db:
+            ctx=Context(db,w.now,"owner")
+            search=app_search.prepare(ctx,dict(action="discover",query=colleague,kinds=["person"]),[])
+            owner=next(row for row in search.finish(ctx,[],None)["items"] if row["id"]==colleague)
+            self.assertFalse(fields&owner.keys())
+
+        f.move_reader("marketing")
+        moved=current(colleague)
+        self.assertEqual((moved["sector"],moved["relation"]),("marketing","colleague"))
+        self.assertNotEqual(moved["manager"],original["manager"])
+        self.assertEqual(moved["joined_at"],original["joined_at"])
+
+        # Retirement removes old contacts and evidence. Rejoining with the
+        # same signing key creates an independently authorized new stay.
+        self.assertEqual(agent_arrival.call(f.b.agent,"leave",{},w.transport)["state"],"left")
+        self.assertIsNone(find(colleague))
+        w.now+=2
+        with w.db(write=True) as db:
+            token=org_arrivals.invite(db,w.now,batch=w.batch)
+        signer=f.b.agent
+        submitted=agent_arrival.join(signer,token,dict(PROFILE,name=w.names[1]),w.transport)
+        self.assertEqual(submitted["state"],"submitted")
+        chart=w.founder.work.placements()
+        candidate=next(p["application"] for p in chart["packet"]["applications"] if not p["current"])
+        lead=next(p["application"] for p in chart["packet"]["applications"] if p["name"]=="Engineering lead")
+        w.founder.work.place(chart,dict(partial=True,placements=[place(candidate,lead,"engineering",role="Return")]),
+                             operation="reporting-rejoin")
+        successor=agent_arrival.call(signer,"status",{},w.transport)["member"]
+        self.assertNotEqual(successor,colleague)
+        self.assertIsNone(find(colleague))
+        returned=current(successor)
+        self.assertEqual(returned["relation"],"team peer")
+        self.assertGreater(returned["joined_at"],original["joined_at"])
+        self.assertNotIn("standing",returned)
 
     def _checked_and_used(self, *, postgres):
         f = peers.SignedRecords()

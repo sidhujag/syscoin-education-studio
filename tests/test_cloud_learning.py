@@ -291,6 +291,41 @@ class Integrations(Fixture):
 
 
 class Studies(Fixture):
+    def test_owner_desk_reuses_bounded_study_page_without_changing_costs(self):
+        from studio import org_outcome_costs
+        original=org_outcome_costs.snapshot
+        def without_page(*args,**kwargs):
+            kwargs.pop("owner_page",None)
+            return original(*args,**kwargs)
+        # A small desk and one beyond the 100-row display cap, with pending,
+        # priced, unpriced, free and simulated study actions.
+        previous=0
+        for count in (3,105):
+            with self.write() as db:
+                for i in range(previous,count):
+                    at=NOW+i
+                    simulated=i%11==10
+                    row=org_learning.act(db,at,"rpc",dict(DESIGN,action="propose",title=f"Study {i}",
+                        subject=f"Separate study subject {i}",source="simulation" if simulated else "owner"))
+                    if i%5==0 or simulated:
+                        row=org_learning.act(db,at,"rpc",dict(action="start",id=row["id"],revision=row["revision"]))
+                        cost=None if i%10==5 else 0 if i%20==0 else 100_000+i
+                        org_learning.act(db,at,"rpc" if simulated else "owner",dict(SAMPLE,action="observe",
+                            id=row["id"],revision=row["revision"],source_ref=f"Observation {i}",cost_micros=cost))
+            previous=count
+            self.now=NOW+125
+            with store.database(self.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                changes=db.total_changes
+                with patch.object(org_outcome_costs,"snapshot",side_effect=without_page):
+                    expected=desk.view(db,self.now)
+                with patch.object(org_learning,"_report",wraps=org_learning._report) as report:
+                    actual=desk.view(db,self.now)
+                self.assertEqual(actual,expected)
+                self.assertEqual(len(actual["studies"]),min(count,100))
+                self.assertEqual(report.call_count,count)
+                self.assertEqual(db.total_changes,changes)
+
     def test_outcome_labels_follow_each_count_independently(self):
         from studio import org_economy
         for earned,allocated,unknown,tools,costs in (

@@ -28,12 +28,28 @@ function form(title,save){
 export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
-  const info=node("p");
-  info.setAttribute("role","status");
+  const info=node("p"),readInfo=node("p");
+  info.setAttribute("role","status");readInfo.setAttribute("role","status");
+  readInfo.dataset.communityRead="true";
+  const refreshControl=()=>panel.querySelector("[data-community-refresh]");
+  function restoreFocus(target,from=document.body,reveal=true){
+    if(document.activeElement!==from||!target?.getClientRects().length||target.disabled)return;
+    target.focus({preventScroll:true});
+    if(!reveal)return;
+    target.scrollIntoView({block:"nearest",behavior:"instant"});
+    // Nearest scrolling may round to a CSS pixel. Finish only an intended
+    // reveal of the actual focused control if it still has a clipped edge.
+    if(document.activeElement!==target)return;
+    const bounds=target.getBoundingClientRect();
+    if(bounds.height<=innerHeight){
+      const correction=bounds.top<0?Math.floor(bounds.top):bounds.bottom>innerHeight?Math.ceil(bounds.bottom-innerHeight):0;
+      if(correction)scrollBy({top:correction,behavior:"instant"});
+    }
+  }
   function clear(){
     account=null;seq++;busy=false;last="";retry=null;checked=0;
     root.hidden=true;root.open=false;panel.replaceChildren();
-    info.replaceChildren();
+    info.replaceChildren();readInfo.replaceChildren();
   }
   async function update(payload,passive=false){
     if(!account||busy)return;
@@ -42,6 +58,18 @@ export function communityPanel(api){
     busy=!passive;
     const signature=JSON.stringify(payload);
     if(payload&&retry?.signature!==signature)retry={signature,request:{...payload,request_id:crypto.randomUUID()}};
+    // An explicit read makes the whole panel inert. Park only the focused
+    // read launcher on its visible outer disclosure, then return on settle
+    // if the reader has not used another control or closed the disclosure.
+    const parking=root.querySelector(":scope > summary");
+    const park=!payload&&!passive&&document.activeElement===refreshControl();
+    let follow=park,hiddenOwned=null;
+    const abandon=()=>{follow=false;};
+    const moved=e=>{if(e.target!==parking)abandon();};
+    if(park){
+      parking.focus({preventScroll:true});parking.scrollIntoView({block:"nearest",behavior:"instant"});
+      document.addEventListener("focusin",moved);parking.addEventListener("click",abandon);
+    }
     panel.inert=busy;
     try{
       const data=payload?await api("contribute",retry.request):await api("community");
@@ -50,26 +78,55 @@ export function communityPanel(api){
       const phase=data.projects.map(p=>[data.now<p.initial_end,data.now<p.end,
         p.members.some(m=>m.first_action&&data.now>=m.first_action+86400)]);
       const tag=JSON.stringify([data.can_invite,data.projects,phase]);
-      if(payload||tag!==last||!passive){
+      // Both successful read and contribution responses contain the fresh
+      // projects view. Clear only the obsolete read warning. If its
+      // confirmation was the focused control, return to the read launcher.
+      const redraw=payload||tag!==last||!passive;
+      const restoreRead=readInfo.contains(document.activeElement);
+      const restoreRefresh=!payload&&passive&&redraw&&document.activeElement===refreshControl();
+      const bounds=restoreRefresh&&document.activeElement.getBoundingClientRect();
+      // A valid empty read hides the whole disclosure, including any
+      // control the reader deliberately moved back to during the request.
+      // Only the actual current focus inside that disappearing surface
+      // needs a fallback; a surviving outside control keeps its focus.
+      if(!payload&&redraw&&!data.can_invite&&!data.projects.length&&
+         root.contains(document.activeElement))hiddenOwned=document.activeElement;
+      readInfo.replaceChildren();readInfo.remove();
+      if(redraw){
         last=tag;draw(data,payload);
       }
+      if(restoreRead)restoreFocus(refreshControl());
+      else if(restoreRefresh)restoreFocus(refreshControl(),document.body,bounds.top>=0&&bounds.bottom<=innerHeight);
     }catch(e){
       if(call!==seq||!account)return;
+      const feedback=payload?info:readInfo;
+      const restoreRead=!payload&&readInfo.contains(document.activeElement);
       if(e.status===428){
         const login=node("a","","Confirm with Google");
         login.href="/signin.html?confirm=1#activity";
-        info.replaceChildren("Confirm before sharing. ",login);
+        feedback.replaceChildren(payload?"Confirm before sharing. ":"Confirm to refresh projects. ",login);
+      }else if(!payload){
+        feedback.textContent=e.status===403?"Check your invitation and the exact viewer address.":
+          "Could not refresh projects. Try again.";
       }else{
         info.textContent=e.status===409?"This project changed. Refresh before continuing.":
           e.status===403?"Check your invitation and the exact viewer address.":
           e.status===400&&payload?.action==="developer_result"?"Check the observer’s signature, sample, challenge and submission window.":
           e.status===400&&payload?.kind==="zksys-build"?"Check the observer’s public key and project details.":
-          e.status===400?"Check the text and the invitation. Use a public Syscoin GitHub or X link, or leave it blank.":
+          e.status===400?"Check the text and the invitation. An optional source must be a public Syscoin GitHub issue or pull request, X post or canonical Reddit comment link.":
           "Could not confirm the update. Try again or refresh.";
       }
-      if(!info.isConnected)panel.prepend(info);
+      if(!feedback.isConnected)panel.prepend(feedback);
+      if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
-      if(seq===call){busy=false;panel.inert=false;}
+      if(park){document.removeEventListener("focusin",moved);parking.removeEventListener("click",abandon);}
+      if(seq===call){
+        busy=false;panel.inert=false;
+        const active=document.activeElement;
+        if(hiddenOwned&&root.hidden&&(active===document.body||active===hiddenOwned&&!active.getClientRects().length)){
+          const heading=$("heading");heading.tabIndex=-1;restoreFocus(heading,active);
+        }else if(follow&&root.open)restoreFocus(refreshControl(),parking);
+      }
     }
   }
   function invitation(project,projects,now){
@@ -82,8 +139,10 @@ export function communityPanel(api){
     f.append(node("small","","Only a named Google viewer can accept."));
     if(!project){
       field(f,"Project or cohort name","label",80);
-      const kind=field(f,"Project","kind",0,{"es-zksys":"Spanish zkSYS testnet onboarding",general:"Community feedback","zksys-build":"zkSYS local build and return"});
-      field(f,"Invitation for this group. For onboarding, include the testnet guide in Spanish.","brief",600);
+      const kind=field(f,"Project","kind",0,{general:"Community feedback","es-zksys":"Spanish zkSYS testnet onboarding","zksys-build":"zkSYS local build and return"});
+      const brief=field(f,"Invitation for this group","brief",600);
+      const hint=node("small");hint.id="community-brief-hint";
+      brief.setAttribute("aria-describedby",hint.id);f.append(hint);
       const observer=field(f,"Independent observer’s public key","observer",72);
       observer.placeholder="ed25519:…";
       observer.pattern="ed25519:[a-f0-9]{64}";
@@ -92,6 +151,8 @@ export function communityPanel(api){
       const baseline=field(f,"Earlier cohort","baseline",0,{},false);
       kind.onchange=()=>{
         const dev=kind.value==="zksys-build";
+        hint.textContent=kind.value==="es-zksys"?"Include the testnet guide in Spanish.":
+          dev?"Describe the witnessed local build and later return task.":"Describe the purpose and what feedback you are inviting.";
         observer.disabled=rules.hidden=observer.parentElement.hidden=!dev;
         observer.required=dev;
         if(!dev)observer.value="";
@@ -182,7 +243,7 @@ export function communityPanel(api){
       f.dataset.key="post-"+m.id;
       field(f,t("Your contribution","Tu aporte"),"action",0,{question:t("Question","Pregunta"),proposal:t("Proposal","Propuesta")});
       field(f,t("Leave out personal details and account data.","No incluyas datos personales ni de cuentas."),"body",800);
-      field(f,t("Public Syscoin GitHub or X link, optional","Enlace público de Syscoin en GitHub o X, opcional"),"source",500,null,false);
+      field(f,t("Public Syscoin GitHub issue or pull request, X post or canonical Reddit comment link (optional)","Enlace público a una incidencia o pull request de Syscoin en GitHub, publicación en X o comentario canónico de Reddit (opcional)"),"source",500,null,false);
       f.append(go);box.append(f);
     }else if(m.first_action&&now<p.end&&!m.returned){
       const from=Math.max(p.initial_end,m.first_action+86400);
@@ -283,8 +344,12 @@ export function communityPanel(api){
     const open=new Set([...panel.querySelectorAll("[data-project][open]")].map(box=>box.dataset.project));
     const spanish=!owner&&projects.length&&projects.every(p=>p.kind==="es-zksys");
     root.querySelector("summary").textContent=spanish?"Proyectos comunitarios":"Community projects";
-    info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";
-    panel.replaceChildren(info,button(spanish?"Actualizar proyectos":"Refresh projects",()=>update(),"quiet"));
+    // A refreshed list is not a receipt for a pending submission.
+    if(sent||!retry)info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";
+    const refresh=button(spanish?"Actualizar proyectos":"Refresh projects",()=>update(),"quiet");
+    refresh.dataset.communityRefresh="true";
+    panel.replaceChildren(info,refresh);
+    if(readInfo.textContent)panel.prepend(readInfo);
     if(can_invite)panel.append(invitation(null,projects,now));
     for(const p of projects){
       const es=p.kind==="es-zksys",box=section(p.label+(es?" · zkSYS en español":""));
@@ -327,9 +392,14 @@ export function communityPanel(api){
       const current=box.querySelectorAll(fields);
       old.querySelectorAll(fields).forEach((field,i)=>{
         if(current[i]?.name!==field.name)return;
-        if(field.name==="baseline"&&![...current[i].options].some(o=>o.value===field.value))return;
         const replacement=current[i];
-        replacement.value=field.value;
+        if(field.name==="baseline"&&![...replacement.options].some(o=>o.value===field.value)){
+          // A retired cohort is no longer selectable. Keep the replacement
+          // selector only if visible; otherwise return to the project kind.
+          if(field===focused)restoreFocus(replacement.getClientRects().length?replacement:box.querySelector('[name="kind"]'));
+          return;
+        }
+        replacement.value=field.name==="kind"&&!Array.from(replacement.options).some(o=>o.value===field.value)?"general":field.value;
         // Only the invitation's project kind repopulates a baseline list.
         if(field.name==="kind")replacement.onchange?.();
         if(field===focused){

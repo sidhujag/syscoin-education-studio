@@ -278,14 +278,13 @@ def menu(agent, *, public=False):
 
 def use(agent, entry, purpose, arguments, operation, *, current):
     """One authenticated owner action, including the exact receipt on retry."""
-    from .agent_session_tools import separate_receipts
     agent_store.identifier(operation)
     agent_store.text(purpose,240)
     if not isinstance(arguments,dict):
         return dict(state="held")
     with agent.store(write=True) as db:
         scope = agent_memory.owner(db)
-        if not scope or not current(db) or not separate_receipts(db):
+        if not scope or not current(db):
             return dict(state="held")
         checksum = digest([scope,entry,purpose,arguments])
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_session_commands'").fetchone():

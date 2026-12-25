@@ -42,28 +42,6 @@ def _calls(remote, settings, keys):
     return sorted(calls),digest([remote.id,remote.agent.id,raw])
 
 
-def separate_receipts(db):
-    """Upgrade the first-used ledger in the caller's write transaction.
-
-    Earlier workers used one name for two incompatible tables. A rename
-    keeps both in-flight and terminal rows, including the original keys and
-    WITHOUT ROWID constraint. Never guess or overwrite a conflicting ledger.
-    """
-    columns = tuple(r[1] for r in db.execute("PRAGMA table_info(agent_session_actions)"))
-    if not columns:
-        return True
-    if columns==("operation","checksum","summary"):
-        target = "agent_session_commands"
-    elif columns==("request","call_id","stamp","kind","output","accepted"):
-        target = "agent_session_callbacks"
-    else:
-        return False
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (target,)).fetchone():
-        return False
-    db.execute(f"ALTER TABLE agent_session_actions RENAME TO {target}")
-    return True
-
-
 def _reserve(db, request, calls, stamp):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_session_callbacks(
         request TEXT,call_id TEXT,stamp TEXT,kind TEXT,output TEXT,accepted INTEGER DEFAULT 0,
@@ -125,7 +103,7 @@ def resolve(agent,job,settings,api,remote,authorized,keys,*,cooling):
     try:
         calls, stamp = _calls(remote,settings,keys)
         with agent.store(write=True) as db:
-            if not authorized(db) or not separate_receipts(db):
+            if not authorized(db):
                 return False
             outputs, accepted = _reserve(db,job["request"],calls,stamp)
         if accepted:

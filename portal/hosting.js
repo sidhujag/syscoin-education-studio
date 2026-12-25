@@ -136,8 +136,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       };
       actions.append(b);
     }
-    // On older servers only a pending email identifies the selected coordinator.
-    const current=!founder()||(team.founder_email_ref===undefined?pending:team.founder_email_ref===item.ref);
+    const current=!founder()||team.founder_email_ref===item.ref;
     if(valid&&current&&maySend()&&(pending||item.state==="expired"&&!emailPending()))
       button("email_reissue","Reissue","Send a fresh invitation to "+label+"? Any original note stays the same. Previous links will stop working.");
     if(valid&&current&&pending)button("email_revoke","Revoke","Revoke the invitation for "+label+"?");

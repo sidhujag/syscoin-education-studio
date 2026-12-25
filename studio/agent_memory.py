@@ -114,7 +114,7 @@ def orientation(db, reply):
     data = view.get("orientation") if isinstance(view, dict) else None
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_guidance'").fetchone():
         db.execute("DELETE FROM arrival_guidance")
-    if not scope or not isinstance(data, dict) or set(data) not in ({"note"}, {"note", "direction"}):
+    if not scope or not isinstance(data, dict) or set(data) != {"note"}:
         return
     try:
         from .client_invites import orientation_note

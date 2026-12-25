@@ -1,6 +1,7 @@
 """Current organizational evidence, read-only on one owner's profile."""
 from dataclasses import replace
-from unittest import TestCase
+import os
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import org_knowledge, org_standing, org_store as store, org_worklog
@@ -93,6 +94,60 @@ class Standing(TestCase):
         self.assertEqual(counts(), (1, 1))
         c.a.withdraw(key, grant=c.grant_a, operation="remove")
         self.assertEqual(counts(), (1, 0))
+
+    def test_current_tenure_is_the_same_for_owner_colleague_and_placement_review(self):
+        self._tenure(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_current_tenure_postgres(self):
+        self._tenure(postgres=True)
+
+    def _tenure(self, *, postgres):
+        from studio import agent_arrival, agent_chat, cloud_assembly
+        from tests.independent_fixtures import place
+        c = self.fixture(records.SignedRecords)
+        c.start(postgres=postgres)
+        w=c.w
+        signer=c.b.agent
+        name=w.names[1]
+        old=c.b.sync()["actor"]
+        def profile():
+            review=w.founder.work.placements()
+            return review,next(p for p in review["packet"]["applications"] if p["name"]==name)
+        def tenure(actor):
+            with w.db() as db:
+                owner=org_standing.view(db,actor,w.now)
+            contact=next(p for p in agent_chat.Client(c.a.agent,w.transport).contacts()["items"] if p["id"]==actor)
+            _,member=profile()
+            self.assertEqual(owner["joined_at"],contact["joined_at"])
+            self.assertEqual(member["joined_at"],contact["joined_at"])
+            return owner["joined_at"]
+        first=tenure(old)
+        w.now+=60
+        review,member=profile()
+        role=dict(application=member["application"],role="New work",**member["assignment"])
+        w.founder.work.place(review,dict(partial=True,placements=[role]),operation="role-change")
+        self.assertEqual(tenure(old),first)
+        w.now+=60
+        agent_arrival.call(signer,"leave",{},w.transport)
+        with w.db() as db:
+            with self.assertRaises(store.Conflict):
+                org_standing.view(db,old,w.now)
+        token=cloud_assembly.change(w.service,dict(action="invite",batch=w.batch),
+                                    authorize=lambda:True)["invitation"]
+        agent_arrival.join(signer,token,dict(name=name,role="Returning contributor",region="Global",
+                           qualifications="Build checks",introduction="Returning to the team."),w.transport)
+        review,candidate=profile()
+        self.assertFalse(candidate["current"])
+        self.assertNotIn("joined_at",candidate)
+        lead=next(p["application"] for p in review["packet"]["applications"] if p["name"]=="Engineering lead")
+        w.founder.work.place(review,dict(partial=True,placements=[place(candidate["application"],lead,"engineering",
+                                    role="New work")]),operation="return-role")
+        new=agent_arrival.call(signer,"status",{},w.transport)["member"]
+        self.assertNotEqual(old,new)
+        name=next(p["name"] for p in agent_chat.Client(c.a.agent,w.transport).contacts()["items"] if p["id"]==new)
+        self.assertEqual(tenure(new),w.now)
+        self.assertGreater(tenure(new),first)
 
     def test_owner_task_link_loads_only_the_requested_branch_and_matches_full_history(self):
         c = self.fixture(tasks.Tasks)

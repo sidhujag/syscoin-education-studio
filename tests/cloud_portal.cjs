@@ -14915,6 +14915,43 @@ for(const width of [320,1180])for(const mode of ["offscreen reset","offscreen pa
  assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="assembly").length,count);
 });
 
+
+for(const width of [320,1180])for(const mode of ["wheel","wheel return","raw","raw return","native Tab stationary","wheel newer focus","explicit reset after wheel","resize stationary","resize wheel","resize raw","wheel before resize"])test("Shared goal retirement live reader · "+mode+" at "+width,async t=>{
+ const access={...accessView,enabled:true,explicit:true,goal:"Current direction"};
+ const {p,posts,reads,handlers,config,team}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});
+ await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+ const goal=p.locator("#shared-goal"),save=p.locator("#shared-save"),reset=p.locator("#shared-reset"),newer=p.locator("#hosting > summary");
+ await goal.fill("Unsaved improvement");
+ const explicit=mode.startsWith("explicit"),action=explicit?reset:save;
+ if(mode==="native Tab stationary")await p.keyboard.press("Tab");
+ else await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geom=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,y:scrollY,top:r.top,bottom:r.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=-.5&&r.bottom<=innerHeight+.5,max:document.documentElement.scrollHeight-innerHeight};});
+ const initial=await geom();assert.ok(initial.hit&&initial.full&&await action.evaluate(el=>el===document.activeElement),JSON.stringify(initial));
+ const started=Promise.withResolvers(),held=Promise.withResolvers();handlers.settings=()=>{started.resolve();return held.promise;};
+ const count=reads.filter(x=>x==="assembly").length;
+ if(!explicit){await p.clock.fastForward(5200);await started.promise;}
+ const wheel=async(delta,target)=>{await p.mouse.move(6,160);await p.mouse.wheel(0,delta);await p.waitForFunction(y=>scrollY===y,target);await p.waitForTimeout(160);};
+ const raw=async y=>{await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),y);await p.waitForFunction(y=>scrollY===y,y);await p.waitForTimeout(160);};
+ if(mode==="wheel before resize")await wheel(12,initial.y+12);
+ if(mode.includes("resize")){
+   await p.setViewportSize({width:width===320?568:1180,height:300});await p.waitForTimeout(150);
+ }
+ const start=await geom();assert.ok(start.full&&start.hit,JSON.stringify(start));
+ if(mode.includes("wheel")&&mode!=="wheel before resize"){await wheel(12,start.y+12);if(mode.includes("return"))await wheel(-12,start.y);}
+ if(mode.includes("raw")){await raw(start.y+12);if(mode.endsWith("return"))await raw(start.y);}
+ if(mode==="wheel newer focus")await newer.focus();
+ const chosen=await geom();assert.ok(chosen.full&&chosen.hit,JSON.stringify(chosen));
+ await p.evaluate(()=>{window.goalRetirementReveals=[];const old=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="shared-goal")goalRetirementReveals.push(this.id);return old.apply(this,args);};});
+ if(explicit){await p.keyboard.press("Enter");await reset.waitFor({state:"hidden"});assert.equal(await goal.inputValue(),access.goal);}
+ else {config.shared_work=team.access={...access,revision:2,preview:"shared-2",goal:"New current direction"};held.resolve(config);await p.locator("#shared-overview").filter({hasText:"New current direction"}).waitFor();assert.ok(await save.isDisabled());assert.equal(await goal.inputValue(),"Unsaved improvement");}
+ const after=await geom(),reveals=await p.evaluate(()=>goalRetirementReveals);console.log("SHARED_GOAL_LIVE_READER",JSON.stringify({width,mode,initial,chosen,after,reveals}));
+ if(mode==="wheel newer focus")assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ else assert.ok(await goal.evaluate(el=>el===document.activeElement));
+ if(explicit||mode==="native Tab stationary"||mode==="resize stationary")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ else {assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));assert.deepEqual(reveals,[]);}
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="assembly").length,count);
+});
+
 test("Shared work · a newer goal protects an unsaved draft from background refresh",async t=>{
   const access={...accessView,goal:"Starting point",enabled:true,explicit:true};
   const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,config,team,posts}=f;

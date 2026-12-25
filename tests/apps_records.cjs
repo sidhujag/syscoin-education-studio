@@ -190,6 +190,39 @@ for(const width of [320,1320])test("Data-only tables preserve cells and exact so
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
   assert.deepEqual(await p.evaluate(()=>actions),["tools","describe","call"]);
 });
+test("Table scroll instructions follow actual clipping, text size and panel width",async t=>{
+  const data={comparison:{columns:["Agent","Status","Note"],rows:[["Aster","Working","Ready"]]}};
+  const p=await mount(t,320,{summary:"Team overview",data});
+  const region=p.getByRole("region",{name:"Comparison scroll area"});
+  const tip=p.getByText("Scroll sideways to see more columns.");
+  const clipped=()=>region.evaluate(el=>el.scrollWidth>el.clientWidth+1);
+  assert.equal(await clipped(),false);
+  assert.equal(await tip.isVisible(),false);
+  assert.equal(await region.getAttribute("aria-describedby"),null);
+  // Three columns can clip at a larger text size, even though the older
+  // column-count heuristic hid this instruction.
+  await p.evaluate(()=>document.documentElement.style.fontSize="22px");
+  await tip.waitFor({state:"visible"});
+  assert.equal(await clipped(),true);
+  assert.equal(await region.getAttribute("aria-describedby"),await tip.getAttribute("id"));
+  await region.focus();
+  await p.keyboard.press("ArrowRight");
+  await p.waitForFunction(()=>document.querySelector(".ap-table").scrollLeft>0);
+  await p.setViewportSize({width:1320,height:846});
+  await tip.waitFor({state:"hidden"});
+  assert.equal(await clipped(),false);
+  assert.equal(await region.getAttribute("aria-describedby"),null);
+  // No stale instructions or focus loss after resizing a visible result.
+  assert.ok(await region.evaluate(el=>document.activeElement===el));
+  assert.deepEqual(await p.evaluate(()=>actions),["tools","describe","call"]);
+});
+test("Four compact columns do not need a false scroll affordance",async t=>{
+  const data={comparison:{columns:["A","B","C","D"],rows:[[1,2,3,4]]}};
+  const p=await mount(t,390,{summary:"Four measures",data});
+  const region=p.getByRole("region",{name:"Comparison scroll area"});
+  assert.equal(await region.evaluate(el=>el.scrollWidth>el.clientWidth+1),false);
+  assert.equal(await p.getByText("Scroll sideways to see more columns.").isVisible(),false);
+});
 test("Unknown and mismatched table shapes stay ordinary exact data",async t=>{
   const data={wrongWidth:{columns:["A","B"],rows:[[1]]},
     duplicate:{columns:["A","A"],rows:[[1,2]]},

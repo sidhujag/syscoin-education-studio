@@ -227,10 +227,21 @@ function resultBody(result,choose){
           body.append(tr);
         }
         table.append(head,body);
-        const scroll=div("table",table);
+        const scroll=div("table",table),tip=node("small","ap-table-hint","Scroll sideways to see more columns.");
         scroll.tabIndex=0;scroll.role="region";scroll.ariaLabel=table.ariaLabel+" scroll area";
-        return div("table-wrap"+(columns.length>=4?" ap-table-wide":""),scroll,
-          node("small","ap-table-hint","Scroll sideways to see more columns."));
+        tip.id="table-hint-"+id();tip.hidden=true;
+        const wrap=div("table-wrap",scroll,tip);
+        // Column count is not a measure of overflow. The panel can resize,
+        // use larger text, or be docked inside a narrower conversation.
+        const observer=new ResizeObserver(()=>{
+          if(!wrap.isConnected){observer.disconnect();return;}
+          const clipped=scroll.clientWidth>0&&scroll.scrollWidth>scroll.clientWidth+1;
+          tip.hidden=!clipped;
+          if(clipped)scroll.setAttribute("aria-describedby",tip.id);
+          else scroll.removeAttribute("aria-describedby");
+        });
+        observer.observe(scroll);observer.observe(table);
+        return wrap;
       }
     }
     if(array){
@@ -313,7 +324,7 @@ function field(schema,required,native,textBytes=0){
   if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||exact(v)||["string","boolean","number"].includes(typeof v))){
     const input=node("select");
     input.append(new Option(required?"Choose…":"Use default",""));
-    const labels=choices.map(v=>native&&kind==="boolean"?display(v):exact(v)?v.rawJSON:String(v));
+    const labels=choices.map(v=>textBytes&&v===""?"Empty text":native&&kind==="boolean"?display(v):exact(v)?v.rawJSON:String(v));
     const distinct=new Set(labels).size===choices.length;
     choices.forEach((v,i)=>input.append(new Option(distinct?labels[i]:JSON.stringify(v),String(i))));
     const index=choices.length===1&&required?0:choices.findIndex(v=>v===schema.default||
@@ -335,7 +346,10 @@ function field(schema,required,native,textBytes=0){
     input.type="text";input.inputMode="numeric";
   }
   if(schema.default!=null)input.value=wide?schema.default.rawJSON:String(schema.default);
-  const value=()=>input.value===""?undefined:kind==="string"?input.value:
+  // The signed card schema requires the key, not nonempty text. Preserve an
+  // allowed empty required string, while leaving a blank optional input out.
+  const allowsEmpty=Boolean(textBytes&&required&&kind==="string"&&(schema.minLength??0)===0);
+  const value=()=>input.value===""?(allowsEmpty?"":undefined):kind==="string"?input.value:
     wide?(/^-?(?:0|[1-9]\d*)$/.test(input.value)?JSON.rawJSON(input.value):NaN):input.valueAsNumber;
   input.addEventListener("input",()=>{
     const length=Array.from(input.value).length;
@@ -347,7 +361,7 @@ function field(schema,required,native,textBytes=0){
       kind==="string"&&length>schema.maxLength?"Use at most "+schema.maxLength+" characters.":
       kind==="string"&&textBytes&&new TextEncoder().encode(input.value).length>textBytes?"Use at most "+textBytes+" UTF-8 bytes.":"");
   });
-  return {input,value};
+  return {input,value,allowsEmpty};
 }
 function selectedTarget(choice,app=null,tool=null){
   const target=div("target");
@@ -387,7 +401,8 @@ function operationForm(app,tool,draft,submit,choice,interaction){
     }
     const wrap=node("label","ap-field",title),input=entry.input;
     if(!needed)wrap.append(node("small","","Optional"));
-    input.required=needed;input.ariaLabel=title;input.dataset.returnKey="field:"+key;
+    else if(entry.allowsEmpty)wrap.append(node("small","","Can be blank"));
+    input.required=needed&&!entry.allowsEmpty;input.ariaLabel=title;input.dataset.returnKey="field:"+key;
     if(app?.native&&needed&&key==="confirm"&&s.type==="boolean"){
       input.addEventListener("input",()=>input.setCustomValidity(
         entry.value()===false?"Choose Yes to continue, or go back to leave this unchanged.":""));

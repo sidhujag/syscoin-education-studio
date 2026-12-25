@@ -648,10 +648,15 @@ class Appearance(TestCase):
             active=agent_activity._current.get()
             local=active.reporter.sessions[active]
             deadline=time.monotonic()+2
-            while "working" not in reports and time.monotonic()<deadline:
+            # A previous model decision may already have reported working,
+            # then waiting. Wait for Studio's current state during this
+            # image dispatch, not a working report from the previous step.
+            while True:
+                with self.team.db() as db:
+                    reported=cloud_presence.reported(db,self.team.now).get("coordinator",{}).get("state")
+                if reported=="working" or time.monotonic()>=deadline:
+                    break
                 time.sleep(.01)
-            with self.team.db() as db:
-                reported=cloud_presence.reported(db,self.team.now).get("coordinator",{}).get("state")
             observed.append((local,reported))
             raise OSError("The provider reply was lost.")
         agent=self.team.agent

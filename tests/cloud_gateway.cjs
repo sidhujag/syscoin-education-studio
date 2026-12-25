@@ -2,7 +2,7 @@
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const {execFileSync}=require("node:child_process");
-const {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,symlinkSync,truncateSync,writeFileSync}=require("node:fs");
+const {mkdirSync,mkdtempSync,readFileSync,readdirSync,renameSync,rmSync,linkSync,symlinkSync,truncateSync,writeFileSync}=require("node:fs");
 const {tmpdir}=require("node:os");
 const path=require("node:path");
 const config=require("../vercel.json");
@@ -76,6 +76,68 @@ test("The root Vercel build publishes only approved static assets and excludes p
   assert.ok(style>=0);
   for(const css of ["portraits.css","call-media.css","stage.css"])
     assert.ok(page.indexOf('href="/'+css+'"')>style,css);
+});
+
+test("Portal build rejects missing or linked sources before private preparation or publishing",t=>{
+  const cwd=mkdtempSync(path.join(tmpdir(),"studio-portal-sources-"));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  for(const dir of ["portal","scripts","studio"])mkdirSync(path.join(cwd,dir));
+  const write=(file,data)=>writeFileSync(path.join(cwd,file),data);
+  for(const file of ["scripts/build_portal.py",stageHelper,mediaCatalog])
+    write(file,readFileSync(path.join(__dirname,"..",file)));
+  write("studio/cloud_snapshot.py","def package(): raise RuntimeError('unexpected preparation')");
+  write("scripts/setup_org_models.py","def main(argv): raise RuntimeError('unexpected model setup')");
+  for(const file of assets)write("portal/"+file,file);
+  const build=()=>execFileSync("python3",["-B","scripts/build_portal.py"],
+    {cwd,env:{PATH:process.env.PATH,...noMedia},stdio:"pipe"});
+  // Never stage file contents from outside the explicitly approved source tree.
+  write(".env","SYNTHETIC_PRIVATE_VALUE=not-a-real-secret");
+  rmSync(path.join(cwd,"portal/app.js"));
+  symlinkSync("../.env",path.join(cwd,"portal/app.js"));
+  assert.throws(build,/Missing or linked portal asset: app.js/);
+  assert.ok(!readdirSync(cwd).includes("public"));
+  rmSync(path.join(cwd,"portal/app.js"));
+  assert.throws(build,/Missing or linked portal asset: app.js/);
+  assert.ok(!readdirSync(cwd).includes("public"));
+  write("portal/app.js","app.js");
+  renameSync(path.join(cwd,"portal"),path.join(cwd,"linked-assets"));
+  symlinkSync("linked-assets",path.join(cwd,"portal"));
+  assert.throws(build,/Missing or linked portal source directory/);
+  assert.ok(!readdirSync(cwd).includes("public"));
+});
+
+test("Portal build rejects multiply-linked approved paths before copying",t=>{
+  const cwd=mkdtempSync(path.join(tmpdir(),"studio-portal-alias-"));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  for(const dir of ["portal","scripts","studio"])mkdirSync(path.join(cwd,dir));
+  const write=(file,data)=>writeFileSync(path.join(cwd,file),data);
+  for(const file of ["scripts/build_portal.py",stageHelper,mediaCatalog])
+    write(file,readFileSync(path.join(__dirname,"..",file)));
+  write("studio/cloud_snapshot.py","def package(): pass");
+  write("scripts/setup_org_models.py","def main(argv): pass");
+  for(const file of assets)write("portal/"+file,file);
+  write("LICENSE",license);
+  write("fixture.txt","ordinary synthetic fixture");
+  const build=()=>execFileSync("python3",["-B","scripts/build_portal.py"],
+    {cwd,env:{PATH:process.env.PATH,...noMedia},stdio:"pipe"});
+  for(const [file,expected] of [["portal/app.js",/Missing or linked portal asset/],
+                                ["LICENSE",/original repository license/]]){
+    const target=path.join(cwd,file),original=readFileSync(target);
+    rmSync(target);linkSync(path.join(cwd,"fixture.txt"),target);
+    assert.throws(build,expected);
+    assert.ok(!readdirSync(cwd).includes("public"));
+    rmSync(target);write(file,original);
+  }
+  build();
+  const published=path.join(cwd,"public/app.js");
+  rmSync(published);linkSync(path.join(cwd,"fixture.txt"),published);
+  assert.throws(build,/clean public output directory/);
+  assert.equal(readFileSync(path.join(cwd,"fixture.txt"),"utf8"),"ordinary synthetic fixture");
+  // Recheck after preparation rather than trusting the earlier inventory.
+  rmSync(published);
+  write("studio/cloud_snapshot.py","import os\ndef package(): os.link('fixture.txt','public/app.js')");
+  assert.throws(build,/linked portal asset at copy boundary/);
+  assert.equal(readFileSync(path.join(cwd,"fixture.txt"),"utf8"),"ordinary synthetic fixture");
 });
 
 test("The deployment filter preserves a pinned Git commit for private Studio fixes",t=>{
@@ -204,6 +266,12 @@ test("Public and Meet builds stage only selected silent clips, never retired cam
   assert.ok(!readdirSync(path.join(cwd,"ops/meet")).includes("stage-assets"));
   symlinkSync("intro.webm",path.join(cwd,"portal",last));
   assert.throws(()=>build("portal",options),/linked/);
+  rmSync(path.join(cwd,"portal",last));
+  // Selected clips share the regular, unaliased source boundary.
+  linkSync(path.join(cwd,"portal/clips/intro.webm"),path.join(cwd,"portal",last));
+  for(const script of ["portal","meet_stage"])assert.throws(()=>build(script,options),/linked call asset/);
+  assert.ok(!readdirSync(path.join(cwd,"public")).includes("clips"));
+  assert.ok(!readdirSync(path.join(cwd,"ops/meet")).includes("stage-assets"));
   rmSync(path.join(cwd,"portal",last));
   write("portal/"+last,"fixture");
   assert.throws(()=>build("meet_stage",options),/Expected a WebM/);

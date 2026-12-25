@@ -84,7 +84,11 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 @media(forced-colors:active){
  /* System colors erase the ordinary selected fill. Keep a distinct
     non-color selection marker separate from the keyboard focus outline. */
- .roster-mode button[aria-pressed=true]{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
+ .roster-mode button[aria-pressed=true],
+ .task-filter button[aria-pressed=true],
+ :is(#participant-home,.ap-panel) .ap-btn.ap-segment[aria-pressed=true],
+ #knowledge-filters button[aria-pressed=true],
+ .shelf-tabs .shelf-tab[aria-selected=true]{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
 }
 #directory #filters{margin:8px 0 10px}
 #directory .directory-results{margin:0 0 8px}
@@ -855,10 +859,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-filter{margin:2px 0 14px}
 .task-filter button{border:1px solid var(--hair);color:var(--muted);border-radius:24px;padding:6px 12px}
 .task-filter [aria-pressed=true]{color:var(--fg);background:#28503f;border-color:#42755f}
-@media(forced-colors:active){
-  /* A system color palette may make the pressed fill and border identical. */
-  .task-filter button[aria-pressed=true]{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
-}
 .task-byline{justify-content:space-between;font-size:12px;color:var(--muted)}
 .task-byline time{flex:none;font-variant-numeric:tabular-nums}
 .task-byline strong{color:var(--fg);font-size:14px;font-weight:550}

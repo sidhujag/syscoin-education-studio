@@ -141,9 +141,6 @@
 }
 :is(#participant-home,.ap-panel) .ap-btn.ap-segment{flex:1;padding:8px 5px;font-size:13px;color:var(--ap-note);transition:none}
 :is(#participant-home,.ap-panel) .ap-btn.ap-segment[aria-pressed=true]{background:#284536;color:var(--ap-ink)}
-@media(forced-colors:active){
-  :is(#participant-home,.ap-panel) .ap-btn.ap-segment[aria-pressed=true]{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
-}
 .ap-search{position:relative;gap:7px}
 .ap-search svg{position:absolute;left:11px;pointer-events:none;color:var(--ap-note)}
 :is(.ap-panel,.ap-card) :is(.ap-search,.ap-field) :is(input,select){

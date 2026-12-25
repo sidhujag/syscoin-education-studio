@@ -4,7 +4,7 @@ import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
 // never reads a conversation or advances a message receipt.
-export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason,identifyChannel}){
+export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason,identifyChannel,contact}){
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
   const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
@@ -26,7 +26,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   };
   const current=()=>modal.open&&allowed();
   function showChat(){if(current()&&phone.matches&&showList)toggleList(false);}
-  const library=knowledge({api,allowed,thread,addCitation,
+  const library=knowledge({api,allowed,thread,addCitation,contact,
     dock:done=>current()&&!!thread()&&!phone.matches&&tools.dockKnowledge(done),
     dismiss:()=>tools.closeKnowledge(),
     task:(key,back)=>tools.openTask(key,back),showChat
@@ -346,7 +346,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     modal.setAttribute("aria-labelledby","person");
   }
   return {
-    clear,recheck,showChat,route,reference:library.reference,
+    clear,recheck,showChat,route,reference:library.reference,watchContacts:library.watchContacts,
     channelIdentity(id,title){
       const rooms=page?.channels||[];
       if(rooms.some(c=>c.id===id&&c.title===title))return channelDisambiguators(rooms).get(id);
@@ -367,9 +367,10 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       for(const id of ["chat-count","rail-count"]){$(id).hidden=!total;text(id,total>99?"99+":total||"");}
       draw();
     },
-    update(){
+    update(reader){
       $("show-chats").hidden=$("open-knowledge").hidden=!allowed();
       if(!allowed())return clear();
+      library.updateContact(reader);
       if(!modal.open)return;
       layout();draw();
     },

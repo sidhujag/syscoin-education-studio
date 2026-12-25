@@ -172,9 +172,9 @@ const memberContact={
     if(!owner()||retired||sourceVersion!==state?.version||Date.now()>=session.expires_at*1000||!person||person.name!==expected)return null;
     return rosterContact(person,true);
   },
-  open(id,expected,restore,sourceVersion){
+  open(id,expected,restore,sourceVersion,beforeOpen){
     if(!memberContact.label(id,expected,sourceVersion))return "This person is no longer available.";
-    return openMemberContact(id,false,restore);
+    return openMemberContact(id,false,restore,beforeOpen);
   }
 };
 const peers=peerPanel({api,contact:memberContact,library:()=>hasRail()?rail.reference:null,owner:()=>!retired&&owner()&&view==="activity"&&
@@ -252,22 +252,39 @@ const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>
   }
 });
 // A current contact is a navigation action, not a send or a new permission.
-function openMemberContact(id,profile=true,restore){
+function openMemberContact(id,profile=true,restore,beforeOpen){
   if(!owner()||retired||!roster.has(id)||Date.now()>=session.expires_at*1000)return "This person is no longer available.";
   const reason=switchReason();
   if(reason)return reason;
   if(tools.hasDraft()||profileEdits()||selected!==id&&chat.hasDraft()&&!parkPlain())
     return "Finish your draft or save your changes before opening a profile.";
+  const opening=!$("detail").open;
+  beforeOpen?.();
   if(selected!==id){
-    const opening=!$("detail").open;
     inspect(id);
-    if(opening&&restore&&$("detail").open)returnMemberFocus={restore};
   }
   else{
     apps?.leave();
     if($("detail").dataset.side==="discussion")tools.collapse();
   }
+  if(restore&&(opening||beforeOpen)&&$("detail").open){returnHistory=null;returnMemberFocus={restore};}
   if(profile)tools.profile();else chat.focusComposer();
+}
+// A prefilled request is only a draft, not permission to replace another
+// message. The existing exact DM navigation restores its parked draft.
+function openDraftContact(actor,question){
+  const existing=plainDrafts.has("dm:"+actor)||conversation()==="dm:"+actor&&chat.hasDraft();
+  const reason=openMemberContact(actor,false);
+  if(reason){
+    if($("detail").open)text("receipt",reason);else notice(reason);
+    return;
+  }
+  if(existing){
+    text("receipt","Your existing draft is preserved. Finish or clear it before starting this request.");
+    return;
+  }
+  $("draft").value=question;
+  chat.resize();
 }
 function switchReason(){
   // Once the exact post is on the wire, its late receipt already belongs
@@ -289,7 +306,7 @@ function createReason(){
 function hasRail(){
   return owner()&&!retired&&session.conversations===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
 }
-const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>roster,thread:conversation,seen:()=>inbox.seen(),
+const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>roster,thread:conversation,seen:()=>inbox.seen(),contact:memberContact,
   addCitation(item,line){
     if(pendingPost)return pendingPost.uncertain?"Check the previous delivery before adding a reference.":
       "Wait for the current message to send.";
@@ -364,12 +381,7 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
 });
 const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&!retired,
   reviewSharing:()=>hosting.reviewGoal(),sharingState:()=>hosting.goalState(),
-  ask(actor,question){
-    if(!roster.has(actor)||busy||retired||!owner())return;
-    inspect(actor);
-    $("draft").value=question;
-    chat.resize();$("draft").focus();
-  }
+  ask:openDraftContact
 });
 let openSharing=false;
 const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings",
@@ -1673,9 +1685,7 @@ function drawBriefing(next){
         review:id=>{focusJob=id;issues.select(id);location.hash="engineering";},
         ask(actor,ref,title,prompt){
           if(!roster.has(actor))return;
-          inspect(actor);
-          $("draft").value=prompt||"Catch me up on "+ref+" — "+title+".";
-          chat.resize();$("draft").focus();
+          openDraftContact(actor,prompt||"Catch me up on "+ref+" — "+title+".");
         }
       },returningWork);
       returningWork=undefined;
@@ -2418,7 +2428,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
   let pending=true,sharedScroll;
   const seq=++refreshNumber, v=version, member=selected;
   const archiveReader=owner()&&view==="engineering"?issues.watchReading():null;
-  const contactReader=owner()&&view==="activity"?(tools.watchWorkContacts()||peers.watchContacts()):null;
+  const contactReader=owner()?(rail.watchContacts()||(view==="activity"?(tools.watchWorkContacts()||peers.watchContacts()):null)):null;
   const findReader=owner()?apps?.watchContacts():null;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
@@ -2451,7 +2461,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       if(!pending||v!==version||seq!==refreshNumber||!currentSession(user))return;
       adoptRoster(next);
       inbox.update(next.inbox);
-      rail.update();
+      rail.update(contactReader);
     });
     const [user,next,prefs,,engineering,brief]=await Promise.all([auth,snapshot,
       owner()&&view==="settings"?read("settings"):null,
@@ -2481,7 +2491,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     tools.update(view==="activity",overview,contactReader);
     if(!early){
       inbox.update(next.inbox);
-      rail.update();
+      rail.update(contactReader);
     }
     decisions.check(next.inbox,brief?.items);
     showWorkspace(user);

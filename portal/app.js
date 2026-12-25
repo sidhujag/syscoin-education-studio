@@ -848,6 +848,7 @@ function restoreMemberFocus(anchor,passive=false){
   }
   if(anchor.clear){
     if($("directory-clear").hidden)focusDirectory();
+    else restore($("directory-clear"),true);
     return;
   }
   if(anchor.section.id==="filters"){

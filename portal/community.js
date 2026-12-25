@@ -3,8 +3,10 @@ import { $, node, button, localTimestamp as date } from "./ui.js";
 const steps={guide:"Encontrar la guía",network:"Identificar la red de prueba",explorer:"Consultar el explorador",other:"Otro paso"};
 // Each existing measure has its own sample unit. Withdrawals are people
 // even on question-level measures, not omitted or withdrawn questions.
-const feedbackUnit=["question with requester feedback","questions with requester feedback"];
-const missingFeedback=["question awaiting requester feedback","questions awaiting requester feedback"];
+const feedbackUnit=["question with requester feedback recorded in the measurement window",
+  "questions with requester feedback recorded in the measurement window"];
+const missingFeedback=["question without requester feedback recorded in the measurement window",
+  "questions without requester feedback recorded in the measurement window"];
 const stats={
   onboarding_completion:["Reported task completions",["reported outcome","reported outcomes"],
     ["participant without a reported outcome","participants without a reported outcome"]],

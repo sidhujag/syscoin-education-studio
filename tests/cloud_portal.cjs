@@ -634,17 +634,66 @@ for(const width of [320,1180])test("Pass29 passive Community evidence labels ide
     closed:[
       "Reported task completions · 3 of 5 reported outcomes · 2 participants without a reported outcome · 1 participant withdrawn · Inconclusive",
       "Community follow-ups · 2 of 5 initial participants · 0 initial participants pending observation · 1 participant withdrawn",
-      "Confirmed resolutions · 3 of 7 questions with requester feedback · 2 questions awaiting requester feedback · 1 participant withdrawn · Inconclusive",
-      "Asked again · 1 of 7 questions with requester feedback · 2 questions awaiting requester feedback · 1 participant withdrawn · Inconclusive"
+      "Confirmed resolutions · 3 of 7 questions with requester feedback recorded in the measurement window · 2 questions without requester feedback recorded in the measurement window · 1 participant withdrawn · Inconclusive",
+      "Asked again · 1 of 7 questions with requester feedback recorded in the measurement window · 2 questions without requester feedback recorded in the measurement window · 1 participant withdrawn · Inconclusive"
     ],
     open:[
       "Community follow-ups · 2 recorded from 5 initial participants so far · 0 participants withdrawn · Period open",
-      "Confirmed resolutions · 1 of 1 question with requester feedback · 1 question awaiting requester feedback · 0 participants withdrawn · Period open",
-      "Asked again · 0 of 1 question with requester feedback · 1 question awaiting requester feedback · 0 participants withdrawn · Period open"
+      "Confirmed resolutions · 1 of 1 question with requester feedback recorded in the measurement window · 1 question without requester feedback recorded in the measurement window · 0 participants withdrawn · Period open",
+      "Asked again · 0 of 1 question with requester feedback recorded in the measurement window · 1 question without requester feedback recorded in the measurement window · 0 participants withdrawn · Period open"
     ],
     empty:[
       "Community follow-ups · 0 of 0 initial participants · 0 initial participants pending observation · 0 participants withdrawn · Inconclusive",
-      "Confirmed resolutions · 0 of 0 questions with requester feedback · 0 questions awaiting requester feedback · 0 participants withdrawn · Inconclusive"
+      "Confirmed resolutions · 0 of 0 questions with requester feedback recorded in the measurement window · 0 questions without requester feedback recorded in the measurement window · 0 participants withdrawn · Inconclusive"
+    ]
+  });
+});
+
+for(const width of [320,1180])test("Pass29 passive Community fixed-window question counts do not imply current requester responsibility at "+width,async t=>{
+  const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+  user.community=true;
+  const week=604800,metric=(metric,numerator,denominator,missing,ended_at)=>({metric,numerator,denominator,missing,
+    withdrawn:0,ended_at,value:null});
+  const person=posts=>({id:9,revision:1,state:"active",credit:"",posts});
+  const question=(id,body,created,state,reply="")=>({id,ticket:id,kind:"question",body,created,state,reply});
+  const openEnd=now+2*week-60,closedEnd=now-60;
+  const projects=[
+    {id:"open-questions",label:"Question still open",kind:"general",brief:"Read the project record.",
+      start:openEnd-2*week,initial_end:openEnd-week,end:openEnd,
+      members:[person([question(1,"No owner answer has been recorded.",now-60,"pending")])],
+      evidence:[metric("question_resolution",0,0,1,openEnd),metric("repeat_questions",0,0,1,openEnd)]},
+    {id:"closed-questions",label:"Closed measurement",kind:"general",brief:"Read the fixed earlier measurement.",
+      start:closedEnd-2*week,initial_end:closedEnd-week,end:closedEnd,
+      members:[person([
+        question(2,"Feedback arrived after the measurement closed.",now-week,"resolved","A later answer resolved this."),
+        question(3,"Separate earlier feedback.",now-week,"resolved","An earlier reply.")
+      ])],
+      // The second resolution was outside the fixed period. Its current
+      // record can be confirmed while the earlier measurement is unchanged.
+      evidence:[metric("question_resolution",1,1,1,closedEnd),metric("repeat_questions",0,1,1,closedEnd)]}
+  ];
+  handlers.community=()=>({owner:true,can_invite:false,now,projects});
+  await open("/#activity");await p.locator("#community > summary").click();
+  const found={};
+  for(const item of projects){
+    const box=p.locator('[data-project="'+item.id+'"]');
+    await box.locator(":scope > summary").click();
+    found[item.id]=(await box.locator(":scope > small").allInnerTexts()).filter(text=>/^(Confirmed resolutions|Asked again) ·/.test(text));
+    assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  }
+  const closed=p.locator('[data-project="closed-questions"]'),pending=p.locator('[data-project="open-questions"]');
+  assert.equal(await closed.getByText("Confirmed by requester",{exact:true}).count(),2);
+  assert.ok(await pending.getByText("No owner answer has been recorded.",{exact:true}).isVisible());
+  assert.equal(await pending.getByText("Owner reply",{exact:true}).count(),0);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="community").length,1);
+  assert.deepEqual(found,{
+    "open-questions":[
+      "Confirmed resolutions · 0 of 0 questions with requester feedback recorded in the measurement window · 1 question without requester feedback recorded in the measurement window · 0 participants withdrawn · Period open",
+      "Asked again · 0 of 0 questions with requester feedback recorded in the measurement window · 1 question without requester feedback recorded in the measurement window · 0 participants withdrawn · Period open"
+    ],
+    "closed-questions":[
+      "Confirmed resolutions · 1 of 1 question with requester feedback recorded in the measurement window · 1 question without requester feedback recorded in the measurement window · 0 participants withdrawn · Inconclusive",
+      "Asked again · 0 of 1 question with requester feedback recorded in the measurement window · 1 question without requester feedback recorded in the measurement window · 0 participants withdrawn · Inconclusive"
     ]
   });
 });

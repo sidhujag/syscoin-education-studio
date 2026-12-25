@@ -118,6 +118,127 @@ class Search(TestCase):
                     self.assertEqual((card["kind"],card["status"]),("solution","unverified"))
             self.assertEqual(self.search("knowledge:999", agent=agent, apps=[EXTERNAL])["items"], [])
 
+    def test_find_requested_categories_preserve_projection_and_seek_only_selected_formats(self):
+        self._find_categories()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_find_requested_categories_postgres(self):
+        self._find_categories(postgres=True)
+
+    def _find_categories(self, *, postgres=False):
+        from contextlib import ExitStack, contextmanager
+        import json
+        from studio import org_agent_library as library, org_library_view as owner, org_peers, org_peer_resources
+        if postgres:
+            self.p._large_chart_backend()
+        f,t,p=self.f,self.f.t,self.p
+        writer=f.f.ada
+        with p.db() as db:
+            note=f.note(db,"Compiler public release instructions.")
+            f.note(db,"Compiler private.",shared=False)
+        method=t.post(writer,dict(recipe(t.key),title="Compiler method"))
+        peer_note=t.post(writer,dict(recipe(t.key),title="Compiler peer note",format="note"))
+        t.post(t.cam,evidence(method,"pass","checked-method"))
+        tool=f.tool(title="Compiler dedicated tool")
+        auth=writer.catalog()
+        report=writer.lesson("Compiler lesson","Build one archive.",operation="category-report",
+                             grant=auth["grant"],knowledge=auth["resources"]["knowledge"])["id"]
+
+        # The previous readers projected all permitted formats and only then
+        # filtered result cards. Compare that actual path, including signed
+        # reference receipts/rank/cursor, to the new conservative prefilter.
+        entries,contributions,board=owner._entries,owner._contributions,library._board
+        def all_entries(*args,**kw):
+            kw.pop("categories",None)
+            return entries(*args,**kw)
+        def all_contributions(*args,**kw):
+            kw.pop("categories",None)
+            return contributions(*args,**kw)
+        def all_board(*args,**kw):
+            kw.pop("kinds",None)
+            return board(*args,**kw)
+        signals=org_peers.Board._signals
+        def read(query,kinds,agent,*,unfiltered=False,**options):
+            ticks,projected=[],[]
+            database=store.database
+            @contextmanager
+            def counted(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                    try:yield db
+                    finally:db.set_progress_handler(None,0)
+            def seen(board,row):
+                projected.append(row["id"])
+                return signals(board,row)
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(store,"database",counted))
+                stack.enter_context(patch.object(org_peers.Board,"_signals",seen))
+                if unfiltered:
+                    stack.enter_context(patch.object(owner,"_entries",all_entries))
+                    stack.enter_context(patch.object(owner,"_contributions",all_contributions))
+                    stack.enter_context(patch.object(library,"_board",all_board))
+                out=self.search(query,agent=agent,kinds=kinds,**options)
+            return out,len(ticks),len(projected)
+        def compare(query,kinds,agent,**options):
+            old,old_ticks,old_records=read(query,kinds,agent,unfiltered=True,**options)
+            new,new_ticks,new_records=read(query,kinds,agent,**options)
+            self.assertEqual(new,old)
+            return new,(old_ticks,new_ticks),(old_records,new_records)
+        ordinary={}
+        for agent in (False,True):
+            for kinds,expected in ((["tool"],{f"tool:{tool}"}),(["method"],{f"method:{method}"}),
+                                  (["note"],{f"note:{peer_note}",f"knowledge:{note}"}),
+                                  (["solution"],{f"report:{report}"}),
+                                  (["tool","method","solution"],{f"tool:{tool}",f"method:{method}",f"report:{report}"})):
+                page,ticks,seen=compare("Compiler",kinds,agent)
+                self.assertEqual({r["id"] for r in page["items"]},expected)
+                if kinds==["tool"]:
+                    ordinary[agent]=(page,ticks[1])
+                self.assertLessEqual(seen[1],seen[0])
+            page,_,_=compare("Managed agent sessions",["guide"],agent)
+            self.assertTrue(page["items"])
+            compare("Compiler",["person","tool"],agent)
+            compare("Compiler",["method","tool"],agent,author=f.ada)
+            compare(f"tool:{tool}",["tool"],agent)
+            compare(f"tool:{tool}",["note"],agent)
+            compare("Compiler",["tool"],agent,index=org_semantic.Index(Encoder()))
+
+        # Large active neighboring category, not a retired/withdrawn fixture.
+        # Each row retains the real public branch/author/seat receipt shape.
+        with p.db() as db:
+            row=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(method,)).fetchone())
+            start=db.execute("SELECT max(id) FROM org_peer_entries").fetchone()[0]
+            fields=",".join(row);values=",".join(":"+k for k in row)
+            db.executemany(f"INSERT INTO org_peer_entries({fields}) VALUES({values})",(
+                dict(row,id=start+i,details=store.compact(dict(json.loads(row["details"]),title=f"Compiler retained recipe {i}")))
+                for i in range(1,12001)))
+            db.execute("ANALYZE")
+        for agent in (False,True):
+            page,ticks,seen=compare("Compiler",["tool"],agent)
+            self.assertEqual(page,ordinary[agent][0])
+            self.assertGreaterEqual(seen[0]-seen[1],12000)
+            self.assertLess(ticks[1],ticks[0])
+            dense,_,_=compare("Compiler",["method"],agent)
+            self.assertTrue(dense["next"])
+            compare("Compiler",["method"],agent,cursor=dense["next"])
+        # Missing optional reference index: exact category reads remain
+        # query-only projections; no opportunistic schema migration.
+        with p.db() as db:
+            db.execute("DROP INDEX org_peer_references")
+        for agent in (False,True):
+            page,_,_=compare("Compiler",["tool"],agent)
+            self.assertEqual(page,ordinary[agent][0])
+        with p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_references'").fetchone())
+            event=db.execute("SELECT max(id) FROM org_peer_use WHERE actor=? AND resource='tools'",(f.actor,)).fetchone()[0]
+            org_peer_resources.restrict(db,None,p.now,event,"hold-find-tools","Review")
+        unavailable,_,_=compare("Compiler",["tool"],True)
+        self.assertFalse(unavailable["items"])
+        with p.db() as db:
+            org_peer_resources.restrict(db,None,p.now,event,"restore-find-tools","Reviewed",restore=True)
+        restored,_,_=compare("Compiler",["tool"],True)
+        self.assertEqual(restored,ordinary[True][0])
+
     def test_eligible_roles_only_and_identifiers_before_titles(self):
         for agent in (True, False):
             page = self.search("coordinator", agent=agent, kinds=["person"])

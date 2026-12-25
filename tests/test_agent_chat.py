@@ -508,6 +508,124 @@ class Scenarios:
                 self.assertTrue(pending[0]["can_reply"])
             self.assertTrue(any(r["id"]==reply["event_id"] for r in client.events(after=0)["events"]))
 
+
+    def test_current_channel_stays_share_one_current_audience(self):
+        from contextlib import contextmanager
+        from studio import org_agent_chat as channels,org_peer_access,org_people
+        room=self.create()
+        self.join(room,self.ada,self.bob,"stay-bob")
+        self.join(room,self.ada,self.lead,"stay-lead")
+        root=self.ada.chat.post(self.ada.chat.get(room),"Current source.",operation="stay-root")["event_id"]
+        self.join(room,self.ada,self.cam,"stay-member")
+        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Cam"],operation="stay-member-out")
+        p=self.team
+        def bounded(fn):
+            original=store.database;work=[]
+            @contextmanager
+            def measured(path,write=False):
+                with original(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1),100)
+                    try:yield db
+                    finally:db.set_progress_handler(None,0)
+            with patch.object(store,"database",measured):result=fn()
+            return result,len(work)
+        def read():return self.bob.chat.get(room)
+        def members():
+            with store.database(p.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                scope=org_peer_access.Scope(db,p.now,self.ids["Bob"],read_only=True)
+                result=channels._members(db,room,scope)
+                return result
+        def post(operation):
+            return self.bob.chat.post(read(),"Check the current result.",operation=operation,reply_to=root,
+                                     mentions=[self.ids["Ada"],self.ids["lead"]])
+        initial,get_work=bounded(read)
+        exact,member_work=bounded(members)
+        _,post_work=bounded(lambda:post("stay-small"))
+        with p.db() as db:
+            # A currently absent member's genuine retained join/removal sequence.
+            def marker(action):
+                return dict(db.execute("""SELECT * FROM org_chat_changes WHERE room=? AND action=?
+                AND EXISTS(SELECT 1 FROM json_each(members) WHERE value=?)
+                ORDER BY revision DESC LIMIT 1""",(room,action,self.ids["Cam"])).fetchone())
+            added,removed=marker("added"),marker("removed")
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            boundary=db.execute("SELECT max(event_id) FROM org_chat_log WHERE thread=?",(f"group:{room}",)).fetchone()[0]
+            n=6000
+            sql="INSERT INTO org_chat_changes("+",".join(added)+") VALUES("+",".join(":"+k for k in added)+")"
+            db.executemany(sql,(dict(added if i%2 else removed,revision=revision+i,after_event=boundary) for i in range(1,n+1)))
+            db.execute("UPDATE org_chat_groups SET revision=? WHERE id=?",(revision+n,room))
+            db.execute("ANALYZE")
+        after,work=bounded(read)
+        self.assertEqual(after["members"],initial["members"])
+        self.assertEqual(after["people"],initial["people"])
+        self.assertNotEqual(after["audience"],initial["audience"])
+        self.assertLess(work,get_work+1200)
+        current,work=bounded(members)
+        self.assertEqual(current,exact)
+        self.assertLess(work,member_work+1000)
+        with store.database(p.path) as db:
+            self.assertEqual({m["id"]:m["stay"] for m in current},
+                            {m["id"]:channels._stay(db,room,m["id"]) for m in current})
+        sent,work=bounded(lambda:post("stay-dense"))
+        self.assertLess(work,post_work+2500)
+        event=sent["event_id"]
+        for client in (self.ada,self.lead):
+            self.assertTrue(any(e.get("coordination",{}).get("facts")==dict(message=event) for e in self.typed(client)))
+        self.assertFalse(any(e.get("coordination",{}).get("facts")==dict(message=event) for e in self.typed(self.cam)))
+        def rows():
+            with p.db() as db:
+                return tuple(db.execute("SELECT count(*) FROM "+table).fetchone()[0] for table in
+                         ("org_events","org_arrival_receipts","org_coord_events","org_coord_audience"))
+        snapshot=rows()
+        self.assertRaises(ValueError,self.bob.chat.post,initial,"Old audience.",operation="stay-old")
+        self.assertEqual(rows(),snapshot)
+        self.join(room,self.ada,self.cam,"stay-new-member")
+        snapshot=rows()
+        self.assertRaises(ValueError,self.bob.chat.post,read(),"New member cannot see source.",
+                            reply_to=root,operation="stay-agent-floor")
+        self.assertEqual(rows(),snapshot)
+        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Cam"],operation="stay-remove-new")
+        with p.db() as db:
+            revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            org_people.change(db,p.now,dict(action="add",group_id=room,revision=revision,email="pat@example.invalid",name="Pat Person"),
+                             owner="owner@example.invalid")
+        snapshot=rows()
+        self.assertRaises(ValueError,self.bob.chat.post,read(),"Human cannot see source.",
+                            reply_to=root,operation="stay-human-floor")
+        self.assertEqual(rows(),snapshot)
+        latest=self.ada.chat.post(self.ada.chat.get(room),"Current source for everybody.",operation="stay-new-root")["event_id"]
+        current=read()
+        request=dict(action="post",operation="stay-rollback",group_id=room,revision=current["revision"],
+                       audience=current["audience"],body="One checked reply.",reply_to=latest,mentions=[self.ids["Ada"]])
+        snapshot=rows()
+        with patch.object(channels,"_receipt_view",side_effect=InterruptedError):
+            self.assertRaises(InterruptedError,self.bob.exchange,"chat",request)
+        self.assertEqual(rows(),snapshot)
+        accepted=self.bob.exchange("chat",request)
+        committed=rows()
+        self.assertEqual(self.bob.exchange("chat",request),accepted)
+        self.assertEqual(rows(),committed)
+        self.assertEqual(committed,(snapshot[0]+2,snapshot[1]+1,snapshot[2]+1,snapshot[3]+1))
+        self.assertEqual(self.bob.chat.receipt("stay-rollback")["event_id"],accepted["event_id"])
+        self.assertTrue(any(e.get("coordination",{}).get("facts")==dict(message=accepted["event_id"]) for e in self.typed(self.ada)))
+        # A non-native owner room can remove/rejoin without a new event ID.
+        # The exact latest marker, not just the unchanged watermark, binds stay.
+        with p.db() as db:
+            other=org_chat.change(db,p.now,dict(action="create_group",title="Owner audience",
+                           members=[self.ids["Bob"],self.ids["lead"]]))["group_id"]
+            actor=self.ids["Bob"]
+            boundary=db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",(other,actor)).fetchone()[0]
+            old=channels._stay(db,other,actor)
+            version=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(other,)).fetchone()[0]
+            org_chat.change(db,p.now,dict(action="remove_group",group_id=other,revision=version,members=[actor]))
+            org_chat.change(db,p.now,dict(action="add_group",group_id=other,revision=version+1,members=[actor]))
+            self.assertEqual(db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",(other,actor)).fetchone()[0],boundary)
+            scope=org_peer_access.Scope(db,p.now,actor,read_only=True)
+            after={m["id"]:m["stay"] for m in channels._members(db,other,scope)}
+            self.assertEqual(after[actor],channels._stay(db,other,actor))
+            self.assertNotEqual(after[actor],old)
+
     def test_batched_channel_placements_match_exact_single_reads(self):
         from studio import org_coord_events
         room=self.create()

@@ -1,4 +1,4 @@
-import {node,citation,showProgress} from "./ui.js";
+import {node,citation,showProgress,watchReaderScroll,renderedEndGap} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
@@ -111,9 +111,9 @@ export function threadFiles({root,api,name,jump}){
   }
   nav.append(newer,retry,older);
   panel.append(list,status,nav);shell.append(tabs,panel);
-  // Preserve read-only Links controls and closed Files metadata. Park only
-  // before a focused eligible control disappears or is disabled, and never
-  // restore it after the reader moves elsewhere.
+  // Preserve metadata paging in every category, Links controls and closed Files.
+  // Park only before a focused eligible control disappears or is disabled,
+  // and never restore it after the reader moves elsewhere.
   function fullyVisible(el){
     const r=el.getBoundingClientRect(),b=root.getBoundingClientRect();
     const left=b.left+root.clientLeft,top=b.top+root.clientTop;
@@ -121,26 +121,99 @@ export function threadFiles({root,api,name,jump}){
       r.top>=Math.max(0,top)&&r.bottom<=Math.min(innerHeight,top+root.clientHeight);
   }
   function clearReaderFocus(){
-    if(readerFocus)panel.removeEventListener("blur",readerFocus.moved);
+    if(readerFocus){
+      panel.removeEventListener("blur",readerFocus.moved);
+      window.removeEventListener("resize",readerFocus.resized);
+      readerFocus.reader.close();
+    }
     readerFocus=null;panel.removeAttribute("tabindex");
   }
   const closedFileSummary=control=>category==="files"&&list.contains(control)&&
     control.matches(".shelf-work:not([open]) > summary");
+  const pagerControl=control=>[older,newer,retry].includes(control);
+  const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
+  const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
   function parkReaderFocus(control){
     if(document.activeElement!==control||
-       category!=="links"&&(category!=="files"||!([older,newer,retry].includes(control)||closedFileSummary(control))))return;
+       !pagerControl(control)&&category!=="links"&&!closedFileSummary(control))return;
     clearReaderFocus();
-    const parked={control,category,reveal:fullyVisible(control),scroll:root.scrollTop,
-      moved:()=>{if(readerFocus===parked)clearReaderFocus();}};
+    const parked={control,category,reveal:fullyVisible(control),...panePosition(),clampEnd:null,
+      moved:()=>{if(readerFocus===parked)clearReaderFocus();},
+      resized:()=>{
+        if(readerFocus!==parked)return;
+        const next=panePosition();
+        if(next.viewport!==parked.viewport)rememberPanePosition(parked,next);
+      }};
     panel.tabIndex=-1;panel.focus({preventScroll:true});
     if(document.activeElement!==panel){clearReaderFocus();return;}
     readerFocus=parked;panel.addEventListener("blur",parked.moved);
+    parked.reader=watchReaderScroll({events:root,focused:()=>readerFocus===parked&&document.activeElement===panel?panel:null,
+      position:()=>root.scrollTop,limit:paneLimit,accepts:(event,_row,dir,from,sample)=>acceptReaderGesture(parked,event,dir,from,sample),
+      sampled:sample=>sampleReaderScroll(parked,sample)});
+    window.addEventListener("resize",parked.resized,{passive:true});
     return parked;
+  }
+  function rememberPanePosition(parked,next=panePosition()){
+    parked.outward=null;
+    // A viewport resize can natively clamp the parked pane at its new end.
+    // Only that exact boundary change (allowing CSS pixel rounding) is not
+    // deliberate scroll; a real gesture or any other offset change still wins.
+    const same=next.scroll===parked.scroll;
+    const clamp=next.viewport!==parked.viewport&&parked.scroll>next.limit&&
+      next.scroll<parked.scroll&&Math.abs(next.scroll-next.limit)<=1;
+    parked.reveal=parked.reveal&&!parked.readerMoved&&(same||clamp);
+    parked.clampEnd=parked.reveal&&(clamp||same&&next.viewport===parked.viewport&&next.limit===parked.clampEnd)?next.limit:null;
+    Object.assign(parked,next);
+  }
+  function atClampedEnd(parked,next){
+    return parked.clampEnd!==null&&next.viewport===parked.viewport&&next.limit===parked.clampEnd&&
+      Math.abs(parked.scroll-next.limit)<=1&&Math.abs(next.scroll-next.limit)<=1;
+  }
+  function adoptBoundaryRounding(parked,next){
+    const step=parked.scroll-next.scroll;
+    if(!atClampedEnd(parked,next)||step<=0||step>1)return;
+    // CSSOM scrollHeight/clientHeight round separately. Treat a step
+    // closer to the unrounded rendered end as reaching the boundary,
+    // not as departing from it. A near-end step away is different.
+    const gap=renderedEndGap(root,shell);
+    if(gap!==null&&Math.abs(gap)<Math.abs(gap-step))parked.scroll=next.scroll;
+  }
+  const boundaryWheelWindow=500; // Same bounded wheel-motion window as watchReaderScroll.
+  function acceptReaderGesture(parked,event,dir,from,sample){
+    // A trusted outward wheel at a resize clamp can round backwards one
+    // CSS pixel. The compositor may move before or after wheel delivery.
+    // Apply the same boundary policy to an already sampled raw move only
+    // if input creation preceded that exact sample; ordering is not proof of cause.
+    parked.outward=null;
+    if(parked.clampEnd===null||!(dir>0)||event.defaultPrevented)return true;
+    const next=panePosition();
+    if(!atClampedEnd(parked,next))return true;
+    const origin=from===parked.scroll;
+    const delayedWheel=event.type==="wheel"&&sample?.from===parked.scroll&&
+      sample.to===from&&from===next.scroll&&event.timeStamp<sample.stamp&&
+      sample.stamp-event.timeStamp<=boundaryWheelWindow;
+    if(origin&&next.scroll===parked.scroll&&event.type==="wheel")parked.outward=event;
+    else if(origin||delayedWheel)adoptBoundaryRounding(parked,next);
+    return true;
+  }
+  function sampleReaderScroll(parked,sample){
+    // If wheel delivery preceded its native default scroll, consume just
+    // the next changed sample within the shared wheel-motion window. A
+    // canceled gesture, different offset/geometry or unsampled raw change
+    // cannot qualify.
+    const wheel=parked.outward;parked.outward=null;
+    if(!wheel||wheel.defaultPrevented||!sample||sample.from!==parked.scroll||
+       sample.stamp<wheel.timeStamp||sample.stamp-wheel.timeStamp>boundaryWheelWindow)return;
+    const next=panePosition();
+    if(sample.to===next.scroll)adoptBoundaryRounding(parked,next);
   }
   function rememberReaderScroll(){
     if(!readerFocus)return;
-    readerFocus.reveal=readerFocus.reveal&&root.scrollTop===readerFocus.scroll;
-    readerFocus.scroll=root.scrollTop;
+    // A genuine reader move still counts when the reader returns to the
+    // starting offset before this delayed response. Let layout anchor or
+    // clamp the pane naturally rather than imposing the prior reveal.
+    if(readerFocus.reader.snapshot())readerFocus.readerMoved=true;
+    rememberPanePosition(readerFocus);
   }
   function restoreReaderFocus(){
     const parked=readerFocus,owned=parked&&category===parked.category&&document.activeElement===panel&&panel.isConnected;
@@ -152,8 +225,15 @@ export function threadFiles({root,api,name,jump}){
       tabs.querySelector('[data-category="'+parked.category+'"]');
     target.focus({preventScroll:true});
     if(document.activeElement!==target)return;
-    if(parked.reveal&&!fullyVisible(target))target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-    else if(!parked.reveal&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
+    if(parked.reveal&&!fullyVisible(target)){
+      target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      const r=target.getBoundingClientRect(),b=root.getBoundingClientRect();
+      const top=Math.max(0,b.top+root.clientTop),bottom=Math.min(innerHeight,b.top+root.clientTop+root.clientHeight);
+      // Nearest can round a fitting target fractionally beyond the pane.
+      const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+      if(pagerControl(control)&&pagerControl(target)&&document.activeElement===target&&
+         r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
+    }else if(!parked.reveal&&!parked.readerMoved&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
   }
   function dispose(){
     scope?.abort();scope=null;busy=again=false;
@@ -229,7 +309,7 @@ export function threadFiles({root,api,name,jump}){
   async function load(path,keep=false){
     if(!thread)return;
     const active=document.activeElement;
-    const pager=(category==="links"||category==="files")&&[older,newer,retry].includes(active);
+    const pager=pagerControl(active);
     const link=category==="links"&&!keep&&list.contains(active)&&active.matches(".shelf-link,.shelf-entry .shelf-jump");
     const parked=pager||link?parkReaderFocus(active):null;
     if(!keep){
@@ -242,7 +322,7 @@ export function threadFiles({root,api,name,jump}){
     panel.setAttribute("aria-busy","true");
     // Synchronous page teardown may clamp the pane before the read starts.
     // Only a later scroll (while parked) supersedes the original reveal intent.
-    if(parked&&readerFocus===parked)parked.scroll=root.scrollTop;
+    if(parked&&readerFocus===parked){Object.assign(parked,panePosition());parked.reader.reset();}
     try{
       const data=await request("thread_files",null,"&member="+encodeURIComponent(thread)+
         "&category="+category+(before?"&before="+before:""));

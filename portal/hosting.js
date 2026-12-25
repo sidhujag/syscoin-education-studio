@@ -1,4 +1,4 @@
-import { $, node, text } from "./ui.js";
+import { $, node, text, elementPlacement, watchReaderScroll } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -240,7 +240,26 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         "Copy unavailable. Copy the revealed invitation manually.");
     }finally{restore(settled);}
   };
-  const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause");
+  const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause"), useSaved=$("shared-reset");
+  const focusedGoalAction=()=>[save,pause,useSaved].includes(document.activeElement)?document.activeElement:null;
+  const goalReader=watchReaderScroll({events:document,scrollEvents:window,focused:focusedGoalAction,
+    position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+  const goalLayout=()=>[innerWidth,innerHeight].join(":");
+  let goalViewport;
+  $("shared-work").addEventListener("focusin",()=>{
+    const target=focusedGoalAction();
+    goalViewport=target?{target,y:scrollY,layout:goalLayout(),moved:false}:null;
+  });
+  const sampleGoalViewport=()=>{
+    if(!goalViewport||focusedGoalAction()!==goalViewport.target)return;
+    const layout=goalLayout();
+    // Remember same-viewport scrollbar/raw motion as well as trusted reader
+    // gestures. A native resize is not a new choice of scroll position.
+    if(layout===goalViewport.layout&&scrollY!==goalViewport.y)goalViewport.moved=true;
+    goalViewport.y=scrollY;goalViewport.layout=layout;
+  };
+  window.addEventListener("scroll",sampleGoalViewport,{passive:true});
+  window.addEventListener("resize",sampleGoalViewport,{passive:true});
   let latest=null, edited=null, checking=null, suspended=null;
   const goalDraft=()=>edited!==null&&goal.value.trim()!==team?.access?.goal;
   const hasDraft=()=>Boolean(goalDraft()||checking||suspended&&(suspended.edited!==null||suspended.checking));
@@ -273,12 +292,16 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     text("shared-state",latest?(latest.enabled?"Open":"Paused"):"");
     text("shared-overview",latest?.goal||"Set a goal below and open shared work to begin.");
   }
-  function lockShared(){
+  function lockShared(explicitReset=false){
     const a=team?.access;
     if(!a||founder()){
       goal.disabled=save.disabled=pause.disabled=true;
       return;
     }
+    const active=focusedGoalAction(),owned=!inFlight&&!!active;
+    sampleGoalViewport();
+    const reveal=owned&&elementPlacement(active)?.full&&(explicitReset||
+      (!goalReader.focused()&&!(goalViewport?.target===active&&goalViewport.moved)));
     goal.disabled=false;
     const stale=latest?.revision>a.revision;
     const writable=recent()&&settings()&&!checking&&!stale&&a.can_change===true&&typeof a.preview==="string"&&a.preview;
@@ -291,8 +314,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       (changed?!a.can_edit_goal:a.enabled&&a.explicit);
     pause.hidden=!a.enabled;
     pause.disabled=!writable||inFlight||!a.goal;
-    $("shared-reset").hidden=!changed;
-    $("shared-reset").disabled=inFlight;
+    useSaved.hidden=!changed;
+    useSaved.disabled=inFlight;
     text("shared-hint","Invited agents receive the shared goal when placed. "+
       (stale?"Shared work changed. Refresh to review it.":
        conflict?"Your draft is here. Check the saved goal above before editing again.":
@@ -302,6 +325,13 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
 
        !a.explicit?"Opening or pausing here makes shared work independent of the host.":
        "This leaves your host settings unchanged."));
+    // A local reset or a newer saved revision can retire the exact focused
+    // action. The current goal remains readable, including an unsaved draft.
+    if(owned&&(active.hidden||active.disabled)&&[active,document.body].includes(document.activeElement)&&goal.getClientRects().length){
+      goal.focus({preventScroll:true});
+      if(reveal&&document.activeElement===goal&&!elementPlacement(goal)?.full)
+        goal.scrollIntoView({block:"nearest",behavior:"instant"});
+    }
   }
   function drawShared(previous){
     const a=team?.access;
@@ -338,11 +368,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     if(!checking)text("shared-notice","");
     lockShared();
   };
-  $("shared-reset").onclick=()=>{
+  useSaved.onclick=()=>{
     goal.value=team.access.goal;
     if(!checking)text("shared-notice","");
     edited=null;
-    lockShared();
+    lockShared(true);
   };
   $("shared-work").onsubmit=e=>{e.preventDefault();changeShared(true);};
   pause.onclick=()=>changeShared(false);

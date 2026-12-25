@@ -111,6 +111,16 @@ def _messages(db, now, thread, before, query):
                 org_group_sources.mask(db,{key:rooms[key]},query=title_query)
         return rooms[key]
     seen, stays = set(), {}
+    def stay_for(room_id):
+        # Reuse the exact current native stay within this read transaction.
+        if room_id not in stays:
+            from . import org_agent_chat
+            native = bool(org_agent_chat.native(db,room_id))
+            stay = db.execute("""SELECT joined_after FROM org_chat_members
+                WHERE group_id=? AND member_id=?""",(room_id,org_roster.coordinator(db))).fetchone() if native else None
+            stays[room_id] = (native, stay[0] if stay else None)
+        return stays[room_id]
+
     sql = """SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
         FROM org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id
         WHERE (l.thread LIKE 'pair:%' OR l.thread LIKE 'group:%')
@@ -120,12 +130,29 @@ def _messages(db, now, thread, before, query):
     keys = None if thread else _index_threads(db)
     order = " ORDER BY l.event_id DESC"
 
+    def selected_rows(ref, where, values):
+        # Seek past the existing membership watermark on the thread index.
+        # Historical non-native groups retain their ordinary oversight rules.
+        if re.fullmatch(r"group:[1-9][0-9]{0,18}",ref):
+            room_id = int(ref[6:])
+            if room_id>=2**63:
+                return
+            native, after = stay_for(room_id)
+            if native:
+                if after is None:
+                    return
+                where += " AND l.event_id>:joined_after"
+                values = dict(values,joined_after=after)
+        yield from db.execute(sql+where+order,values)
+
     def rows():
-        if keys is None:
+        if thread:
+            yield from selected_rows(thread,"",args)
+        elif keys is None:
             yield from db.execute(sql+order,args)
         else:
             for ref in keys:
-                for row in db.execute(sql+" AND l.thread=:ref"+order,dict(args,ref=ref)):
+                for row in selected_rows(ref," AND l.thread=:ref",dict(args,ref=ref)):
                     yield row
                     # The newest eligible match is final, even when the page
                     # cursor excludes it. Never scan this thread's older posts.
@@ -146,16 +173,9 @@ def _messages(db, now, thread, before, query):
             room = room_for(int(ref[6:]))
             if not room or room["created_at"]>at:
                 continue
-            # Resolve native room access once in this read transaction.
-            # Never compare text outside the coordinator's current stay.
-            room_id = room["id"]
-            if room_id not in stays:
-                from . import org_agent_chat
-                native = bool(org_agent_chat.native(db,room_id))
-                stay = db.execute("""SELECT joined_after FROM org_chat_members
-                    WHERE group_id=? AND member_id=?""",(room_id,org_roster.coordinator(db))).fetchone() if native else None
-                stays[room_id] = (native, stay[0] if stay else None)
-            native, after = stays[room_id]
+            # The final native membership check is also applied to the
+            # ordinary global event-order stream.
+            native, after = stay_for(room["id"])
             if native and (after is None or key<=after):
                 continue
             if not name:

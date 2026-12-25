@@ -128,29 +128,6 @@ def changes(db, member, now, limit=5):
             break
     return items
 
-def influence(db, actor, turn, now, focus, trace, *, team_lesson=None, work=None):
-    """Trace the member's own attribution. A retrieval alone does not imply influence."""
-    if not isinstance(focus,dict):
-        return
-    from . import org_affect
-    org_affect.save(db,actor,turn,now,focus["feeling"])
-    org_affect.save_performance(db,actor,turn,focus.get("performance"))
-    origin = focus["inspired_by"]
-    if not origin or not focus["step"].strip() or not any(
-            family=="note" and ref==origin for family,ref,*_ in trace):
-        return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_influences(
-        turn_id INTEGER PRIMARY KEY REFERENCES org_turns(id),
-        member_id TEXT NOT NULL REFERENCES org_members(id), at INTEGER NOT NULL,
-        origin INTEGER NOT NULL REFERENCES org_notes(id), step TEXT NOT NULL,
-        lesson INTEGER REFERENCES org_notes(id), work INTEGER REFERENCES org_work(id))""")
-    db.execute("CREATE INDEX IF NOT EXISTS org_influence_origin ON org_influences(origin,turn_id DESC)")
-    db.execute("CREATE INDEX IF NOT EXISTS org_influence_member ON org_influences(member_id,turn_id DESC)")
-    db.execute("INSERT INTO org_influences VALUES(?,?,?,?,?,?,?)",
-               (turn,actor,now,origin,focus["step"].strip(),team_lesson,work))
-    return origin
-
-
 def _influence(db, member, note, now):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_influences'").fetchone():
         return None

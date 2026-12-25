@@ -1,6 +1,6 @@
 # Credit for useful Studio workflows
 
-A member who uses an approved [skill](skills.md) can say which calculation helped and why. Studio checks the saved execution and tests the method on five additional examples. The author and anyone who reviewed that version cannot endorse it. A declaration of cost or success carries no weight.
+This describes retained centrally recorded workflow credit and its optional offline replay, not a live hosted-agent decision workflow. A historical adopter identified a completed use of an approved [skill](skills.md). The ledger checks the saved execution and tests the method on five additional examples. The author and anyone who reviewed that version cannot endorse it. A declaration of cost or success carries no weight.
 
 ## What earns credit
 

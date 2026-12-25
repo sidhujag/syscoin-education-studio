@@ -287,7 +287,7 @@ def _contact_changes(db, changed, placed):
         return
     roster,readers,siblings,head=mail._contact_roster(db)
     scope=org_peer_access.Scope(db,0,None,owner=True)
-    grants={actor:scope.seat(actor).grant for actor in org_coord_events.placements(db,roster,scope)}
+    grants={actor:scope.seat(actor).grant for actor in org_coord_events.placements(db,roster,scope,capture=True)}
     old={key:row for key,row in roster.items() if key not in changed}
     seen=set()
     for actor,prior in db.execute("""SELECT ref,prior FROM temp.studio_changes
@@ -478,6 +478,12 @@ def collect(db, watched):
                 for actor in org_coord_events.recipients(db,now,event,placed):
                     add(actor,"chat")
     if not sharing["enabled"]:
+        # Explicitly placed colleagues can still converse while shared work
+        # is paused. Refresh the same current contact directory without
+        # scheduling a work-capable turn or authorizing any new operation.
+        if sharing["explicit"] and changes["members"]:
+            for actor in _contact_changes(db,changes["members"],placed):
+                add(actor,"chat")
         return owner, members
 
     if "shared_work" in changes or ("control" in changes and not sharing["explicit"]):
@@ -503,15 +509,25 @@ def collect(db, watched):
         for author, reviewer in db.execute("SELECT actor,reviewer FROM org_patch_proposals WHERE id=?", (key,)):
             add(author)
             add(reviewer)
-    for key in changes["peer_host_jobs"]:
-        for provider, applicant, actor, state in db.execute("""SELECT provider,applicant,actor,state
-            FROM org_peer_host_jobs WHERE id=?""", (key,)):
-            if state=="queued":
+    if changes["peer_host_jobs"]:
+        from . import org_peer_hosts, org_store as store
+        for key in changes["peer_host_jobs"]:
+            job=db.execute("""SELECT id,provider,host,applicant,actor,permission,operation,method,state,outcome
+                FROM org_peer_host_jobs WHERE id=?""", (key,)).fetchone()
+            if not job:
+                continue
+            if job["state"]=="queued":
                 for member, arrival in placed.items():
-                    if arrival==provider:
+                    if arrival==job["provider"]:
                         add(member)
-            elif placed.get(actor)==applicant:
-                add(actor)
+            elif placed.get(job["actor"])==job["applicant"]:
+                # A checked effect may settle after revocation. Its audit
+                # survives, but only the exact current requester can read it.
+                try:
+                    org_peer_hosts._requester(db,now,org_peer_hosts._authorized(db,now,job["host"]),job)
+                except store.Conflict:
+                    continue
+                add(job["actor"])
     if (changes["service_requests"] and org_peer_access.installed(db, "org_peer_service_jobs")
             and org_peer_access.installed(db, "org_peer_service_grants")):
         # A service receipt can retain its audit metadata after a role move.

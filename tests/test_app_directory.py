@@ -534,3 +534,132 @@ class PostgresInstallJournal(TestCase):
         with patch.object(pg_workspace,"_initial_image",return_value=f.p.path.read_bytes()):
             f.p.path=f.service.swarm.db_path=pg_workspace.Workspace(pool,None)
         getattr(f,method)()
+
+
+class InstallationAudience(TestCase):
+    def _check(self, postgres=False):
+        from contextlib import contextmanager
+        from studio import app_directory, agent_peers, org_arrivals
+        from tests.independent_fixtures import current, place
+        from tests.test_agent_arrival import PROFILE
+        f=SharedApps()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        p=f.p
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
+                p.path=f.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+
+        def scalar(db,now,hub,item):
+            actors=[key for key in item.access if not key.startswith("agent:")]
+            actors += [name for name,key in db.execute(
+                "SELECT member,public_key FROM org_arrivals WHERE state='placed' AND sponsor=''")
+                if "agent:"+key in item.access]
+            return sorted({who for actor in actors if (who:=org_apps._identity(db,now,actor,hub.owner))
+                           and who[0] in item.access})
+
+        original=store.database
+        def measure(actor, candidate):
+            steps=[]
+            @contextmanager
+            def counted(path,write=False):
+                with original(path,write=write) as db:
+                    db.set_progress_handler(lambda:steps.append(1) or 0,100)
+                    try:
+                        yield db
+                    finally:
+                        db.set_progress_handler(None,0)
+            with patch.object(store,"database",counted), patch.object(app_directory,"_audience",candidate):
+                result=f.review(actor=actor)
+            return result,len(steps)
+
+        def compare(actor="owner",wide=False):
+            old,prior=measure(actor,scalar)
+            new,work=measure(actor,app_directory._audience)
+            self.assertEqual(new,old)
+            if wide:
+                self.assertLess(work*4,prior)
+            return new,work
+
+        self.assertEqual(compare()[0]["affected"],3)
+        # Place genuine independent signers in a wide reporting tree, with
+        # the app configured for their own exact public keys.
+        agents=[p.submit(f"Colleague {i:02d}") for i in range(94)]
+        founder=agent_peers.Client(p.agent,p.exchange)
+        chart=founder.placements()
+        refs={row["name"]:row["application"] for row in chart["packet"]["applications"]}
+        managers=[place(refs[f"Colleague {i:02d}"],sector=f"Department {i}",rank="manager") for i in range(6)]
+        reports=[place(refs[f"Colleague {i:02d}"],refs[f"Colleague {(i-6)//15:02d}"],
+                       sector=f"Department {(i-6)//15}") for i in range(6,94)]
+        self.assertEqual(founder.place(chart,dict(partial=True,placements=managers+reports),operation="wide")["placed"],94)
+        for agent in agents:
+            self.assertEqual(agent_arrival.call(agent,"status",{},p.exchange)["state"],"placed")
+            f.entry["access"]["agent:"+agent_arrival.public_key(agent)]=f.entry["access"][f.t.key]
+        f.t.install()
+        self.assertEqual(compare(wide=True)[0]["affected"],97)
+        self.assertEqual(compare("coordinator",wide=True)[0]["affected"],97)
+        p.share(False)
+        self.assertEqual(compare(wide=True)[0]["affected"],2)
+        self.assertEqual(compare("coordinator",wide=True)[0]["affected"],2)
+        p.share(True)
+        old=f.plan()
+        self.assertEqual(agent_arrival.call(agents[-1],"leave",{},p.exchange)["state"],"left")
+        self.assertEqual(compare(wide=True)[0]["affected"],96)
+        self.assertRaises(_DENIED,f.api,old)
+        # Same signer returns in a new seat; the count returns but the exact
+        # old preview cannot authorize the replacement placement.
+        p.now+=1
+        with p.db() as db:
+            invitation=org_arrivals.invite(db,p.now,batch=p.batch)
+        self.assertEqual(agent_arrival.join(agents[-1],invitation,dict(PROFILE,name="Colleague 93"),p.exchange)["state"],"submitted")
+        chart=founder.placements()
+        plan=current(chart["packet"])
+        pending=next(row["application"] for row in chart["packet"]["applications"] if not row["current"])
+        founder.place(chart,dict(partial=True,placements=[place(pending,plan["Colleague 05"]["application"],"Department 5")]),operation="rejoin")
+        self.assertEqual(compare(wide=True)[0]["affected"],97)
+        self.assertRaises(_DENIED,f.api,old)
+
+        # One configured current agent with a large restored archive of
+        # retired placements. No history or index is rewritten by a read.
+        f.entry["access"]={k:v for k,v in f.entry["access"].items() if not k.startswith("agent:") or k==f.t.key}
+        f.t.install()
+        expected,small=compare()
+        with p.db() as db:
+            row=dict(db.execute("SELECT * FROM org_arrivals WHERE state='placed' AND member!='coordinator' LIMIT 1").fetchone())
+            cols=list(row)
+            base=db.execute("SELECT max(id) FROM org_arrivals").fetchone()[0]
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                personality,interests,active,created_at,retired_at)
+                VALUES(?,'coordinator','engineering','staff',?,'Former researcher','Global','','',0,1,2)""",
+                ((f"retired-{i}",f"Retired {i}") for i in range(12000)))
+            db.executemany(f"INSERT INTO org_arrivals({','.join(cols)}) VALUES({','.join('?' for _ in cols)})",
+                (tuple(dict(row,id=base+i+1,member=f"retired-{i}",name=f"Retired {i}",
+                    identity=f"{i+1:032x}",public_key=f"{i+1:064x}",reference=f"{i+100000:032x}")[k] for k in cols)
+                 for i in range(12000)))
+            db.execute("ANALYZE")
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+        actual,large=compare()
+        self.assertEqual(actual,expected)
+        self.assertLessEqual(large,small+100)
+        with store.database(p.path) as db:
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+        with p.db() as db:
+            for index in ("org_active_role","org_arrival_placed_member","org_arrival_member_latest"):
+                db.execute("DROP INDEX "+index)
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+        self.assertEqual(compare()[0],expected)
+        with store.database(p.path) as db:
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+        f.t.transport.assert_not_called()
+        f.t.discovery.assert_not_called()
+
+    def test_installation_audience_reuses_current_scope(self):
+        self._check()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable PostgreSQL")
+    def test_installation_audience_reuses_current_scope_postgres(self):
+        self._check(postgres=True)

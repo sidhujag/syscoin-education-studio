@@ -191,10 +191,13 @@ def _ranker(query):
             search=item.get("_search",{})
             title = library.title_key(search.get("title",item["title"]))
             exact = "\0" not in title and title==query
-            for field, weight in (("title", 4), ("byline", 3), ("source", 2), ("body", 1), ("example", 1)):
-                text = search.get(field,item[field])
-                if text:
-                    score += weight * len(terms.intersection(library._projected_terms(text)))
+            # Stopword-only titles and punctuation can still match a
+            # displayed title, but cannot gain any lexical field score.
+            if terms:
+                for field, weight in (("title", 4), ("byline", 3), ("source", 2), ("body", 1), ("example", 1)):
+                    text = search.get(field,item[field])
+                    if text:
+                        score += weight * len(terms.intersection(library._projected_terms(text)))
             if not exact and not score and query not in title:
                 return None
         return exact, score, item["timestamp"], item["key"]

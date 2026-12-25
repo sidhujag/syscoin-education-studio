@@ -10,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import cloud_learning, cloud_usage, cloud_voice, org_expenses as costs
-from studio import org_dispatch, org_grants, org_knowledge, org_learning, org_outcome_costs as board
+from studio import org_grants, org_knowledge, org_learning, org_outcome_costs as board
 from studio import org_sessions, org_skills, org_store as store
 from tests import test_cloud_learning as desk
 from tests import test_org_grants as grants, test_org_learning as studies

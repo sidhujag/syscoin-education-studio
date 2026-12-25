@@ -175,7 +175,38 @@ function resultBody(result,choose){
   // record shape, with the same authorized choices and exact field values.
   const titled=item=>item&&typeof item.title==="string"&&item.title.trim()&&
     typeof item.summary==="string"&&item.summary.trim();
-  const titleKey=item=>item.title.trim().replace(/\s+/g," ").toLowerCase();
+  // Compare complete accessible names without rewriting visible labels.
+  const labelKey=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
+    .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim().toLowerCase();
+  const titleKey=item=>labelKey(item.title);
+  function disambiguateLabels(entries,context){
+    if(entries.length<2)return;
+    const keys=entries.map(el=>labelKey(el.ariaLabel)),used=new Set(keys),seen=new Set(),repeated=new Set();
+    if(context){
+      for(const key of keys){if(seen.has(key))repeated.add(key);seen.add(key);}
+      seen.clear();
+    }
+    for(const [index,el] of entries.entries()){
+      const key=keys[index],duplicate=context?repeated.has(key):seen.has(key);
+      seen.add(key);
+      if(!duplicate)continue;
+      const base=context?context(el):el.ariaLabel,suffix="Result "+(index+1);
+      let name=base,attempt=1;
+      if(used.has(labelKey(name)))name=line(base,suffix);
+      while(used.has(labelKey(name)))name=line(base,suffix+" ("+(++attempt)+")");
+      el.ariaLabel=name;
+      used.add(labelKey(name));
+    }
+  }
+  function tableContext(table){
+    // Existing visible fact labels give repeated tables reading context.
+    // An anonymous array item can still share a path: use result order then.
+    const parents=[],own=table.closest(".ap-table-wrap").parentElement;
+    for(let field=table.closest("dd");field;field=field.parentElement.closest("dd")){
+      if(field!==own)parents.unshift(field.previousElementSibling.textContent);
+    }
+    return line(table.ariaLabel,...parents);
+  }
   function reading(row,item,depth,steps,duplicate=0){
     const {title,summary,...fields}=item;
     const note=[],details={},full=item===data;
@@ -281,7 +312,7 @@ function resultBody(result,choose){
         }
         table.append(head,body);
         const scroll=div("table",table),tip=node("small","ap-table-hint","Scroll sideways to see more columns.");
-        scroll.tabIndex=0;scroll.role="region";scroll.ariaLabel=table.ariaLabel+" scroll area";
+        scroll.tabIndex=0;scroll.role="region";
         tip.id="table-hint-"+id();tip.hidden=true;
         const wrap=div("table-wrap",scroll,tip);
         // Column count is not a measure of overflow. The panel can resize,
@@ -330,7 +361,7 @@ function resultBody(result,choose){
       if(!depth&&choose&&key==="before"&&typeof item==="string"&&(!item||actions.some(a=>a.arguments.before===item)))continue;
       const detail=node("dd"),fact=names.get(key);
       const time=(!depth||depth===2&&inArray)&&times.has(key)&&timestamp(item);
-      detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null,undefined,depth===0?fact.name:null));
+      detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null,undefined,fact.name));
       const plain=key==="items"&&!fact.exact&&detail.firstElementChild?.classList.contains("ap-articles");
       values.append(node("dt",[plain?"ap-articles-label":"",fact.exact?"ap-exact-key":""].filter(Boolean).join(" "),fact.name),detail);
     }
@@ -350,6 +381,11 @@ function resultBody(result,choose){
     if(raw.open&&!raw.querySelector("pre"))raw.append(node("pre","",JSON.stringify(data,null,2)));
   };
   body.append(values);
+  // Names are unique within the rendered result, across nested groups.
+  disambiguateLabels([...body.querySelectorAll(".ap-info > summary")]);
+  const tables=[...body.querySelectorAll(".ap-table > table")];
+  disambiguateLabels(tables,tableContext);
+  for(const table of tables)table.parentElement.ariaLabel=table.ariaLabel+" scroll area";
   addChoices(body,actions.filter(a=>a.row==null));
   body.append(raw);
   return body;

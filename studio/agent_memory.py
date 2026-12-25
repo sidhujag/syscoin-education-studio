@@ -629,6 +629,8 @@ def review(db, query="", *, limit=10):
         if observed:=origins.get("observations"):
             result[-1].update(tentative=True,observations=_observation_sources(observed))
         result[-1].update(source="reflection", provenance=_source_labels(origins))
+        if recalled:=_recalled_labels(db,origins):
+            result[-1]["recalled_provenance"]=recalled
         if entry := views.get(row["id"]):
             result[-1].update(aspect=entry["aspect"], revised=bool(entry["revised"]), replaces=entry["prior"])
     return result
@@ -637,6 +639,7 @@ def review(db, query="", *, limit=10):
 def _reflection_record(db,row,views=None,memo=None):
     """Reopen the current private interpretation, not an unvalidated owner reply."""
     origins=json.loads(row["origins"])
+    memo={} if memo is None else memo
     if row["scope"]!="personal" or not _valid(db,origins,memo):
         return None
     body="\n".join(filter(None,(row["topic"],row["insight"])))
@@ -645,6 +648,8 @@ def _reflection_record(db,row,views=None,memo=None):
     record=dict(id="reflection:"+row["id"],source="reflection",at=row["created"],text=body,
                 tentative=True,provenance=_source_labels(origins),
                 importance=LEVELS[row["importance"]],stage=row["stage"])
+    if recalled:=_recalled_labels(db,origins,memo):
+        record["recalled_provenance"]=recalled
     if views is None:
         views=_perspectives(db,"personal",[row["id"]])
     if entry:=views.get(row["id"]):
@@ -694,6 +699,13 @@ def _source_labels(origins):
     direct = {"work":"work","events":"studio_chat","notes":"note","apps":"studio_app","studio_reads":"studio_app"}
     return sorted({direct[k] for k in direct if origins.get(k)} |
                   {entry["source"] for entry in _observation_sources(origins.get("observations",{}))})
+
+
+def _recalled_labels(db,origins,memo=None):
+    """Derived labels for explicitly pinned local records, not another source."""
+    memo={} if memo is None else memo
+    return sorted({source for ident,stamp in origins.get("local_records",{}).items()
+                   if (source:=agent_recall.record_source(db,ident,stamp,memo))})
 
 
 def _origin(card):
@@ -1000,6 +1012,8 @@ def _card(db, row):
         view["tentative"] = True
     view.update(source_kind="reflection", origin="internal", source_id="reflection:"+row["id"],
                 who="self", provenance=_source_labels(origins),audience="agent_private")
+    if recalled:=_recalled_labels(db,origins):
+        view["recalled_provenance"]=recalled
     return dict(view=view, key=row["id"], scope=row["scope"], origins=origins)
 
 

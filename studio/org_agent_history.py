@@ -32,17 +32,28 @@ def _resolve(selector, labels):
 
 
 def _room(db, actor, group, *, wire=False):
-    rooms = {row["id"]: dict(row) for row in db.execute("""SELECT g.id,g.title FROM org_chat_groups g
-        JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=?"""+
-        org_chat_cleanup.exclude_closed(db,"g.id"), (actor,))}
-    org_group_sources.mask(db, rooms)
-    # Explicit participant history uses the current communication text
-    # boundary, just as unfiltered wire replay does. The exact per-event
-    # authoring, placement and branch checks still run in _items; scoped
-    # model-context history keeps its stricter reference-safe selector.
-    return _resolve(group, {str(k): r["title"] for k, r in rooms.items()
-                            if dialogue.reference_safe(r["title"])
-                            or wire and org_task_threads._communication_text(r["title"])})
+    def labels(room_id=None):
+        scope = "" if room_id is None else " AND g.id=?"
+        args = (actor,) if room_id is None else (actor,room_id)
+        rooms = {row["id"]: dict(row) for row in db.execute("""SELECT g.id,g.title FROM org_chat_groups g
+            JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=?"""+
+            org_chat_cleanup.exclude_closed(db,"g.id")+scope, args)}
+        org_group_sources.mask(db, rooms)
+        # Explicit participant history uses the current communication text
+        # boundary, just as unfiltered wire replay does. The exact per-event
+        # authoring, placement and branch checks still run in _items; scoped
+        # model-context history keeps its stricter reference-safe selector.
+        return {str(k): r["title"] for k, r in rooms.items()
+                if dialogue.reference_safe(r["title"])
+                or wire and org_task_threads._communication_text(r["title"])}
+
+    # _resolve gives an eligible exact ID precedence over all title matches.
+    # A numeric title or unavailable ID still uses the original ambiguity rule.
+    if len(group)<=19 and group.isascii() and group.isdecimal():
+        key = int(group)
+        if 0<key<2**63 and str(key)==group and group in labels(key):
+            return group
+    return _resolve(group, labels())
 
 
 def _matches(terms, *fields):

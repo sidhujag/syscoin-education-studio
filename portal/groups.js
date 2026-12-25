@@ -48,13 +48,25 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     const status=$("people-status"),active=document.activeElement;
     const visible=el=>{
       const r=el.getBoundingClientRect(),pane=panel.contains(el)?panel:dialog,b=pane.getBoundingClientRect();
-      const top=b.top+pane.clientTop,bottom=top+pane.clientHeight;
-      return r.height>0&&r.top>=Math.max(0,top)&&r.bottom<=Math.min(innerHeight,bottom);
+      const top=Math.max(0,b.top+pane.clientTop),bottom=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight);
+      const left=Math.max(0,r.left,b.left+pane.clientLeft),right=Math.min(innerWidth,r.right,b.left+pane.clientLeft+pane.clientWidth);
+      if(!r.height||bottom<=top||right<=left)return false;
+      // Enlarged type can make a field taller than the entire scrollport.
+      // Filling that scrollport is visible focus, unlike a deliberately
+      // clipped ordinary field or an oversized field scrolled to its edge.
+      const fits=r.height<=bottom-top;
+      if(fits?r.top<top||r.bottom>bottom:r.top>top||r.bottom<bottom)return false;
+      return el.contains(document.elementFromPoint((left+right)/2,(Math.max(top,r.top)+Math.min(bottom,r.bottom))/2));
     };
     let owned=panel.contains(active)&&active.matches("input,button"),reveal=owned&&visible(active);
     const focus=el=>{
       el.focus({preventScroll:true});
-      if(reveal&&document.activeElement===el&&!visible(el))el.scrollIntoView({block:"center",behavior:"instant"});
+      if(reveal&&document.activeElement===el&&!visible(el)){
+        if(panel.contains(el)){
+          const r=el.getBoundingClientRect(),b=panel.getBoundingClientRect();
+          panel.scrollBy({top:(r.top+r.bottom)/2-(b.top+panel.clientTop+panel.clientHeight/2),behavior:"instant"});
+        }else el.scrollIntoView({block:"center",behavior:"instant"});
+      }
     };
     const moved=()=>{owned=false;};
     text("people-status","Updating access…");
@@ -67,7 +79,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     return {
       // Compare before changing the result; a rebuilt roster may clamp scroll.
       check(){reveal=reveal&&Math.abs(panel.scrollTop-scroll)<1;},
-      drawn(){scroll=panel.scrollTop;},
+      drawn(){if(owned&&document.activeElement===status)focus(status);scroll=panel.scrollTop;},
       finish(target){
         status.removeEventListener("blur",moved);
         if(owned&&document.activeElement===status&&target&&!target.disabled&&!target.hidden)focus(target);

@@ -470,3 +470,85 @@ for(const width of [320,1180])for(const mode of ["invalid","auth","lost","offlin
   if(mode==="invalid"||mode==="auth")assert.equal(f.group.people.length,0);
   else assert.equal(f.group.people.length,1);
 });
+
+async function enlargedPeople(t,width,height){
+ const f=await mount(t,width===568?390:width,{mode:"wait"}),{p}=f;
+ await p.setViewportSize({width,height});await open(p);
+ await p.locator("#group-picker").evaluate(dialog=>{
+   const nodes=[dialog,...dialog.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+   for(const [el,size] of sizes)el.style.setProperty("font-size",size*2+"px","important");
+ });
+ await p.fill("#people-name",name);await p.keyboard.press("Tab");
+ const field=p.locator("#people-email");assert.ok(await field.evaluate(el=>el===document.activeElement));await p.keyboard.insertText(email);
+ return Object.assign(f,{field,note:p.locator("#people-status"),copy:p.locator("#people-copy"),pane:p.locator("#people-form")});
+}
+const enlargedGeometry=el=>el.evaluate(el=>{
+ const r=el.getBoundingClientRect(),pane=el.closest("#people-form,#group-form"),b=pane.getBoundingClientRect();
+ const left=Math.max(0,r.left,b.left+pane.clientLeft),right=Math.min(innerWidth,r.right,b.left+pane.clientLeft+pane.clientWidth);
+ const top=Math.max(r.top,b.top+pane.clientTop,0),bottom=Math.min(r.bottom,b.top+pane.clientTop+pane.clientHeight,innerHeight);
+ return {focused:el===document.activeElement,focusVisible:el.matches(":focus-visible"),top:r.top,bottom:r.bottom,height:r.height,
+   paneTop:b.top+pane.clientTop,paneBottom:b.top+pane.clientTop+pane.clientHeight,paneHeight:pane.clientHeight,
+   overlap:Math.max(0,bottom-top),hit:bottom>top&&right>left&&el.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)),scroll:pane.scrollTop};
+});
+const enlargedUsable=g=>g.focused&&g.focusVisible&&g.hit&&(g.height>g.paneHeight||g.top>=g.paneTop&&g.bottom<=g.paneBottom);
+for(const [width,height] of [[320,340],[568,300],[320,160]])test("Channel People focus · enlarged email Enter retains reachable status and receipt at "+width+"x"+height,async t=>{
+ const f=await enlargedPeople(t,width,height),{p,posts,field,note,copy}=f;
+ const before=await enlargedGeometry(field);assert.ok(before.focused&&before.hit&&(before.height>before.paneHeight?before.overlap>=before.paneHeight-1:before.top>=before.paneTop&&before.bottom<=before.paneBottom),JSON.stringify(before));
+ await p.keyboard.press("Enter");await f.started;
+ let pending,reading;
+ try{await status(p,/Updating access/);pending=await enlargedGeometry(note);f.holdReadback=true;assert.equal(posts.length,1);}finally{f.release();}
+ await f.readbackStarted;try{await status(p,/Checking current access/);reading=await enlargedGeometry(note);assert.equal(posts.length,1);}finally{f.releaseReadback();}
+ await status(p,/added/);const after=await enlargedGeometry(copy);
+ assert.equal(posts.length,1);assert.deepEqual(await p.evaluate(()=>savedText),[]);await clean(p);
+ assert.ok(enlargedUsable(after),JSON.stringify({before,pending,reading,after}));
+ assert.ok([pending,reading].every(enlargedUsable),JSON.stringify({pending,reading}));
+ assert.ok(await p.evaluate(()=>document.querySelector("#group-picker").scrollTop===0));
+ if(height>=300){
+   // The header is an independent scrollport only when enlarged text
+   // needs it. Keyboard navigation must still reach its Close action.
+   for(let i=0;i<12&&await p.evaluate(()=>document.activeElement.id)!=="group-close";i++)await p.keyboard.press("Shift+Tab");
+   assert.ok(enlargedUsable(await enlargedGeometry(p.locator("#group-close"))));
+ }
+
+});
+
+for(const [width,height] of [[320,340],[568,300]])for(const mode of ["clipped before","wheel pending","newer status","header scroll"])test("Channel People focus · enlarged "+mode+" preserves intent at "+width,async t=>{
+ const f=await enlargedPeople(t,width,height),{p,posts,field,note,copy,pane}=f;
+ if(mode==="clipped before"){
+   await field.evaluate(el=>{const box=el.closest("form"),r=el.getBoundingClientRect(),b=box.getBoundingClientRect();box.scrollTop+=r.top-(b.top+box.clientTop+box.clientHeight-8);});
+   const before=await enlargedGeometry(field);assert.ok(before.focused&&before.top<before.paneBottom&&before.bottom>before.paneBottom&&before.overlap<10,JSON.stringify(before));
+ }
+ const spy=()=>p.evaluate(()=>{
+   window.peopleReveals=[];
+   const into=Element.prototype.scrollIntoView,by=Element.prototype.scrollBy;
+   Element.prototype.scrollIntoView=function(...args){if(this.closest("#people-form"))peopleReveals.push("into:"+this.id);return into.apply(this,args);};
+   Element.prototype.scrollBy=function(...args){if(this.id==="people-form")peopleReveals.push("by:"+this.id);return by.apply(this,args);};
+ });
+ if(mode==="clipped before")await spy();
+ await p.keyboard.press("Enter");await f.started;
+ let headerScroll;
+ try{
+   await status(p,/Updating access/);assert.ok(await note.evaluate(el=>el===document.activeElement));
+   if(mode==="wheel pending"){
+     assert.ok(enlargedUsable(await enlargedGeometry(note)));const r=await pane.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-3000);
+     await p.waitForFunction(()=>document.querySelector("#people-form").scrollTop===0);await spy();
+   }else if(mode==="newer status"){
+     await p.locator("#group-title").click();assert.ok(await note.evaluate(el=>el!==document.activeElement));await note.click();assert.ok(await note.evaluate(el=>el===document.activeElement));await spy();
+   }else if(mode==="header scroll"){
+     const header=p.locator("#group-form"),r=await header.boundingBox();assert.ok(await header.evaluate(e=>e.scrollHeight>e.clientHeight+10));
+     await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,3000);await p.waitForFunction(()=>document.querySelector("#group-form").scrollTop>10);
+     headerScroll=await header.evaluate(e=>e.scrollTop);
+   }
+   f.holdReadback=true;assert.equal(posts.length,1);
+ }finally{f.release();}
+ await f.readbackStarted;try{await status(p,/Checking current access/);}finally{f.releaseReadback();}
+ await status(p,/added/);
+ const target=mode==="newer status"?note:copy,after=await enlargedGeometry(target);assert.ok(after.focused,JSON.stringify(after));
+ if(mode==="header scroll"){
+   assert.ok(enlargedUsable(after),JSON.stringify(after));assert.equal(await p.locator("#group-form").evaluate(e=>e.scrollTop),headerScroll);
+ }else{
+   assert.deepEqual(await p.evaluate(()=>peopleReveals),[]);
+   if(mode==="wheel pending")assert.equal(await pane.evaluate(e=>e.scrollTop),0);
+ }
+ assert.equal(posts.length,1);assert.deepEqual(await p.evaluate(()=>savedText),[]);await clean(p);
+});

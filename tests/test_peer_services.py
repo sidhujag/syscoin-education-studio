@@ -1,7 +1,7 @@
 """Signed outside workers and the real service queue. All transport stays in this process."""
 import json
 import os
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -24,11 +24,11 @@ _KEY = "synthetic-only-service-fixture"
 
 
 class SignedServices(TestCase):
-    def setUp(self):
+    def setUp(self, *, postgres=False):
         for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
             guard = self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
             self.addCleanup(guard.assert_not_called)
-        self.w = w = self.enterContext(peer_workspace(postgres=False))
+        self.w = w = self.enterContext(peer_workspace(postgres=postgres))
         self.actor = w.members[0]
         self.deployment = w.service.config.deployment
         self.number = 0
@@ -360,6 +360,151 @@ class SignedServices(TestCase):
         self.revoke()
         self.approve()
         self.assertEqual(self.menu()["services"][0]["grant_id"], self.approved["id"])
+
+
+class CurrentServiceScope(TestCase):
+    def test_current_authority_is_bounded_without_changing_the_full_placement_stamp(self):
+        self._scope(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_current_authority_is_bounded_without_changing_the_full_placement_stamp_postgres(self):
+        self._scope(postgres=True)
+
+    def case(self, *, postgres):
+        f=SignedServices()
+        self.addCleanup(f.doCleanups)
+        f.setUp(postgres=postgres)
+        f.prepare()
+        return f
+
+    def _scope(self, *, postgres):
+        from studio import org_peer_access, org_peer_placement
+        f=self.case(postgres=postgres)
+        w=f.w
+        queued=f.call(f.request)
+        old_menu=f.menu()
+        old_chart=w.founder.work.placements()
+
+        def project():
+            with w.db() as db:
+                db.execute("PRAGMA query_only=ON")
+                row=db.execute("SELECT * FROM org_service_requests WHERE id=?",(queued["id"],)).fetchone()
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    scope=org_peer_resources._scope(db,w.now,f.actor)
+                    view=dict(catalog=org_peer_resources._catalog(db,scope),
+                              approval=org_peer_services.approval(db,w.now,f.deployment),
+                              current=bool(org_peer_services.current(db,w.now,row,f.deployment)))
+                finally:
+                    db.set_progress_handler(None,0)
+                self.assertEqual(view["catalog"]["grant"],scope.seat(f.actor).grant)
+                return view,len(ticks)
+        original,baseline=project()
+        self.assertTrue(original["current"])
+        count=12000
+        with w.db(write=True) as db:
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(?,'coordinator','studio','staff',?,'Prior role','Global','','',0,1,2)""",
+                ((f"archive-{i}",f"Former member {i}") for i in range(count)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'left',?,?,?,1)""",((w.batch,f"archive-{i}",f"prior-{i}","old") for i in range(count)))
+            db.executemany("INSERT INTO org_peer_positions VALUES(?,1)",((f"archive-{i}",) for i in range(count)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",((f"archive-{i}",) for i in range(count)))
+        view,ticks=project()
+        self.assertEqual(view,original)
+        self.assertLessEqual(ticks,baseline+80)
+        self.assertEqual(f.menu(),old_menu)
+        chart=w.founder.work.placements()
+        self.assertEqual(chart["packet"],old_chart["packet"])
+        self.assertEqual(chart["grant"],old_chart["grant"])
+        self.assertNotEqual(chart["stamp"],old_chart["stamp"])
+        # The previous signing digest binds every historical position
+        # revision. Compute that exact basis independently of the new scope.
+        for standing in (False,True):
+            preview=w.founder.work.placements(standing=standing)
+            with w.db() as db:
+                scope=org_peer_access.Scope(db,w.now,"coordinator")
+                offer=org_formation._snapshot(db,w.batch,w.now,True,bounded=True)
+                evidence,notices=org_peer_placement._signals(scope,offer,standing)
+                revisions=dict(db.execute("SELECT actor,revision FROM org_peer_positions"))
+                grants=list(map(list,db.execute("""SELECT id,revision,status,expires_at,expires_at>?
+                    FROM org_grants ORDER BY id""",(w.now,))))
+                old_basis=[w.batch,scope.grant,org_store.settings(db)["version"],revisions,
+                           offer.packet,evidence,grants]
+                self.assertEqual(preview["stamp"],digest(old_basis+[notices] if standing else old_basis))
+                self.assertEqual(set(scope._changes),scope._members.keys()&revisions.keys())
+                self.assertIsNone(scope.seat("archive-0"))
+                self.assertNotIn("archive-0",scope._readers)
+        stale=dict(placements=list(current(old_chart["packet"]).values()))
+        self.assertEqual(w.founder.work.place(old_chart,stale,operation="archived-stamp"),{"held":True})
+        # An older restored layout without an optional active index must
+        # remain usable for ordinary signed resource access and placement.
+        with w.db(write=True) as db:
+            db.execute("DROP INDEX org_active_role")
+        self.assertEqual(project()[0],original)
+        self.assertEqual(f.menu(),old_menu)
+        self.assertEqual(w.founder.work.placements()["stamp"],chart["stamp"])
+        with w.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+        with w.db(write=True) as db:
+            db.execute("CREATE INDEX org_active_role ON org_members(sector,rank) WHERE active=1")
+        for role in ("Packaging checks","Build verification"):
+            w.now+=1
+            review=w.founder.work.placements()
+            plan=current(review["packet"])
+            plan[w.names[0]].update(role=role)
+            self.assertEqual(w.founder.work.place(review,dict(placements=list(plan.values())),
+                                                 operation=f"role-{w.now}")["changed"],1)
+        self.assertFalse(f.menu()["services"])
+        self.assertTrue(f.tick())
+        f.transport.assert_not_called()
+        with w.db() as db:
+            self.assertEqual(org_peer_services.status(db,w.now,f.actor,queued["id"])["state"],"held")
+            self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active=0 AND id LIKE 'archive-%'").fetchone()[0],count)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_positions WHERE actor LIKE 'archive-%'").fetchone()[0],count)
+
+    def test_expiry_renewal_and_exact_old_receipts(self):
+        self._expiry(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_expiry_renewal_and_exact_old_receipts_postgres(self):
+        self._expiry(postgres=True)
+
+    def _expiry(self, *, postgres):
+        for dispatch in (False,True):
+            f=self.case(postgres=postgres)
+            queued=f.call(f.request)
+            previous=f.approved["id"]
+            if dispatch:
+                f.transport.side_effect=lambda *args:(setattr(f.w,"now",f.w.now+3600),f.transport.return_value)[1]
+            else:
+                f.w.now+=3600
+            self.assertTrue(f.tick())
+            old=f.call(f.lookup)
+            self.assertEqual((old["id"],old["state"]),(queued["id"],"withheld" if dispatch else "held"))
+            self.assertNotIn("response",old)
+            self.assertEqual(f.usage(),(25 if dispatch else 0,0,1))
+            self.assertEqual(f.transport.call_count,int(dispatch))
+            self.assertFalse(f.menu()["services"])
+            f.transport.side_effect=None
+            f.approve()
+            self.assertNotEqual(f.approved["id"],previous)
+            menu=f.menu()
+            service,=menu["services"]
+            fresh=dict(f.request,grant=menu["grant"],grant_id=service["grant_id"],
+                       revision=service["revision"],operation="fresh")
+            preview=f.call({k:v for k,v in fresh.items() if k not in ("operation","digest")}|{"action":"preview"})
+            fresh["digest"]=preview["digest"]
+            self.assertNotEqual(f.call(fresh)["id"],old["id"])
+            self.assertTrue(f.tick())
+            lookup=dict(action="result",operation="fresh",grant=menu["grant"])
+            self.assertEqual(f.call(lookup)["response"],{"state":"worker-only"})
+            self.assertEqual(f.call(f.lookup),old)
+            f.w.now+=3600
+            self.assertNotIn("response",f.call(lookup))
+            self.assertEqual(f.transport.call_count,int(dispatch)+1)
 
 
 class IndependentService(TestCase):

@@ -22,6 +22,11 @@ def upgrade(db):
         AND peer_id IS NULL AND reply_to IS NULL AND attention=0"""
     db.execute(f"CREATE INDEX IF NOT EXISTS org_activity_member ON org_events(member_id) WHERE {shared}")
     db.execute(f"CREATE INDEX IF NOT EXISTS org_activity_feed ON org_events(peer_id) WHERE {shared}")
+    # The owner roster needs only the latest successful completion per member,
+    # rather than aggregating every historical turn on each snapshot poll.
+    db.execute("""CREATE INDEX IF NOT EXISTS org_last_member_turn
+                  ON org_turns(member_id,finished_at DESC)
+                  WHERE status IN ('completed','answered') AND finished_at IS NOT NULL""")
     # Older DM pages check for failed deliveries. Task links can run from
     # an answer to its question (the primary key) or in the other direction.
     db.execute("CREATE INDEX IF NOT EXISTS org_chat_returned ON org_events(member_id) WHERE kind='returned'")

@@ -20,10 +20,14 @@ _SHARED_EVENT = """
 
 
 def _members(db, now):
+    # The explicit IN predicate matches the active-turn partial index;
+    # SQLite does not infer membership from the narrower equality alone.
     rows = db.execute(f"""
         SELECT m.id,m.name,m.role,m.sector,m.rank,m.parent_id AS manager_id,
             EXISTS (SELECT 1 FROM org_turns t
-                WHERE t.member_id=m.id AND t.status='working' AND t.deadline>?
+                WHERE t.member_id=m.id AND t.status IN ('preparing','working')
+                  AND t.status='working' AND t.deadline>?
+                  AND t.epoch=(SELECT epoch FROM org_control WHERE id=1 AND enabled)
                   AND (t.result='' OR t.result GLOB 'Org worker [1-8]')
                   AND NOT EXISTS (SELECT 1 FROM org_reasoning WHERE turn_id=t.id
                       AND reason IN ('Live spoken reply','Spoken public lookup','Engineering issue','Private reply'))
@@ -82,8 +86,11 @@ def snapshot(swarm, now=None, *, owner=False):
                     app_revision = org_apps.owner_preferences_stamp(db)
             signals = cloud_presence.read(db,now)
             reports = cloud_presence.reported(db,now)
-            recent = dict(db.execute("""SELECT member_id,max(finished_at) FROM org_turns
-                    WHERE status IN ('completed','answered') GROUP BY member_id"""))
+            recent = dict(db.execute("""SELECT m.id,
+                    (SELECT t.finished_at FROM org_turns t
+                        WHERE t.member_id=m.id AND t.status IN ('completed','answered')
+                        AND t.finished_at IS NOT NULL ORDER BY t.finished_at DESC LIMIT 1)
+                    FROM org_members m WHERE m.active=1"""))
             for person in members:
                 if person["id"] in tasks:
                     person["assignment"]=tasks[person["id"]]

@@ -148,6 +148,38 @@ class Context(TestCase):
         if schema is not None:
             self.assertNotIn("answer_card",schema["properties"]["action"]["enum"])
 
+    def test_owner_dm_model_can_choose_native_response_form_and_receive_exact_callback(self):
+        from studio import cloud_briefing,org_apps,org_app_chat,agent_messages
+        self.actor.memory(enabled=True,profile="Prefer useful direct interaction.")
+        event=self.f.owner(body="Ask me which build to review.")["event_id"]
+        schema=dict(type="object",properties=dict(build=dict(type="string",enum=["A","B"])),
+                    required=["build"],additionalProperties=False)
+        card=dict(title="Select build",text="Which build should I review?",data={},
+                  actions=[dict(id="choose",label="Choose build",inputSchema=schema)])
+        self.model.return_value=decision("answer_card",json.dumps(card))
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.model.call_count,1)
+        payload,=self.requests("deliver")
+        self.assertEqual(payload["event"],event)
+        self.assertEqual(payload["attachment"],card)
+        self.assertNotIn("delivery",payload)
+        with self.p.db() as db:
+            page,_,_=cloud_briefing.owner_history(db,self.p.now,"dm:"+self.f.member,None,apps=org_apps.Hub(owner="owner@example.org"))
+            shown=page["items"][-1]["app_card"]
+            self.assertTrue(shown["can_respond"])
+            self.assertEqual(shown["actions"],card["actions"])
+            org_app_chat.dispatch(db,self.p.now,None,"owner",dict(action="respond",event=shown["event"],stamp=shown["stamp"],
+                                  button="choose",values=dict(build="B"),request_id="owner_response_001"))
+        own,=[r for r in self.actor.history(card["title"])["personal"]["items"] if card["title"] in r["text"] and r["source"]=="studio_chat"]
+        full,=self.actor.open_observations([own["id"]])["items"]
+        self.assertEqual(full["card_actions"],card["actions"])
+        self.assertEqual(agent_messages.catch_up(self.actor,self.p.exchange),"caught_up")
+        self.assertEqual(self.actor.open_observations([own["id"]])["items"],[full])
+        callbacks=[r for r in self.actor.observations()["items"] if r["source"]=="studio_callbacks"]
+        self.assertEqual(len(callbacks),1)
+        self.assertEqual(callbacks[0]["coordination"]["facts"],dict(button="choose",values=dict(build="B")))
+        self.assertEqual(self.model.call_count,1)
+
     def test_owner_dm_model_card_with_natural_memory_renders_existing_owner_history(self):
         from studio import cloud_briefing,org_apps,agent_messages,agent_recall
         self.actor.memory(enabled=True,profile="Prefer useful visual summaries.")

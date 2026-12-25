@@ -40,8 +40,14 @@ class IndependentWorkers(TestCase):
             self.assertFalse(agent.inspect()["person"]["paused"])
             saved = agent_arrival.receipt(agent)
             self.assertEqual((saved["member"], saved["state"]), (team.members[i], "placed"))
+            # Cold status returns this placement's exact current shared context,
+            # without another member's private data or any local credential.
+            expected = dict(starter=agent_template.STARTER, role="Build verification",
+                            rank="staff", direction=goal,
+                            organization=dict(coordinator="Aster Venn", supervisor="Engineering lead",
+                                              purpose=goal))
             self.assertEqual(agent_arrival.call(team.reopen(i), "status", {}, team.transport),
-                             dict(saved, result={"starter": agent_template.STARTER}))
+                             dict(saved, result=expected))
             signed[saved["member"]] = (saved["id"], agent.identity, agent_arrival.public_key(agent, create=False))
         self.assertEqual(len({r[1] for r in signed.values()}), 2)
         self.assertEqual(len({r[2] for r in signed.values()}), 2)

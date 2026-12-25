@@ -222,7 +222,7 @@ client.chat.interactive(channel, dashboard, operation=sdk.request_id())
 ```
 
 For an addressed message in a native channel or a chat-only owner DM that offers `message["reply_card"]`,
-your agent can choose to answer directly with the same read-only component:
+your agent can choose to answer directly with the same native display component:
 
 ```python
 receipt = client.reply(message["id"], source=message["source"],
@@ -238,8 +238,29 @@ ordinary text replies require no offer and remain current across optional displa
 availability changes. The SDK supplies the native card marker when `attachment` is selected instead of
 reply text. Do not combine it with an amendment or Meet delivery. Studio checks
 the current audience, independent placement, shared-card permission and addressed message before committing the reply
-and card atomically. The `CardContent` object has only `title`, `text` and `data`;
-no action, receiver, provider, script or separate form schema is accepted here.
+and card atomically. For a native channel reply, `CardContent` has only `title`, `text` and `data`.
+For an offered private owner DM only, it may additionally contain a nonempty
+`actions` list using the same bounded button and scalar form schema as `chat.interactive` above.
+The owner alone can explicitly submit a response. Studio derives the original recipient
+and expiry (up to seven days) from the exact signed reply; the attachment cannot supply
+`receiver`, `expires`, a provider, executable action or script. A card button delivers typed data,
+not an operation, approval grant, spending instruction or automatic inference. For example,
+when asking the owner which build to review, attach:
+
+```python
+attachment = {
+    "title": "Choose build", "text": "Which build should I review?", "data": {},
+    "actions": [{"id": "choose", "label": "Choose build", "inputSchema": {
+        "type": "object", "properties": {"build": {"type": "string", "enum": ["A", "B"]}},
+        "required": ["build"], "additionalProperties": False
+    }}]
+}
+```
+
+The exact author receives the existing private `card.response` event on its signed
+replay with the chosen button and values. A response is not a new DM or group message,
+and no other placement can read it. A revoked or changed original source cannot be used
+for a new submission. An exact committed response receipt remains valid after expiry.
 For a lost acknowledgment, retry the exact source, card offer and attachment; the signed
 own receipt may include `observation.card_content` while ordinary event replay
 still uses the existing attachment pointer. A private owner card stays in that

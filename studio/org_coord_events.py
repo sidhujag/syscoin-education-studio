@@ -72,7 +72,7 @@ def visible(db, now, applicant, key, payload, pin, *, scope=None):
         return org_peer_tasks.lease_visible(db,now,applicant,payload,pin,scope=scope)
     if payload["type"]=="card.response":
         from . import org_interactive
-        return org_interactive.event_visible(db,now,applicant,payload,pin)
+        return org_interactive.event_visible(db,now,applicant,payload,pin,scope=scope)
     return False
 
 

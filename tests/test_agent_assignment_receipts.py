@@ -144,7 +144,7 @@ class ReceiptCases:
             self.assertEqual(ai.receipt(db,cold.actor,request)["state"],"completed")
             self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],"completed")
 
-    def settle_before_release(self, *, recover=False, unresolved=False, stop=True, deferred=False):
+    def settle_before_release(self, *, recover=False, unresolved=False, stop=True, deferred=False, crash=False, failed=False):
         f=self.f
         f.prepare();goal=f.start()
         cold=f.w.reopen(0)
@@ -166,6 +166,8 @@ class ReceiptCases:
             def __getattr__(self,name):
                 return getattr(self.db,name)
             def execute(self,sql,*args,**kwargs):
+                if crash and seen and "UPDATE goals SET lease='',deadline=0 WHERE lease=?" in sql:
+                    raise RuntimeError("Lost process before the settled lease release.")
                 result=self.db.execute(sql,*args,**kwargs)
                 if ("UPDATE goals SET state=?,reason=? WHERE lease=?" in sql
                         and args[0][0]=="unknown" and result.rowcount):
@@ -188,8 +190,8 @@ class ReceiptCases:
                     if not unresolved:
                         receipt=ai.reconcile(db,cold.actor,request,now=agent_local.now(),
                             evidence="confirmed-before-worker-release",spent_micros=0,
-                            text="The original provider returned an answer.")
-                        self.assertEqual(receipt["state"],"completed")
+                            text="" if failed else "The original provider returned an answer.")
+                        self.assertEqual(receipt["state"],"failed" if failed else "completed")
                     self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),
                                      ("unknown",lease))
                     seen.append(request)
@@ -200,7 +202,11 @@ class ReceiptCases:
                             self.assertEqual(tuple(db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(other,)).fetchone()),
                                              (other_state,"",0))
         with patch.object(type(f.agent),"store",store):
-            f.wake()
+            if crash:
+                with self.assertRaisesRegex(RuntimeError,"before the settled lease release"):
+                    f.wake()
+            else:
+                f.wake()
         self.assertEqual(len(seen),1)
         self.assertEqual(f.model.call_count,3)
         return cold,goal,seen[0]
@@ -243,6 +249,43 @@ class ReceiptCases:
             self.assertEqual(ai.receipt(db,cold.actor,request)["state"],"unknown")
         self.assertEqual(self.f.wake(),"idle")
         self.assertEqual(self.f.model.call_count,3)
+
+    def _expired_unknown_lease(self, *, unresolved=False, stop=True, failed=False):
+        cold,goal,request=self.settle_before_release(crash=True,unresolved=unresolved,stop=stop,failed=failed)
+        with cold.store() as db:
+            state,lease,deadline=db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()
+            self.assertEqual(state,"unknown")
+            self.assertTrue(lease and deadline>agent_local.now())
+            receipt=ai.receipt(db,cold.actor,request)
+            self.assertEqual(receipt["state"],"unknown" if unresolved else "failed" if failed else "completed")
+        with patch.object(agent_local,"now",return_value=deadline-1):
+            self.assertEqual(cold.run()["state"],"idle")
+        with cold.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("unknown",lease,deadline))
+        with patch.object(agent_local,"now",return_value=deadline+1):
+            self.assertEqual(cold.run()["state"],"idle")
+            self.assertEqual(cold.run()["state"],"idle")
+        with cold.store() as db:
+            self.assertEqual(ai.receipt(db,cold.actor,request),receipt)
+            if unresolved or not stop:
+                self.assertEqual(tuple(db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),
+                                 ("unknown",lease,deadline))
+        if stop and not unresolved:
+            self.f.held_assignment(goal,"The initiative approval was stopped.")
+        self.assertEqual(self.f.model.call_count,3)
+
+    def test_expired_unknown_lease_with_settled_receipt_retires_stopped_assignment(self):
+        self._expired_unknown_lease()
+
+    def test_expired_unknown_lease_with_failed_receipt_retires_stopped_assignment(self):
+        self._expired_unknown_lease(failed=True)
+
+    def test_expired_unknown_lease_preserves_unresolved_original_receipt(self):
+        self._expired_unknown_lease(unresolved=True)
+
+    def test_expired_unknown_lease_preserves_active_assignment(self):
+        self._expired_unknown_lease(stop=False)
 
     def test_stopped_assignment_settles_after_explicit_recovery(self):
         cold,goal,lease,deadline,request = self.interrupted()

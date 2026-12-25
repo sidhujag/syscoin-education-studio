@@ -531,20 +531,24 @@ class Assigned(TestCase):
         self.lose_lease_release_transaction(goal,lambda: self.assertEqual(self.status(stop=True)["state"],"stopped"))
         cold=self.w.reopen(0)
         with cold.store(write=True) as db:
-            db.execute("DROP INDEX agent_assignment_leases")
+            db.execute("DROP INDEX agent_assignment_leases_v2")
+            db.execute("CREATE INDEX agent_assignment_leases ON goals(deadline,id) WHERE state='loop_ready' AND lease!=''")
             db.execute("UPDATE goals SET lease='',deadline=0 WHERE id=?",(goal,))
             db.execute("SAVEPOINT migration")
             agent_assignment.recover_retired(db,cold,agent_local.now())
             self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],"held")
-            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases_v2'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
             db.execute("ROLLBACK TO migration")
             db.execute("RELEASE migration")
             self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],agent_iterative.READY)
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases_v2'").fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
         self.assertEqual(self.wake(),"idle")
         self.held_assignment(goal,"The initiative approval was stopped.")
         with cold.store() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases_v2'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone())
 
     def test_cold_assignment_recovery_skips_unleased_and_terminal_history(self):
         self.prepare();self.tools();goal=self.start()

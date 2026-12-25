@@ -152,26 +152,28 @@ def recover_retired(db,agent,now,*,release_all=False):
                   ('peer_initiative','goal_operations','reserved_goals','agent_goal_loops')""").fetchone()[0]!=4:
         return
     cutoff=2**63-1 if release_all else now
-    migrate=not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases'").fetchone()
+    migrate=not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_assignment_leases_v2'").fetchone()
     if migrate:
         # The index is also the migration fence. Repair any earlier unleased
         # orphan in the same transaction, once; subsequent atomic release and
         # explicit recovery leave only outstanding leases to reconcile.
-        db.execute("""CREATE INDEX agent_assignment_leases ON goals(deadline,id)
-                      WHERE state='loop_ready' AND lease!=''""")
-    source="goals g" if migrate else "goals g INDEXED BY agent_assignment_leases"
-    eligible="(g.lease='' OR g.deadline<=?)" if migrate else "g.lease!='' AND g.deadline<=?"
-    # Only ready reserved assignment goals count, not terminal goal history
-    # or other locally/cooperatively reserved work. Seek outstanding leases
-    # rather than the ordinary unleased future-goal queue.
+        db.execute("""CREATE INDEX agent_assignment_leases_v2 ON goals(deadline,id)
+                      WHERE state IN ('loop_ready','unknown') AND lease!=''""")
+        db.execute("DROP INDEX IF EXISTS agent_assignment_leases")
+    source="goals g" if migrate else "goals g INDEXED BY agent_assignment_leases_v2"
+    expired="g.lease!='' AND g.deadline<=?"
+    eligible=f"((g.state='loop_ready' AND g.lease='') OR ({expired}))" if migrate else expired
+    # Seek expired leases only. An unknown goal also requires proof that its
+    # exact original model step settled before the interrupted lease release.
+    # Terminal history and unrelated unleased goals are not polled.
     rows=list(db.execute(f"""SELECT g.id,o.operation,l.config FROM {source}
         CROSS JOIN reserved_goals r ON r.goal=g.id
         CROSS JOIN goal_operations o ON o.goal=g.id
         CROSS JOIN agent_goal_loops l ON l.goal=g.id
-        WHERE g.state='loop_ready' AND {eligible}
+        WHERE g.state IN ('loop_ready','unknown') AND {eligible}
         AND o.operation GLOB 'task-work-*' AND json_type(l.config,'$.assignment')='object'
         AND json_extract(l.config,'$.identity')=?""",(cutoff,agent.identity)))
-    _retire_rows(db,agent.actor,rows,cutoff)
+    _retire_rows(db,agent.actor,rows,cutoff,settled=True)
 
 
 def recover_released(db,agent,goals):

@@ -12,6 +12,12 @@ const paths={
   people:"M15 20v-2a6 5 0 0 0-12 0v2M12.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M16 4a3 3 0 0 1 0 6m1 4q4 0 4 6"
 };
 const icon=name=>pathIcon(paths[name]);
+// Match the Work task vocabulary without treating a task state as each
+// participant's current activity. The projection has associated members,
+// not a per-member activity signal.
+const taskStates={offered:"Invited",changes:"Changes requested",question:"Needs clarification",revise:"Revision requested"};
+const taskState=state=>Object.hasOwn(taskStates,state)?taskStates[state]:state.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
+const noListedMembers="No listed members";
 function button(cls,label,click,glyph){
   const el=baseButton(label,click,cls);
   if(glyph)el.prepend(icon(glyph));
@@ -296,8 +302,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const b=button("ph-task","",()=>inspect({...info("task"),key:item.key}));
     b.dataset.anchor="task:"+item.key;
     const names=item.workers.map(id=>member(id)?.name).filter(Boolean);
-    b.append(node("span","ph-label",item.state.replaceAll("_"," ")),node("strong","",item.title),
-      node("small","",names.join(", ")||(item.workers.length?"":"Unassigned")));
+    b.append(node("span","ph-label",taskState(item.state)),node("strong","",item.title),
+      node("small","",names.join(", ")||noListedMembers));
     return b;
   }
   function taskPager(){
@@ -331,7 +337,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function directory(){
     const q=normalize(input.value.trim()),match=(...texts)=>normalize(texts.join(" ")).includes(q);
     const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(p=>match(p.name,p.role));
-    const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state)):[];
+    const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
     // Unmatched records cannot change a filtered list. Include the names of
     // workers on matching tasks even when those members are themselves hidden.
     const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,g.title]),members,
@@ -395,10 +401,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       content.append(node("h3","ph-label","Public tasks"));
       append(visible.map(taskButton),paged?"No tasks for "+person.name+" on this page.":"No public tasks for "+person.name+".");
     }else if(type==="task"&&item){
-      head=heading("Task",item.state.replaceAll("_"," "),true);
-      content.append(node("h3","ph-title",item.title),node("h3","ph-label","Working on this"));
-      append(item.workers.map(member).filter(Boolean).map(memberButton),
-        item.workers.length?"No members to show.":"Unassigned");
+      head=heading("Task",taskState(item.state),true);
+      content.append(node("h3","ph-title",item.title),node("h3","ph-label","Task members"));
+      append(item.workers.map(member).filter(Boolean).map(memberButton),noListedMembers);
       for(const link of item.links||[]){
         const room=overview.channels.find(g=>link.thread==="group:"+g.id);
         if(room)content.append(button("ph-link","Discussion in #"+room.title,()=>inspect(chat(room.id,link.id)),"reply"));

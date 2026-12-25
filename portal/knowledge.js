@@ -444,6 +444,18 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const b=button(label,()=>{filter(value);load();});
     b.dataset.kind=value;filters.append(b);
   }
+  // A new keyboard focus should show its complete filter label. Correct
+  // only the horizontal strip; subsequent deliberate scroll is the reader's.
+  filters.addEventListener("focusin",event=>{
+    const control=event.target;
+    if(!event.isTrusted||!valid()||control!==document.activeElement||control.parentElement!==filters||
+       !control.matches("button:focus-visible"))return;
+    const r=control.getBoundingClientRect(),b=filters.getBoundingClientRect(),left=b.left+filters.clientLeft,
+      right=left+filters.clientWidth;
+    if(!r.width||!r.height||r.width>filters.clientWidth)return;
+    const delta=r.left<left?Math.floor(r.left-left):r.right>right?Math.ceil(r.right-right):0;
+    if(delta)filters.scrollBy({left:delta,behavior:"instant"});
+  });
   search.oninput=()=>{
     reset();status.textContent="Searching…";
     timer=setTimeout(()=>load(),150);

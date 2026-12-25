@@ -1797,28 +1797,50 @@ $("chat-more").onclick=()=>{
   maxChats+=12;const next=briefing;briefing=null;drawBriefing(next);
 };
 $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect(coordinatorId());$("draft").focus();};
+let calendarCopyReader;
 function calendarTag(value=""){
   // Copy only the exact tag from this private read. It is independent of
   // connector health and does not grant admission or start voice.
-  const panel=$("calendar-invite"),tag=$("calendar-tag"),button=$("copy-calendar-tag");
+  const panel=$("calendar-invite"),tag=$("calendar-tag"),button=$("copy-calendar-tag"),status=$("calendar-copy-status"),profile=$("person-more");
   if(typeof value!=="string")value="";
   if(tag.textContent===value)return;
+  const focused=document.activeElement===status;
+  calendarCopyReader?.close();calendarCopyReader=null;
   tag.textContent=value;
   panel.hidden=!value;
-  text("calendar-copy-status","");
+  status.textContent="";
   button.disabled=!value;
+  if(focused){
+    const next=value?button:$("side-close");
+    if(next.getClientRects().length)next.focus({preventScroll:true});
+  }
   const person=selected;
   button.onclick=!value?null:async function copy(){
-    if(currentMember()!==person||document.hidden||!$("detail").open||$("person-more").hidden||
-       Date.now()>=session.expires_at*1000||button.disabled)return;
-    button.disabled=true;
+    const current=()=>button.onclick===copy&&currentMember()===person&&!document.hidden&&$("detail").open&&
+      !profile.hidden&&Date.now()<session.expires_at*1000;
+    if(!current()||button.disabled)return;
+    const reader=calendarCopyReader=ownedReader(button,{port:profile,current});
+    status.textContent="Copying…";
+    const pending=()=>{button.disabled=true;};
+    if(reader)reader.park(status,pending);else pending();
     let receipt="Copied";
     try{await navigator.clipboard.writeText(value);}
     catch{receipt="Select the tag to copy it manually.";}
-    if(button.onclick!==copy)return;
+    if(button.onclick!==copy){reader?.close();return;}
+    reader?.beforeApply();
     button.disabled=false;
-    text("calendar-copy-status",receipt);
-    if($("detail").open&&!$("person-more").hidden)panel.scrollIntoView({block:"nearest"});
+    status.textContent=receipt;
+    const returning=document.activeElement===status;
+    let preserve=false;
+    reader?.handoff(button,()=>{preserve=true;});reader?.close();
+    // Keep the existing whole-tag reveal when it fits the stationary
+    // reader, never at the expense of a later deliberate focus or scroll.
+    if(returning&&document.activeElement===button&&!preserve){
+      const placement=elementPlacement(panel);
+      if(placement&&placement.rect.height<=placement.clip.bottom-placement.clip.top)
+        panel.scrollIntoView({block:"nearest",behavior:"instant"});
+    }
+    if(calendarCopyReader===reader)calendarCopyReader=null;
   };
 }
 function clearSchedule(){

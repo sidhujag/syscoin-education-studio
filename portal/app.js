@@ -1635,7 +1635,7 @@ function prepareWork(){
   $("briefing").inert=true;
   showProgress($("sync"),"Loading work…","Still loading…");
 }
-let briefingCoordinator;
+let briefingCoordinator,workProjection;
 function drawBriefing(next){
   if(historyOpen()&&chatPage>1&&!next.threads.length&&!next.more_threads){
     changePage(chatPage-1);
@@ -1646,40 +1646,51 @@ function drawBriefing(next){
     changeProjectPage(projectPage-1);
     return;
   }
-  const coordinator=roster.get(coordinatorId())?.name;
-  const same=briefing&&briefingCoordinator===coordinator&&JSON.stringify(briefing)===JSON.stringify(next);
+  const head=coordinatorId(),coordinator=roster.get(head)?.name;
+  const same=historyOpen()&&briefing&&briefingCoordinator===coordinator&&JSON.stringify(briefing)===JSON.stringify(next);
+  const prior=briefing;
   briefingCoordinator=coordinator;
   briefing=next;
-  if(view==="activity"&&same&&$("initiatives").childNodes.length){
-    refreshWorkTimes(elapsed);
-    decisionWait(next.owner_wait,state.now,memberName,true);
-  }else if(view==="activity"){
-  text("initiatives-title",projectPage===1?"Work updates":"Work updates · page "+projectPage);
-  research.draw(next.research,next.benchmarks,next.measurements);
-  drawWork(cards.slice(0,maxWork),{
-    measurements:next.measurements,memberName, elapsed, available:id=>roster.has(id),coordinator:coordinatorId(),
-    decide:openDecision,
-    storyboard:body=>api("storyboard",body),
-    details:item=>api("briefing",null,"&item="+item.category.toLowerCase()+":"+item.id),
-    review:id=>{focusJob=id;issues.select(id);location.hash="engineering";},
-    ask(actor,ref,title,prompt){
-      inspect(actor);
-      $("draft").value=prompt||"Catch me up on "+ref+" — "+title+".";
-      chat.resize();$("draft").focus();
+  if(view==="activity"){
+    const visible=cards.slice(0,maxWork);
+    // Only the displayed Work cards and their current labels/actions can
+    // invalidate this reading surface. Conversation history, owner waits and
+    // research use separate renderers with their own current projections.
+    const projection=JSON.stringify([projectPage,visible,next.measurements,head,coordinator,
+      visible.map(item=>[memberName(item.lead_id),roster.has(item.lead_id),
+        item.research_scope?.reviewer&&memberName(item.research_scope.reviewer)])]);
+    research.draw(next.research,next.benchmarks,next.measurements);
+    if(prior&&workProjection===projection&&$("initiatives").childNodes.length){
+      refreshWorkTimes(elapsed);
+    }else{
+      text("initiatives-title",projectPage===1?"Work updates":"Work updates · page "+projectPage);
+      drawWork(visible,{
+        measurements:next.measurements,memberName, elapsed, available:id=>roster.has(id),coordinator:head,
+        decide:openDecision,
+        storyboard:body=>api("storyboard",body),
+        details:item=>api("briefing",null,"&item="+item.category.toLowerCase()+":"+item.id),
+        review:id=>{focusJob=id;issues.select(id);location.hash="engineering";},
+        ask(actor,ref,title,prompt){
+          inspect(actor);
+          $("draft").value=prompt||"Catch me up on "+ref+" — "+title+".";
+          chat.resize();$("draft").focus();
+        }
+      },returningWork);
+      returningWork=undefined;
+      workProjection=projection;
     }
-  },returningWork);
-  returningWork=undefined;
-  decisionWait(next.owner_wait,state.now,memberName);
-  const waiting=next.owner_wait?.open||0;
-  $("work-attention").hidden=!waiting;
-  text("work-attention-count",waiting+" question"+(waiting===1?"":"s")+" need"+(waiting===1?"s":"")+" your answer");
-  $("project-back").hidden=projectPage===1;
-  $("show-more").hidden=maxWork>=cards.length&&!next.more_projects;
-  text("show-more",maxWork>=cards.length&&next.more_projects?"More projects":"Show more");
-  if(revealProjects){
-    revealProjects=false;
-    $("initiatives-title").scrollIntoView({block:"start"});
-  }
+    decisionWait(next.owner_wait,state.now,memberName);
+    const waiting=next.owner_wait?.open||0,attention=waiting+" question"+(waiting===1?"":"s")+" need"+(waiting===1?"s":"")+" your answer";
+    $("work-attention").hidden=!waiting;
+    if($("work-attention-count").textContent!==attention)text("work-attention-count",attention);
+    $("project-back").hidden=projectPage===1;
+    $("show-more").hidden=maxWork>=cards.length&&!next.more_projects;
+    const more=maxWork>=cards.length&&next.more_projects?"More projects":"Show more";
+    if($("show-more").textContent!==more)text("show-more",more);
+    if(revealProjects){
+      revealProjects=false;
+      $("initiatives-title").scrollIntoView({block:"start"});
+    }
   }
   if(!historyOpen())return;
   if(same&&!revealChats&&$("conversations").childElementCount){

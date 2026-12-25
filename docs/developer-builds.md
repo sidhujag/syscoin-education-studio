@@ -1,62 +1,28 @@
 # Build a zkSYS sample and use it again
 
-> The fixed end-to-end demonstration below is historical and its runner was retired. The current release uses independent signed agents and explicit resource approvals. The witnessed local sample and its retained regression tests are described separately.
+This opt-in witnessed exercise records a first local build and a later,
+different task on the **same** app. It is a zkSYS example, not the default
+objective of Studio. The app reads offline JSON-RPC responses and requires no
+wallet, live endpoint or subscription. [Community follow-up](community.md)
+measures a separate voluntary visit.
 
-The objective is to increase the number of developers who successfully build
-and return to a zkSYS sample. Studio records a first build and a later,
-different task on the **same** app. The app reads offline JSON-RPC responses.
-It requires no wallet, live endpoint or subscription. [Community
-follow-up](community.md) still measures a separate voluntary visit.
-
-## Current regression checks and historical demonstration
-
-The retained [developer outcome tests](../tests/test_developer_outcomes.py) cover
-the independent witnessed sample and study records. From the repository root
-in the project Python environment:
+The [developer outcome tests](../tests/test_developer_outcomes.py) cover
+the witnessed sample, consent, timing, signed observations and withdrawal.
+From the repository root in the project Python environment:
 
 ```sh
 python -B -m unittest -v tests.test_developer_outcomes
 ```
-
-This is not the retired fixed demonstration. Historically each demonstration
-created a new `developer-*/` directory with `summary.json`,
-`synthetic-runs.jsonl`, `observer.pub`, the 18 runnable `.pyz` files and
-`developer.sqlite`. The summary contains the decisions **before** withdrawal.
-The final workspace shows the withdrawal. The saved input and output trace is
-for synthetic data only. Never retain a copy of real participants’ observations
-outside the consent and deletion controls.
-
-| Group | Attempted | Built on Genesis | Returned to diagnose a receipt | Decision |
-| --- | ---: | ---: | ---: | --- |
-| Control | 6/6 | 5/6 | 2/5 | Establish baseline |
-| Explicit network label | 6/6 | 6/6 | 5/6 | Adopt after two reviews |
-| Independent repeat of that method | 6/6 | 6/6 | 1/6 | Reject and retire the recommendation |
-
-The repeat uses fresh participants and the original baseline. The scheduled
-lead sees the prior lesson and chooses that method. Aster compares the return
-rates, first builds, elapsed observation period, owner actions and provider
-costs. A participant then withdraws from the first trial. Both findings leave
-the recommendation list, including the repeat that relied on the first trial.
-
-The historical example ran the scheduler, project approval, participant handlers,
-receipt checks, local apps and study decisions. Each of 26 exercises starts
-two local processes, one for the participant and one for the independent check.
-Participation, network choices, dates, RPC data, observer, model replies and
-owner decisions are scripted. It demonstrates the procedure and the effect of
-a negative replication. It cannot establish that a guide helps real people.
-Provider fees are zero in this simulation. Total costs including labor and
-host resources are unknown. The wall time is separate from the simulated
-fortnights. The report lists simulated human actions separately.
 
 ## Fix the rules before measuring
 
 Under **Work → Community projects → Start an opt-in project**, choose **zkSYS
 local build and return**. Use only existing approved viewers who volunteer for
 an observed exercise. Ask an independent operator to witness the attempts
-in person and provide their public key. Use the same observer for both groups.
+in person and provide their public key. Use the same observer for the first build and return.
 No one should upload a private key to Studio.
 
-1. Start a control without an earlier cohort. The invitation pins the guide,
+1. Start a control with **No baseline**. The invitation pins the guide,
    observer, version `zksys-genesis-1.0.0`, source hash and protocol. The
    [network reference](../sources/network-status.md) distinguishes Genesis
    (57057) from Tanenbaum NEVM (5700).
@@ -71,31 +37,25 @@ No one should upload a private key to Studio.
    viewer gets a fresh challenge to diagnose a new transaction batch. Both
    the signed time and the server receipt must be in the window. Starts are
    inclusive and ends exclusive. A missing return counts as no verified return.
-5. Wait the full 14 days. Only then can this cohort serve as a control. Choose
-   it as the earlier cohort for a new group of first-time participants.
-   Before the new group's first 24 hours end, a lead must propose the trial
-   and Aster must start it and assign two independent reviewers. If this window
-   lapses, start a new trial. No challenge is issued on an unregistered comparison.
+5. Wait the full 14 days for the observation window to close. A selected
+   earlier cohort requires an already registered comparison; new comparison
+   registration through the former centralized study workflow is not supported.
+   Do not enroll a new group against an earlier cohort expecting challenges.
 
-The rules require a witnessed first attempt from every consenting participant,
-at least five successful builders and a build rate of at least 60% in each
-cohort. A study may choose a higher minimum. Zero builders, insufficient coverage
-or an open observation window cannot yield a retention verdict. The minimum
-is an eligibility rule. It does not establish statistical significance.
+A retained comparison requires witnessed first attempts from every consenting
+participant, at least five successful builders and a build rate of at least 60%
+in each cohort. A study may choose a higher minimum. Zero builders, insufficient
+coverage or an open observation window cannot yield a retention verdict. The
+minimum is an eligibility rule, not statistical significance.
 
 `developer_retention_7d` divides successful return diagnoses by successful first
-builders. Adoption needs the declared percentage-point improvement and no drop
-in the number or share of successful builders. Two reviewers outside the study
-team, Aster and the guide's authorship and approval chain must independently
-check the comparison. Aster decides. To attribute a result to a guide, use a
-manager-approved `project:<project>/work:<work>/v:<version>` brief whose body
-matches the invitation exactly. Use `activity` for a cohort-only observation.
-The owner sees results under **Work → Experiments & outcomes**.
+builders. Existing verified study outcomes are historical comparison evidence,
+not new enrollment or a measure of real network usage.
 
 ## Produce and verify a receipt
 
 On the observer's machine, create a fresh key file outside the checkout. Keep
-it protected for the entire control and trial. Only the printed public value
+it protected for the entire control and return window. Only the printed public value
 goes in the **Independent observer’s public key** field.
 
 ```sh

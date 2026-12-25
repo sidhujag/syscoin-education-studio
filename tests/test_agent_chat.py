@@ -862,6 +862,51 @@ class Scenarios:
                          ["Private owner","Private participant","Another private response"])
         self.assertFalse(self.callbacks(self.bob))
 
+    def test_legacy_invite_card_and_response_withheld_without_stalling_history(self):
+        from studio import org_interactive
+        from studio.agent_store import digest,encode
+
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        view=self.ada.chat.get(room)
+        old=self.ada.chat.interactive(view,self.attachment(),operation="legacy-card")["event_id"]
+        fresh=self.ada.chat.interactive(view,self.attachment(),operation="ordinary-card")["event_id"]
+        card=self.bob.chat.card(fresh)
+        self.bob.chat.respond(card,"choose",dict(note="Older answer",count=1),operation="legacy-answer")
+        self.bob.chat.respond(card,"choose",dict(note="Current answer",count=1),operation="ordinary-answer")
+        first,second=self.callbacks(self.ada)
+        invite="join1_"+"A"*107
+        with self.team.db() as db:
+            # Exact persisted shapes from before the invitation boundary:
+            # damage only the historical payloads, not audience pins, actors,
+            # receipt IDs, ordering or signed provenance.
+            import json
+            source=json.loads(db.execute("SELECT source FROM org_app_cards WHERE event=?", (old,)).fetchone()[0])
+            source["body"]["data"]={"invitation":invite}
+            checksum=digest(source)
+            db.execute("UPDATE org_app_cards SET source=?,checksum=?,revision=? WHERE event=?",
+                       (encode(source),checksum,checksum,old))
+            payload=json.loads(db.execute("SELECT payload FROM org_coord_events WHERE event=?",(first["id"],)).fetchone()[0])
+            payload["facts"]["values"]["note"]=invite
+            db.execute("UPDATE org_coord_events SET payload=? WHERE event=?",(encode(payload),first["id"]))
+        self.restart_workspace()
+        self.assertRaises(ValueError,self.bob.chat.card,old)
+        with self.team.db() as db:
+            self.assertRaises(ValueError,org_interactive.current,db,self.team.now,"owner",old)
+            self.assertIn(invite,db.execute("SELECT source FROM org_app_cards WHERE event=?",(old,)).fetchone()[0])
+            self.assertIn(invite,db.execute("SELECT payload FROM org_coord_events WHERE event=?",(first["id"],)).fetchone()[0])
+        self.assertEqual(self.bob.chat.card(fresh),card)
+        self.assertEqual(self.callbacks(self.ada),[second])
+        self.assertNotIn(invite,str(self.ada.events(after=0)))
+        self.assertNotIn(invite,str(self.bob.events(after=0)))
+        self.assertEqual(self.ada.chat.receipt("legacy-card")["event_id"],old)
+        self.assertTrue(self.bob.chat.receipt("legacy-answer")["submitted"])
+        # The historical row being withheld does not prevent a new valid
+        # answer or ordinary signed chat reads.
+        self.bob.chat.respond(card,"choose",dict(note="Recovered",count=0),operation="recovered-answer")
+        self.assertEqual([e["coordination"]["facts"]["values"]["note"] for e in self.callbacks(self.ada)],
+                         ["Current answer","Recovered"])
+
     def test_archive_survives_departures_and_restore_requires_fresh_audience(self):
         room=self.create()
         self.join(room,self.ada,self.bob)

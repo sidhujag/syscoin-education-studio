@@ -17,23 +17,32 @@ _CREDENTIAL = re.compile(
     r"""["']?\s*[:=]\s*\S""", re.I)
 
 
-def _local_goals(db, *, exact=False):
+def _local_goals(db, *, exact=False, within=None):
     # Only project eligible goal text out of SQLite. An ordinary operator retry
     # can have an operation ID. Mail before the reservation marker used mail:.
     exclusions = {
-        "reserved_goals": "SELECT goal FROM reserved_goals",
-        "goal_collaboration": "SELECT goal FROM goal_collaboration WHERE workspace!=''",
-        "goal_operations": "SELECT goal FROM goal_operations WHERE operation LIKE 'mail:%'",
+        "reserved_goals": "",
+        "goal_collaboration": "workspace!=''",
+        "goal_operations": "operation LIKE 'mail:%'",
     }
-    sources = ["SELECT goal FROM originated",
-               "SELECT ref FROM selected WHERE kind='result' AND state IN ('withdrawing','withdrawn')"]
-    for name, sql in exclusions.items():
+    sources = [("originated","goal",""),
+               ("selected","ref","kind='result' AND state IN ('withdrawing','withdrawn')")]
+    for name, condition in exclusions.items():
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
-            sources.append(sql)
-    local = " EXCEPT ".join(sources)
-    # Correlate single-goal reads to the outer g.id so indexed operands
-    # seek that exact ID rather than materializing the full personal ledger.
-    return f"SELECT goal FROM ({local}) WHERE goal=g.id" if exact else local
+            sources.append((name,"goal",condition))
+    def operand(table, field, condition):
+        where=[condition] if condition else []
+        if exact:
+            # Correlate each indexed operand, not the materialized EXCEPT
+            # result. Exact ID sets may come from a JSON list rather than a
+            # constant, so the planner cannot always push down an outer filter.
+            where.append(f"{field}=g.id")
+        elif within is not None and table=="originated":
+            # Restrict the positive set once; exclusions still run as one
+            # set operation, not repeated scans for each selected goal.
+            where.append(f"{field} IN ({within})")
+        return f"SELECT {field} FROM {table}"+(" WHERE "+" AND ".join(where) if where else "")
+    return " EXCEPT ".join(operand(*source) for source in sources)
 
 
 def _iteration(db, goal):
@@ -193,8 +202,15 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
     # records, including any original note dependencies of a work result.
     native=None if only is None else sorted(key for key in only
         if key.partition(":")[0] not in {*attention.SOURCES,"reflection"})
-    local = _local_goals(db) if native is None or native else None
-    lessons, plans = _practice(db, local) if local is not None else (set(),{})
+    local = (_local_goals(db,within="SELECT value FROM json_each(?)" if native is not None else None)
+             if native is None or native else None)
+    practice = None
+    def practices():
+        nonlocal practice
+        if practice is None:
+            practice = (_practice(db,local if native is None else _local_goals(db))
+                        if local is not None else (set(),{}))
+        return practice
     notes = set()
     note_filter="" if native is None else """ AND (m.id IN (SELECT value FROM json_each(?))
         OR m.id IN (SELECT j.value FROM goals g,json_each(g.memories) j
@@ -217,7 +233,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             # Migration accepts only explicitly selected, unlinked notes and
             # reflections by this author. It does not preserve their subtype.
             source = "transferred note"
-        elif origin == "local practice" and key in lessons:
+        elif origin == "local practice" and key in practices()[0]:
             source = "practice"
         else:
             continue
@@ -267,14 +283,13 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
 
     if local is None:
         return
-    where="" if native is None else " AND g.id IN (SELECT value FROM json_each(?))"
     for order, key, question, brief, result, inputs, phase, at in db.execute(f"""
             SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded
             FROM goals g JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
             WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
-            AND c.phase IN ('answer','decision','summarize','iterate')"""+where,
+            AND c.phase IN ('answer','decision','summarize','iterate')""",
             () if native is None else (agent_store.encode(native),)):
-        if (phase == "summarize" and not plans.get(key)
+        if (phase == "summarize" and not practices()[1].get(key)
                 or phase == "iterate" and not iteration_receipt(db,key,memo)):
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:

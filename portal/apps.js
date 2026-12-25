@@ -2090,12 +2090,21 @@ export function createApps(host){
     else container.append(link);
   }
   function providerStopped(view,text,retry=false){
+    const prior=document.activeElement,owned=current()===view&&live(serial)&&(main.contains(prior)||bar.contains(prior));
+    const reveal=owned&&elementPlacement(prior)?.full;
     ++serial;
     view.opened=false;
     stopProvider();
     main.replaceChildren(status(text));
-    bar.replaceChildren(button("Back to Studio",back));
+    const exit=button("Back to Studio",back);
+    bar.replaceChildren(exit);
     if(retry)bar.append(button("Open again",()=>paint()));
+    // Never take over a different conversation or an external editor when
+    // retiring a private view. Only its actual removed focus needs a fallback.
+    if(owned&&[prior,document.body].includes(document.activeElement)&&!prior.getClientRects().length){
+      exit.focus({preventScroll:true});
+      if(reveal&&!elementPlacement(exit)?.full)exit.scrollIntoView({block:"nearest",behavior:"instant"});
+    }
   }
   function providerReceipt(v){
     const record=v.submission,token=serial;

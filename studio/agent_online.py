@@ -66,7 +66,6 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
         resources = bool(args.resources)
         transport = None
     with agent.store() as db:
-        cursor = agent_cloud._cursor(db)
         link = wire._link(db)
         if (not link or link["state"] != "placed"
                 or db.execute("SELECT paused FROM person").fetchone()[0]):
@@ -117,7 +116,7 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
     state = "check slot"
     try:
         cfg = host if row is not None else args
-        state = agent_cloud._studio_turn(agent, cursor, transport, answer, area=area,
+        state = agent_cloud._studio_turn(agent, None, transport, answer, area=area,
                                         participate=cfg.participate,
                                         allow_paid_participation=cfg.allow_paid_participation,
                                         oversee_participation=cfg.oversee_participation,

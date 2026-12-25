@@ -118,15 +118,25 @@ def _attendance(ctx, args):
 def _attendance_stamp(ctx):
     # Follow the current visits across all pages without expanding actions or
     # rebuilding the voice roster for each member. Ignore routine poll times.
+    # A ready/returning/staying-out visit may still depend on an older exit
+    # receipt, even when that prior invitation is no longer current. Match
+    # the same physical-visit fence as org_attendance._another_visit.
     stamp = sha256()
     if org_attendance.installed(ctx.db):
         for row in ctx.db.execute("""SELECT a.actor,m.name,a.ticket,a.revision,a.expires,a.state,
-                c.status,c.status='live' AND c.last_ping>=?,a.state='held' AND a.bot<>''
+                c.status,c.status='live' AND c.last_ping>=?,a.state='held' AND a.bot<>'',
+                CASE WHEN (a.state='ready' AND NOT (a.bot='?' AND coalesce(c.status,'')='interrupted'))
+                    OR (a.state='return' AND (a.bot='' OR coalesce(c.status,'') NOT IN ('ended','interrupted')))
+                    OR (a.state='held' AND a.bot='' AND coalesce(c.status,'') NOT IN ('opening','live'))
+                THEN EXISTS (SELECT 1 FROM org_attendance prior WHERE prior.actor=a.actor AND prior.room<>a.room
+                    AND prior.bot<>'' AND (prior.binding=a.binding OR (prior.physical=a.physical
+                    AND prior.physical<>'' AND prior.begins<a.expires AND prior.cleanup_until>a.begins+?)))
+                ELSE 0 END
             FROM org_attendance a JOIN org_members m ON m.id=a.actor
             LEFT JOIN org_calls c ON c.ticket=a.ticket
             WHERE m.active AND a.expires>? AND a.checked>?
             GROUP BY a.actor HAVING count(*)=1 ORDER BY a.actor""",
-            (ctx.now - 40, ctx.now, ctx.now - org_attendance.FRESH)):
+            (ctx.now - 40, org_attendance.FRESH, ctx.now, ctx.now - org_attendance.FRESH)):
             stamp.update(store.compact(tuple(row)).encode())
     return stamp.hexdigest()
 

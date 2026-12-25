@@ -287,6 +287,59 @@ class Scenarios:
         with self.assertRaises(ValueError):
             self.ada.chat.invite(self.ada.chat.get(room),dict(moved,relation="direct report",manager=self.ids["Ada"]),operation="forged-contact")
 
+    def test_directory_lookup_does_not_match_empty_name_or_role_terms(self):
+        from studio import org_directory, org_replies
+        from tests.independent_fixtures import place
+
+        # Names and roles may be printable symbols. Enroll real signed members
+        # and use the ordinary coordinator placement operation, not patched rows.
+        def admit(path, name, region):
+            with self.team.db() as db:
+                invite = org_arrivals.invite(db, self.team.now, batch=self.team.batch)
+            client = sdk.Client.create(self.team.root/path, self.team.exchange)
+            client.join(invite, dict(test_peer_placement.PROFILE, name=name, region=region))
+            return client
+
+        mika = admit("mika", "Mika", "Japan")
+        symbol = admit("symbol", "☀", "Global")
+        offer = self.lead.work.placements()
+        plan = test_peer_tasks.chart(offer["packet"])
+        refs = {r["name"]:r["application"] for r in offer["packet"]["applications"]}
+        plan["placements"][1]["role"] = "🔧"  # Bob's accepted role has no word tokens.
+        plan["placements"].extend(place(refs[name], refs["Ada"], "engineering", role=role)
+                                 for name, role in (("Mika", "Localization reviewer"), ("☀", "General specialist")))
+        self.lead.work.place(offer, plan, operation="symbol-roster")
+        mika_id, symbol_id = mika.status()["member"], symbol.status()["member"]
+        room = self.create()
+        self.join(room, self.ada, self.bob)
+        self.join(room, self.ada, mika, "mika")
+        self.join(room, self.ada, symbol, "symbol")
+
+        question = "What is the Japan release schedule?"
+        revision = self.ada.chat.get(room)["revision"]
+        with self.team.db() as db:
+            reply = org_chat.post(db, self.team.now, dict(group_id=room, revision=revision, body=question))
+            self.assertEqual(reply.get("responders"), [mika_id])
+            self.assertEqual([r["actor"] for r in org_replies.pending(db, self.team.now)
+                              if r["event"]==reply["event_id"]], [mika_id])
+            self.assertEqual([r["name"] for r in org_directory.lookup(db, question)], ["Mika"])
+            for terms, name in (("Bob", "Bob"), ("Localization reviewer", "Mika"),
+                                ("General specialist", "☀"), ("Build lead", "Ada")):
+                self.assertEqual(org_directory.lookup(db, terms)[0]["name"], name)
+            for terms in ("?", "volcano"):
+                self.assertEqual(org_directory.lookup(db, terms), [])
+            for target in (self.ids["Bob"], symbol_id):
+                explicit = org_chat.post(db, self.team.now, dict(group_id=room, revision=revision,
+                    body="Can you check Japan?", mentions=[target]))
+                self.assertEqual(explicit.get("responders"), [target])
+
+        for client, target in ((mika, True), (self.bob, False), (symbol, False), (self.ada, False)):
+            pending = [r for r in client.inbox()["result"]["messages"] if r["id"]==reply["event_id"]]
+            self.assertEqual(bool(pending), target)
+            if target:
+                self.assertTrue(pending[0]["can_reply"])
+            self.assertTrue(any(r["id"]==reply["event_id"] for r in client.events(after=0)["events"]))
+
     def test_batched_channel_placements_match_exact_single_reads(self):
         from studio import org_coord_events
         room=self.create()

@@ -358,7 +358,7 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
     saved=loop._standing(db)
     placement=scope(db)
     oversized=set()
-    failed=set()
+    exposed=set()
     considered=False
     scope_key=""
     if saved and placement:
@@ -371,23 +371,29 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
               AND json_extract(l.config,'$.attention_scope')=?
               AND g.state='help' AND g.step=0 AND g.reason=?""",
             (saved["generation"],scope_key,BUDGET_REASON))}
-        # A paid failure is a known original exposure, not a successful
-        # disposition. Keep its exact input pins from the durable offer; a
-        # new composition must not quietly pay for those same items again.
-        for goal,state,offer in db.execute("""SELECT g.id,g.state,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
-            WHERE json_extract(l.config,'$.local_attention')=1
-              AND json_extract(l.config,'$.standing')=?
-              AND json_extract(l.config,'$.attention_scope')=?
-              AND g.state IN ('failed','unknown') AND g.step=0 AND l.offer!=''""",
-            (saved["generation"],scope_key)):
-            # A trusted failed receipt may have settled before the operator
-            # explicitly ran its old goal to recover the displayed state.
-            # Keep the same conservative paid-input fence in either case.
-            receipt=_failed_receipt(db,agent,goal)
-            if receipt and receipt["spent"]>0 and (state=="failed" or receipt["reconciled"]):
-                page=json.loads(offer).get("local_observations")
-                if page:
-                    failed.update(agent_store.digest(item) for item in page["items"])
+        # A model reservation is an unresolved exposure, even at zero
+        # cost. Completed results can lose their later disposition checkpoint;
+        # paid failures also remain exact original exposures. The outer page
+        # placement may change without changing a device-owned source. Fence
+        # just those original source pins, not unrelated new observations.
+        # Recovery of the original goal restores its durable offer directly.
+        # Filter the goal/standing first, not the actor's entire run archive.
+        from . import agent_local, agent_outcomes
+        if agent_outcomes.installed(db):
+            for goal,offer,request in db.execute("""SELECT g.id,l.offer,r.request_id
+                FROM agent_goal_loops l CROSS JOIN goals g ON g.id=l.goal
+                CROSS JOIN agent_model_steps s ON s.goal=g.id AND s.actor=? AND s.task='iteration'
+                CROSS JOIN agent_model_runs r ON r.actor=s.actor AND r.usage_ref=s.usage_ref
+                WHERE json_extract(l.config,'$.local_attention')=1
+                  AND json_extract(l.config,'$.standing')=?
+                  AND g.step=0 AND l.offer!=''
+                  AND (r.state IN ('unknown','completed') OR
+                       (r.state='failed' AND coalesce(r.cost,r.reserve)>0))""",
+                (agent.actor,saved["generation"])):
+                if request!=agent_local.decision_key(agent.identity,goal,0):
+                    continue
+                if page:=json.loads(offer).get("local_observations"):
+                    exposed.update(agent_store.digest(item) for item in page["items"])
     def split(page):
         items=page["items"]
         if len(items)>1 and agent_store.digest(pin(page)) in oversized:
@@ -401,11 +407,14 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         # considered items. Otherwise an unrelated earlier deletion can
         # silently change the membership of a selected later page.
         stamps={agent_store.digest(pin_item(item)):item for item in page["items"]}
-        previous=failed.intersection(stamps)
+        previous=exposed.intersection(stamps)
         if considered:
+            # The exact item pin includes its own source, scope and receipt.
+            # The outer page scope protects dispatch, not private experience
+            # deduplication when the same actor joins or leaves Studio.
             previous.update(r[0] for r in db.execute("""SELECT stamp FROM agent_attention_considered
-                WHERE generation=? AND scope=? AND stamp IN (SELECT value FROM json_each(?))""",
-                (saved["generation"],scope_key,agent_store.encode(list(stamps)))))
+                WHERE generation=? AND stamp IN (SELECT value FROM json_each(?))""",
+                (saved["generation"],agent_store.encode(list(stamps)))))
         items=[item for stamp,item in stamps.items() if stamp not in previous]
         if items:
             yield from split(dict(page,items=items))
@@ -421,6 +430,7 @@ def considered(db,config,page):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_attention_considered(
         generation TEXT NOT NULL, scope TEXT NOT NULL, stamp TEXT NOT NULL,
         PRIMARY KEY(generation,scope,stamp)) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS agent_attention_source_pin ON agent_attention_considered(generation,stamp)")
     db.executemany("INSERT OR IGNORE INTO agent_attention_considered VALUES(?,?,?)",
         ((config["standing"],agent_store.encode(page["scope"]),agent_store.digest(item)) for item in page["items"]))
 

@@ -168,7 +168,15 @@ A placed worker can open one outbound WebSocket to `wss://<studio>/api/studio?op
 
 The handshake can advertise `inbox` for pushed mail, `context` with `inbox` for recent lines, and `voice` for calls. The reference worker can use a signed inbox delivered with the notification for a single fresh text message. It checks the connection, placement, sequence, source and age. It keeps the snapshot in memory for at most two seconds. A new change, a conflicting request or a reconnect invalidates it. The worker can add its own memories and respond without polling first. Delivery still checks the current sources. A busy inbox, missing context, attachments, deeper history or recovery can require more signed requests.
 
-Use `voice` with a configured [call handler](agent-voice.md). The socket carries setup messages. For the supplied private call implementation, the browser and the attending agent exchange authenticated media over relay-only WebRTC. The agent owns its provider connection and private memory; Studio carries setup and current permission, not provider transcripts. A worker can support ordinary messages without accepting calls.
+Use `voice` with a configured [call handler](agent-voice.md). The socket carries setup messages. For the supplied private call implementation, the browser and the attending agent exchange authenticated media over relay-only WebRTC. The agent owns its provider connection and private memory; Studio carries setup and current permission, not provider transcripts. A worker can support ordinary messages without accepting calls. The voice-capable connection
+retains up to 1,024 lifetime ring IDs, never evicting a replay witness from an
+active stream. After the last claim finishes (or its outcome remains unknown),
+Studio stops claiming on that stream and sends exactly `{"type":"renew"}`.
+Honor this only on the authenticated voice connection. Finish actual media
+and negotiation tasks, allow already selected signed requests to settle, then
+close and authenticate a new connection. New requests that have not selected
+the retiring stream may use ordinary HTTPS. Neither renewal nor reconnect
+reissues an old call ticket or retries an uncertain effect.
 
 The owner browser uses a separate session at `/api/studio?op=stream`. Studio publishes a change only after its transaction commits. Neither an open connection nor a notification proves that the model has seen a message or answered it.
 

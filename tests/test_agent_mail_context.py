@@ -375,6 +375,10 @@ class Context(TestCase):
             _record={},api_key=accounts.KEYS[0],anam_account=None,_anam=None,
             observer_current=lambda:True,current=lambda:True,local_recall_allowed=lambda:True)
         self.enterContext(patch.object(agent_arrival,"https",return_value=self.p.exchange))
+        # Synthetic voice approval; actual combined signed voice/receipt
+        # exchange is covered by the actor RTC fixture.
+        grant.source_snapshot=lambda pins,native:(agent_call_memory.shared_context_visible(grant,pins),set())
+        grant.recall_current=MethodType(agent_live.Grant.recall_current,grant)
         with self.actor.store() as db:
             item,=attention.open_ids(db,self.actor,[ident])
         pins={ident:item["body_stamp"]}

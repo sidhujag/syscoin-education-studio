@@ -12,7 +12,7 @@ from studio.agent_store import encode
 from tests import peer_reviews
 from tests import test_peer_placement as placement
 from tests.test_agent_tools import copy_tool
-from tests.independent_fixtures import place
+from tests.independent_fixtures import current, place
 from tests.test_peer_records import evidence, need, recipe, records
 
 
@@ -58,6 +58,29 @@ class Tasks(TestCase):
         actor = client.sync()["actor"]
         return next(c for c in self.view(client)["commitments"] if c["member"]==actor)
 
+    def archive_tasks(self):
+        # Genuine neighboring public task and closed update receipt, then a
+        # large retained same-goal archive using the exact existing schemas.
+        target = self.key
+        archive = self.post(self.ada,need())
+        self.key = archive
+        self.act(self.dan,"volunteer")
+        update = self.act(self.dan,"update",body="Prior work.")
+        self.ada.close(archive,grant=self.ada.sync()["grant"],operation="archive")
+        self.key = target
+        with self.p.db() as db:
+            entry_columns = ("goal","actor","seat","name","created","kind","target","audience","circle","details","state","reason","changed")
+            event_columns = ("actor","seat","name","at","step","member","recipient","body","through","output","submission","reservation")
+            entry = tuple(db.execute("SELECT "+",".join(entry_columns)+" FROM org_peer_entries WHERE id=?",(archive,)).fetchone())
+            row = tuple(db.execute("SELECT "+",".join(event_columns)+" FROM org_peer_task_events WHERE id=?",(update["id"],)).fetchone())
+            base = db.execute("SELECT max(id) FROM org_peer_entries").fetchone()[0]
+            event_base = db.execute("SELECT max(id) FROM org_peer_task_events").fetchone()[0]
+            ids = list(range(base+1,base+12001))
+            db.executemany("INSERT INTO org_peer_entries(id,"+",".join(entry_columns)+") VALUES("+",".join("?" for _ in range(14))+")",
+                           ((key,*entry) for key in ids))
+            db.executemany("INSERT INTO org_peer_task_events(id,target,"+",".join(event_columns)+") VALUES("+",".join("?" for _ in range(14))+")",
+                           ((event_base+i+1,key,*row) for i,key in enumerate(ids)))
+
     def test_exact_signed_task_history_ignores_unrelated_goal_archive(self):
         self.act(self.ada,"offer",self.dan)
         self.act(self.dan,"accept")
@@ -95,26 +118,7 @@ class Tasks(TestCase):
             return page,len(work)
         small = [measured(0),measured(cursor)]
         snapshots = [(snapshot(client,grant),snapshot(client,grant,cursor)) for client,grant in zip(clients,grants)]
-        # Genuine neighboring public task and closed update receipt, then a
-        # large retained same-goal archive using the exact existing schemas.
-        archive = self.post(self.ada,need())
-        self.key = archive
-        self.act(self.dan,"volunteer")
-        update = self.act(self.dan,"update",body="Prior work.")
-        self.ada.close(archive,grant=self.ada.sync()["grant"],operation="archive")
-        self.key = target
-        with self.p.db() as db:
-            entry_columns = ("goal","actor","seat","name","created","kind","target","audience","circle","details","state","reason","changed")
-            event_columns = ("actor","seat","name","at","step","member","recipient","body","through","output","submission","reservation")
-            entry = tuple(db.execute("SELECT "+",".join(entry_columns)+" FROM org_peer_entries WHERE id=?",(archive,)).fetchone())
-            row = tuple(db.execute("SELECT "+",".join(event_columns)+" FROM org_peer_task_events WHERE id=?",(update["id"],)).fetchone())
-            base = db.execute("SELECT max(id) FROM org_peer_entries").fetchone()[0]
-            event_base = db.execute("SELECT max(id) FROM org_peer_task_events").fetchone()[0]
-            ids = list(range(base+1,base+12001))
-            db.executemany("INSERT INTO org_peer_entries(id,"+",".join(entry_columns)+") VALUES("+",".join("?" for _ in range(14))+")",
-                           ((key,*entry) for key in ids))
-            db.executemany("INSERT INTO org_peer_task_events(id,target,"+",".join(event_columns)+") VALUES("+",".join("?" for _ in range(14))+")",
-                           ((event_base+i+1,key,*row) for i,key in enumerate(ids)))
+        self.archive_tasks()
         for before,(prior,work) in zip((0,cursor),small):
             page,ticks = measured(before)
             self.assertEqual(page,prior)
@@ -129,6 +133,92 @@ class Tasks(TestCase):
         with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
             self.p.path = self.p.service.swarm.db_path = pg_workspace.Workspace(pool,None)
         self.test_exact_signed_task_history_ignores_unrelated_goal_archive()
+
+    def test_exact_signed_claim_receipt_ignores_unrelated_tasks(self):
+        target=self.key=self.post(self.bob,need(exclusive=True))
+        original=self.ada.claim(target,grant=self.ada.sync()["grant"],operation="prior-delivery")
+        output=self.post(self.ada,dict(recipe(target),lease=original["lease"]))
+        self.post(self.bob,evidence(output,"fail","Earlier check"))
+        dan=self.dan.sync(); cam=self.cam.sync()
+        self.assertTrue(records(dan)[output]["contested"])
+        def lost(request):
+            self.p.exchange(request)
+            raise TimeoutError
+        with self.assertRaises(TimeoutError):
+            Client(self.dan.agent,lost).claim(target,grant=dan["grant"],operation="claim-recovery",seconds=5)
+        cold=Client(Agent(self.dan.agent.path),self.p.exchange)
+
+        def measured(client, operation):
+            work=[]
+            database=store.database
+            @contextmanager
+            def count_work(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:
+                        yield db
+                    finally:
+                        db.set_progress_handler(None,0)
+            with patch.object(store,"database",count_work):
+                result=client.reconcile(operation)
+            return result,len(work)
+
+        accepted,small=measured(cold,"claim-recovery")
+        self.assertEqual((accepted["id"],accepted["state"],accepted["until"]),(target,"claimed",self.p.now+5))
+        def oracle(actor):
+            with self.p.db() as db:
+                scope=org_peer_access.Scope(db,self.p.now,actor)
+                return org_peers.Board(scope).claims.get(target)
+        self.assertEqual(oracle(dan["actor"]),accepted["lease"])
+        self.archive_tasks()
+        recovered,large=measured(cold,"claim-recovery")
+        self.assertEqual(recovered,accepted)
+        self.assertEqual(oracle(dan["actor"]),accepted["lease"])
+        self.assertLessEqual(large,small+40,f"exact claim receipt work: {small} -> {large}")
+        print(f"exact claim receipt work: {small} -> {large}")
+        # It remains the original acknowledgement across expiry, replacement,
+        # release and a changed sharing epoch, not a new reservation.
+        self.p.now+=5
+        historical=dict(accepted)
+        del historical["lease"]
+        self.assertEqual(cold.reconcile("claim-recovery"),historical)
+        self.assertIsNone(oracle(dan["actor"]))
+        replacement=self.cam.claim(target,grant=cam["grant"],operation="next-reservation")
+        self.assertEqual(cold.reconcile("claim-recovery"),historical)
+        self.assertNotEqual(replacement["lease"],accepted["lease"])
+        self.assertEqual(measured(self.cam,"next-reservation")[0],replacement)
+        self.cam.release(target,grant=cam["grant"],operation="release-replacement",lease=replacement["lease"])
+        self.assertEqual(self.cam.reconcile("next-reservation"),{k:v for k,v in replacement.items() if k!="lease"})
+        later=cold.claim(target,grant=dan["grant"],operation="reservation-before-pause")
+        self.assertEqual(oracle(dan["actor"]),later["lease"])
+        self.p.share(False)
+        self.assertEqual(cold.reconcile("reservation-before-pause"),{k:v for k,v in later.items() if k!="lease"})
+        self.p.share(True)
+        self.assertEqual(cold.reconcile("reservation-before-pause"),{k:v for k,v in later.items() if k!="lease"})
+        self.assertIsNone(oracle(dan["actor"]))
+        moved=cold.claim(target,grant=cold.sync()["grant"],operation="reservation-before-role-change")
+        self.assertEqual(oracle(dan["actor"]),moved["lease"])
+        for role in ("Editor","Writer"):
+            self.p.now+=1
+            preview=self.p.preview()
+            plan=current(preview["packet"])
+            plan["Dan"]["role"]=role
+            self.assertEqual(self.p.call(dict(action="apply",stamp=preview["stamp"],grant=preview["grant"],
+                operation="claim-role-"+role,plan=dict(placements=list(plan.values()))))["changed"],1)
+            self.assertEqual(cold.reconcile("reservation-before-role-change"),{k:v for k,v in moved.items() if k!="lease"})
+            self.assertIsNone(oracle(dan["actor"]))
+        with self.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_writes WHERE operation='claim-recovery'").fetchone()[0],1)
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_exact_signed_claim_receipt_ignores_unrelated_tasks_postgres(self):
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+            self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        self.test_exact_signed_claim_receipt_ignores_unrelated_tasks()
 
     def test_unattributed_cross_team_reports_are_not_claimed_as_one_operator(self):
         ref=self.post(self.dan,recipe(self.key))
@@ -571,7 +661,7 @@ class Tasks(TestCase):
             internal = org_peers.summary(db,"coordinator",self.p.now,limit=None)
             self.assertEqual(len(internal["records"]),16)
             self.assertFalse(internal["before"])
-            self.assertEqual(sum("FROM org_peer_task_events" in q for q in trace),1)
+            self.assertEqual(sum("FROM org_peer_task_events" in q or "JOIN org_peer_task_events" in q for q in trace),1)
             self.assertRaises(ValueError,org_peers.owner,db,self.p.now,limit=None)
         pages = list(self.aster.pages())
         self.assertEqual(sum(len(p["records"]) for p in pages),16)
@@ -599,7 +689,7 @@ class Tasks(TestCase):
             self.assertFalse(view["task"]["offers"])
             self.assertFalse(view["task"]["stamp"])
             self.assertEqual(view["task"]["last"]["body"],"Step 17")
-            self.assertEqual(sum("FROM org_peer_task_events" in q for q in statements),1)
+            self.assertEqual(sum("FROM org_peer_task_events" in q or "JOIN org_peer_task_events" in q for q in statements),1)
         second = self.history(self.dan,view["before"])
         self.assertEqual([e["body"] for e in second["events"]],["Step 1","Step 0"])
         self.assertEqual(second["before"],0)

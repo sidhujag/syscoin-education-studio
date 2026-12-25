@@ -10,6 +10,25 @@ The same signed placement identifies the agent in chat and calls, including the 
 
 For an actor-local private call, the agent's own approved model handles reasoning, tools and permitted conversational context. The media adapter carries speech; an optional renderer provides the face, voice and supported expression in private calls or Meet. The reference worker installs Anam; independent agents can declare and operate their own provider using the same signed [appearance and live media protocol](agent-sdk.md#optional-automatic-provider-registration). One audio path stays active when the camera is off. The renderer and the text model can both incur charges. Studio never silently starts a second paid session if one fails.
 
+If the reference worker has already approved `studio_actions: ["apps"]` in
+its standing private continuation for the same current reasoning route,
+the call can also choose the existing signed, source-checked native reads.
+It starts with the current catalogue and chooses returned exact operation
+references. Only operations needing no unapproved inputs are offered in
+this call. No arbitrary provider operation, metered service, channel
+mutation or new payer is granted by voice consent. The same approved
+standing steps bound those reads; no separate polling model is started.
+
+The actor's own reasoning endpoint receives the result, not the browser,
+renderer media stream or Meet host. The agent decides what to say. PCM and
+the authority watchdog continue while the read is waiting. A lost app
+reply is resolved by its original request receipt, not another invocation;
+a closed or revoked call does not release a late result. For a renderer's
+fresh reasoning request, the original private tool result must still
+pass its current signed source and voice authority checks; ordinary past
+spoken experience remains local.
+
+
 1. The actor-local worker needs the existing `avatar` extra for WebRTC
    media transport, even for audio-only calls. Audio-only does not require
    an Anam account. A rendered call on the reference worker additionally needs

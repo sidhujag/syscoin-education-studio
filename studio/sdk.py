@@ -289,6 +289,10 @@ class Client:
         """Fetch visible committed chat and coordination events after local acknowledgment."""
         return agent_messages.events(self,self.transport,after=after,cursor=cursor,limit=limit)
 
+    def event_stamps(self, ids: list[int]) -> dict[int,str]:
+        """Recheck exact currently visible event projections, without advancing replay."""
+        return agent_messages.event_stamps(self,self.transport,ids)
+
     def event_pages(self, *, limit: int = 20) -> Iterator[EventPage]:
         """Drain event pages on startup or wake. No automatic acknowledgement."""
         cursor = None

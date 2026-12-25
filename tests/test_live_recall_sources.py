@@ -17,7 +17,7 @@ class RecallSources(TestCase):
         self.grant.media=None
         self.grant.worker_media=True
         self.grant._anam=None
-        for name in ("context_access","context_fresh","live_context","local_recall_allowed","local_recall","current_recall","live_tool"):
+        for name in ("context_access","context_fresh","live_context","local_recall_allowed","local_recall","current_recall","recall_current","live_tool"):
             setattr(self.grant,name,MethodType(getattr(agent_live.Grant,name),self.grant))
         self.signed=[]
         def transport(packet):
@@ -97,17 +97,34 @@ class RecallSources(TestCase):
     def test_renderer_cache_rechecks_group_at_each_actual_provider_turn(self):
         room,event,key,other=self.shared()
         self.grant.media=True
-        live=SimpleNamespace(private_context=None)
+        live=SimpleNamespace(private_input_context=None)
         relay=agent_live_sdk._Relay(self.grant,live,None,set(),"fixture",worker=object())
         asyncio.run(relay.refresh_context())
         self.signed.clear()
-        self.assertIn("Original private group source.",live.private_context(""))
+        self.assertIn("Original private group source.",live.private_input_context("",set())[0])
         self.assertEqual([p["action"] for p in self.signed],["events"])
         self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
-        self.assertEqual(live.private_context(""),"")
+        self.assertEqual(live.private_input_context("",set())[0],"")
         asyncio.run(relay.refresh_context())
-        self.assertIn("Independent current private owner source.",live.private_context(""))
-        self.assertNotIn("Original private group source.",live.private_context(""))
+        self.assertIn("Independent current private owner source.",live.private_input_context("",set())[0])
+        self.assertNotIn("Original private group source.",live.private_input_context("",set())[0])
+
+    def test_renderer_cache_source_withdrawn_during_final_voice_observer(self):
+        room,event,key,other=self.shared()
+        self.grant.media=True
+        live=SimpleNamespace(private_input_context=None)
+        relay=agent_live_sdk._Relay(self.grant,live,None,set(),"fixture",worker=object())
+        asyncio.run(relay.refresh_context())
+        self.assertIn("Original private group source.",live.private_input_context("",set())[0])
+        def observer():
+            self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+            return True
+        self.grant.observer_current=observer
+        self.assertEqual(live.private_input_context("",set())[0],"")
+        self.grant.observer_current=lambda:True
+        asyncio.run(relay.refresh_context())
+        self.assertIn("Independent current private owner source.",live.private_input_context("",set())[0])
+        self.assertNotIn("Original private group source.",live.private_input_context("",set())[0])
 
     def test_own_speech_note_and_local_discard_need_no_shared_rpc(self):
         now=int(time.time())
@@ -138,11 +155,11 @@ class RecallSources(TestCase):
         self.assertIn("I prefer a morning garden walk.",str(result))
         self.assertEqual(self.signed,[])
         self.grant.media=True
-        live=SimpleNamespace(private_context=None)
+        live=SimpleNamespace(private_input_context=None)
         relay=agent_live_sdk._Relay(self.grant,live,None,set(),"fixture",worker=object())
         asyncio.run(relay.refresh_context())
         self.signed.clear()
-        self.assertIn("Personal heard garden speech.",live.private_context(""))
+        self.assertIn("Personal heard garden speech.",live.private_input_context("",set())[0])
         self.assertEqual(self.signed,[])
         self.grant.media=None
         result=self.recall(query="garden",after=lambda:self.agent.consume_observations([own["id"]],retain=False))
@@ -163,8 +180,11 @@ class RemoteConsent(TestCase):
         grant=f.open()
         f.outside(grant.ticket,state="live",seconds=0)
         def send(packet):
+            from functools import partial
+            service=SimpleNamespace(config=SimpleNamespace(deployment="test-build"))
             with f.f.db() as db:
-                return org_arrivals.exchange(db,f.now,packet,handler=org_arrival_mail.handle,deployment="test-build")
+                return org_arrivals.exchange(db,f.now,packet,
+                    handler=partial(org_arrival_mail.handle,service=service),deployment="test-build")
         send.studio_origin=f.f.send.studio_origin
         def action(op,**fields):
             with f.f.db() as db:
@@ -175,10 +195,10 @@ class RemoteConsent(TestCase):
         room=action("create_group",title="Workshop",members=["coordinator"])["group_id"]
         action("group_message",group_id=room,revision=1,body="Group source with remote voice authority.")
         agent_messages.catch_up(f.agent,send)
-        original=agent_call_memory.shared_context_visible
+        original=agent_call_memory.shared_context_plan
         def after(call,pins):
-            visible=original(call,pins)
-            self.assertTrue(visible)
+            plan=original(call,pins)
+            self.assertTrue(plan[0])
             def lost(packet):
                 reply=send(packet)
                 if packet["action"]=="voice" and packet["data"].get("enabled") is False:
@@ -189,7 +209,7 @@ class RemoteConsent(TestCase):
                 agent_arrival.voice(f.agent,lost,enabled=False)
             # The original worker has no acknowledged local withdrawal.
             self.assertTrue(grant.current())
-            return visible
+            return plan
         return grant,send,after
 
     def test_lost_remote_voice_withdrawal_after_shared_read_stops_actual_tool_output(self):
@@ -208,7 +228,7 @@ class RemoteConsent(TestCase):
                 await relay.outgoing()
         with patch.object(agent_arrival,"https",return_value=send):
             self.assertTrue(grant.observer_current())
-            with patch.object(agent_call_memory,"shared_context_visible",side_effect=after):
+            with patch.object(agent_call_memory,"shared_context_plan",side_effect=after):
                 asyncio.run(run())
             self.assertFalse(grant.observer_current())
         self.assertEqual(output,[])
@@ -221,13 +241,13 @@ class RemoteConsent(TestCase):
         render=SimpleNamespace(media=True,context=grant.context,api_key=grant.api_key,
             current=grant.current,observer_current=grant.observer_current,
             context_access=grant.context_access,context_fresh=grant.context_fresh,
-            live_context=grant.live_context)
-        live=SimpleNamespace(private_context=None)
+            live_context=grant.live_context,source_snapshot=grant.source_snapshot,_agent=grant._agent,_cfg=grant._cfg)
+        live=SimpleNamespace(private_input_context=None)
         relay=agent_live_sdk._Relay(render,live,None,set(),"fixture",worker=object())
         with patch.object(agent_arrival,"https",return_value=send):
             asyncio.run(relay.refresh_context())
-            self.assertIn("Group source with remote voice authority.",live.private_context(""))
-            with patch.object(agent_call_memory,"shared_context_visible",side_effect=after):
+            self.assertIn("Group source with remote voice authority.",live.private_input_context("",set())[0])
+            with patch.object(agent_call_memory,"shared_context_plan",side_effect=after):
                 with self.assertRaisesRegex(ValueError,"Check the current call authority"):
-                    live.private_context("")
+                    live.private_input_context("",set())[0]
             self.assertFalse(grant.observer_current())

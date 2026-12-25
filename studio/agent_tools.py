@@ -178,13 +178,14 @@ def _record(db, actor, now, request, phase, inputs, result):
     return response
 
 
-def _measure(manifest, cases, *, unavailable=False):
+def _measure(manifest, cases, *, unavailable=False, defer_unavailable=False):
     # Neither the expected answers nor the evaluator run inside the guest.
     # A matching practice candidate may already have established that the
     # runner cannot start. Preserve the failed author receipt without trying
     # another guest or treating a later engine appearance as a new method.
     batch = (dict(cases=[dict(error=wasm.UNAVAILABLE) for _ in cases],module_sha256="",elapsed_ns=0)
-             if unavailable else wasm.run(manifest["source"], manifest["contract"], [c["input"] for c in cases]))
+             if unavailable else wasm.run(manifest["source"], manifest["contract"], [c["input"] for c in cases],
+                                          defer_unavailable=defer_unavailable))
     results = batch.pop("cases")
     failures = [r.get("error", "Unexpected result.") for r, c in zip(results, cases, strict=True)
                 if "error" in r or r["value"] != c["output"]]
@@ -319,7 +320,7 @@ def author_batches(db, actor, name, contract, now):
 
 
 def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_unavailable=False,
-            unavailable=False):
+            unavailable=False, defer_unavailable=False):
     _actor(db, actor)
     manifest = _manifest(proposal)
     digest = wasm.digest(manifest)
@@ -350,7 +351,8 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
     if deferred:
         check = dict(ok=None, total=None, passed=None, draft_for=tool["shared"] if tool else 0)
     else:
-        check = _measure(manifest, manifest["tests"], unavailable=unavailable)
+        check = _measure(manifest, manifest["tests"], unavailable=unavailable,
+                         defer_unavailable=defer_unavailable)
     if check["ok"] and tool and tool["shared"]:
         # Freeze this proposal without making it callable, even by the author.
         # The reviewer owns the replay and sees the independent scores.
@@ -384,10 +386,11 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
     return _record(db, actor, now, request, "author", inputs, result)
 
 
-def author(db, actor, proposal, *, objective, request_id, now, retry_unavailable=False):
+def author(db, actor, proposal, *, objective, request_id, now, retry_unavailable=False,
+           defer_unavailable=False):
     """Check an agent-written WAT implementation. Failed versions remain inspectable."""
     return _author(db, actor, proposal, "authored", objective=objective, request_id=request_id,
-                   now=now, retry_unavailable=retry_unavailable)
+                   now=now, retry_unavailable=retry_unavailable, defer_unavailable=defer_unavailable)
 
 
 def synthesize(db, actor, name, examples, *, objective, request_id, now, purpose=None,

@@ -56,26 +56,6 @@ def _public_excerpts(db,post):
             yield part,job,org_evidence.key(post[part])[start:end]
 
 
-def observe_public(db,inputs,reviews):
-    """Watch only cited spans visible in the review, never the surrounding draft or private note."""
-    from . import org_evidence
-    watched=[]
-    for card in reviews:
-        post=db.execute("""SELECT id,revision,copy,source FROM org_public_posts
-            WHERE id=? AND digest=? AND state='review'""",(card["id"],card["digest"])).fetchone()
-        sources={(part,job):source for part,job,source,current in _links(db,"public",post) if current}
-        if not sources:
-            continue
-        shown=[org_evidence.key(card[k]) for k in ("title","text","source") if card.get(k)]
-        visible={(job,sources[part,job],phrase) for part,job,phrase in _public_excerpts(db,post)
-                 if (part,job) in sources and phrase
-                 and any(org_review_links.match_excerpt(field,phrase) for field in shown)}
-        if visible:
-            inputs.reference_sources.update(visible)
-            watched.append(dict(id=post["id"],revision=post["revision"]))
-    return watched
-
-
 def quotations(db,context,prior,**fields):
     """Carry only the cited words from an earlier public post into a correction."""
     from . import org_evidence

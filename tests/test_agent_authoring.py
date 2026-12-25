@@ -1,8 +1,9 @@
 """Private model authorship with a real sandbox and a simulated llama.cpp transport."""
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_decisions, agent_inference as ai, agent_models, agent_tools
@@ -301,3 +302,156 @@ class PrivateImplementation(TestCase):
         out = self.agent.run(goal=goal, route=LOCAL, decide=True)
         self.assertEqual(out["state"], "failed")
         self.assertFalse(self.agent.inspect()["tools"])
+
+
+class DeferredAuthoring(TestCase):
+    """A completed model choice owns its exact unstarted local validation."""
+    postgres=False
+    propose=PrivateImplementation.propose
+    first=PrivateImplementation.first
+
+    def setUp(self):
+        if self.postgres:
+            from tests.pg_fixture import pg_pool
+            from studio.agent_postgres import Postgres
+            from studio.pg_store import Pool
+            pool=self.enterContext(pg_pool())
+            with pool.connection() as db:
+                schema=db.execute("SELECT current_schema()").fetchone()[0]
+            key=os.urandom(32)
+            self.path=Postgres(pool,"deferred-author",key)
+            def cold():
+                fresh=Pool(pool.fixture_dsn,schema=schema)
+                self.addCleanup(fresh.close)
+                return Agent(Postgres(fresh,"deferred-author",key))
+            self.cold=cold
+        else:
+            self.path=Path(self.enterContext(TemporaryDirectory()))/"member"
+            self.cold=lambda:Agent(self.path)
+        self.agent=Agent.create(self.path,"Researcher")
+        self.http=self.enterContext(patch.object(agent_models,"HTTPConnection")).return_value
+        with self.agent.store(write=True) as db:
+            ai.grant(db,self.agent.actor,route=LOCAL,private=True,calls=24)
+
+    def proof(self,goal):
+        from studio import agent_local
+        with self.agent.store() as db:
+            return (
+                tuple(db.execute("SELECT state,phase,step FROM goals WHERE id=?",(goal,)).fetchone()),
+                ai.receipt(db,self.agent.actor,agent_local.decision_key(self.agent.identity,goal,0)),
+                list(map(tuple,db.execute("SELECT * FROM checkpoints WHERE goal=? ORDER BY step",(goal,)))),
+                list(map(tuple,db.execute("SELECT id,personal,shared FROM agent_tools ORDER BY id"))),
+                list(map(tuple,db.execute("SELECT tool,version,state FROM agent_tool_versions ORDER BY tool,version"))),
+                list(map(tuple,db.execute("SELECT ref,phase,result FROM agent_tool_runs ORDER BY rowid"))),
+                list(map(tuple,db.execute("SELECT usage_ref,state FROM org_cost_usage ORDER BY rowid"))),
+            )
+
+    def unavailable(self,**changes):
+        from studio import agent_wasm
+        with patch.object(agent_wasm,"engine_path",return_value=None),patch.object(
+                agent_wasm.subprocess,"run",side_effect=AssertionError("No installed runner.")):
+            goal,held=self.first(**changes)
+        self.assertEqual((held["state"],held["reason"]),("held",agent_wasm.UNAVAILABLE))
+        proof=self.proof(goal)
+        self.assertEqual(proof[0],("held","answer",0))
+        self.assertEqual(proof[1]["state"],"completed")
+        self.assertEqual(proof[2],[])
+        return goal,proof
+
+    def test_author_prelaunch_hold_recovers_exact_decision_without_new_inference(self):
+        from studio import agent_wasm
+        with self.agent.store(write=True) as db:
+            ai.grant(db,self.agent.actor,route=LOCAL,private=True,calls=1)
+        goal,before=self.unavailable(next="bm25:passages/low")
+        self.assertEqual(before[3:6],([],[],[]))
+        self.assertEqual(len(before[6]),1)
+        with patch.object(agent_wasm,"engine_path",return_value=None):
+            self.assertEqual(self.cold().run(goal=goal,route=LOCAL,decide=True)["state"],"held")
+        self.assertEqual(self.proof(goal),before)
+        self.assertEqual(self.cold().run(decide=True)["state"],"idle")
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as sandbox:
+            ready=self.cold().run(goal=goal,route=LOCAL,decide=True)
+            self.assertEqual((ready["state"],ready["action"],ready["tool"]["version"]),("ready","author",1))
+            sandbox.assert_called_once()
+        self.assertEqual(self.proof(goal)[1],before[1])
+        final=self.cold().run(goal=goal,steps=2,decide=True)
+        self.assertEqual((final["state"],final["text"]),("completed","8"))
+        self.http.request.assert_called_once()
+
+    def test_revision_prelaunch_hold_recovers_same_current_parent(self):
+        from studio import agent_wasm
+        _,first=self.first()
+        version=first["tool"]
+        goal,before=self.unavailable(action="revise:1",body=program(source=DOUBLE+" "))
+        self.assertEqual(before[4],[(version["id"],1,"private")])
+        self.assertEqual(len(before[5]),1)
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as sandbox:
+            ready=self.cold().run(goal=goal,route=LOCAL,decide=True)
+            self.assertEqual((ready["state"],ready["action"],ready["tool"]["id"],ready["tool"]["version"]),
+                             ("ready","revise",version["id"],2))
+            self.assertGreaterEqual(sandbox.call_count,1)
+        self.assertEqual(self.proof(goal)[1],before[1])
+        self.assertEqual(self.http.request.call_count,2)
+
+    def test_revision_prelaunch_hold_cannot_reactivate_rolled_back_parent(self):
+        from studio import agent_wasm
+        _,first=self.first()
+        goal,before=self.unavailable(action="revise:1",body=program(source=DOUBLE+" "))
+        self.agent.rollback_tool(first["tool"]["id"],1,reason="Retire the selected parent.")
+        retired=self.proof(goal)
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No retired parent.")):
+            result=self.cold().run(goal=goal,route=LOCAL,decide=True)
+            self.assertIn(result["state"],("held","help"))
+        after=self.proof(goal)
+        self.assertEqual(after[1],before[1])
+        self.assertEqual(after[2:],retired[2:])
+        self.assertEqual(self.http.request.call_count,2)
+
+    def test_author_prelaunch_hold_cannot_override_original_grant_generation(self):
+        from studio import agent_wasm
+        goal,before=self.unavailable()
+        with self.agent.store(write=True) as db:
+            ai.revoke(db,self.agent.actor,LOCAL)
+            ai.grant(db,self.agent.actor,route=LOCAL,private=True,calls=24)
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No old model authorization.")):
+            result=self.cold().run(goal=goal,route=LOCAL,decide=True)
+            self.assertIn(result["state"],("held","help"))
+        self.assertEqual(self.proof(goal)[1:],before[1:])
+        self.http.request.assert_called_once()
+
+    def test_attempted_guest_failure_keeps_original_failed_author_decision(self):
+        from studio import agent_wasm
+        with patch.object(agent_wasm.subprocess,"run",side_effect=OSError("Synthetic attempted guest failure.")) as child:
+            goal,failed=self.first()
+            child.assert_called_once()
+        self.assertEqual((failed["state"],failed["failed_version"]),("help",1))
+        before=self.proof(goal)
+        self.assertEqual(before[0],("help","answer",1))
+        self.assertEqual(len(before[5]),1)
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No replay of attempted guest.")):
+            self.assertEqual(self.cold().run(goal=goal,route=LOCAL,decide=True),failed)
+        self.assertEqual(self.proof(goal),before)
+        self.http.request.assert_called_once()
+
+    def test_later_regression_batch_unavailable_keeps_attempted_revision_historical(self):
+        from studio import agent_wasm
+        _,first=self.first()
+        path=agent_wasm.engine_path()
+        fresh=[dict(input=2,output=4),dict(input=4,output=8)]
+        with patch.object(agent_wasm,"engine_path",side_effect=[path,None]),patch.object(
+                agent_wasm.subprocess,"run",wraps=agent_wasm.subprocess.run) as child:
+            goal,failed=self.first(action="revise:1",body=program(source=DOUBLE+" ",tests=fresh))
+            child.assert_called_once()
+        self.assertEqual((failed["state"],failed["failed_version"]),("help",2))
+        before=self.proof(goal)
+        self.assertEqual(before[0],("help","answer",1))
+        self.assertEqual(before[3],[(first["tool"]["id"],1,0)])
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No repeat of attempted revision.")):
+            self.assertEqual(self.cold().run(goal=goal,route=LOCAL,decide=True),failed)
+        self.assertEqual(self.proof(goal),before)
+        self.assertEqual(self.http.request.call_count,2)
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresDeferredAuthoring(DeferredAuthoring):
+    postgres=True

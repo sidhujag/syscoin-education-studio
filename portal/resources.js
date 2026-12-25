@@ -456,8 +456,8 @@ export function resourcePanel({api,visible,expires,members}){
     $("revoke").hidden=!s.configured;
     text("reporter","python3 scripts/studio_reporter.py --slot "+target+" --origin "+location.origin);
   }
-  function drawResources(refreshed=false){
-    projects.draw(inventory?.public,refreshed);
+  function drawResources(refreshed=false,projectMotion){
+    projects.draw(inventory?.public,refreshed,projectMotion);
     drawReceipts(inventory?.compute?.jobs||[]);
     $("resource-body").hidden=!inventory;
     if(!inventory){resourceControls();return;}
@@ -492,6 +492,11 @@ export function resourcePanel({api,visible,expires,members}){
         !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",save:"Replace the saved key for ",
           remove:"Remove the saved key for "})[action]+name+"?"))return;
     const epoch=++resourceEpoch;
+    let projectReader=projects.watchReader(),projectMotion;
+    const captureProjectMotion=()=>{
+      if(!projectReader)return;
+      projectMotion=projectReader.focused();projectReader.close();projectReader=null;
+    };
     const placement=!action&&!poll&&document.activeElement===refresh&&elementPlacement(refresh);
     clearTimeout(resourceTimer);hideResources();
     const parked=parkSelectorFocus(poll);
@@ -508,6 +513,7 @@ export function resourcePanel({api,visible,expires,members}){
     // Sample the reader's actual viewport before the response changes the
     // status or collapses/restores the resource body.
     const captureViewport=()=>{
+      captureProjectMotion();
       if(readFocus)readFocus.reveal=readFocus.reveal&&!readFocus.moved&&scrollY===readFocus.scroll;
       if(poll)helpFocus??=captureHelpFocus();
     };
@@ -570,10 +576,11 @@ export function resourcePanel({api,visible,expires,members}){
       text("resource-status",pendingImage?uncertainImage+" Refresh Resources for the latest report.":
         e.status?e.message:action?"No confirmation. Refresh before trying again.":"Could not load Resources. Refresh to try again.");
     }finally{
+      captureProjectMotion();
       if(epoch===resourceEpoch){
         const owned=parked&&readingSelector===parked&&document.activeElement===parked.label;
         const reveal=owned&&parked.visible&&(Math.abs(scrollY-parked.scroll)<1||visibleControl(parked.control));
-        requesting=false;drawResources(!action&&!poll);
+        requesting=false;drawResources(!action&&!poll,projectMotion);
         if(owned&&resourceVisible()&&[parked.label,document.body].includes(document.activeElement)){
           const same=parked.control.isConnected&&!parked.control.disabled&&parked.control.value===parked.value&&parked.control.getClientRects().length;
           // A removed server or failed read must never move focus to an

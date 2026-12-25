@@ -43,7 +43,7 @@ def _scope_matches(db, config):
 
 
 def _typed(row):
-    value=json.loads(row["arguments"])
+    value=json.loads(row["arguments"]) if row is not None else None
     return value if type(value) is dict else {}
 
 
@@ -644,6 +644,179 @@ def _service_receipt(plan,operation,result):
     return dict(operation=operation,**result)
 
 
+def native_read(apps,plan,operation,*,attempted=False,dispatch=lambda:None):
+    """The same exact source-checked native operation on any actor-owned turn."""
+    kind=plan["studio"]
+    if kind=="catalog":
+        result=apps.catalog(filter="enabled",cursor=plan.get("cursor",0))
+    elif kind=="tools":
+        result=apps.tools(plan["app"],cursor=plan.get("cursor",0))
+    elif kind=="describe":
+        result=apps.describe(plan["app"],plan["tool"],source_check=True)
+        if result["name"]!=plan["tool"]["name"] or result["version"]!=plan["tool"]["version"]:
+            raise ValueError("The approved operation contract changed.")
+    elif kind=="call":
+        app,tool=plan["app"],plan["tool"]
+        if attempted:
+            result=apps.receipt(app,operation)
+        else:
+            actual=apps.describe(app,tool,source_check=True)
+            if any(actual.get(k)!=tool.get(k) for k in ("name","version","effect","fresh","protocol","inputSchema","source_check")):
+                raise ValueError("The approved operation contract changed.")
+            dispatch()
+            result=apps.call(app,tool,plan["arguments"],request_id=operation,source_check=True)
+        if (result.get("app"),result.get("revision"),result.get("tool"),result.get("version"),result.get("request_id"))!=(
+            app["id"],app["revision"],tool["name"],tool["version"],operation):
+            raise ValueError("Review the original app receipt.")
+        if result.get("state")!="succeeded":
+            raise ValueError("The app operation is not confirmed.")
+        if "data" in result and not isinstance(result.get("source_stamp"),str):
+            raise ValueError("The original app result has no checkable source.")
+        if "data" not in result:
+            result=dict(result,state="confirmed_status_only",summary="Original invocation confirmed; its private result was not recovered.")
+    else:
+        raise ValueError("Choose a native read.")
+    return result
+
+
+def read_current(read,current):
+    """Bound exact readback on a concurrent signed sequence, never a new effect."""
+    from time import monotonic,sleep
+    from . import agent_arrival
+    for attempt in range(3):
+        started=monotonic()
+        try:
+            return read()
+        except (ValueError,OSError) as exc:
+            concurrent=(isinstance(exc,agent_arrival.Superseded)
+                        or str(exc)=="Retry from the original agent with a fresh signature."
+                        or isinstance(exc,OSError) and monotonic()-started<1)
+            if not concurrent or attempt==2 or not current():
+                raise
+            sleep(.02*(attempt+1))
+
+
+class NativeReader:
+    """A bounded, actor-local session view. No provider request or new store."""
+    def __init__(self,agent,wire,config,*,current,observer,ticket,snapshot):
+        from threading import Event
+        self.agent,self.wire,self.config=agent,wire,config
+        self.authorized,self.observer,self.ticket=current,observer,ticket
+        self.snapshot=snapshot
+        self.stopped=Event()
+        self.records=[]
+        self.limit=(config["steps"]-1)//2
+
+    def close(self):
+        self.stopped.set()
+
+    def current(self,db=None):
+        if self.stopped.is_set():
+            return False
+        if db is not None:
+            return self.authorized(db)
+        with self.agent.store() as db:
+            return self.authorized(db)
+
+    def _menu(self):
+        with self.agent.store() as db:
+            if not self.current(db) or len(self.records)>=self.limit:
+                return {}
+            plans=menu(db,None,self.config,self.records).values()
+            return {("catalog" if p["studio"]=="catalog" and not self.records else digest(p)):p for p in plans}
+
+    def choose(self,choice,call_id):
+        from . import agent_apps
+        # There are no model-composed arguments. A live call is not a new
+        # approval to disclose local memory or to execute a paid operation.
+        try:
+            plan=self._menu().get(choice)
+            if not plan or plan["studio"] not in NATIVE_READS:
+                return dict(state="unavailable")
+            if not read_current(self.observer,self.current):
+                return None
+            if not self.current():
+                return dict(state="unavailable")
+            apps=agent_apps.Client(self.agent,self.wire,before_dispatch=self.current)
+            operation="st-live-"+digest([self.ticket,call_id])
+            attempted=False
+            def dispatch():
+                nonlocal attempted
+                if not self.current():
+                    raise ValueError("Check the current native read approval.")
+                attempted=True
+            def invoke():
+                # Once the call may have dispatched, all further requests
+                # on this operation are reads of its original receipt.
+                was_attempted=attempted
+                try:
+                    return native_read(apps,plan,operation,attempted=attempted,dispatch=dispatch)
+                except OSError:
+                    if was_attempted or not attempted or not self.current():
+                        raise
+                    return native_read(apps,plan,operation,attempted=True)
+            value=read_current(invoke,self.current)
+            record=dict(kind=plan["studio"],plan=plan,value=_compact(plan,value),call_id=call_id)
+            records=[*self.records,record]
+            read_current(lambda:recheck(self.agent,[record],current=self.current),self.current)
+            if not self.current():
+                return dict(state="unavailable")
+            self.records=records
+            # Prior results already belong to the actor's current session.
+            # Return only the fresh bounded page and its exact next choices.
+            choices=[]
+            for key,p in self._menu().items():
+                detail=describe(p)
+                choices.append(dict(id=key,**{k:detail[k] for k in ("name","app","operation","input_fields") if k in detail}))
+            result=dict(state="read",observations=projection(records)[-1:],choices=choices)
+            if len(encode(result).encode())>30000:
+                raise ValueError("Choose a smaller Studio result.")
+            return result
+        except (OSError,ValueError,TypeError,KeyError):
+            self.close()
+            return dict(state="unavailable")
+
+
+    def approved_results(self):
+        # Retained local results do not permit a new choice after approval changes.
+        with self.agent.store() as db:
+            return self.authorized(db)
+
+    def selected_results(self,ids):
+        if not self.approved_results():
+            return {}
+        return {record["call_id"]:record for record in self.records if record["call_id"] in ids}
+
+    @staticmethod
+    def source_checks(records):
+        checks={}
+        for record in records.values():
+            if record["kind"]!="call":
+                continue
+            value,plan=record["value"],record["plan"]
+            fields={k:value[k] for k in ("app","revision","tool","version","request_id")}
+            if "data" in value:
+                fields["source_stamp"]=value["source_stamp"]
+                if plan["tool"].get("protocol",{}).get("channel")=="reference-search":
+                    fields["query"]=plan["arguments"]["query"]
+            key=fields["request_id"]
+            if key in checks and checks[key]!=fields:
+                raise ValueError("The original native source changed.")
+            checks[key]=fields
+        return list(checks.values())
+
+    def checked_results(self,records,valid):
+        if not self.approved_results():
+            return set()
+        return {call for call,record in records.items()
+                if record["kind"]!="call" or record["value"]["request_id"] in valid}
+
+    def current_results(self,ids):
+        records=self.selected_results(ids)
+        _,valid=read_current(lambda:self.snapshot({},self.source_checks(records)),lambda:True)
+        return self.checked_results(records,valid)
+
+
 def execute(agent,goal,step,plan,config,route,*,current):
     """One local reservation before effect; after loss recover the exact ID."""
     from . import agent_apps, agent_chat
@@ -679,33 +852,8 @@ def execute(agent,goal,step,plan,config,route,*,current):
     # These are current metadata reads; repeating an interrupted read has no
     # provider execution. An interrupted action only reads the original
     # receipt. A native status-only receipt is not a recovered data page.
-    if kind=="catalog":
-        result=apps.catalog(filter="enabled",cursor=plan.get("cursor",0))
-    elif kind=="tools":
-        result=apps.tools(plan["app"],cursor=plan.get("cursor",0))
-    elif kind=="describe":
-        result=apps.describe(plan["app"],plan["tool"],source_check=True)
-        if result["name"]!=plan["tool"]["name"] or result["version"]!=plan["tool"]["version"]:
-            raise ValueError("The approved operation contract changed.")
-    elif kind=="call":
-        app,tool=plan["app"],plan["tool"]
-        if attempted:
-            result=apps.receipt(app,operation)
-        else:
-            actual=apps.describe(app,tool,source_check=True)
-            if any(actual.get(k)!=tool.get(k) for k in ("name","version","effect","fresh","protocol","inputSchema","source_check")):
-                raise ValueError("The approved operation contract changed.")
-            dispatch()
-            result=apps.call(app,tool,plan["arguments"],request_id=operation,source_check=True)
-        if (result.get("app"),result.get("revision"),result.get("tool"),result.get("version"),result.get("request_id"))!=(
-            app["id"],app["revision"],tool["name"],tool["version"],operation):
-            raise ValueError("Review the original app receipt.")
-        if result.get("state")!="succeeded":
-            raise ValueError("The app operation is not confirmed.")
-        if "data" in result and not isinstance(result.get("source_stamp"),str):
-            raise ValueError("The original app result has no checkable source.")
-        if "data" not in result:
-            result=dict(result,state="confirmed_status_only",summary="Original invocation confirmed; its private result was not recovered.")
+    if apps:
+        result=native_read(apps,plan,operation,attempted=attempted,dispatch=dispatch)
     elif kind=="services":
         result=resources.services(grant=plan.get("grant"),after=plan.get("after",""))
     elif kind=="service_preview":

@@ -720,7 +720,14 @@ def settle_observation(db,reference,event,source,reply=None):
     if reply and reply!=event:
         _reply_receipt(db,scope,reply)
 
-def catch_up(agent,transport=None):
+def replay_binding(db,agent):
+    """Pin one local replay continuation to the original occupied slot."""
+    link=agent_arrival._link(db)
+    return (agent.identity,db.execute("SELECT epoch FROM person").fetchone()[0],
+            *(link[k] for k in ("workspace","reference","id","member"))) if link else None
+
+
+def catch_up(agent,transport=None,*,expected=None):
     """Bound each automatic sweep; commit and advance the cursor together.
 
     Persist authorized inputs independently of optional consideration. The
@@ -731,7 +738,12 @@ def catch_up(agent,transport=None):
         scope=_scope(db)
         if not scope or not _active(db,agent,scope):
             return "off"
+        if expected is not None and replay_binding(db,agent)!=expected:
+            return "off"
         origin=agent_arrival._link(db)["origin"]
+    def current(db):
+        return (_active(db,agent,scope) and
+                (expected is None or replay_binding(db,agent)==expected))
     if transport is None:
         if not origin:
             return "off"
@@ -743,7 +755,8 @@ def catch_up(agent,transport=None):
     if unresolved:
         from . import agent_chat
         try:
-            agent_chat.Client(agent,transport).contacts(ids=sorted(unresolved)[:agent_chat._CONTACT_LIMIT])
+            agent_chat.Client(agent,transport,before_dispatch=current).contacts(
+                ids=sorted(unresolved)[:agent_chat._CONTACT_LIMIT],before_apply=current)
         except agent_arrival.ResponseRejected:
             raise
         except OSError:
@@ -753,9 +766,9 @@ def catch_up(agent,transport=None):
             pass
     for _ in range(_OBSERVATION_PAGES):
         page=events(agent,transport,limit=20,
-                    before_dispatch=lambda db:_active(db,agent,scope))
+                    before_dispatch=current)
         with agent.store(write=True) as db:
-            if not _active(db,agent,scope):
+            if not current(db):
                 return "off"
             pin=event_cursor(page["cursor"],*scope)
             saved=_acknowledged(db,*scope[:2])

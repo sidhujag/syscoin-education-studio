@@ -33,13 +33,6 @@ class Receipts(TestCase):
         with Agent(self.worker.agent.path).store() as db:
             return list(map(tuple,db.execute("SELECT * FROM "+name)))
 
-    def legacy(self, name):
-        # Recreate the exact old layout, keys and current payload by reversing
-        # just the rename. The next operation reopens the encrypted slot.
-        with self.worker.agent.store(write=True) as db:
-            db.execute("ALTER TABLE "+name+" RENAME TO agent_session_actions")
-        return self.rows("agent_session_actions")
-
     def settled(self, state="completed"):
         self.assertEqual(self.worker.settle(),state)
         self.assertEqual(self.worker.window(),(1,30000,0))
@@ -58,6 +51,8 @@ class Receipts(TestCase):
         self.assertIn("completed",self.action(operation="after")["summary"])
         self.assertEqual(len(self.rows("agent_session_commands")),2)
         self.assertEqual(len(self.rows("agent_session_callbacks")),1)
+        with self.worker.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_session_actions'").fetchone())
 
     def test_callback_then_owner_status_and_cancellation(self):
         self.callback()
@@ -75,7 +70,7 @@ class Receipts(TestCase):
         previous = self.action()
         queued = self.action("sandbox_steer","adjust",text=owner.UPDATE)
         self.assertIn("queued",queued["summary"])
-        old = self.legacy("agent_session_commands")
+        old = self.rows("agent_session_commands")
         self.callback()
         self.assertEqual(self.rows("agent_session_commands"),old)
         self.assertEqual(self.action("sandbox_steer","adjust",text=owner.UPDATE),queued)
@@ -90,7 +85,7 @@ class Receipts(TestCase):
     def test_prior_callback_after_lost_ack_and_owner_status(self):
         self.sdk.lose_event = True
         self.callback()
-        old = self.legacy("agent_session_callbacks")
+        old = self.rows("agent_session_callbacks")
         self.assertEqual(old[0][-1],0)
         self.assertIsNotNone(old[0][-2])
         self.assertIn("waiting",self.action()["summary"])
@@ -106,7 +101,7 @@ class Receipts(TestCase):
 
     def test_prior_acknowledged_callback_never_dispatches_again(self):
         self.callback()
-        old = self.legacy("agent_session_callbacks")
+        old = self.rows("agent_session_callbacks")
         self.assertEqual(old[0][-1],1)
         self.sdk.poll()
         self.assertEqual(self.rows("agent_session_callbacks"),old)
@@ -117,7 +112,7 @@ class Receipts(TestCase):
     def test_prior_interrupted_reservation_cannot_repeat_an_ambiguous_read(self):
         with patch.object(agent_session_tools,"_run",side_effect=TimeoutError()):
             self.callback()
-        old = self.legacy("agent_session_callbacks")
+        old = self.rows("agent_session_callbacks")
         self.assertEqual(old[0][-2:],(None,0))
         self.assertIn("waiting",self.action()["summary"])
         self.sdk.poll()
@@ -126,15 +121,15 @@ class Receipts(TestCase):
         self.assertEqual(len(self.worker.cancels),1)
         self.settled("failed")
 
-    def test_prior_closed_commands_survive_interrupted_rename(self):
+    def test_prior_closed_commands_survive_interrupted_write(self):
         prior = self.action()
         self.settled()
-        old = self.legacy("agent_session_commands")
+        old = self.rows("agent_session_commands")
         with self.assertRaises(TimeoutError):
             with self.worker.agent.store(write=True) as db:
-                self.assertTrue(agent_session_tools.separate_receipts(db))
+                db.execute("UPDATE agent_session_commands SET summary='Uncommitted'")
                 raise TimeoutError()
-        self.assertEqual(self.rows("agent_session_actions"),old)
+        self.assertEqual(self.rows("agent_session_commands"),old)
         self.assertEqual(self.action(),prior)
         self.assertEqual(self.rows("agent_session_commands"),old)
         self.assertIn("completed",self.action(operation="new")["summary"])
@@ -144,7 +139,7 @@ class Receipts(TestCase):
     def test_closed_callback_receipts_are_retained_when_owner_reads(self):
         self.callback()
         self.settled()
-        old = self.legacy("agent_session_callbacks")
+        old = self.rows("agent_session_callbacks")
         self.assertIn("completed",self.action()["summary"])
         self.assertEqual(self.rows("agent_session_callbacks"),old)
         self.assertEqual(len(self.sdk.writes),1)

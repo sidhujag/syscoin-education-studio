@@ -16202,6 +16202,7 @@ test("Email invitation · lost receipt clears the note and reissue retains the o
   const note="Help coordinate the next release.";
   f.submit=body=>{
     team.founder_revision++;
+    team.founder_email_ref=inviteRef;
     team.email.invites=[{...pendingEmail,revision:team.founder_revision-1}];
     return body.action==="email_invite"?"drop":team;
   };
@@ -16343,7 +16344,7 @@ test("Email invitation · manual delivery remains separate",async t=>{
 const independentConfig={independent:true,founder_pending:true,budget:0,key:null,worker_online:false};
 function pendingCoordinator(){
   return {...activeAssembly,independent:true,preserved:true,founder_pending:true,founder_revision:1,
-    founder_manual_expires:0,hosted:0,placed:0,email:{enabled:true,invites:[],proposals:[]},
+    founder_manual_expires:0,founder_email_ref:"",hosted:0,placed:0,email:{enabled:true,invites:[],proposals:[]},
     access:{...accessView,can_change:false,preview:""}};
 }
 const founderPage=(t,options={})=>assemblyPage(t,{configuration:independentConfig,status:pendingCoordinator(),...options});
@@ -16527,9 +16528,9 @@ test("Coordinator · pending email prevents a second invitation until revoked",a
   const f=await founderPage(t),{p,team,posts}=f;
   f.submit=body=>{
     team.founder_revision++;
-    if(body.action==="email_invite")team.email.invites=[{...pendingEmail}];
+    if(body.action==="email_invite"){team.founder_email_ref=inviteRef;team.email.invites=[{...pendingEmail}];}
     else team.email.invites[0].revision++;
-    if(body.action==="email_revoke")team.email.invites[0].state="revoked";
+    if(body.action==="email_revoke"){team.founder_email_ref="";team.email.invites[0].state="revoked";}
     return team;
   };
   await p.fill("#invite-address",inviteAddress);await p.click("#email-send");
@@ -17451,6 +17452,22 @@ for(const width of [320,1280])test("Coordinator · only the designated expired e
   assert.ok(await p.isHidden("#invite-agent"));
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(emailWrites(posts),[{action:"email_reissue",ref:inviteRef,revision:1,founder:true,founder_revision:3}]);
+});
+
+for(const width of [320,1280])test("Coordinator · missing designation never selects a pending email at "+width,async t=>{
+  const state=pendingCoordinator();
+  delete state.founder_email_ref; // A malformed current response cannot choose a recipient.
+  state.email.invites=[{...pendingEmail,ref:"8".repeat(32)},{...pendingEmail}];
+  const {p,team,posts}=await founderPage(t,{width,status:state});
+  const cards=p.locator("#email-invitations article");
+  assert.equal(await cards.count(),2);
+  assert.equal(await cards.locator("button").count(),0);
+  team.founder_email_ref=inviteRef;
+  await p.click("#hosting-refresh");
+  await cards.last().getByRole("button",{name:"Revoke"}).waitFor();
+  assert.equal(await cards.first().locator("button").count(),0);
+  assert.equal(await cards.last().locator("button").count(),2);
+  assert.deepEqual(posts,[]);
 });
 
 test("Coordinator · a manual replacement retires every old email even after the code expires",async t=>{
@@ -18945,6 +18962,7 @@ for(const width of [320,1180]){
     f.submit=body=>{
       if(body.action==="access")return commitAccess(team,body);
       team.founder_revision++;
+      team.founder_email_ref=inviteRef;
       team.email.invites=[{...pendingEmail,delivery:"queued"}];
       return team;
     };
@@ -19046,7 +19064,7 @@ for(const width of [320,1180]){
   test("First run · keyboard email receipt lands on waiting status, not Reissue, at "+width,async t=>{
     const f=await firstRun(t,{width}),{p,team,posts}=f;
     await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-address");
-    f.submit=()=>{team.founder_revision++;team.email.invites=[{...pendingEmail,delivery:"queued"}];return team;};
+    f.submit=()=>{team.founder_revision++;team.founder_email_ref=inviteRef;team.email.invites=[{...pendingEmail,delivery:"queued"}];return team;};
     await p.locator("#invite-address").fill(inviteAddress);await p.locator("#email-send").press("Enter");
     await p.getByText("Waiting for your agent",{exact:true}).waitFor();
     assert.equal(await p.evaluate(()=>document.activeElement.id),"assembly-heading");

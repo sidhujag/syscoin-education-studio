@@ -316,11 +316,6 @@ def exchange(db, now, request, *, handler=None, deployment="", vector=None, orie
         from .agent_template import STARTER
         from .org_peer_access import Scope
         result = dict(result or {}, starter=STARTER, **Scope.applicant_context(db, now, row))
-    if action == "status" and orientation and result and "orientation" in result:
-        # Retain the two-field signed envelope for already-exported workers.
-        # The nested direction is just a compatibility copy, never stored or
-        # separately authorized; the new worker only reads the optional note.
-        result["orientation"]["direction"] = result.get("direction", "")
     return reply(row, state, request_id, signer, result)
 
 

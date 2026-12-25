@@ -608,10 +608,11 @@ test("A late cancellation cannot interrupt another operation or release it",asyn
   assert.equal((await calls(p,"call")).length,2);assert.equal((await calls(p,"cancel_pending")).length,1);
 });
 
-async function records(t,width=390,height=844){
+async function records(t,width=390,height=844,minimum=null){
   const p=await mount(t,width,height);
-  await p.evaluate(()=>{
+  await p.evaluate(minimum=>{
     const {app,change,read}=fx;
+    if(minimum!==null)change.inputSchema.minProperties=minimum;
     const pick=k=>({name:k.name,title:k.title,version:k.version,effect:k.effect,fresh:k.fresh});
     const token="x".repeat(60);
     fx.entries=[{item:token,name:"Studio A",expires:1900000000},
@@ -633,7 +634,7 @@ async function records(t,width=390,height=844){
       return {item:{...result,data:{items:fx.entries},summary:"Available rooms",actions,timestamps:["expires"]}};
     };
     fx.open();
-  });
+  },minimum);
   await text(p,"Check availability").click();await click(p,"View privately");
   await button(p,"Reserve · Studio B · Morning").waitFor();
   return p;
@@ -668,6 +669,19 @@ for(const [width,height] of [[320,568],[390,844],[568,320],[880,810],[1320,810]]
     assert.equal((await calls(p,"share")).length,0);
   });
 }
+
+for(const width of [320,1180])for(const minimum of [4,5])test("Named form minimum property count includes each exact preset once at "+width+" minimum="+minimum,async t=>{
+ const p=await records(t,width,760,minimum);
+ await click(p,"Reserve · Studio B · Morning");await p.locator(".ap-form").waitFor();
+ assert.equal(await p.getByLabel("Item",{exact:true}).count(),0);
+ if(minimum===5){
+   assert.equal(await button(p,"Review change").count(),0);await p.getByText(/can’t display yet/).waitFor();
+   assert.equal((await calls(p,"call")).length,1);return;
+ }
+ await p.getByLabel("Notes",{exact:true}).fill("Keep quiet");await click(p,"Review change");await button(p,"Confirm change").waitFor();
+ assert.equal((await calls(p,"call")).length,1);await click(p,"Confirm change");await text(p,"Request received").first().waitFor();
+ assert.deepEqual((await calls(p,"call")).map(v=>v.arguments),[{}, {item:"y".repeat(60),extra:0,priority:false,notes:"Keep quiet"}]);
+});
 
 test("A deliberate Next reads once, including on a double click. Repaint and Back do not repeat it",async t=>{
   const p=await records(t);

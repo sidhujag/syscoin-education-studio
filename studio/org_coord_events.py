@@ -114,9 +114,13 @@ def owner_visible(db,event):
 def recipients(db, now, event, placed):
     """Post-commit hint only: do not wake a former or newly eligible seat."""
     scope = org_peer_access.Scope(db,now,None,owner=True)
+    # Seek the existing (applicant,event) key from current placements, not
+    # the unrelated recipient archive; keep the exact visibility checks below.
     for row in db.execute("""SELECT a.*,c.payload,p.pin
-        FROM org_coord_audience p JOIN org_coord_events c ON c.event=p.event
-        JOIN org_arrivals a ON a.id=p.applicant WHERE p.event=? AND a.state='placed'""",(event,)):
+        FROM json_each(?) live CROSS JOIN org_coord_audience p ON p.applicant=live.value
+        JOIN org_coord_events c ON c.event=p.event
+        JOIN org_arrivals a ON a.id=p.applicant WHERE p.event=? AND a.state='placed'""",
+        (store.compact(list(placed.values())),event)):
         payload=json.loads(row["payload"])
         if (scope.enabled or payload["type"].startswith("channel.")) and placed.get(row["member"]) == row["id"] and visible(
                 db,now,row,event,payload,row["pin"],scope=scope):

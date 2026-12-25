@@ -289,3 +289,43 @@ test("Unknown and mismatched table shapes stay ordinary exact data",async t=>{
   await p.locator(".ap-json summary").click();
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
 });
+
+for(const width of [320,390,1180])test("Native table keeps ordinary words readable and long text bounded at "+width,async t=>{
+  const long="𝕏".repeat(260)+"unbroken".repeat(35),unicode="界".repeat(300);
+  const data={comparison:{columns:["Assignment","Assignee","State"],rows:[
+    ["Check release packaging","Leo Grey","submitted"],["Verify wallet upgrade","Leo Grey","working"]]},
+    evidence:{columns:["Exact reference","Description","Status"],rows:[[long,unicode,"submitted"]]}};
+  const p=await mount(t,width,{summary:"Current assignments",data});
+  const comparison=p.getByRole("table",{name:"Comparison"}),evidence=p.getByRole("table",{name:"Evidence"});
+  await evidence.waitFor();
+  // A full ordinary word fits a readable column even when the whole table
+  // needs horizontal scrolling. Range rectangles catch actual line breaks.
+  const wraps=await comparison.locator("th,td").evaluateAll(cells=>cells.flatMap(cell=>{
+    const split=[],walker=document.createTreeWalker(cell,NodeFilter.SHOW_TEXT);
+    for(let text;(text=walker.nextNode());){
+      for(const match of text.textContent.matchAll(/\S+/g)){
+        const range=new Range();range.setStart(text,match.index);range.setEnd(text,match.index+match[0].length);
+        if(new Set([...range.getClientRects()].map(r=>r.top)).size>1)split.push(match[0]);
+      }
+    }
+    return split;
+  }));
+  assert.deepEqual(wraps,[]);
+  assert.deepEqual(await evidence.getByRole("cell").allTextContents(),[long,unicode,"submitted"]);
+  const limits=await evidence.locator("td").evaluateAll(cells=>cells.map(cell=>{
+    const r=cell.getBoundingClientRect(),s=getComputedStyle(cell);
+    return {width:r.width,cap:parseFloat(s.maxWidth)+parseFloat(s.paddingLeft)+parseFloat(s.paddingRight)+2,
+      contained:cell.scrollWidth<=cell.clientWidth+1};
+  }));
+  assert.ok(limits.every(c=>c.width<=c.cap+1&&c.contained),JSON.stringify(limits));
+  const region=p.getByRole("region",{name:"Evidence scroll area"});
+  assert.ok(await region.evaluate(el=>el.scrollWidth<=1000&&el.getBoundingClientRect().right<=innerWidth));
+  if(await region.evaluate(el=>el.scrollWidth>el.clientWidth+1)){
+    await region.focus();await p.keyboard.press("ArrowRight");
+    await p.waitForFunction(()=>document.activeElement.scrollLeft>0);
+  }
+  await check(p,"readable-table-"+width);
+  await p.locator(".ap-json summary").click();
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["tools","describe","call"]);
+});

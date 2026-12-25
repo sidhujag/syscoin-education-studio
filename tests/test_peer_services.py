@@ -363,6 +363,87 @@ class SignedServices(TestCase):
 
 
 class CurrentServiceScope(TestCase):
+    def test_owner_and_profile_label_stale_bound_approval(self):
+        self._bound_approval(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_owner_and_profile_label_stale_bound_approval_postgres(self):
+        self._bound_approval(postgres=True)
+
+    def _bound_approval(self, *, postgres):
+        from studio import cloud_inspection
+        f=self.case(postgres=postgres)
+        w=f.w
+        old=f.approved["id"]
+        def read():
+            with w.db() as db:
+                db.execute("PRAGMA query_only=ON")
+                board=cloud_learning.view(db,w.now,deployment=f.deployment)
+                profile=cloud_inspection.view(db,w.service.swarm,f.actor,w.now)
+                return ({g["id"]:g for g in board["grants"]},
+                        {g["id"]:g for g in profile["permissions"]},profile["attention"])
+        def status(key, expected, profile_expected=None):
+            board,profile,attention=read()
+            self.assertEqual(board[key]["status"],expected)
+            if profile_expected is None:
+                self.assertNotIn(key,profile)
+            else:
+                self.assertEqual(profile[key]["status"],profile_expected)
+            if profile_expected=="paused":
+                self.assertTrue(any("needs a new approval" in note for note in attention))
+            return board[key]
+        with patch.object(org_peer_services,"approval",wraps=org_peer_services.approval) as approval:
+            status(old,"active","active")
+            approval.assert_called_once() # reuse the owner form's current-seat snapshot
+        with w.db() as db:
+            saved=list(db.execute("SELECT * FROM org_peer_service_grants WHERE grant_id=?",(old,)).fetchone())
+        f.share(False)
+        status(old,"paused","paused")
+        f.share(True)
+        self.assertFalse(f.menu()["services"])
+        self.assertTrue(status(old,"paused","paused")["available"])
+        with w.db() as db:
+            self.assertEqual(db.execute("SELECT status FROM org_grants WHERE id=?",(old,)).fetchone()[0],"active")
+            self.assertEqual(list(db.execute("SELECT * FROM org_peer_service_grants WHERE grant_id=?",(old,)).fetchone()),saved)
+        with self.assertRaises(org_store.Conflict): f.approve()
+        f.revoke()
+        status(old,"revoked")
+        new=f.approve()["id"]
+        status(new,"active","active")
+        self.assertEqual(f.menu()["services"][0]["grant_id"],new)
+        # A disconnected target is not a changed seat. Preserve the separate
+        # target unavailable state and the exact original approval.
+        with patch.dict(os.environ,{"CLOUD_SERVICE_CONNECTIONS":"[]"}):
+            self.assertFalse(status(new,"active","unavailable")["available"])
+        # A signed role change on the same path, even returning to the old
+        # label, invalidates the old exact direct grant.
+        for role in ("Packaging checks","Build verification"):
+            w.now+=1
+            review=w.founder.work.placements()
+            plan=current(review["packet"])
+            plan[w.names[0]].update(role=role)
+            self.assertEqual(w.founder.work.place(review,dict(placements=list(plan.values())),
+                                                 operation=f"approval-role-{w.now}")["changed"],1)
+            status(new,"paused","paused")
+            self.assertFalse(f.menu()["services"])
+        # Moving to a different reporting branch removes it from the profile's
+        # current-path access, but Learning still shows the historical grant.
+        w.now+=1
+        review=w.founder.work.placements()
+        plan=current(review["packet"])
+        lead,=[p for p in plan.values() if p["manager"]=="founder" and p["sector"]=="marketing"]
+        plan[w.names[0]].update(sector="marketing",manager=lead["application"])
+        self.assertEqual(w.founder.work.place(review,dict(placements=list(plan.values())),
+                                             operation=f"approval-move-{w.now}")["changed"],1)
+        status(new,"paused")
+        self.assertFalse(f.menu()["services"])
+        f.revoke()
+        last=f.approve()["id"]
+        status(last,"active","active")
+        self.assertEqual(f.menu()["services"][0]["grant_id"],last)
+        self.assertEqual(f.menu(1)["services"],[])
+        f.transport.assert_not_called()
+
     def test_current_authority_is_bounded_without_changing_the_full_placement_stamp(self):
         self._scope(postgres=False)
 

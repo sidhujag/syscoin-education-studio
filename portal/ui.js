@@ -550,12 +550,15 @@ function linkEnd(raw){
 export function answerWithSources(answer){
   const value=node("p","answer");
   let offset=0;
-  for(const match of answer.matchAll(/https?:\/\/[^\s<>"\x60]+/gi)){
-    const raw=linkEnd(match[0]);
+  // Same ASCII scheme-prefix boundary as the Shared Links reader. A URL
+  // may directly follow a word in multilingual prose, but not another scheme.
+  for(const match of answer.matchAll(/(^|[^A-Za-z0-9_+.-])(https?:\/\/[^\s<>"\x60]+)/gi)){
+    const raw=linkEnd(match[2]);
     const a=citation(raw);
     if(a){
-      value.append(answer.slice(offset,match.index),a);
-      offset=match.index+raw.length;
+      const start=match.index+match[1].length;
+      value.append(answer.slice(offset,start),a);
+      offset=start+raw.length;
     }
   }
   value.append(answer.slice(offset));

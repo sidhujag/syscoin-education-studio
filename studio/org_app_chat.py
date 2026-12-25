@@ -362,9 +362,10 @@ class _View:
         source = self.source(row)
         if not source:
             return
-        viewer = self.hub.viewer(db, now, actor, app, tool=source["tool"])
-        eligible = bool(viewer and viewer["revision"] == row["revision"] and viewer["permissions"]["invoke"])
-        full = eligible and viewer["enabled"]
+        viewer = self.hub.access(db, now, actor, app)
+        eligible = bool(viewer and viewer.install.profile["revision"] == row["revision"]
+                        and viewer.permits("invoke", source["tool"]))
+        full = eligible and viewer.enabled
         card = dict(event=event, app=app, revision=row["revision"], name=source["name"],
                     provider=source["provider"], tool=source["tool"], summary=source["summary"],
                     author=audience.names[author], destination=dict(thread=audience.thread, root=audience.root),
@@ -372,7 +373,7 @@ class _View:
         if source.get("form"):
             card["version"] = source["version"]
             if full:
-                card.update(can_fill=True, present=viewer["permissions"]["present"])
+                card.update(can_fill=True, present=viewer.permits("present", source["tool"]))
             elif eligible:
                 card["can_enable"] = True
         elif eligible and source.get("data") is not None:
@@ -391,10 +392,12 @@ class _View:
                 if member == actor:
                     selected, own = choice, seq
             card.update(choices=choices, counts=counts, choice=selected)
-        # A different voter changing their mind need not invalidate my own intent.
+        # A different voter changing their mind need not invalidate my own
+        # intent. A new form or vote decision does belong to the viewer's
+        # current grant, even after access is turned off and on again.
         access = "disabled" if card.get("can_enable") else full
-        if card.get("can_fill"):
-            access = self.hub.access(db, now, actor, app).authority
+        if card.get("can_fill") or card.get("choices"):
+            access = viewer.authority
         card["stamp"] = digest([actor, event, audience.revision, row["checksum"], access, own])
         if full and not self.agent and "data" in card and card["mode"] != "form":
             from . import org_app_views

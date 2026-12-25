@@ -80,8 +80,13 @@ def watch(db):
             # Existing reporting paths must be invalidated alongside their
             # replacements. Capture only the affected old edge (savepoint
             # rollback also removes it); all other hints have no prior state.
-            prior = ("json_array(OLD.parent_id,OLD.active)" if name=="members" and row=="NEW"
-                     and op.startswith("UPDATE") else "NULL")
+            prior = "NULL"
+            if name=="members" and op.startswith("UPDATE"):
+                # First old roster descriptor, plus the old direct-report eligibility.
+                prior = """json_array(OLD.parent_id,OLD.active,OLD.name,OLD.role,OLD.rank,OLD.sector,
+                    EXISTS(SELECT 1 FROM org_minds WHERE id=OLD.id))"""
+            elif name=="arrivals" and op.startswith("UPDATE"):
+                prior = "json_array(OLD.member,OLD.state,OLD.sponsor,OLD.batch,OLD.identity)"
             db.execute(f"""CREATE TEMP TRIGGER notify_{name}_{op.split()[0]}
                 AFTER {op} ON main.org_{name} {clause} BEGIN
                 INSERT INTO studio_changes VALUES('{name}',{ref},{prior});
@@ -166,6 +171,73 @@ def _board(db, keys, placed):
                     yield actor
 
 
+def _lineage(graph,actor):
+    path=set()
+    while actor in graph and actor not in path:
+        path.add(actor)
+        actor=graph[actor]
+    return path
+
+
+def _contact_changes(db, changed, placed):
+    """Compare only current placed readers of the exact old/new signed directory."""
+    from . import org_arrival_mail as mail, org_coord_events, org_founder, cloud_assembly
+    if not org_founder.independent(db):
+        return
+    roster,readers,siblings,head=mail._contact_roster(db)
+    scope=org_peer_access.Scope(db,0,None,owner=True)
+    grants={actor:scope.seat(actor).grant for actor in org_coord_events.placements(db,roster,scope)}
+    old={key:row for key,row in roster.items() if key not in changed}
+    seen=set()
+    for actor,prior in db.execute("""SELECT ref,prior FROM temp.studio_changes
+            WHERE source='members' ORDER BY rowid"""):
+        if actor in seen:
+            continue
+        seen.add(actor)
+        if prior:
+            parent,active,name,role,rank,sector,mind=json.loads(prior)
+            if active:
+                old[actor]=dict(id=actor,parent_id=parent,name=name,role=role,rank=rank,sector=sector,mind=mind)
+    old_head=next((key for key,row in old.items() if row["rank"]=="coordinator"),None)
+    if old_head is None:
+        return
+    old_siblings=set(siblings)
+    old_grants={key:grant for key,grant in grants.items() if key in old}
+    # Restore the original placement of a retiring member from its exact
+    # watched arrival transition. A new placement cannot enter the old view.
+    team=cloud_assembly.current(db)
+    seen=set()
+    for key,prior in db.execute("""SELECT ref,prior FROM temp.studio_changes
+            WHERE source='arrivals' ORDER BY rowid"""):
+        if key in seen:
+            continue
+        seen.add(key)
+        row=db.execute("SELECT member,state FROM org_arrivals WHERE id=?",(key,)).fetchone()
+        if row and row["member"] not in old:
+            old_siblings.discard(row["member"])
+        if prior:
+            member,state,sponsor,batch,identity=json.loads(prior)
+            if member in old and state=="placed" and not sponsor and identity and team and batch==team["batch"]:
+                old_siblings.add(member)
+                if member not in readers:
+                    old_grants.setdefault(member,"prior placement")
+    # Actual seat pins change through the same ancestry already checked by
+    # reporting invalidation. Use a distinct old marker only for affected
+    # contacts; unchanged descriptors retain their exact current pin.
+    old_parent={key:row["parent_id"] for key,row in old.items()}
+    parent={key:row["parent_id"] for key,row in roster.items()}
+    for key in old_grants:
+        if _lineage(old_parent,key)&changed or _lineage(parent,key)&changed:
+            old_grants[key]="prior placement"
+    old_snapshot=(old,readers,old_siblings,old_head)
+    current=(roster,readers,siblings,head)
+    for actor in placed.keys() & grants.keys() & old_grants.keys():
+        old_items=mail._eligible_contacts(mail._contact_view(old_snapshot,actor),old_grants,actor)
+        new_items=mail._eligible_contacts(mail._contact_view(current,actor),grants,actor)
+        if old_items!=new_items:
+            yield actor
+
+
 def _reporting_changes(db, changed, placed):
     """Current reporting-line readers whose exact seat or reports changed."""
     if not changed:
@@ -182,25 +254,18 @@ def _reporting_changes(db, changed, placed):
             continue
         seen.add(actor)
         if prior:
-            parent, active = json.loads(prior)
+            parent, active, *_ = json.loads(prior)
             if active:
                 before[actor] = parent
 
-    def lineage(graph,actor):
-        path = set()
-        while actor in graph and actor not in path:
-            path.add(actor)
-            actor=graph[actor]
-        return path
-
     managers = set()
     for actor in changed:
-        managers.update(lineage(before,actor) | lineage(current,actor))
+        managers.update(_lineage(before,actor) | _lineage(current,actor))
     # Every descendant's seat includes the entire ancestry. A role change
     # invalidates those exact existing grants, even if their own row didn't
     # change. Hints expose no records and are limited to current placements.
     for actor in placed:
-        if actor in managers or lineage(current,actor)&changed:
+        if actor in managers or _lineage(current,actor)&changed:
             yield actor
 
 
@@ -280,6 +345,8 @@ def collect(db, watched):
     if changes["members"]:
         add(org_roster.coordinator(db))
         for actor in _reporting_changes(db,changes["members"],placed):
+            add(actor)
+        for actor in _contact_changes(db,changes["members"],placed):
             add(actor)
     for actor in changes["turns"] | changes["peer_limits"]:
         add(actor)

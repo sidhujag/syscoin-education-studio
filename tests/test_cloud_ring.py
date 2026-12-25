@@ -411,7 +411,7 @@ class Postgres(IsolatedAsyncioTestCase):
         with pg_pool() as one:
             with one.connection() as pg:
                 schema = pg.execute("SELECT current_schema()").fetchone()[0]
-            two = Pool(os.environ["STUDIO_TEST_PG_URL"],schema=schema)
+            two = Pool(one.fixture_dsn,schema=schema)
             try:
                 setup(self,one,two)
                 serve = AsyncMock(return_value=result())

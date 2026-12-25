@@ -30,6 +30,40 @@ class Scenarios:
         self.lead,self.ada,self.bob,self.cam,self.dan=[self.clients[n] for n in ("lead","Ada","Bob","Cam","Dan")]
         self.ids={n:c.status()["member"] for n,c in self.clients.items()}
 
+    def test_contact_projection_is_exact_and_bounded_by_current_edges(self):
+        from studio import org_arrival_mail as mail
+        def snapshot(db):
+            broad=mail._contact_roster(db)
+            for actor in self.ids.values():
+                who=store.member(db,actor)
+                narrow=mail._contacts(db,who)
+                self.assertEqual(list(narrow.items()),list(mail._contact_view(broad,actor).items()))
+            who=store.member(db,self.ids["Dan"])
+            ticks=[]
+            db.set_progress_handler(lambda: ticks.append(1) or 0,100)
+            try:
+                result=mail._contacts(db,who)
+            finally:
+                db.set_progress_handler(None,0)
+            return result,len(ticks)
+        with self.team.db() as db:
+            initial,baseline=snapshot(db)
+            # A retired member can retain an old placed applicant and reading
+            # history. Neither may grow a current staff contact projection.
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                ((f"archive-{i}",self.ids["Ada"],f"Archived member {i}") for i in range(4000)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'placed',?,?,?,1)""",
+                ((self.team.batch,f"archive-{i}",f"archive-ref-{i}","old") for i in range(4000)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",
+                ((f"archive-{i}",) for i in range(4000)))
+            current,work=snapshot(db)
+            self.assertEqual(current,initial)
+            self.assertLessEqual(work,baseline+10)
+        self.assertEqual({c["id"] for c in self.dan.chat.contacts()["items"]},set(initial))
+
     def test_resource_pages_keep_exact_original_and_current_supervision(self):
         from studio import org_peer_resources, org_peer_access
         from studio.agent_store import encode
@@ -1085,6 +1119,34 @@ class Scenarios:
         unknown=dict(event,coordination=dict(type="resource.health",object="grant:1",revision=1,
                                              facts={"state":"private-data"},expires=0))
         self.assertEqual(agent_observation_turn._body(unknown),dict(id=event["id"],withheld=True))
+
+    def test_replay_reuses_exact_current_scope_within_each_read(self):
+        from studio import org_agent_history, org_peer_access
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        with self.team.db() as db:
+            dm=store.event(db,self.team.now,"owner","message","Question","Check today?",peer=self.ids["Bob"],notify=True)
+        group=self.ada.chat.post(self.ada.chat.get(room),"Shared result.",operation="scope-replay")["event_id"]
+        def compare():
+            with self.team.db() as db:
+                actor=self.ids["Bob"]
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(actor,)).fetchone()
+                with patch.object(org_peer_access,"Scope",wraps=org_peer_access.Scope) as scopes:
+                    current=org_agent_history.events(db,self.team.now,applicant,dict(after=0,limit=20))
+                self.assertEqual(sum(c.kwargs.get("read_only") is True and c.args[2]==actor
+                                     for c in scopes.call_args_list),1)
+            self.assertEqual(current,self.bob.events(after=0))
+            return current["events"]
+        for enabled in (True,False,True):
+            self.team.share(enabled)
+            items=compare()
+            self.assertIn(dm,[r["id"] for r in items])
+            self.assertIn(group,[r["id"] for r in items])
+            self.assertTrue(any(r.get("coordination",{}).get("type")=="channel.membership" for r in items))
+        self.bob.chat.leave(self.bob.chat.get(room),operation="leave-scope-replay")
+        items=compare()
+        self.assertIn(dm,[r["id"] for r in items])
+        self.assertNotIn(group,[r["id"] for r in items])
 
     def test_mixed_signed_events_lost_reply_and_exact_typed_local_copy(self):
         from studio import agent_messages

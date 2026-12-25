@@ -52,7 +52,8 @@ def confirm(db, reference, action, data, result):
             raise ValueError("Check the original authored reply receipt.")
         agent_messages.observe_reply(db,reference,event,reply,result["observation"],
                                      body=data.get("body") if action=="deliver" else None,
-                                     attachment=data.get("attachment") if action=="deliver" else None)
+                                     attachment=data.get("attachment") if action=="deliver" else None,
+                                     checksum=checksum)
     if not _has(db,"arrival_outgoing"):
         return
     row = db.execute("""UPDATE arrival_outgoing SET reply=?

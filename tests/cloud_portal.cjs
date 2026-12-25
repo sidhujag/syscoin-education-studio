@@ -8958,10 +8958,10 @@ for(const width of [320,1180]){
     await inspect("New permission");
     const form="#permissions form ",review=form+"button";
     assert.ok(await p.isDisabled(review));assert.equal(await p.inputValue(form+"[name=actor]"),"");
-    await p.selectOption(form+"[name=actor]","eng");
-    await p.selectOption(form+"[name=actor]","dev-1");
+    await selectGrantMember(p,"eng");
+    await selectGrantMember(p,"dev-1");
     assert.equal(await p.locator(form+"[name=team]").count(),0);
-    await p.selectOption(form+"[name=actor]","eng");
+    await selectGrantMember(p,"eng");
     await p.selectOption(form+"[name=target]","0");await p.fill(form+"[name=limit]","2.00");
     await p.fill(form+"[name=max]","2.000001");await p.fill(form+"[name=evidence]","Two passing checks");
     await p.fill(form+"[name=remedy]","Revoke read access");assert.ok(await p.isDisabled(review));
@@ -9593,7 +9593,7 @@ test("Learning · viewer never fetches owner data or sees the controls",async t=
 test("Learning · roster change holds a selected grant until the owner refreshes",async t=>{
   const {p,inspect,handlers,posts,data,click}=await learningPage(t,320,"settings");
   await inspect("New permission");
-  await p.selectOption("#permissions [name=actor]","eng");
+  await selectGrantMember(p,"eng");
   const previous=handlers.snapshot();
   handlers.snapshot=()=>({...previous,members:previous.members.slice(0,1)});
   await p.clock.fastForward(5100);
@@ -9612,7 +9612,7 @@ test("Learning · unknown grant cannot be retried after the exact target leaves"
   const {p,inspect,handlers,posts,data,click}=await learningPage(t,1180,"settings");
   await inspect("New permission");
   const form="#permissions form ";
-  await p.selectOption(form+"[name=actor]","eng");await p.selectOption(form+"[name=target]","0");
+  await selectGrantMember(p,"eng");await p.selectOption(form+"[name=target]","0");
   await p.fill(form+"[name=evidence]","Passing checks");await p.fill(form+"[name=remedy]","Revoke read access");
   handlers.learning_action=()=>"drop";p.on("dialog",d=>d.accept());
   await click(form+"button");const retry='#permissions button:text-is("Retry same request")';
@@ -9733,10 +9733,24 @@ function grantReceipt(body,members,extra={}){
     available:true,members,spent_micros:0,held_micros:0,...extra};
 }
 const grantForm="#permissions form ";
+async function selectGrantMember(p,id){
+  const input=p.locator(grantForm+"[name=actor]");
+  await input.fill(id);
+  await p.locator("#permissions [role=listbox] [data-member="+JSON.stringify(id)+"]").click();
+  assert.equal(await input.inputValue(),id);
+}
+async function listedGrantMembers(p){
+  const input=p.locator(grantForm+"[name=actor]"),prior=await input.inputValue();
+  await input.fill("");
+  const list=p.locator("#permissions [role=listbox]");await list.waitFor();
+  const ids=await list.getByRole("option").evaluateAll(rows=>rows.map(r=>r.dataset.member));
+  if(prior)await selectGrantMember(p,prior);else await input.blur();
+  return ids;
+}
 async function chooseGrant(page,actor="dev-1",target="0"){
   await page.inspect("New permission");
   await page.p.selectOption(grantForm+"[name=target]",target);
-  await page.p.selectOption(grantForm+"[name=actor]",actor);
+  await selectGrantMember(page.p,actor);
   await page.p.fill(grantForm+"[name=evidence]","Verify the sample.");
   await page.p.fill(grantForm+"[name=remedy]","Revert the change.");
 }
@@ -9839,8 +9853,8 @@ for(const width of [320,1180]){
     });
     const {p,handlers,data,posts,click,response}=page;
     await chooseGrant(page,"eng");
-    const options=await p.locator(grantForm+"[name=actor] option").evaluateAll(rows=>rows.map(r=>r.value));
-    assert.deepEqual(options.sort(),["","dev-1","eng"]);
+    const options=await listedGrantMembers(p);
+    assert.deepEqual(options.sort(),["dev-1","eng"]);
     const submit=grantForm+"button";
     await p.fill(grantForm+"[name=limit]","1");
     assert.equal(await p.locator(grantForm+"[name=team]").count(),0);
@@ -10024,10 +10038,12 @@ test("Learning · approval is cleared on re-review after a hire and does not sil
   await p.getByText(/team changed/).waitFor({state:"hidden"});
   await inspect("New permission");
   assert.equal(await p.inputValue(grantForm+"[name=actor]"),"");
-  await p.selectOption(grantForm+"[name=actor]","eng");
+  await selectGrantMember(p,"eng");
   assert.equal(await p.locator(grantForm+"[name=team]").count(),0);
   assert.match(await p.innerText(grantForm),/1 person · eng/);
-  assert.equal(await p.locator(grantForm+"[name=actor] option[value=new-hire]").count(),0);
+  await p.fill(grantForm+"[name=actor]","new-hire");
+  await p.locator("#permissions [role=listbox]").getByText("No matching members.",{exact:true}).waitFor();
+  assert.equal(await p.locator("#permissions [role=listbox]").getByRole("option").count(),0);
   assert.equal(posts.length,0);
 });
 
@@ -19417,7 +19433,7 @@ for(const width of [320,1180])test("Independent grants · shared services, pause
   await chooseGrant({p,inspect},"eng");
   assert.deepEqual(await p.locator(grantForm+"[name=target] option").allTextContents(),
     ["Choose…","Read from a service · Sample service_read","Run service compute · Sample service_compute"]);
-  assert.deepEqual(await p.locator(grantForm+"[name=actor] option").evaluateAll(opts=>opts.map(o=>o.value)),["","dev-1","eng"]);
+  assert.deepEqual((await listedGrantMembers(p)).sort(),["dev-1","eng"]);
   assert.doesNotMatch(await p.innerText("#permissions"),/Project accounts|managed tasks|Include all current reports/);
   p.on("dialog",d=>d.accept());
   await deskActions(p,grantForm+"button");
@@ -24611,4 +24627,48 @@ for(const width of [320,1180])test("Team hierarchy · direct long assignment rem
  assert.ok(!info.overflow&&info.root===info.viewport&&info.hit&&info.focus,JSON.stringify(info));
  if(info.coarse)assert.ok(info.height>=44&&info.width>=44,JSON.stringify(info));
  assert.match(await task.innerText(),/研究方法の検証/);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Agent permissions · shared member lookup searches the exact eligible roster at "+width,async t=>{
+ const page=await learningPage(t,width,"settings",data=>{
+   for(let i=0;i<93;i++)data.roster.push({id:"agent-"+i,name:"Member "+String(i).padStart(2,"0"),role:"Contributor",rank:"staff",manager_id:"eng",simulated:false});
+   data.roster.push(...[
+    {id:"target-a",name:"Cora Rivera",role:"Researcher"},
+    {id:"target-b",name:"Cora Rivera",role:"Researcher"},
+    {id:"target-private",name:"Cora Rivera",role:"Researcher"},
+    {id:"target-sim",name:"Cora Rivera",role:"Researcher",simulated:true}
+   ].map(x=>({rank:"staff",manager_id:"eng",simulated:false,...x})));
+   data.service_members.push(...data.roster.filter(p=>p.id.startsWith("agent-")).map(p=>p.id),"target-a","target-b","target-sim");
+ });
+ const {p,inspect,posts,reads,data,handlers,click,response}=page;
+ assert.equal(data.roster.length,100);
+ await inspect("New permission");
+ const actor=p.locator(grantForm+"[name=actor]");
+ assert.equal(await actor.evaluate(e=>e.tagName),"INPUT","The grant form should share the existing exact searchable member control");
+ const before=reads.filter(r=>r==="learning").length;
+ await actor.fill("rivera researcher");
+ const picker=p.locator("#permissions [role=listbox]");
+ await picker.waitFor();
+ assert.deepEqual((await picker.getByRole("option").evaluateAll(items=>items.map(el=>el.dataset.member))).sort(),["target-a","target-b"]);
+ const choice=picker.locator('[data-member="target-b"]');
+ await choice.click();assert.equal(await actor.inputValue(),"target-b");
+ assert.match(await p.locator("#permissions .ap-member-selected").innerText(),/Cora Rivera.*Researcher/);
+ assert.equal(reads.filter(r=>r==="learning").length,before);assert.deepEqual(posts,[]);
+ // A roster change must hold the old draft, not silently choose another
+ // same-name recipient or submit a grant outside the updated scope.
+ data.roster=data.roster.filter(r=>r.id!=="target-b");data.service_members=data.service_members.filter(id=>id!=="target-b");data.scope="current eligible seat";
+ await p.clock.fastForward(5200);await p.getByText(/team changed/).waitFor();
+ assert.ok(await actor.isDisabled());assert.equal(await actor.inputValue(),"target-b");assert.deepEqual(posts,[]);
+ p.once("dialog",d=>d.accept());await click('#permissions button:text-is("Refresh")');
+ await p.getByText(/team changed/).waitFor({state:"hidden"});await inspect("New permission");
+ await actor.fill("rivera researcher");await picker.waitFor();
+ assert.deepEqual(await picker.getByRole("option").evaluateAll(items=>items.map(e=>e.dataset.member)),["target-a"]);
+ await picker.getByRole("option").click();assert.equal(await actor.inputValue(),"target-a");
+ await p.selectOption(grantForm+"[name=target]","0");await p.fill(grantForm+"[name=evidence]","Check the data.");
+ await p.fill(grantForm+"[name=remedy]","Revoke the read.");assert.deepEqual(posts,[]);
+ handlers.learning_action=b=>{data.grants=[grantReceipt(b,[b.actor])];return response(b);};
+ p.once("dialog",d=>{assert.match(d.message(),/Cora Rivera \(target-a\) only/);return d.accept();});
+ await click(grantForm+"button");await p.getByText(/Permission granted/).waitFor();
+ assert.equal(posts.length,1);assert.equal(posts[0].body.actor,"target-a");assert.equal(posts[0].body.scope,data.scope);
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });

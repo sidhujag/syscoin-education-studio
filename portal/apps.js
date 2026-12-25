@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,matchesMember,memberRole,calendarDate,elementPlacement,watchReaderScroll} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -430,81 +430,6 @@ function selectedTarget(choice,app=null,tool=null){
     target.append(raw);
   }
   return target;
-}
-// Native schemas explicitly opt into a current Studio member reference. The
-// roster is read locally, never shared with a provider or an interactive card.
-const memberFields=new WeakMap();
-function memberLookup(input,members){
-  const selected=div("member-selected");selected.id="app-member-"+id();selected.hidden=true;
-  selected.setAttribute("role","status");input.setAttribute("aria-describedby",selected.id);
-  const list=div("member-options");list.id="app-members-"+id();list.hidden=true;
-  list.setAttribute("role","listbox");list.ariaLabel="Matching members";
-  input.setAttribute("role","combobox");input.setAttribute("aria-autocomplete","list");
-  input.setAttribute("aria-controls",list.id);input.setAttribute("aria-expanded","false");
-  input.placeholder="Name, role or member ID";
-  let options=[],index=-1,shown;
-  const people=()=>members()??null;
-  const validate=()=>{
-    const value=input.value,person=people()?.get(value);
-    const label=person?line("Selected",person.name,memberRole(person)):"";
-    if(selected.textContent!==label)selected.textContent=label;
-    selected.hidden=!label;
-    input.setCustomValidity(value&&!person?"Choose a current member from the matches.":"");
-    return input.validity.valid;
-  };
-  function close(){
-    list.hidden=true;input.setAttribute("aria-expanded","false");
-    input.removeAttribute("aria-activedescendant");index=-1;
-  }
-  function highlight(next){
-    index=next;
-    options.forEach((option,i)=>option.setAttribute("aria-selected",String(i===index)));
-    if(index>=0){
-      input.setAttribute("aria-activedescendant",options[index].id);
-      options[index].scrollIntoView({block:"nearest"});
-    }
-  }
-  function select(person){
-    // Do not rebind an old result to another member, even with the same name.
-    if(!people()?.has(person.id)){show();validate();return;}
-    input.value=person.id;input.dispatchEvent(new Event("input",{bubbles:true}));close();validate();
-  }
-  function show(keep=false){
-    const previous=keep&&options[index]?.dataset.member;
-    const roster=people(),term=input.value.trim();
-    const matches=[...(roster?.values()||[])].filter(person=>
-      person.id.toLowerCase().includes(term.toLowerCase())||matchesMember(person,term))
-      .sort((a,b)=>Number(b.id===term)-Number(a.id===term)).slice(0,8);
-    const signature=JSON.stringify([!!roster,matches.map(person=>[person.id,person.name,memberRole(person)])]);
-    if(keep&&shown===signature)return;
-    shown=signature;
-    options=matches.map((person,i)=>{
-      const option=div("member-option",node("strong","",person.name),node("span","",line(memberRole(person),person.id)));
-      option.dataset.member=person.id;
-      option.id=list.id+"-"+i;option.setAttribute("role","option");option.setAttribute("aria-selected","false");
-      option.onpointerdown=e=>e.preventDefault();option.onclick=()=>select(person);
-      return option;
-    });
-    list.replaceChildren(...(options.length?options:[node("p","ap-hint",!roster?"Loading members…":"No matching members.")]));
-    list.hidden=false;input.setAttribute("aria-expanded","true");
-    input.removeAttribute("aria-activedescendant");index=-1;
-    const current=previous?options.findIndex(option=>option.dataset.member===previous):-1;
-    if(current>=0)highlight(current);
-  }
-  input.addEventListener("focus",()=>{validate();show();});input.addEventListener("blur",close);
-  input.addEventListener("input",()=>{validate();if(document.activeElement===input)show();});
-  input.addEventListener("keydown",e=>{
-    if(e.key==="Escape"&&!list.hidden){e.preventDefault();e.stopPropagation();close();}
-    else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
-      e.preventDefault();if(list.hidden)show();
-      if(options.length)highlight(index<0?(e.key==="ArrowDown"?0:options.length-1):
-        (index+(e.key==="ArrowDown"?1:-1)+options.length)%options.length);
-    }else if(e.key==="Enter"&&!list.hidden&&index>=0){
-      e.preventDefault();options[index].click();
-    }
-  });
-  memberFields.set(input,()=>{validate();if(!list.hidden&&document.activeElement===input)show(true);});
-  return {list,selected,validate};
 }
 function operationForm(app,tool,draft,submit,choice,interaction,members){
   const schema=tool.inputSchema||{},required=new Set(schema.required||[]);
@@ -2771,7 +2696,7 @@ export function createApps(host){
   }
   return {open,find,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear,
     refreshMembers(){
-      for(const input of host.root.querySelectorAll('input[role="combobox"]'))memberFields.get(input)?.();
+      for(const input of host.root.querySelectorAll('input[role="combobox"]'))refreshMemberLookup(input);
       for(const control of host.root.querySelectorAll("button[data-contact]"))contactChecks.get(control)?.();
     }};
 }

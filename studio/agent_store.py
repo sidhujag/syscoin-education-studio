@@ -303,7 +303,8 @@ def export(db, path, *, include_outgoing=False):
     if records := agent_relay.snapshot(db, include_outgoing):
         data["relay"] = records
     _check(data)
-    raw = encode(dict(data=data, sha256=digest(data))).encode()
+    checksum = digest(data)
+    raw = encode(dict(data=data, sha256=checksum)).encode()
     if len(raw) > _MAX_TRANSFER:
         raise ValueError("Agent archive exceeds 64 MiB.")
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -315,7 +316,7 @@ def export(db, path, *, include_outgoing=False):
     except BaseException:
         Path(path).unlink(missing_ok=True)
         raise
-    return {"archive": str(path), "sha256": digest(data)}
+    return {"archive": str(path), "sha256": checksum}
 
 
 def restore(path, archive):

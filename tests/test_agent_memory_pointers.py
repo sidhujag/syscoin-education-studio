@@ -1,6 +1,8 @@
 """A private lesson can depend on both a live DM and an explicit history lookup."""
 import json
-from unittest import TestCase
+import os
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
 from studio import agent_inference, agent_store
 from tests import test_agent_mail_context as mail, test_agent_memory_mail as owner
@@ -154,6 +156,107 @@ class Pointers(MixedMemory):
         self.exchange("Which compiler target?")
         self.assertNotIn("Olivine", str(self.f.packet()))
 
+    def test_old_source_only_pointer_and_pending_hint_survive_literal_refresh(self):
+        from studio import agent_memory
+        earlier,_=self.teach()
+        actor=self.f.c.actor
+        pointer,=(r for r in actor.reflections() if r["events"]==[earlier])
+        with actor.store(write=True) as db:
+            row=db.execute("SELECT * FROM agent_insights WHERE id=?",(pointer["id"],)).fetchone()
+            terms=json.loads(row["terms"])
+            self.assertIn(agent_store.digest("orion")[:16],terms)
+            self.assertEqual(row["insight"],"")
+            # Model-selected historical source hint from the prior revision.
+            # A migrated pointer has no source transcript to re-tokenize.
+            db.execute("PRAGMA user_version=0")
+            previous=dict(topic=row["topic"],insight=row["insight"],summary=row["summary"],
+                importance=row["importance"],parents=json.loads(row["parents"]),
+                origins=json.loads(row["origins"]),terms=terms)
+        from studio.agent import Agent
+        fresh=Agent(actor.path)
+        visible=[r for r in fresh.reflections("Orion") if r["id"]==pointer["id"]]
+        self.assertEqual(visible,[pointer])
+        with fresh.store() as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
+        with fresh.store(write=True) as db:
+            agent_memory._refresh_terms(db)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],1)
+            # The same old pending exact draft can settle after the upgrade.
+            # Original source content/authority stay in the signed store.
+            db.execute("DELETE FROM agent_insights WHERE id=?",(pointer["id"],))
+            agent_memory._remember(db,pointer["id"],row["scope"],previous,row["created"])
+            self.assertIn(agent_store.digest("orion")[:16],json.loads(db.execute(
+                "SELECT terms FROM agent_insights WHERE id=?",(pointer["id"],)).fetchone()[0]))
+        self.assertEqual([r["id"] for r in fresh.reflections("Orion") if r["id"]==pointer["id"]],[pointer["id"]])
+        fresh.forget_reflection(pointer["id"])
+        self.assertFalse(any(r["id"]==pointer["id"] for r in fresh.reflections("Orion")))
+
+    def test_old_learned_source_labels_remain_exact_not_lexical_aliases(self):
+        from studio import agent_memory
+        self.exchange("The Willow sample and Devon sizing require attention.",
+                      "Keep the current calibration.",topic="Calibration")
+        actor=self.f.c.actor
+        before=actor.reflections("Calibration")
+        self.assertEqual(len(before),1)
+        row_id=before[0]["id"]
+        with actor.store(write=True) as db:
+            row=db.execute("SELECT * FROM agent_insights WHERE id=?",(row_id,)).fetchone()
+            indexed=json.loads(row["terms"])
+            self.assertTrue(agent_memory._labels("The Willow sample and Devon sizing require attention.",writing=True)<=set(indexed))
+            indexed.append(agent_store.digest("bitcoin")[:16])
+            db.execute("UPDATE agent_insights SET terms=? WHERE id=?",(agent_store.encode(indexed),row_id))
+            db.execute("PRAGMA user_version=0")
+            old=dict(topic=row["topic"],insight=row["insight"],summary=row["summary"],
+                importance=row["importance"],terms=indexed,parents=json.loads(row["parents"]),
+                origins=json.loads(row["origins"]))
+        for query in ("Willow sample","Devon sizing"):
+            self.assertEqual(actor.reflections(query),before)
+        self.assertFalse(actor.reflections("Bitcoin"))
+        self.assertFalse(actor.reflections("BTC"))
+        with actor.store(write=True) as db:
+            agent_memory._refresh_terms(db)
+            db.execute("DELETE FROM agent_insights WHERE id=?",(row_id,))
+            agent_memory._remember(db,row_id,row["scope"],old,row["created"])
+        for query in ("Willow sample","Devon sizing"):
+            self.assertEqual(actor.reflections(query),before)
+        self.assertFalse(actor.reflections("Bitcoin"))
+        self.assertFalse(actor.reflections("BTC"))
+        actor.forget_reflection(row_id)
+        self.assertFalse(actor.reflections("Willow sample"))
+
+    def test_legacy_pending_pointer_recovers_original_signed_receipt_only(self):
+        self.exchange("The observatory uses a sundial.")
+        source=self.exchange("Case 03. The Magnolia memo names buttercup as the launch color.")
+        self.age("first")
+        self.f.ask("Find Magnolia in earlier history.")
+        query=dict(query="Magnolia",person="owner",group="",direction="received",limit=5,before=0)
+        self.f.model.side_effect=[owner.offer(query,action="history"),mail.decision("answer","The color is buttercup.")]
+        self.wake("ready")
+        def lost(packet):
+            reply=self.f.p.exchange(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError("Committed reply with lost acknowledgement")
+            return reply
+        self.wake("check slot",lost)
+        a=self.f.c.actor
+        before=len(self.f.c.requests("deliver")),self.f.model.call_count
+        with a.store(write=True) as db:
+            row,=[r for r in db.execute("SELECT request,data FROM agent_pending_insights WHERE event>0")]
+            saved=json.loads(row["data"])
+            self.assertIn(agent_store.digest("magnolia")[:16],saved["draft"]["terms"])
+            self.assertTrue(saved["draft"].pop("literal_terms"))
+            db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",
+                       (agent_store.encode(saved),row["request"]))
+            db.execute("PRAGMA user_version=0")
+        self.wake("idle")
+        self.assertEqual((len(self.f.c.requests("deliver")),self.f.model.call_count),before)
+        pointer,=[r for r in a.reflections("Magnolia") if r["events"]==[source]]
+        self.assertEqual(pointer["insight"],"")
+        with a.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights WHERE event>0").fetchone())
+        a.forget_reflection(pointer["id"])
+        self.assertFalse(a.reflections("Magnolia"))
+
     def test_removing_the_pointer_forgets_the_derived_lesson(self):
         earlier, _ = self.teach()
         actor = self.f.c.actor
@@ -208,3 +311,20 @@ class LivePointers(MixedMemory):
 
     def test_live_never_projects_away_context_to_accept_a_search_pointer(self):
         self.check_call(direct=False)
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL.")
+class PostgresPointerUpgrade(MixedMemory):
+    def setUp(self):
+        from types import SimpleNamespace
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        class FixturePool:
+            db=SimpleNamespace(close=lambda:None)
+            connection=pool.connection
+        self.enterContext(patch("tests.test_agent_worker_mail._Pool",return_value=FixturePool()))
+        Pointers.setUp(self)
+
+    test_old_source_only_pointer_and_pending_hint_survive_literal_refresh=Pointers.test_old_source_only_pointer_and_pending_hint_survive_literal_refresh
+    test_legacy_pending_pointer_recovers_original_signed_receipt_only=Pointers.test_legacy_pending_pointer_recovers_original_signed_receipt_only
+    test_old_learned_source_labels_remain_exact_not_lexical_aliases=Pointers.test_old_learned_source_labels_remain_exact_not_lexical_aliases

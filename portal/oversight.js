@@ -4,7 +4,7 @@ import { dollars, operations } from "./learning.js";
 const names={...operations,private_patch:"Prepare a private patch",ordinary:"Historical hosted model calls",helper:"Historical hosted child calls",
   tasks:"Reviewed tasks",unscored:"Other tasks",tools:"Tool adoptions",tool_runs:"Tool runs",
   voice:"Voice",studies:"Studies",compute:"Compute",rentals:"Rentals"};
-const state={active:"Granted",daily_limit:"Daily limit reached",budget_limit:"Budget limited",
+const state={active:"Granted",paused:"Needs new approval",daily_limit:"Daily limit reached",budget_limit:"Budget limited",
   unavailable:"Target unavailable",private:"Private",pending:"Awaiting review",checked:"Awaiting approval",
   rejected:"Rejected",approved:"Approved",rolled_back:"Rolled back",withdrawn:"Withdrawn",failed:"Tests failed"};
 const decision={next:"Next turn",objective:"Objective",measured:"Based on checks",submit:"Submitted",

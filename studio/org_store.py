@@ -104,6 +104,10 @@ def database(path, write=False):
     with closing(connect(path)) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        if write:
+            knowledge.refresh_terms(db)
+        elif knowledge.terms_stale(db):
+            db.execute("PRAGMA query_only=ON")
         yield db
 
 
@@ -131,6 +135,7 @@ def init(path, now=None):
             org_improve.SCHEMA)))
         org_departments.upgrade(db)
         roster.upgrade(db)
+        knowledge.refresh_terms(db)
         org_app_forms.install(db)
         org_guide_catalog.upgrade(db)
         org_coordination.upgrade(db)

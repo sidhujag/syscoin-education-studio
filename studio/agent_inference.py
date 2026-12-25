@@ -19,6 +19,11 @@ from . import agent_model_pool as pools, agent_models as models, model, client_e
 from . import agent_outcomes, agent_usage
 from .agent_outcomes import deliveries, evaluate, tool_costs
 
+_MODEL_TIME = "max(started,coalesce(ended,started))"
+_MODEL_UNKNOWN = "(CASE WHEN state='unknown' THEN 1 ELSE 0 END)"
+_WINDOW_INDEX = f"""CREATE INDEX IF NOT EXISTS agent_model_window
+    ON agent_model_runs(payer,{_MODEL_UNKNOWN},{_MODEL_TIME})"""
+
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS agent_model_grants(
@@ -36,6 +41,7 @@ _SCHEMA = (
        reserve INTEGER,check_id TEXT,reconciled TEXT,plan_digest TEXT,
        dispatches INTEGER NOT NULL DEFAULT 1 CHECK(dispatches IN (1,2)),PRIMARY KEY(actor,request_id))""",
     "CREATE INDEX IF NOT EXISTS agent_model_spend ON agent_model_runs(payer,started)",
+    _WINDOW_INDEX,
     agent_usage.INDEX,
     "CREATE INDEX IF NOT EXISTS agent_model_stats ON agent_model_runs(actor,objective,route)",
     """CREATE UNIQUE INDEX IF NOT EXISTS agent_model_reconciled ON agent_model_runs(reconciled)
@@ -181,6 +187,7 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
         raise ValueError("Use a loopback port.")
     if pools.separate(pin):
         pools.install(db)
+    db.execute(_WINDOW_INDEX)
     db.execute("INSERT OR REPLACE INTO agent_model_grants VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (actor, route, payer, private, calls, budget_micros, input_rate, output_rate,
                 key_env, pin, port if cap["provider"] == "llama" else 0,
@@ -364,11 +371,36 @@ def _dispatches(db):
     return ("coalesce(sum(dispatches),0)" if pools.counted(db) else "count(*)")
 
 
-def _window(db, payer, now):
+def _window_index(db):
+    return any(row[1] == "agent_model_window" for row in db.execute("PRAGMA index_list(agent_model_runs)"))
+
+
+def _window(db, payer, now, *, indexed=None):
+    if indexed is None:
+        indexed = _window_index(db)
+    if indexed:
+        # The disjoint branches let SQLite seek unresolved receipts (which
+        # never expire) and the current settlement window independently.
+        source = f"""agent_model_runs INDEXED BY agent_model_window
+            WHERE (payer=? AND {_MODEL_UNKNOWN}=1)
+               OR (payer=? AND {_MODEL_UNKNOWN}=0 AND {_MODEL_TIME}>?)"""
+        args = payer, payer, now-86400
+    else:
+        source = f"agent_model_runs WHERE payer=? AND ({_MODEL_TIME}>? OR state='unknown')"
+        args = payer, now-86400
     return db.execute(f"""SELECT {_dispatches(db)},coalesce(sum(coalesce(cost,reserve)),0),
              count(*) FILTER (WHERE state='unknown' AND reserve>0)
-             FROM agent_model_runs WHERE payer=? AND
-             (max(started,coalesce(ended,started))>? OR state='unknown')""", (payer, now-86400)).fetchone()
+             FROM {source}""", args).fetchone()
+
+
+def _expiry(db, payer, now, calls, *, indexed=None):
+    if indexed is None:
+        indexed = _window_index(db)
+    current = (f"INDEXED BY agent_model_window WHERE payer=? AND {_MODEL_UNKNOWN}=0 AND "
+               if indexed else "WHERE payer=? AND ")
+    return db.execute(f"""SELECT min({_MODEL_TIME}) FROM agent_model_runs {current}
+        state!='unknown' AND {_MODEL_TIME}>? AND (? OR coalesce(cost,reserve)>0)""",
+        (payer, now-86400, calls)).fetchone()[0]
 
 
 def remaining_calls(limit, used):
@@ -468,7 +500,8 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
                   and (selected["input_rate"] or not c["input_rate"])
                   and (not match_structure or selected["structured"] == c["structured"])}
     if input_bound is not None:
-        window = _window(db, selected["payer"], now)
+        indexed = _window_index(db)
+        window = _window(db, selected["payer"], now, indexed=indexed)
         if window[2] and steering and context == "private" and match_structure:
             # A confirmed, running owner job may need a correction from that
             # owner. Retain every call and cent of its reservation. Never
@@ -496,11 +529,7 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
                 # request or an unknown charge stays held, never guessed at.
                 budget=anchor["budget_micros"]
                 if budget is None or anchor["reserve_micros"]<=budget:
-                    expiry=db.execute("""SELECT min(max(started,coalesce(ended,started)))
-                        FROM agent_model_runs WHERE payer=? AND state!='unknown'
-                        AND max(started,coalesce(ended,started))>?
-                        AND (? OR coalesce(cost,reserve)>0)""",
-                        (anchor["payer"],now-86400,anchor["remaining_calls"]==0)).fetchone()[0]
+                    expiry = _expiry(db, anchor["payer"], now, anchor["remaining_calls"]==0, indexed=indexed)
                     if expiry is not None:
                         unavailable["retry_at"]=expiry+86400
                 else:
@@ -548,6 +577,9 @@ def receipt(db, actor, request_id):
 
 
 def _record(db, actor, request_id):
+    # Upgrade old stores as part of the existing receipt write. A read-only
+    # route preview or an idle worker never migrates a ledger.
+    db.execute(_WINDOW_INDEX)
     row = db.execute("SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?", (actor, request_id)).fetchone()
     client_expenses.record(db, row["started"], objective=row["objective"], kind=row["kind"], actor=actor,
                         usage_ref=row["usage_ref"], cost_micros=row["cost"], state=row["state"],
@@ -639,7 +671,8 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
     """Expose an affordability bit, never a payer label, grant, ceiling or account balance."""
     offered = {r for r, _ in choices.preferences.values()}
     offered_routes = {r["route"]: r for r in discover(db, actor) if r["route"] in offered}
-    windows = {payer: _window(db, payer, now) for payer in {r["payer"] for r in offered_routes.values()}}
+    indexed = _window_index(db)
+    windows = {payer: _window(db, payer, now, indexed=indexed) for payer in {r["payer"] for r in offered_routes.values()}}
     last = [r for r, c in offered_routes.items() if remaining_calls(c["calls"], windows[c["payer"]][0]) == 1]
     if not last and all(not c["input_rate"] and _allowance(c, windows[c["payer"]], 0, 0)["affordable"]
                         for c in offered_routes.values()):

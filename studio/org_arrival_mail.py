@@ -849,4 +849,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         own=_receipt(db,now,applicant,dict(receipt=event,checksum=checksum))
         if own["event"]==sent:
             result.update(own)
+    elif action=="post" and communication and not busy and not applicant["sponsor"]:
+        from . import org_agent_history
+        if observation:=org_agent_history.own_post(db,now,applicant,sent,"handoff"):
+            result["observation"]=observation
     return result

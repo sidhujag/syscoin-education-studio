@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, ownedReader } from "./ui.js";
 import { appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -128,7 +128,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   }
   function dismiss(){
     if(!picker)return;
-    clearTimeout(picker.timer);picker.plus.setAttribute("aria-expanded","false");
+    clearTimeout(picker.timer);picker.stopReading?.();picker.plus.setAttribute("aria-expanded","false");
     picker=null;menu.close();menu.replaceChildren();
   }
   function choose(plus,attach){
@@ -155,10 +155,42 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     menu.append(search,list,browse,shared);
     plus.setAttribute("aria-expanded","true");
     menu.showModal();position();
+    let reading;
+    const stopReading=view.stopReading=()=>{reading?.reader.close();reading=null;};
+    function pending(query){
+      const focused=document.activeElement;
+      if(reading?.status===focused&&reading.query===query){
+        showProgress(reading.status,"Looking for apps…","Still looking for apps…");return;
+      }
+      stopReading();
+      const status=showProgress(node("small"),"Looking for apps…","Still looking for apps…");
+      const reader=list.contains(focused)&&ownedReader(focused,{port:menu,current:()=>view===picker&&current(scope)});
+      if(!reader){list.replaceChildren(status);return;}
+      reading={reader,status,query,key:focused.dataset.app,scroll:list.scrollTop};
+      // Keep only the loading status, not a stale callable catalog row.
+      list.append(status);reader.park(status,()=>{
+        for(const child of [...list.children])if(child!==status)child.remove();
+      });
+    }
+    function beforeReading(){
+      if(!reading)return false;
+      const focused=document.activeElement===reading.status;
+      reading.reader.beforeApply();return focused;
+    }
+    function restoreReading(focused){
+      if(!reading)return;
+      const {reader,key,scroll}=reading;
+      const next=[...list.querySelectorAll(".apps-result")].find(row=>row.dataset.app===key)||search;
+      reader.handoff(next,()=>{list.scrollTop=scroll;});
+      // A deliberately re-focused loading status also retires, but does
+      // not inherit the old result's focus ownership or reading offset.
+      if(focused&&document.activeElement===document.body&&current(scope))search.focus({preventScroll:true});
+      stopReading();
+    }
     async function find(){
       const query=search.value.trim(),turn=++serial;
       const valid=()=>view===picker&&turn===serial&&current(scope);
-      list.replaceChildren(showProgress(node("small"),"Looking for apps…","Still looking for apps…"));
+      pending(query);
       try{
         const page=await panel.catalog({query});
         if(!valid())return;
@@ -167,11 +199,12 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           const rank=app=>recent.includes(app.id)?recent.indexOf(app.id):recent.length;
           items.sort((a,b)=>rank(a)-rank(b));
         }
-        list.replaceChildren();
+        const focused=beforeReading();list.replaceChildren();
         for(const app of items){
           if(seen.has(app.id))continue;
           seen.add(app.id);
           const row=action("",()=>launch(app,plus),"apps-result");
+          row.dataset.app=String(app.id);
           const mark=node("span","apps-letter",Array.from(app.name)[0]?.toUpperCase());
           mark.ariaHidden="true";
           row.append(mark,node("strong","",app.name),node("small","",appSource(app)));
@@ -184,12 +217,15 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           },"apps-retry");
           list.append(node("small","",page.warming?"More matches may appear shortly.":"Showing text matches only."),again);
         }else if(!seen.size)list.append(node("small","",query?"No matching apps.":"No apps available."));
+        restoreReading(focused);
       }catch{
-        if(valid())list.replaceChildren(action("Couldn’t load apps. Try again",()=>choose(plus,attach)));
+        if(valid()){
+          const focused=beforeReading();list.replaceChildren(action("Couldn’t load apps. Try again",()=>choose(plus,attach)));restoreReading(focused);
+        }
       }
     }
     let serial=0;
-    search.oninput=()=>{++serial;clearTimeout(view.timer);list.replaceChildren();view.timer=setTimeout(find,120);};
+    search.oninput=()=>{++serial;clearTimeout(view.timer);stopReading();list.replaceChildren();view.timer=setTimeout(find,120);};
     search.onkeydown=e=>{
       if(e.key==="ArrowDown")list.querySelector("button")?.focus();
     };

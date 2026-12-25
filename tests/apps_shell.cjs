@@ -949,6 +949,80 @@ test("A late chooser search cannot replace a newer result, even with long labels
   await p.locator(".ap-form").waitFor();assert.deepEqual(writes,[]);
 });
 
+for(const role of ["owner","participant"])for(const width of [320,1320])for(const mode of ["same","removed","newer","clipped","failure","refocus","blur","query","superseded","dismiss","resize","pending wheel","pending wheel return"])test("Pass53 chooser passive exact keyboard "+role+" "+width+" "+mode,async t=>{
+ const {p,dm,state,app,requests,writes,channel}=await mount(t,{role,width,height:mode.startsWith("pending wheel")?240:380});if(role==="owner")await dm();
+ const items=[app,...Array.from({length:7},(_,i)=>({...app,id:"fixture-"+i,name:"App "+(i+1)}))];let gate;
+ const hold=()=>{const started=Promise.withResolvers(),response=Promise.withResolvers();gate={started,response};return gate;};
+ state.hook=d=>{
+   if(d.action!=="catalog")return null;
+   if(gate){const next=gate;gate=null;next.started.resolve(d);return next.response.promise;}
+   return {items:d.query?[{...app,name:"New query result"}]:items,pins:[],next:null};
+ };
+ if(mode==="failure")await p.route("**/api/studio?op=apps",async route=>{
+   const d=route.request().postDataJSON();if(!gate||d.action!=="catalog")return route.fallback();
+   const next=gate;gate=null;requests.push(d);next.started.resolve(d);await next.response.promise;await route.fulfill({status:503,json:{error:"Synthetic catalog unavailable"}});
+ });
+ const selector=role==="owner"?"#send":".ph-main";const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");await draft.fill("Unsent synthetic draft");
+ await p.locator(selector+" .apps-add").press("Enter");const chooser=p.locator(".apps-chooser"),search=chooser.getByRole("searchbox"),list=chooser.locator(".apps-found"),rows=list.locator(".apps-result");await rows.nth(1).waitFor();
+ await search.press("ArrowDown");await p.keyboard.press("Tab");assert.ok(await rows.nth(1).evaluate(el=>document.activeElement===el));await rows.nth(1).scrollIntoViewIfNeeded();
+ const measure=()=>chooser.evaluate(e=>{const list=e.querySelector(".apps-found"),focus=document.activeElement,r=focus.getBoundingClientRect(),l=list?.getBoundingClientRect();return {focus:focus.id||focus.className||focus.tagName,activeText:focus.textContent?.slice(0,80),name:focus.querySelector("strong")?.textContent,query:e.querySelector("input")?.value,listY:list?.scrollTop,max:list?list.scrollHeight-list.clientHeight:0,menuY:e.scrollTop,menuMax:e.scrollHeight-e.clientHeight,open:e.open,full:!!l&&r.top>=Math.max(0,l.top)-1&&r.bottom<=Math.min(innerHeight,l.bottom)+1};});
+ if(mode==="clipped"){
+   const b=await list.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,1000);
+   for(let i=0;i<30;i++){await p.waitForTimeout(30);const g=await measure();if(g.listY===g.max)break;}
+   await p.waitForTimeout(50);
+ }
+ const before=await measure();assert.equal(before.name,items[1].name);if(mode==="clipped")assert.ok(!before.full&&before.listY===before.max&&before.max>0,JSON.stringify(before));else assert.ok(before.full,JSON.stringify(before));
+ const n=requests.filter(d=>d.action==="catalog").length,first=hold();channel.app_revision++;await p.clock.fastForward(6500);assert.deepEqual(await first.started.promise,{action:"catalog",query:""});const pending=await measure();assert.equal(await rows.count(),0);
+ if(mode==="newer"||mode==="refocus"||mode==="blur"){
+   await p.keyboard.press("Tab");assert.match((await measure()).focus,/apps-browse/);
+   if(mode==="refocus"){await list.locator("small").click();assert.equal((await measure()).focus,"SMALL");}
+   if(mode==="blur")await p.evaluate(()=>document.activeElement.blur());
+ }
+ if(mode==="query"){
+   await search.fill("new query");await p.clock.fastForward(140);await rows.getByText("New query result",{exact:true}).waitFor();await search.evaluate(e=>e.setSelectionRange(2,5));
+ }
+ let second;
+ if(mode==="superseded"){
+   second=hold();channel.app_revision++;await p.clock.fastForward(6500);assert.deepEqual(await second.started.promise,{action:"catalog",query:""});assert.equal((await measure()).focus,"SMALL");
+ }
+ if(mode==="dismiss"){await p.keyboard.press("Escape");await chooser.waitFor({state:"hidden"});}
+ if(mode==="resize"){await p.setViewportSize({width:width===320?1320:320,height:340});await p.clock.fastForward(50);await p.waitForTimeout(80);}
+ if(mode.startsWith("pending wheel")){
+   const prior=await measure();assert.ok(prior.menuMax>2,JSON.stringify(prior));
+   const point=()=>chooser.evaluate(e=>{
+     const m=e.getBoundingClientRect(),top=Math.max(0,m.top+e.clientTop),bottom=Math.min(innerHeight,m.top+e.clientTop+e.clientHeight);
+     for(const child of e.querySelectorAll("input,.apps-browse,.apps-shared")){
+       const r=child.getBoundingClientRect(),x=r.x+r.width/2,y=(Math.max(top,r.top)+Math.min(bottom,r.bottom))/2;
+       if(Math.min(bottom,r.bottom)>Math.max(top,r.top)+2&&child.contains(document.elementFromPoint(x,y)))return {x,y};
+     }
+   });
+   const wheel=async(delta,target)=>{const q=await point();assert.ok(q);await p.mouse.move(q.x,q.y);await p.mouse.wheel(0,delta);for(let i=0;i<30;i++){await p.waitForTimeout(30);if(Math.abs((await measure()).menuY-target)<=1)break;}await p.waitForTimeout(50);};
+   const target=prior.menuY===0?prior.menuMax:0;await wheel(target?1000:-1000,target);
+   const away=await measure();assert.ok(Math.abs(away.menuY-prior.menuY)>2,JSON.stringify({prior,away}));
+   if(mode.endsWith("return")){await wheel(prior.menuY-away.menuY,prior.menuY);assert.ok(Math.abs((await measure()).menuY-prior.menuY)<=1);}
+ }
+ const moved=await measure(),response=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="catalog");
+ const result=mode==="removed"?items.filter(x=>x.id!==items[1].id):[items[2],{...items[1],name:"Renamed exact app"},items[0],...items.slice(3)];first.response.resolve({items:result,pins:[],next:null});await response;
+ if(mode==="superseded"){
+   await p.waitForTimeout(50);assert.equal(await rows.count(),0);assert.equal((await measure()).focus,"SMALL");
+   const latest=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="catalog");second.response.resolve({items:result,pins:[],next:null});await latest;
+ }
+ if(mode==="failure")await chooser.getByRole("button",{name:"Couldn’t load apps. Try again"}).waitFor();else if(mode!=="dismiss")await rows.first().waitFor();
+ const after=await measure();console.log("CHOOSER_FOCUS",JSON.stringify({role,width,mode,before,pending,moved,after,catalog:requests.filter(d=>d.action==="catalog").slice(n)}));
+ assert.equal(requests.filter(d=>d.action==="catalog").length,n+(["superseded","query"].includes(mode)?2:1));assert.ok(requests.every(d=>["catalog","shared"].includes(d.action)));assert.deepEqual(writes,[]);assert.equal(await draft.inputValue(),"Unsent synthetic draft");
+ assert.equal(pending.focus,"SMALL");assert.match(pending.activeText,/looking for apps/i);
+ if(mode==="dismiss"){assert.ok(!after.open);assert.equal(after.focus,moved.focus);}
+ else assert.ok(after.open);
+ if(["same","superseded","clipped","resize","pending wheel","pending wheel return"].includes(mode))assert.equal(after.name,"Renamed exact app");
+ if(["same","superseded","resize"].includes(mode))assert.ok(after.full,JSON.stringify(after));
+ if(mode==="clipped")assert.equal(after.listY,before.listY);
+ if(mode.startsWith("pending wheel"))assert.equal(after.menuY,moved.menuY);
+ if(["removed","failure","refocus","query"].includes(mode))assert.equal(after.focus,"INPUT");
+ if(mode==="newer")assert.match(after.focus,/apps-browse/);
+ if(mode==="blur")assert.equal(after.focus,"BODY");
+ if(mode==="query")assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd]),["new query",2,5]);
+});
+
 test("A phone keyboard and a return to desktop keep the app form and chat draft intact",async t=>{
   const {p,dm,pick,writes}=await mount(t);
   await dm();await p.locator("#draft").fill("Save as a draft");await pick();

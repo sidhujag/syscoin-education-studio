@@ -1,51 +1,8 @@
-"""Private service receipt lookup and owner evidence. Never dispatch or settle from here."""
+"""Owner evidence for retained service receipts. Never dispatch or settle here."""
 import re
 from hashlib import sha256
 
-from . import org_grants, org_readers, org_requests as requests, org_store as store
-
-
-def _review(db,key):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_service_reviews'").fetchone():
-        return db.execute("SELECT observation,evidence,checked FROM org_service_reviews WHERE request=?",
-                          (key,)).fetchone()
-
-
-def _own(db,actor,now,key,detail):
-    """Use the same private projection as notification delivery, restricted to its original scope."""
-    rows=requests.status(db,actor,key)
-    if not rows:
-        return
-    item=requests.receipt(db,actor,now,rows[0],detail=detail)
-    if not item:
-        return
-    if review:=_review(db,key):
-        item["owner_observation"]=review["observation"]
-    return item
-
-
-def lookup(db,who,query,inputs,now,context):
-    """Ordinary private member turn only. The caller supplies audience and identity."""
-    actor=who["id"]
-    result={"service_receipts":[]}
-    if (not requests.receipt_context(context,actor)
-            or org_readers.reading(who) or not requests.installed(db)):
-        return result
-    match=re.fullmatch(r"@receipts(?::([1-9][0-9]{0,17}))?",query)
-    if not match:
-        return {"error":"Use @receipts or @receipts:<service request number>."}
-    detail=bool(match[1])
-    keys=[int(match[1])] if detail else [r["id"] for r in requests.status(db,actor)]
-    for key in keys:
-        if row:=_own(db,actor,now,key,detail):
-            result["service_receipts"].append(row)
-            inputs.service_receipts.append((actor,key,detail,requests._key(row)))
-    return result
-
-
-def current(db,now,refs):
-    # Revalidate only what this lookup actually exposed, never an unrelated new job.
-    return all(requests._key(_own(db,actor,now,key,detail))==digest for actor,key,detail,digest in refs)
+from . import org_grants, org_requests as requests, org_store as store
 
 
 def reviews(db):

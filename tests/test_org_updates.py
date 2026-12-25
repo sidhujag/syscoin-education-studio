@@ -426,6 +426,167 @@ class SignedServiceUpdates(TestCase):
             publish.assert_not_called()
 
 
+class PermissionUpdates(TestCase):
+    def test_signed_permission_changes_wake_only_current_receiver(self):
+        self._permissions(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
+    def test_signed_permission_changes_wake_only_current_receiver_postgres(self):
+        self._permissions(postgres=True)
+
+    def _permissions(self, *, postgres):
+        from studio import cloud_assembly, cloud_learning
+        service = test_peer_services.SignedServices()
+        self.addCleanup(service.doCleanups)
+        service.setUp(postgres=postgres)
+        service.share()
+        w, actor = service.w, service.actor
+        with w.db(write=True) as db:
+            cpu.sample(db,w.now)
+        with patch.object(cloud_updates,"publish") as publish:
+            def check(hints=None):
+                if hints is None:
+                    publish.assert_not_called()
+                else:
+                    self.assertEqual([c.args[2:] for c in publish.call_args_list], [("work",hints)])
+                publish.reset_mock()
+
+            def service_menu():
+                return service.menu()["services"]
+
+            def compute():
+                return agent_arrival.call(w.reopen(0),"compute",dict(action="status"),w.transport)["result"]["grants"]
+
+            def cpu_decide(data):
+                with w.db(write=True) as db:
+                    return org_peer_compute.decide(db,w.now,data,deployment=service.deployment)
+
+            def cpu_grant(operation):
+                with w.db() as db:
+                    view=org_peer_compute.owner(db,w.now,deployment=service.deployment)
+                    member=next(r for r in view["actors"] if r["actor"]==actor)
+                return dict(action="grant",actor=actor,scope=member["scope"],slot=cpu.SLOT,revision=1,
+                            limit=4,minutes=30,operation=operation)
+
+            # A newly created optional schema, grant and decision receipt all
+            # roll back together. No phantom callback or usable permission.
+            approval=service.permission()
+            with w.db(write=True) as db:
+                db.execute("SAVEPOINT grant_probe")
+                cloud_learning.decide(db,w.now,approval,deployment=service.deployment)
+                db.execute("ROLLBACK TO grant_probe")
+                db.execute("RELEASE grant_probe")
+            self.assertEqual(service_menu(),[])
+            check()
+            granted=service.approve(approval)
+            check({actor:"work"})
+            self.assertEqual(service.approve(approval),granted)
+            self.assertEqual(len(service_menu()),1)
+            self.assertEqual(service.menu(index=1)["services"],[])
+            check()
+            pause=dict(granted,action="pause",request_id="pause-service-notice")
+            self.assertEqual(service.approve(pause)["revision"],2)
+            check({actor:"work"})
+            self.assertFalse(service_menu())
+            service.approve(pause)
+            check()
+            # An already paused approval has no current inventory change.
+            service.revoke()
+            check()
+            service.approve()
+            check({actor:"work"})
+            service.revoke()
+            check({actor:"work"})
+            self.assertFalse(service_menu())
+            check()
+            # Retained legacy general/team permission is not a signed direct
+            # service binding, even to an otherwise current placed manager.
+            service.approve(service.permission(team=True))
+            check()
+            service.revoke()
+            check()
+
+            # CPU approval uses its exact existing seat/ancestry binding. A
+            # lost owner reply, status read or same-state update is not a wake.
+            proposal=cpu_grant("cpu-notice-1")
+            with w.db(write=True) as db:
+                db.execute("SAVEPOINT grant_probe")
+                org_peer_compute.decide(db,w.now,proposal,deployment=service.deployment)
+                db.execute("ROLLBACK TO grant_probe")
+                db.execute("RELEASE grant_probe")
+            self.assertEqual(compute(),[])
+            check()
+            granted_cpu=cpu_decide(proposal)
+            check({actor:"work"})
+            self.assertEqual(cpu_decide(proposal),granted_cpu)
+            self.assertEqual(compute()[0]["id"],granted_cpu["id"])
+            check()
+            revoke=dict(action="revoke",id=granted_cpu["id"],operation="cpu-revoke-1")
+            receipt=cpu_decide(revoke)
+            check({actor:"work"})
+            self.assertEqual(cpu_decide(revoke),receipt)
+            self.assertEqual(compute(),[])
+            check()
+
+            # A role move invalidates these exact grants. Revoking their old
+            # audit rows may refresh the owner, never the replacement seat.
+            service.approve()
+            check({actor:"work"})
+            granted_cpu=cpu_decide(cpu_grant("cpu-notice-2"))
+            check({actor:"work"})
+            w.now+=1
+            chart=w.founder.work.placements()
+            plan=current(chart["packet"])
+            plan[w.names[0]].update(role="Packaging checks")
+            self.assertEqual(w.founder.work.place(chart,dict(placements=list(plan.values())),
+                                                operation="resource-role-change")["changed"],1)
+            publish.reset_mock() # existing authorized placement invalidation
+            self.assertFalse(service_menu())
+            self.assertFalse(compute())
+            check()
+            service.revoke()
+            check({})
+            cpu_decide(dict(action="revoke",id=granted_cpu["id"],operation="cpu-revoke-2"))
+            check({})
+
+            # Even the identical signing key can return under a new placement.
+            # Its own old grant rows never wake or authorize the new stay.
+            service.approve()
+            check({actor:"work"})
+            granted_cpu=cpu_decide(cpu_grant("cpu-notice-3"))
+            check({actor:"work"})
+            returning=w.reopen(0)
+            self.assertEqual(agent_arrival.call(returning,"leave",{},w.transport)["state"],"left")
+            w.now+=1
+            invitation=cloud_assembly.change(w.service,dict(action="invite",batch=w.batch),
+                                             authorize=lambda:True)["invitation"]
+            self.assertEqual(agent_arrival.join(returning,invitation,dict(test_peer_placement.PROFILE,
+                name=w.names[0]),w.transport)["state"],"submitted")
+            chart=w.founder.work.placements()
+            plan=current(chart["packet"])
+            pending=next(r for r in chart["packet"]["applications"] if not r["current"])
+            plan[w.names[0]]=place(pending["application"],plan["Engineering lead"]["application"],
+                                   "engineering",role="Build verification")
+            self.assertEqual(w.founder.work.place(chart,dict(placements=list(plan.values())),
+                                                operation="resource-signed-rejoin")["placed"],1)
+            fresh=agent_arrival.call(returning,"status",{},w.transport)["member"]
+            self.assertNotEqual(fresh,actor)
+            publish.reset_mock() # the distinct new placement has its own hint
+            self.assertFalse(service_menu())
+            self.assertFalse(compute())
+            check()
+            service.revoke()
+            check({})
+            cpu_decide(dict(action="revoke",id=granted_cpu["id"],operation="cpu-revoke-3"))
+            check({})
+            service.actor=actor=fresh
+            service.approve()
+            check({fresh:"work"})
+            cpu_decide(cpu_grant("cpu-notice-4"))
+            check({fresh:"work"})
+            service.transport.assert_not_called()
+
+
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires the disposable loopback PostgreSQL fixture.")
 class Postgres(IsolatedAsyncioTestCase):
     async def test_signed_manager_move_reaches_current_colleagues(self):

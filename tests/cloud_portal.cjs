@@ -19264,6 +19264,87 @@ test("Knowledge · a delayed withdrawn reference does not steal newer focus",asy
 });
 
 
+for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat failure then success","newer focus","deliberately refocused status","empty result","invalidated"])test("Pass26 Knowledge first-page Retry keyboard "+mode+" at "+width,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});await p.setViewportSize({width,height});
+ Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const item={key:"method:2",kind:"method",title:"Updated release reference",byline:"Alex Reed",timestamp:now-40,
+   summary:"Compare public evidence.",scope:"Studio",status:"reference",revision:1,task_key:"",body:"Current exact evidence.",checks:0,uses:0,evidence:[]};
+ const queries=[];let failure=true,held=null,started=null;
+ handlers.knowledge=(_a,_b,_c,q)=>{queries.push(Object.fromEntries(q));if(held){started.resolve();return held.promise;}return failure?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:1,disputed:0};};
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),status=box.locator("#knowledge-status");
+ const retry=box.getByRole("button",{name:"Try again",exact:true});
+ await retry.waitFor();
+ // Reproduce the actual first-page filtered read, not a stale cursor.
+ await box.getByRole("button",{name:"Methods",exact:true}).press("Enter");await retry.waitFor();
+ await pauseAfterSetup(p);await search.fill("release");await p.clock.fastForward(200);await retry.waitFor();
+ await retry.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
+ const geometry=target=>target.evaluate(el=>{const r=el.getBoundingClientRect();return {active:document.activeElement.id||document.activeElement.tagName,focus:el===document.activeElement,top:r.top,bottom:r.bottom,h:innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await geometry(retry);assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=height,JSON.stringify(before));
+ const gate=held=Promise.withResolvers();started=Promise.withResolvers();t.after(()=>gate.resolve({status:503,error:"Canceled synthetic request"}));
+ await p.keyboard.press("Enter");await started.promise;await retry.waitFor({state:"detached"});
+ const pending=await geometry(status);
+ let outside;if(mode==="newer focus"||mode==="deliberately refocused status"){
+   outside=box.locator("#knowledge-close");await outside.focus();
+   if(mode==="deliberately refocused status"){await status.focus();outside=status;}
+ }
+ held=null;failure=false;gate.resolve(mode==="invalidated"?{status:409,error:"Synthetic revision changed"}:
+   mode==="empty result"?{items:[],before:"",total:0,disputed:0}:
+   mode==="repeat failure then success"?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:1,disputed:0});
+ if(mode==="newer focus"||mode==="deliberately refocused status")await box.locator('[data-item="method:2"]').waitFor();
+ else if(mode==="empty result"){await status.getByText("No matches. Try a shorter search.",{exact:true}).waitFor();outside=search;}
+ else if(mode==="invalidated"){await status.getByText("The library changed. Refresh to see current results.",{exact:true}).waitFor();outside=box.locator("#knowledge-refresh");}
+ else await retry.waitFor();
+ if(mode==="deliberately refocused status")assert.equal(await status.textContent(),"Results loaded.");
+ const failed=await geometry(outside||retry);
+ console.log("KNOWLEDGE_FIRST_RETRY",JSON.stringify({width,mode,before,pending,failed,queries:queries.map(q=>({search:q.search||"",before:q.before||"",item:q.item||""}))}));
+ assert.ok(pending.focus&&pending.hit,JSON.stringify(pending));
+ assert.ok(failed.focus&&failed.hit&&failed.top>=0&&failed.bottom<=height,JSON.stringify(failed));
+ if(mode==="repeat failure then success"){
+   await p.keyboard.press("Enter");const card=box.locator('[data-item="method:2"]');await card.waitFor();
+   const recovered=await geometry(card);console.log("KNOWLEDGE_FIRST_RETRY_RECOVERED",JSON.stringify({width,recovered}));
+   assert.ok(recovered.focus&&recovered.hit&&recovered.top>=0&&recovered.bottom<=height,JSON.stringify(recovered));
+ }
+ assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","method","",""],["release","method","",""],["release","method","",""],...(mode==="repeat failure then success"?[["release","method","",""]]:[])]);
+ assert.deepEqual(posts,[]);
+});
+for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220,"failure"],[568,220,"failure"],[568,220,"boundary"]])test("Pass26 Knowledge first-page Retry keyboard reader wheel "+mode+" at "+width,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width:width===568?390:width});await p.setViewportSize({width,height});
+ Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const item={key:"method:2",kind:"method",title:"Updated release reference",byline:"Alex Reed",timestamp:now-40,summary:"Compare public evidence.",scope:"Studio",status:"reference",revision:1,task_key:"",body:"Current exact evidence.",checks:0,uses:0,evidence:[]};
+ let calls=0;const held=Promise.withResolvers(),began=Promise.withResolvers();t.after(()=>held.resolve({items:[],before:"",total:0,disputed:0}));
+ handlers.knowledge=()=>{calls++;if(calls<2)return {status:503,error:"Synthetic unavailable"};began.resolve();return held.promise;};
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const box=p.locator("#knowledge"),retry=box.getByRole("button",{name:"Try again",exact:true}),status=box.locator("#knowledge-status");await retry.waitFor();
+ await p.emulateMedia({forcedColors:"active",colorScheme:"dark"});
+ await box.evaluate(el=>{
+   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+   nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ await retry.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
+ const viewport=()=>box.evaluate(el=>{const browser=el.querySelector(".kb-browser"),results=el.querySelector("#knowledge-results"),a=document.activeElement,r=a.getBoundingClientRect();return {browser:browser.scrollTop,results:results.scrollTop,limit:browser.scrollHeight-browser.clientHeight+results.scrollHeight-results.clientHeight,active:a.id||a.dataset.item||a.tagName,top:r.top,bottom:r.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await viewport();await p.keyboard.press("Enter");await began.promise;await retry.waitFor({state:"detached"});const pending=await viewport();
+ assert.equal(pending.active,"knowledge-status");
+ const browser=box.locator(".kb-browser"),bounds=await browser.boundingBox(),initial=pending.browser+pending.results;
+ const direction=mode==="boundary"?-1:initial>10?-1:1,available=direction<0?initial:pending.limit-initial;
+ console.log("KNOWLEDGE_FIRST_RETRY_WHEEL_INITIAL",JSON.stringify({width,before,pending,available,direction}));
+ await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,70*direction);
+ if(available>10)await p.waitForFunction(({y,dir})=>{const b=document.querySelector("#knowledge .kb-browser"),r=document.getElementById("knowledge-results");return dir*(b.scrollTop+r.scrollTop-y)>5;},{y:initial,dir:direction});
+ await p.waitForTimeout(250);const chosen=await viewport();assert.equal(chosen.active,"knowledge-status");
+ held.resolve(mode==="failure"?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:1,disputed:0});
+ const target=mode==="failure"?retry:box.locator('[data-item="method:2"]');await target.waitFor();const after=await viewport();
+ console.log("KNOWLEDGE_FIRST_RETRY_WHEEL",JSON.stringify({width,mode,before,pending,chosen,after}));
+ assert.ok(await target.evaluate(el=>el===document.activeElement));
+ if(mode==="boundary"){
+   assert.equal(chosen.browser+chosen.results,initial);
+   assert.ok(after.hit&&after.top>=0&&after.bottom<=height,JSON.stringify(after));
+ }else{
+   assert.notEqual(chosen.browser+chosen.results,initial);
+   assert.equal(after.browser+after.results,chosen.browser+chosen.results);
+ }
+ assert.equal(calls,2);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1320])test("Knowledge · failed paging returns keyboard focus to retry and recovered card at "+width,async t=>{
   const {p,posts,item,handlers}=await libraryDesk(t,width),pages=[];
   let fail=true;

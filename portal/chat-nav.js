@@ -165,7 +165,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     }
     $("rail-tasks").classList.toggle("current",!thread()&&$("rail-board").hasChildNodes());
   }
-  function draw(){
+  function draw(firstContact){
     if(!visible())return;
     const people=roster(),order=new Set([...(page?.recent||[]),...people.keys()]);
     const term=query.value.trim();
@@ -206,6 +206,18 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     for(const b of rail.querySelectorAll("[data-thread]")){
       if(focus===b.dataset.thread&&b.getClientRects().length)restored=b;
       if(anchor&&anchor.dataset.thread===b.dataset.thread&&b.getClientRects().length)scroller.scrollTop+=b.getBoundingClientRect().top-y;
+    }
+    // An explicit local expansion continues at the newly revealed contact,
+    // not at the retired pager or beyond the whole new group of rows.
+    if(firstContact!==undefined&&active===$("rail-contacts")){
+      const next=$("rail-dms").children[firstContact];
+      if(list[firstContact]&&next?.getClientRects().length){
+        next.focus({preventScroll:true});
+        if(document.activeElement===next){
+          if(!inView(next))next.scrollIntoView({block:"nearest",behavior:"instant"});
+          return;
+        }
+      }
     }
     // If a member, channel or page action is gone, do not silently leave
     // keyboard focus on the body or move it to a different conversation.
@@ -274,7 +286,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   };
   $("rail-more").onclick=()=>{if(page?.before)load([...stack,page.before]);};
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));
-  $("rail-contacts").onclick=()=>{limit+=40;draw();};
+  $("rail-contacts").onclick=()=>{const first=limit;limit+=40;draw(first);};
   retry.onclick=()=>{if(!request&&failed)load(failed);};
   $("rail-home").onclick=()=>{if(current()&&!blocked(switchReason))team();};
   const shortcut=$("rail-shortcut"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";

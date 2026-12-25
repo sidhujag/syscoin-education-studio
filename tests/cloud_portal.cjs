@@ -24851,3 +24851,69 @@ for(const width of [320,1180])test("Photo pending reader · boundary key after u
  assert.ok(await preview.evaluate(e=>e===document.activeElement));
  assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,1);
 });
+async function ownedResizeTarget(p,selector){
+ const target=p.locator(selector);
+ // Native media-query updates and focusout can be delivered after the
+ // first style check says the grip is hidden. Wait for the actual focus
+ // handoff itself; it must still be on this exact visible control.
+ await p.waitForFunction(selector=>document.querySelector(selector)===document.activeElement,selector);
+ const position=()=>target.evaluate(el=>{const r=el.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {owned:el===document.activeElement,full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,hit:h===el||el.contains(h)};});
+ const current=await position();assert.ok(current.owned&&current.full&&current.hit,JSON.stringify({selector,current}));
+}
+for(const [width,height] of [[320,760],[568,320]])for(const grip of ["corner","side"])test("Chat resize · retired exact keyboard grip keeps current chat at "+width+"x"+height+" "+grip,async t=>{
+ const {p,kept,posts,reads}=await taskChat(t,1180,true);
+ if(grip==="side"){await p.click("#open-work");await p.waitForSelector("#side-work .task-card");}
+ const control=p.locator(grip==="corner"?".chat-size":".side-size"),fallback=grip==="corner"?"#expand-chat":"#side-close";
+ const size=()=>p.locator(grip==="corner"?"#detail":"#chat-side").boundingBox();
+ await control.focus();const before=await size();await p.keyboard.press("ArrowRight");const changed=await size();
+ assert.notEqual(changed.width,before.width);assert.ok(await control.evaluate(el=>el===document.activeElement));
+ const readsBefore=reads.length;await p.setViewportSize({width,height});await control.waitFor({state:"hidden"});await ownedResizeTarget(p,fallback);await kept();
+ assert.equal(reads.length,readsBefore);assert.deepEqual(posts,[]);
+ // Returning to a desktop never reclaims the now-retired gesture.
+ await p.setViewportSize({width:1180,height:760});await control.waitFor();await ownedResizeTarget(p,fallback);await kept();
+ assert.equal(reads.length,readsBefore);assert.deepEqual(posts,[]);
+});
+for(const grip of ["corner","side"])test("Chat resize · deliberate newer focus survives breakpoint "+grip,async t=>{
+ const {p,kept,posts}=await taskChat(t,1180,true);
+ if(grip==="side"){await p.click("#open-work");await p.waitForSelector("#side-work .task-card");}
+ const control=p.locator(grip==="corner"?".chat-size":".side-size"),newer=p.locator(grip==="corner"?"#draft":"#side-close");
+ await control.focus();await p.keyboard.press("ArrowLeft");await newer.focus();assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ await p.setViewportSize({width:320,height:760});await control.waitFor({state:"hidden"});assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ await p.setViewportSize({width:1180,height:760});await control.waitFor();assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ await kept();assert.deepEqual(posts,[]);
+});
+for(const grip of ["corner","side"])test("Chat resize · wide touch device rotates back to compact with keyboard "+grip,async t=>{
+ const {p,kept,posts,reads}=await taskChat(t,320,true);await p.setViewportSize({width:1180,height:760});
+ if(grip==="side"){await p.click("#open-work");await p.waitForSelector("#side-work .task-card");}
+ const control=p.locator(grip==="corner"?".chat-size":".side-size");await control.waitFor();assert.ok(await p.evaluate(()=>matchMedia("(pointer:coarse)").matches));
+ await control.focus();await p.keyboard.press("ArrowRight");assert.ok(await control.evaluate(el=>el===document.activeElement));
+ const count=reads.length;await p.setViewportSize({width:568,height:320});await control.waitFor({state:"hidden"});await ownedResizeTarget(p,grip==="corner"?"#expand-chat":"#side-close");
+ await kept();assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+test("Chat resize · compact rail fallback when Maximize is hidden",async t=>{
+ const {p,posts,reads}=await libraryDesk(t,1180);await p.fill("#draft","Keep this exact draft through resize.");
+ const grip=p.locator(".chat-size");await grip.waitFor();await grip.focus();await p.keyboard.press("ArrowLeft");assert.ok(await grip.evaluate(el=>el===document.activeElement));
+ const count=reads.length;await p.setViewportSize({width:320,height:760});await grip.waitFor({state:"hidden"});
+ assert.ok(await p.isHidden("#expand-chat"));await ownedResizeTarget(p,"#rail-toggle");assert.equal(await p.inputValue("#draft"),"Keep this exact draft through resize.");assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+test("Chat resize · docked Knowledge's same reader remains in the top dialog",async t=>{
+ const {p,posts,reads,row}=await libraryDesk(t,1180);await p.fill("#draft","Keep this exact draft in the conversation.");
+ await p.click("#top-knowledge");await row.waitFor();const grip=p.locator(".side-size");await grip.waitFor();await grip.focus();await p.keyboard.press("ArrowRight");assert.ok(await grip.evaluate(el=>el===document.activeElement));
+ const count=reads.length;await p.setViewportSize({width:320,height:760});await grip.waitFor({state:"hidden"});
+ assert.ok(await p.locator("#knowledge").evaluate(el=>el.open&&el.contains(document.activeElement)&&document.activeElement.getClientRects().length>0));
+ await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this exact draft in the conversation.");assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+
+for(const grip of ["corner","side"])test("Chat resize · remaining desktop grip preserves focus "+grip,async t=>{
+ const {p,kept,posts,reads}=await taskChat(t,1180);if(grip==="side"){await p.click("#open-work");await p.waitForSelector("#side-work .task-card");}
+ const control=p.locator(grip==="corner"?".chat-size":".side-size");await control.focus();await p.keyboard.press("ArrowLeft");
+ const count=reads.length;await p.setViewportSize({width:1020,height:540});await control.waitFor();assert.ok(await control.evaluate(el=>el===document.activeElement));
+ await kept();assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+test("Chat resize · deliberate blur before breakpoint never acquires a return target",async t=>{
+ const {p,kept,posts}=await taskChat(t,1180);await p.click("#open-work");await p.waitForSelector("#side-work .task-card");
+ const grip=p.locator(".side-size");await grip.focus();await p.keyboard.press("ArrowRight");await p.click("#side-title");
+ const prior=await p.evaluate(()=>document.activeElement.id||document.activeElement.className||document.activeElement.tagName);assert.notEqual(prior,"side-size");
+ await p.setViewportSize({width:320,height:760});await grip.waitFor({state:"hidden"});await p.waitForTimeout(60);
+ assert.equal(await p.evaluate(()=>document.activeElement.id||document.activeElement.className||document.activeElement.tagName),prior);await kept();assert.deepEqual(posts,[]);
+});

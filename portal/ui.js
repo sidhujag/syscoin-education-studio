@@ -290,18 +290,22 @@ const departments={studio:"Coordination",engineering:"Engineering",marketing:"Ma
 export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]:key;
 export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).join(" · ");
 // Current roster presentation only: names can collide even after a search.
-// Show the existing role label, and the exact ID only if that also collides.
+// Show the existing role label and exact ID for a blank name or role collision.
 export function memberDisambiguators(people){
-  const names=new Map(),roles=new Map(),key=s=>s.normalize("NFC").toLowerCase();
+  const names=new Map(),roles=new Map(),key=s=>visibleName(s).toLowerCase();
   const roleKey=p=>JSON.stringify([key(p.name),key(memberRole(p))]);
   const members=[...people];
   for(const p of members){
     const name=key(p.name),role=roleKey(p);
     names.set(name,(names.get(name)||0)+1);roles.set(role,(roles.get(role)||0)+1);
   }
-  return new Map(members.filter(p=>names.get(key(p.name))>1).map(p=>[p.id,
-    [memberRole(p),roles.get(roleKey(p))>1?p.id:""].filter(Boolean).join(" · ")||p.id]));
+  return new Map(members.filter(p=>!key(p.name)||names.get(key(p.name))>1).map(p=>[p.id,
+    [memberRole(p),!key(p.name)||roles.get(roleKey(p))>1?p.id:""].filter(Boolean).join(" · ")||p.id]));
 }
+// Compare what the reader can actually distinguish, rather than the raw
+// authored string. Keep the raw title as the navigation identity.
+export const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
+  .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
 // Display labels stay unchanged. Discovery tolerates accent, apostrophe and
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.

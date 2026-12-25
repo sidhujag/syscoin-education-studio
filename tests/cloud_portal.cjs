@@ -17680,9 +17680,9 @@ async function workContactFixture(t,width,mode="current"){
   const f=await taskChat(t,width),{p,card,handlers}=f;
   if(mode==="historical")card.historical=true;
   if(mode==="closed")card.closed=true;
-  if(mode==="duplicate"){
+  if(mode==="duplicate"||mode==="variation"){
     const members=handlers.snapshot().members,alex=members.find(m=>m.id==="dev-1");
-    members.push({...alex,id:"dev-2"});
+    members.push({...alex,id:"dev-2",name:alex.name+(mode==="variation"?"\ufe0f":"")});
     await p.clock.fastForward(5200);
   }
   p.once("dialog",d=>d.accept());await p.click("#close");
@@ -17709,13 +17709,13 @@ for(const width of [320,1180])test("Work contact · one exact Message returns to
   await p.waitForFunction(()=>document.getElementById("draft").value==="Private exact contact draft");
   assert.deepEqual(posts,[]);console.log("WORK_CONTACT_ONE_STEP",JSON.stringify({width,before,returned,reads:reads.slice(-6)}));
 });
-for(const width of [320,1180])for(const mode of ["historical","closed","withdrawn","renamed","duplicate"])test("Work contact · exact current roster "+mode+" at "+width,async t=>{
+for(const width of [320,1180])for(const mode of ["historical","closed","withdrawn","renamed","duplicate","variation"])test("Work contact · exact current roster "+mode+" at "+width,async t=>{
   const {p,posts,reads,roles,scope,handlers}=await workContactFixture(t,width,mode);
   const target=roles.locator('[data-work-control="detail:contact:responsible:dev-1"]');
   if(mode==="historical"||mode==="closed"){
     assert.equal(await roles.locator(".task-contact").count(),0);assert.match(await roles.innerText(),/Responsible\s+Sam, Alex Reed/);assert.deepEqual(posts,[]);return;
   }
-  if(mode==="duplicate"){
+  if(mode==="duplicate"||mode==="variation"){
     assert.match(await target.getAttribute("aria-label"),/dev-1/);
     await target.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages:has-text('No new questions.')");
     assert.equal(await p.locator("#chat-member-key").innerText(),"dev-1");assert.deepEqual(posts,[]);return;
@@ -28095,11 +28095,11 @@ for(const width of [320,1180])for(const sameRole of [false,true])test("New chann
  assert.equal(posts[0].body.action,"create_group");assert.deepEqual(posts[0].body.members,["dev-2"]);assert.deepEqual(posts[0].body.teams,[]);
 });
 
-for(const width of [320,1180])test("Team directory · same-name same-role peers under one manager are visibly distinguishable at "+width,async t=>{
+for(const width of [320,1180])for(const variation of [false,true])test("Team directory · same-name same-role peers under one manager are visibly distinguishable at "+width+" variation="+variation,async t=>{
  const {p,open,handlers,posts,reads}=await chatDesk(t,width);
  const people=handlers.snapshot().members,dev=people.find(p=>p.id==="dev-1");
  Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"engineering",portrait:null,last_at:null});
- people.push({...dev,id:"dev-2"});
+ people.push({...dev,id:"dev-2",name:dev.name+(variation?"\ufe0f":"")});
  await open();await p.fill("#find","Alex Reed");
  const rows=p.locator("#people .person");assert.equal(await rows.count(),2);
  const labels=await rows.evaluateAll(els=>els.map(el=>({visible:el.innerText,name:el.dataset.member})));
@@ -28107,7 +28107,7 @@ for(const width of [320,1180])test("Team directory · same-name same-role peers 
  assert.ok(labels.every(label=>label.visible.includes(label.name)));
  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
  const target=p.locator('#people [data-member="dev-2"]');await target.click();
- await p.waitForSelector("#messages:has-text('Hello from dev-2')");assert.deepEqual(posts,[]);
+ await p.waitForSelector("#messages:has-text('Hello from dev-2')");assert.equal(await p.locator("#person").textContent(),dev.name+(variation?"\ufe0f":""));assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Team profile · duplicate direct reports remain distinguishable through the resulting DM at "+width,async t=>{
@@ -28894,17 +28894,17 @@ for(const width of [320,1180])test("Peer author contact · current receipt autho
  assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["role","same role","ordinary","former"])test("Inbox identity · "+mode+" exact thread at "+width,async t=>{
+for(const width of [320,1180])for(const mode of ["role","same role","variation","ordinary","former"])test("Inbox identity · "+mode+" exact thread at "+width,async t=>{
   const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
   handlers.inbox=()=>({unread:0,latest:[]});
   const members=handlers.snapshot().members,first=members.find(m=>m.id==="dev-1");
   first.role="Independent worker";first.sector="Research";
-  if(mode==="role"||mode==="same role")members.push({...first,id:"dev-2",role:mode==="role"?"Reviewer":first.role});
+  if(["role","same role","variation"].includes(mode))members.push({...first,id:"dev-2",name:first.name+(mode==="variation"?"\ufe0f":""),role:mode==="role"?"Reviewer":first.role});
   const sender=mode==="former"?"former-1":mode==="ordinary"?"eng":"dev-2";
   handlers.inbox=()=>({unread:2,latest:[{thread:"dm:dev-1",id:22,sender:"dev-1",count:1,kind:"dm"},{thread:"dm:"+sender,id:21,sender,count:1,kind:"dm"}]});
   await open("/#activity");await p.click("#open-inbox");
   const rows=p.locator("#inbox-items button[data-thread]"),target=rows.nth(1);await target.waitFor();
-  const expected=mode==="role"?["Alex Reed · Independent worker · Research","Alex Reed · Reviewer · Research"]:mode==="same role"?["Alex Reed · dev-1","Alex Reed · dev-2"]:["Alex Reed",mode==="former"?"Former member":"Sam"];
+  const expected=mode==="role"?["Alex Reed · Independent worker · Research","Alex Reed · Reviewer · Research"]:["same role","variation"].includes(mode)?["Alex Reed · dev-1","Alex Reed"+(mode==="variation"?"\ufe0f":"")+" · dev-2"]:["Alex Reed",mode==="former"?"Former member":"Sam"];
   assert.deepEqual(await rows.locator("strong").allTextContents(),expected);
   assert.deepEqual(await rows.locator(".copy small").allTextContents(),["Direct message","Direct message"]);
   const before=reads.length;
@@ -29582,4 +29582,28 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   if(mode==="history")assert.ok(await p.isHidden("#latest"));
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
+});
+for(const width of [320,1180])for(const mode of ["name","role","blank"])test("Member visual identity collision from valid invisible formatting "+mode+" "+width,async t=>{
+ const {p,start,handlers,posts,reads}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ const names=mode==="blank"?["\ufe0f","Different"]:mode==="role"?["Sam","Sam"]:["Sam","Sam\ufe0f"];
+ Object.assign(eng,{name:names[0],role:"Lead",sector:"engineering"});Object.assign(dev,{name:names[1],role:mode==="role"?"Lead\u034f":"Lead",sector:"engineering"});
+ await start();
+ const a=p.locator('#rail-dms [data-thread="dm:eng"]'),b=p.locator('#rail-dms [data-thread="dm:dev-1"]');
+ await a.waitFor();await b.waitFor();
+ const display=el=>{const n=el.querySelector(".rail-name"),range=document.createRange();range.selectNodeContents(n);const r=range.getBoundingClientRect();return {name:n.textContent,width:r.width,height:r.height,detail:el.querySelector(".rail-contact-detail")?.textContent||"",aria:el.getAttribute("aria-label")||el.innerText};};
+ const labels=await Promise.all([a.evaluate(display),b.evaluate(display)]);
+ const pixels=mode==="blank"?[]:await Promise.all([a.locator(".rail-name").screenshot(),b.locator(".rail-name").screenshot()]);
+ const target=mode==="blank"?a:b,id=mode==="blank"?"eng":"dev-1";
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ await target.press("Enter");await p.waitForSelector("#messages:has-text('Hello from "+id+"')");
+ const key=await p.locator("#chat-member-key").isVisible()?await p.locator("#chat-member-key").innerText():"";
+ console.log("MEMBER_VARIATION_ID",JSON.stringify({width,mode,labels,sameRaster:pixels.length?pixels[0].equals(pixels[1]):null,key,posts}));
+ assert.deepEqual(labels.map(n=>n.name),names);
+ if(mode==="blank")assert.equal(labels[0].width,0);
+ else assert.equal(labels[0].width,labels[1].width);
+ assert.ok(labels[0].detail.endsWith("eng")&&labels[0].aria.includes("eng"),"Visible exact contact identity must distinguish a valid blank or same-rendered name");
+ if(mode!=="blank")assert.ok(labels[1].detail.endsWith("dev-1")&&labels[1].aria.includes("dev-1"));
+ if(mode==="role")assert.ok(labels[1].detail.includes("Lead\u034f"),"Preserve the exact authored role");
+ assert.equal(key,id);assert.deepEqual(posts,[]);
 });

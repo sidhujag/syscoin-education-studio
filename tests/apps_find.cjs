@@ -1488,14 +1488,15 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[320,260,2],[320,261,
   assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });
 
-for(const width of [320,1180])for(const sameRole of [false,true])test("Find current people · exact collision label and direct contact at "+width+" same role="+sameRole,async t=>{
+for(const width of [320,1180])for(const mode of ["role","same role","variation"])test("Find current people · exact collision label and direct contact at "+width+" "+mode,async t=>{
+  const sameRole=mode!=="role",secondName="Sam Ray"+(mode==="variation"?"\ufe0f":"");
   const {p,panel,directory,find,button,state,rows,calls}=await mount(t,width,640,false,true);
   const first=state.members.find(m=>m.id==="sam"),hit=rows.find(r=>r.id==="sam");
   await directory();await find();const old=button("Message Sam Ray"),oldNode=await old.elementHandle();assert.ok(await old.isVisible());
-  const second={...first,id:"sam-2",...(sameRole?{}:{role:"Reviewer"})};
-  state.members.push(second);rows.push({...hit,id:second.id,evidence:[],description:second.role});
+  const second={...first,id:"sam-2",name:secondName,...(sameRole?{}:{role:"Reviewer"})};
+  state.members.push(second);rows.push({...hit,id:second.id,title:secondName,evidence:[],description:second.role});
   const prior=calls.length;await p.clock.fastForward(16000);
-  const label1=sameRole?"Sam Ray · sam":"Sam Ray · Engineering · Engineering",label2=sameRole?"Sam Ray · sam-2":"Sam Ray · Reviewer · Engineering";
+  const label1=sameRole?"Sam Ray · sam":"Sam Ray · Engineering · Engineering",label2=secondName+" · "+(sameRole?"sam-2":"Reviewer · Engineering");
   const direct1=button("Message "+label1),direct2=button("Message "+label2);
   await direct1.waitFor();assert.ok(await oldNode.evaluate(el=>el.isConnected&&el.ariaLabel!=="Message Sam Ray"));
   assert.equal(calls.length,prior,"Passive roster label change requires no new discovery read");
@@ -1505,7 +1506,7 @@ for(const width of [320,1180])for(const sameRole of [false,true])test("Find curr
     assert.deepEqual(labels,[label]);
   }
   await direct2.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
-  assert.equal(await p.innerText("#person"),"Sam Ray");
+  assert.equal(await p.textContent("#person"),secondName);
   assert.deepEqual(calls.filter(d=>d.action==="discover"&&d.query==="sam-2").at(-1),{action:"discover",query:"sam-2",kinds:["person"],cursor:0});
   assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
   assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));

@@ -56,33 +56,20 @@ def build(db, actor, choices, action, implementation, *, objective, key, now):
     agent_tools._tests(tests, contract, minimum=2)
     fresh = len(tests)
     name = implementation["name"]
-    if action == "author":
-        if agent_tools.installed(db) and db.execute(
-                "SELECT 1 FROM agent_tools WHERE author=? AND name=? AND personal>0", (actor, name)).fetchone():
-            raise ValueError("Select the specific private version to revise or use a new name.")
-    else:
-        card = choices.methods[action.replace("revise:", "use:")]
-        if card["name"] != name or card["contract"] != contract:
-            raise ValueError("A revision must keep the selected name and types.")
-        prior = agent_tools.publish(db, actor, card["id"], card["version"], now=now)
-        if (prior["digest"] != card["digest"] or prior["manifest"]["name"] != name
-                or prior["manifest"]["contract"] != contract):
-            raise ValueError("The selected method changed. Review it again.")
-        # The registry replays the entire retained lineage in bounded batches.
-        # Check changed labels before running anything, including older cases
-        # that need no longer appear in the selected version's own manifest.
-        previous = agent_tools._history(db, card["id"], card["version"], contract, now)
-        by_input = {digest(test["input"]): test for test in tests}
-        for test in previous:
-            if by_input.setdefault(digest(test["input"]), test) != test:
-                raise ValueError("A revision cannot silently change an existing expected result.")
-        fresh = len(by_input) - len(previous)
     proposal = dict(name=name, purpose=implementation["purpose"], source=implementation["source"],
                     contract=contract, tests=tests)
     # The completed decision already chose this exact artifact. If no guest
     # could start, leave it at that decision rather than saving a failed plan.
-    result = agent_tools.author(db, actor, proposal, objective=objective, request_id=key, now=now,
-                                defer_unavailable=True)
+    if action == "author":
+        if agent_tools.installed(db) and db.execute(
+                "SELECT 1 FROM agent_tools WHERE author=? AND name=? AND personal>0", (actor, name)).fetchone():
+            raise ValueError("Select the specific private version to revise or use a new name.")
+        result = agent_tools.author(db, actor, proposal, objective=objective, request_id=key, now=now,
+                                    defer_unavailable=True)
+    else:
+        card = choices.methods[action.replace("revise:", "use:")]
+        result, fresh = agent_tools._revise(db, actor, proposal, card, objective=objective,
+                                            request_id=key, now=now)
     if (history := result.get("regression")) and history["total"]:
         # Only a passing submission reaches regression. Count overlapping inputs
         # once in the decision, preserving each actual batch's receipt and cost.

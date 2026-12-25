@@ -371,6 +371,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const active=document.activeElement;
     const firstRetry=!append&&active===retryFrom;
     let pagingFocus=active===retryFrom||append&&active===more;
+    const paging=append&&pagingFocus,wasVisible=paging&&elementPlacement(active)?.full;
     const releasePaging=()=>{pagingFocus=false;};
     if(!append){reset();scroll.scrollTop=0;}
     const request=read=new AbortController(),params={};
@@ -391,11 +392,27 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }
     const ownsFocus=()=>pagingFocus&&oldKey===key&&document.activeElement===status;
     // The standalone compact browser has two nested reading scrollports.
-    // Confirm actual input before applying a first-page Retry's new layout.
+    // Preserve actual motion for an owned page or first-page Retry.
     const browser=scroll.parentElement;
-    const retryReader=firstRetry?watchReaderScroll({events:box,focused:()=>request===read&&valid()&&
+    const reader=firstRetry||paging?watchReaderScroll({events:box,focused:()=>request===read&&valid()&&
       document.activeElement===status?status:null,position:()=>browser.scrollTop+scroll.scrollTop,
       limit:()=>browser.scrollHeight-browser.clientHeight+scroll.scrollHeight-scroll.clientHeight}):null;
+    const viewport=()=>[innerWidth,innerHeight,browser.clientWidth,browser.clientHeight,
+      scroll.clientWidth,scroll.clientHeight].join(":");
+    const sample=()=>({browser:browser.scrollTop,results:scroll.scrollTop,layout:viewport()});
+    let prior=paging?sample():null,moved=false;
+    const observe=()=>{
+      if(!paging||!ownsFocus()||request!==read||!valid())return;
+      const next=sample();
+      if(next.layout===prior.layout&&(next.browser!==prior.browser||next.results!==prior.results))moved=true;
+      prior=next;
+    };
+    if(paging){box.addEventListener("scroll",observe,true);window.addEventListener("resize",observe);}
+    const preserveViewport=()=>{
+      observe();
+      const motion=reader?.snapshot()===status;
+      return paging?ownsFocus()&&(!wasVisible||motion||moved):motion;
+    };
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
       let data;
@@ -411,7 +428,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(!before||known.has(saved?.key))break;
         params.before=before;
       }
-      const preservePosition=retryReader?.snapshot()===status;
+      const preservePosition=preserveViewport();
       const revealStatus=firstRetry&&!pagingFocus&&document.activeElement===status&&
         elementPlacement(status)?.full&&!preservePosition;
       first.hidden=!cursors[0];
@@ -435,7 +452,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }
     }catch(e){
       if(!valid()||request!==read||request.signal.aborted)return;
-      const preservePosition=retryReader?.snapshot()===status;
+      const preservePosition=preserveViewport();
       const handoff=ownsFocus();
       if([403,409].includes(e.status)){
         // A changed library removes the results, details and their controls,
@@ -450,7 +467,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         status.textContent="Couldn’t load results. ";status.append(retry);
         if(handoff)retry.focus({preventScroll:preservePosition});
       }
-    }finally{retryReader?.close();status.removeEventListener("blur",releasePaging);}
+    }finally{
+      reader?.close();status.removeEventListener("blur",releasePaging);
+      if(paging){box.removeEventListener("scroll",observe,true);window.removeEventListener("resize",observe);}
+    }
   }
   function filter(value){
     kind=value;

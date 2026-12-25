@@ -268,13 +268,14 @@ def _history(db, tool_id, prior, contract, now):
     return list(known.values())
 
 
-def _regress(db, actor, now, request, tool_id, version, manifest, prior, check):
+def _regress(db, actor, now, request, tool_id, version, manifest, prior, check, *, cases=None):
     """Charge each bounded batch once. Keep blind and regression scores distinct."""
     summary = dict(version=prior, ok=False, passed=0, total=0, fuel=0, elapsed_ns=0,
                    error="", usage_refs=[])
     check.update(fresh_ok=check["ok"], regression=summary)
     try:
-        cases = _history(db, tool_id, prior, manifest["contract"], now)
+        if cases is None:
+            cases = _history(db, tool_id, prior, manifest["contract"], now)
     except (ValueError, KeyError, TypeError) as exc:
         summary["error"] = str(exc) if type(exc) is ValueError else "Earlier tool evidence is unavailable."
     else:
@@ -320,7 +321,7 @@ def author_batches(db, actor, name, contract, now):
 
 
 def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_unavailable=False,
-            unavailable=False, defer_unavailable=False):
+            unavailable=False, defer_unavailable=False, checked_history=None):
     _actor(db, actor)
     manifest = _manifest(proposal)
     digest = wasm.digest(manifest)
@@ -338,6 +339,11 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
     tool = db.execute("SELECT * FROM agent_tools WHERE author=? AND name=?", (actor, name)).fetchone()
     tool_id = tool["id"] if tool else uuid.uuid4().hex
     parent = (tool["shared"] or tool["personal"]) if tool else 0
+    cases = None
+    if checked_history is not None:
+        key, previous, contract, cases = checked_history
+        if (tool_id, parent, manifest["contract"]) != (key, previous, contract):
+            raise ValueError("The selected method changed. Review it again.")
     version = db.execute("SELECT coalesce(max(version),0)+1 FROM agent_tool_versions WHERE tool=?",
                          (tool_id,)).fetchone()[0]
     if interrupted:
@@ -358,7 +364,7 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
         # The reviewer owns the replay and sees the independent scores.
         check["draft_for"] = tool["shared"]
     elif check["ok"] and parent:
-        _regress(db, actor, now, request, tool_id, version, manifest, parent, check)
+        _regress(db, actor, now, request, tool_id, version, manifest, parent, check, cases=cases)
         if check["ok"]:
             # Passing simple examples cannot silently retire a verified
             # source-boundary contract on an active private reader. A new
@@ -391,6 +397,30 @@ def author(db, actor, proposal, *, objective, request_id, now, retry_unavailable
     """Check an agent-written WAT implementation. Failed versions remain inspectable."""
     return _author(db, actor, proposal, "authored", objective=objective, request_id=request_id,
                    now=now, retry_unavailable=retry_unavailable, defer_unavailable=defer_unavailable)
+
+
+def _revise(db, actor, proposal, card, *, objective, request_id, now):
+    """Validate the selected revision and labels before any guest can start."""
+    from .agent_store import digest
+    name, contract = proposal["name"], proposal["contract"]
+    if card["name"] != name or card["contract"] != contract:
+        raise ValueError("A revision must keep the selected name and types.")
+    prior = publish(db, actor, card["id"], card["version"], now=now)
+    if (prior["digest"] != card["digest"] or prior["manifest"]["name"] != name
+            or prior["manifest"]["contract"] != contract):
+        raise ValueError("The selected method changed. Review it again.")
+    previous = _history(db, card["id"], card["version"], contract, now)
+    by_input = {digest(test["input"]): test for test in proposal["tests"]}
+    for test in previous:
+        if by_input.setdefault(digest(test["input"]), test) != test:
+            raise ValueError("A revision cannot silently change an existing expected result.")
+    # Only this internal private write preflight can supply a checked suite.
+    # The isolated guest has no database access; other paths validate fresh.
+    checked = (None if card.get("shared") or _hosted(db) else
+               (card["id"], card["version"], contract, previous))
+    result = _author(db, actor, proposal, "authored", objective=objective, request_id=request_id,
+                     now=now, defer_unavailable=True, checked_history=checked)
+    return result, len(by_input) - len(previous)
 
 
 def synthesize(db, actor, name, examples, *, objective, request_id, now, purpose=None,

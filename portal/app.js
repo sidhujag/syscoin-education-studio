@@ -1887,6 +1887,13 @@ function watchReply(member,id,responders){
   schedule();
 }
 
+// The Work opening retry belongs to this status until the reader moves to
+// some other control, including while its read is pending.
+function ownsWorkRetry(){
+  const active=document.activeElement;
+  return view==="activity"&&$("activity").hasAttribute("aria-busy")&&
+    (active===$("workspace-notice")||active.matches("#workspace-notice [data-work-retry]"));
+}
 async function refresh(verified,overview=false,signal){
   if(retired||document.hidden)return;
   let pending=true;
@@ -1953,6 +1960,7 @@ async function refresh(verified,overview=false,signal){
     }
     decisions.check(next.inbox,brief?.items);
     showWorkspace(user);
+    const retryFocus=ownsWorkRetry();
     if($("alert").querySelector(".opening-workspace"))notice();
     if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
     render();
@@ -1963,6 +1971,11 @@ async function refresh(verified,overview=false,signal){
       $("activity").removeAttribute("aria-busy");
       $("activity").classList.remove("awaiting-knowledge");
       $("briefing").inert=false;
+      if(retryFocus&&!$("briefing").hidden&&
+         [document.body,$("workspace-notice")].includes(document.activeElement)){
+        const title=$("initiatives-title");title.tabIndex=-1;
+        title.focus({preventScroll:true});title.scrollIntoView({block:"nearest",behavior:"instant"});
+      }
     }
     if(member&&waitingRoster)drawMessages(waitingRoster);
     if(member)chat.presence(roster,member,thread);
@@ -1982,6 +1995,7 @@ async function refresh(verified,overview=false,signal){
     if(view==="settings")waitForSettings();
     if(view==="engineering"){issues.offline();}
     if($("sync").firstElementChild)text("sync","Reconnecting…");
+    const retryFocus=ownsWorkRetry();
     $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
     if(state?.members.some(p=>p.activity_status?.source==="reported")){
       render();
@@ -1989,8 +2003,17 @@ async function refresh(verified,overview=false,signal){
     }
     if(view==="activity"&&$("activity").hasAttribute("aria-busy")){
       const retry=node("button","quiet","Retry now");
-      retry.onclick=()=>{retry.disabled=true;refresh();};
+      retry.dataset.workRetry="true";
+      retry.onclick=()=>{
+        if(document.activeElement===retry){
+          const status=$("workspace-notice");status.tabIndex=-1;status.focus({preventScroll:true});
+        }
+        retry.disabled=true;refresh();
+      };
       $("workspace-notice").append(" ",retry);
+      if(retryFocus&&[document.body,$("workspace-notice")].includes(document.activeElement)){
+        retry.focus({preventScroll:true});retry.scrollIntoView({block:"nearest",behavior:"instant"});
+      }
     }
   }finally{
     pending=false;

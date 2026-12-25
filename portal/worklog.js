@@ -11,12 +11,14 @@ const labels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progr
   accept:"Accepted",question:"Needs clarification",answer:"Clarified",useful:"Useful",revise:"Revision requested",duplicate:"Duplicate"};
 const label=key=>labels[key]||key.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
 const button=(caption,run,cls="task-action")=>control(caption,run,cls);
+function relativeTime(at,now){
+  const s=Math.max(0,now-at);
+  return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
+    s<604800?Math.floor(s/86400)+"d ago":new Date(at*1000).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
+}
 function time(at,now){
-  const date=new Date(at*1000),s=Math.max(0,now-at);
-  const elapsed=s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
-    s<604800?Math.floor(s/86400)+"d ago":date.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
-  const t=node("time","",elapsed);
-  t.dateTime=date.toISOString();t.title=date.toLocaleString();
+  const date=new Date(at*1000),t=node("time","",relativeTime(at,now));
+  t.dateTime=date.toISOString();t.title=date.toLocaleString();t.dataset.taskTime=at;
   return t;
 }
 function query(fields){
@@ -275,9 +277,18 @@ function browser({root,api,name,openChat,current,changed}){
         page.item?query({item:page.item,before:page.events?.at(-1),linked_before:page.links?.at(-1),
           outputs_before:page.outputs?.at(-1)}):query({member:page.filter,before:page.path.at(-1)}),false,cycle.signal);
       if(!valid())return;
-      const mark=JSON.stringify({...data,now:Math.floor(data.now/60)});
+      const {now,...content}=data;
+      const mark=JSON.stringify(content);
       lastRead=Date.now();
-      if(mark===signature&&previous===page)return;
+      if(mark===signature&&previous===page){
+        // A newer read of the same records only changes their relative dates.
+        // Keep cards, focus and scroll instead of replacing the whole page.
+        for(const t of root.querySelectorAll("time[data-task-time]")){
+          const elapsed=relativeTime(Number(t.dataset.taskTime),now);
+          if(t.textContent!==elapsed)t.textContent=elapsed;
+        }
+        return;
+      }
       const box=node("div","task-page");
       if(m)discussion(box,data);
       else if(page.item)detail(box,data);
@@ -292,10 +303,16 @@ function browser({root,api,name,openChat,current,changed}){
     }catch(e){
       if(valid()){
         signature="";
+        // A failed refresh replaces the current page. If the reader is
+        // still inside it, return to Retry rather than dropping focus to
+        // the body. Leave any focus moved outside the page alone.
+        const restore=quiet&&root.contains(document.activeElement);
+        const retry=action("Retry",()=>load(next,false,at),"retry");
         root.replaceChildren(node("p","task-caption",e.status?e.message:"Couldn’t refresh this view."),
-          button("Retry",()=>load(next,false,at)),
-          next.parent?backButton(next):button("Tasks",()=>{selection=null;load(home());}));
-        if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,focusPage);
+          retry,next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks"));
+        if(restore&&root.getClientRects().length){
+          retry.focus({preventScroll:true});retry.scrollIntoView({block:"nearest",behavior:"instant"});
+        }else if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,focusPage);
       }
     }finally{
       if(valid()){busy=false;root.removeAttribute("aria-busy");}

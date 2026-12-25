@@ -191,6 +191,7 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,d
     since.dataset.wait=String(item.updated_at);
     card.lastChild.replaceChildren(memberName(item.lead_id)+" · ",since);
     const answer=node("button","primary","Answer");
+    answer.dataset.workAction="answer:"+item.revision;
     answer.onclick=()=>decide(item);
     buttons.append(answer);
     card.append(buttons);
@@ -198,12 +199,14 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,d
   }
   if(item.review){
     const open=node("button","primary","Review patch");
+    open.dataset.workAction="review:"+item.revision;
     open.onclick=()=>review(item.id);
     buttons.append(open);
   }
   for(const actor of new Set([coordinator,item.lead_id])){
     if(!available(actor))continue;
     const btn=node("button","",actor===coordinator?"Ask "+memberName(actor):"Ask lead");
+    btn.dataset.workAction="ask:"+actor;
     btn.onclick=()=>ask(actor,(item.case_id?"case #"+item.case_id:item.category.toLowerCase()+" #"+item.id),item.title);
     buttons.append(btn);
   }
@@ -216,6 +219,12 @@ export function expandedWork(){
     detail=>[detail.closest("article").dataset.key,detail]));
 }
 export function drawWork(items,actions,previous=expandedWork()){
+  const active=document.activeElement,root=$("initiatives");
+  const prior=active.closest("article.initiative");
+  const owned=prior?.parentElement===root;
+  const bounds=owned&&active.getBoundingClientRect();
+  const wasVisible=owned&&bounds.bottom>0&&bounds.top<innerHeight;
+  const summary=owned&&active===prior.querySelector(":scope > details > summary");
   const cards=items.map(item=>{
     const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
     if(detail){
@@ -226,7 +235,27 @@ export function drawWork(items,actions,previous=expandedWork()){
     }
     return card;
   });
-  $("initiatives").replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
+  root.replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
+  if(!owned||document.activeElement!==document.body)return;
+  const current=cards.find(card=>card.dataset.key===prior.dataset.key);
+  // A refreshed card may change its revision or no longer expose an action.
+  // Return to the same control only when it still represents that action;
+  // otherwise leave the reader on the card's title, not a different action.
+  let same=current?.contains(active)?active:null;
+  if(!same&&active.dataset.workAction)same=[...(current?.querySelectorAll(":scope > .buttons > [data-work-action]")||[])]
+    .find(control=>control.dataset.workAction===active.dataset.workAction);
+  if(!same&&summary){
+    const next=current?.querySelector(":scope > details > summary");
+    if(next?.textContent===active.textContent)same=next;
+  }
+  if(same&&(!same.getClientRects().length||same.matches(":disabled")))same=null;
+  const target=same||current?.querySelector(":scope > strong")||$("initiatives-title");
+  if(!same)target.tabIndex=-1;
+  target.focus({preventScroll:true});
+  if(wasVisible){
+    if(same&&scrollY)scrollBy(0,target.getBoundingClientRect().top-bounds.top);
+    target.scrollIntoView({block:"nearest",behavior:"instant"});
+  }
 }
 
 // Inbox and Work open the same question. No ordinary chat or read receipt
@@ -262,11 +291,18 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     const dialog=node("dialog","site-request"),content=node("div"),status=showProgress(node("p"),"Loading…","Still loading the decision…");
     const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
     const send=node("button","primary","Send decision"),input=node("textarea");
+    const focusVisible=target=>{
+      target.focus({preventScroll:true});target.scrollIntoView({block:"nearest",behavior:"instant"});
+    };
     const item=current={source,dialog,stale(){
+      const focused=document.activeElement,lost=content.contains(focused);
       item.changed=true;
       content.replaceChildren();
       input.value="";input.disabled=true;
-      if(item.sending)return;
+      if(item.sending){
+        if(lost){status.tabIndex=-1;focusVisible(status);}
+        return;
+      }
       // A successful write also removes its source. Only replay the exact
       // original request, on demand, to retrieve its idempotent receipt.
       send.disabled=!unconfirmed;
@@ -274,6 +310,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       later.textContent=unconfirmed?"Close":"Later";
       status.textContent=unconfirmed?"Answer unconfirmed. Check "+who+"’s private chat or retry the original answer.":
         "This request is no longer current. Check Work before answering.";
+      if(lost||focused===send&&send.disabled||focused===status)focusVisible(later);
     }};
     const live=()=>item===current;
     const pinned=version();
@@ -301,6 +338,12 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     const linked=data.work?validId(data.work_id)&&validId(data.work_version):data.work_id===0&&data.work_version===0;
     if(!linked)return item.stale();
     item.source=data;
+    // The details arrive above Later and may push the focused button beyond
+    // a short dialog's viewport. Preserve visibility only when it was owned
+    // and visible already, not if the reader intentionally scrolled away.
+    const buttonBounds=later.getBoundingClientRect(),dialogBounds=dialog.getBoundingClientRect();
+    const keepLater=document.activeElement===later&&buttonBounds.top>=dialogBounds.top&&
+      buttonBounds.bottom<=Math.min(dialogBounds.bottom,innerHeight);
     content.append(node("small","",who+" · Decision #"+id),node("h2","",data.title),
        node("p","",data.question));
     if(!direct)content.append(node("strong","","Coordinator’s recommendation"),node("p","",data.recommendation));
@@ -314,6 +357,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     label.append(input);
     content.append(label,node("small","","Private direction only. Permissions and external systems stay unchanged."));
     status.textContent="";
+    if(keepLater&&document.activeElement===later)later.scrollIntoView({block:"nearest",behavior:"instant"});
     form.onsubmit=async e=>{
       e.preventDefault();
       if(!live()||!ready()||item.sending||(item.changed&&!unconfirmed))return;

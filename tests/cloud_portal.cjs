@@ -14957,3 +14957,172 @@ for(const activation of ["tap","keyboard"])test("Chat launcher · mobile "+activ
   await p.waitForSelector("#show-chats:focus");
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Work controls · focused refresh failure offers retry at "+width,async t=>{
+  const {p,start,handlers,posts}=await chatDesk(t,width);
+  const base=handlers.worklog;let failure=false;
+  handlers.worklog=(...args)=>failure?{status:503,error:"Temporarily unavailable."}:base(...args);
+  await start();if(width<500)await p.click("#rail-tasks");
+  const card=p.locator("#rail-board .task-card");
+  await card.waitFor();await card.focus();assert.ok(await card.evaluate(el=>el===document.activeElement));
+  failure=true;await p.clock.fastForward(18000);
+  const retry=p.locator("#rail-board").getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.outerHTML.slice(0,200)));
+  failure=false;await p.keyboard.press("Enter");await card.waitFor();
+  assert.ok(await card.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Work controls · delayed refresh failure respects focus outside the task at "+width,async t=>{
+  const {p,start,handlers,posts}=await chatDesk(t,width);
+  await start();if(width<500)await p.click("#rail-tasks");
+  const card=p.locator("#rail-board .task-card");await card.waitFor();await card.focus();
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.worklog=()=>{started.resolve();return pending.promise;};
+  const tick=p.clock.fastForward(18000);await started.promise;
+  const outside=p.locator("#rail-close");
+  await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  pending.resolve({status:503,error:"Temporarily unavailable."});await tick;
+  await p.locator("#rail-board").getByRole("button",{name:"Retry",exact:true}).waitFor();
+  assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])test("Work controls · background recovery returns focused retry to Refresh at "+width,async t=>{
+  const {p,start,handlers,posts}=await chatDesk(t,width);
+  const base=handlers.worklog;let failure=false;
+  handlers.worklog=(...args)=>failure?{status:503,error:"Temporarily unavailable."}:base(...args);
+  await start();if(width<500)await p.click("#rail-tasks");
+  const card=p.locator("#rail-board .task-card");await card.waitFor();await card.focus();
+  failure=true;await p.clock.fastForward(18000);
+  await p.waitForSelector("#rail-board [data-work-control=retry]:focus");
+  failure=false;await p.clock.fastForward(18000);
+  await p.waitForSelector("#rail-board .task-refresh:focus");
+  assert.equal(await card.count(),1);assert.deepEqual(posts,[]);
+});
+
+for(const [width,mode] of [[320,"within minute"],[1180,"across minute"]])test("Worklog clock · "+mode+" keeps current task DOM at "+width,async t=>{
+  const {p,start,handlers,posts,reads}=await chatDesk(t,width);
+  const base=handlers.worklog;
+  let serverNow=now+(mode==="within minute"?1:59);
+  handlers.worklog=(...args)=>({...base(...args),now:serverNow});
+  await start();if(width<500)await p.click("#rail-tasks");
+  await p.waitForSelector("#rail-board .task-card");
+  const task=p.locator("#rail-board .task-card"),label=task.locator("time");
+  assert.equal(await label.textContent(),mode==="within minute"?"Just now":"1m ago");
+  await task.focus();
+  const original=await task.elementHandle(), priorReads=reads.filter(op=>op==="worklog").length;
+  await p.evaluate(()=>{
+    window.taskRebuilds=0;
+    new MutationObserver(records=>{
+      window.taskRebuilds+=records.filter(r=>r.type==="childList"&&[...r.removedNodes].some(e=>e.className==="task-page")).length;
+    }).observe(document.querySelector("#rail-board"),{childList:true});
+  });
+  serverNow=now+(mode==="within minute"?10:61);
+  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="worklog");
+  await p.clock.fastForward(18000);await response;
+  await p.waitForSelector("#rail-board:not([aria-busy]) .task-card");
+  assert.equal(await label.textContent(),"1m ago");
+  assert.equal(await p.evaluate(()=>window.taskRebuilds),0);
+  assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));
+  assert.equal(reads.filter(op=>op==="worklog").length,priorReads+1);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Work keyboard · card focus survives read-only poll at "+width,async t=>{
+  const {p,open,handlers,items,posts}=await decisionFixture(t,width);
+  await open("/#activity");
+  const answer=p.locator('#initiatives [data-key="Decision-13"] button');
+  await answer.waitFor();await answer.focus();
+  assert.ok(await answer.evaluate(el=>el===document.activeElement));
+  items.unshift({...items[0],id:14,revision:19,title:"New work item"});
+  await p.clock.fastForward(16000);
+  await p.locator('#initiatives [data-key="Decision-14"]').waitFor();
+  const focus=await p.evaluate(()=>({tag:document.activeElement.tagName,text:document.activeElement.textContent?.slice(0,40),key:document.activeElement.closest("[data-key]")?.dataset.key}));
+  assert.deepEqual(posts,[]);
+  assert.ok(await answer.evaluate(el=>el===document.activeElement),JSON.stringify(focus));
+});
+
+for(const width of [320,1180])test("Work keyboard · withdrawn question hands removed draft focus to surviving Later at "+width,async t=>{
+  const {p,open,items,posts,dialog}=await decisionFixture(t,width);
+  await open("/#activity");await p.locator('#initiatives [data-key="Decision-13"] button').click();
+  const input=dialog.locator("textarea"),later=dialog.getByRole("button",{name:"Later",exact:true});
+  await input.fill("My draft answer.");await input.focus();
+  assert.ok(await input.evaluate(el=>el===document.activeElement));
+  items.pop();await p.clock.fastForward(16000);
+  await dialog.getByText(/no longer current/).waitFor();
+  assert.equal(await input.count(),0);assert.ok(await later.isEnabled());assert.deepEqual(posts,[]);
+  const focus=await p.evaluate(()=>({tag:document.activeElement.tagName,text:document.activeElement.textContent?.slice(0,40)}));
+  assert.ok(await later.evaluate(el=>el===document.activeElement),JSON.stringify(focus));
+});
+
+for(const width of [320,1180])test("Work keyboard · failed opening retry retains keyboard context at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  const base=handlers.briefing;
+  handlers.briefing=()=>({status:503,error:"Unavailable"});
+  await open();await p.click("[data-view=activity]");
+  const retry=p.locator("#alert button");await retry.waitFor();
+  handlers.briefing=base;await retry.focus();await p.keyboard.press("Enter");
+  await p.waitForSelector("#conversations button");assert.equal(await p.isHidden("#alert"),true);
+  const focus=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,text:document.activeElement.textContent?.slice(0,40)}));
+  assert.deepEqual(posts,[]);
+  assert.equal(focus.id,"initiatives-title",JSON.stringify(focus));
+});
+
+for(const [width,height] of [[320,340],[390,370],[568,320],[640,360]])test("Work dialog · focused Later remains visible after delayed question details at "+width+"x"+height,async t=>{
+ const {p,open,handlers,posts,dialog,detail}=await decisionFixture(t,width);
+ const base=handlers.briefing,read=Promise.withResolvers(),began=Promise.withResolvers();
+ handlers.briefing=(...args)=>{
+   if(args[3].get("item")==="decision:13"){began.resolve();return read.promise;}
+   return base(...args);
+ };
+ await p.setViewportSize({width,height});await open("/#activity");
+ const answer=p.locator('#initiatives [data-key="Decision-13"] button');await answer.focus();await p.keyboard.press("Enter");await began.promise;
+ const later=dialog.getByRole("button",{name:"Later",exact:true});
+ assert.ok(await later.evaluate(el=>el===document.activeElement));
+ const before=await later.boundingBox();assert.ok(before.y>=0&&before.y+before.height<=height,JSON.stringify(before));
+ read.resolve(detail);await dialog.locator("textarea").waitFor({state:"attached"});
+ assert.deepEqual(posts,[]);
+ assert.equal(await dialog.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+ const after=await later.boundingBox();
+ const visible=await later.evaluate(e=>{
+    const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();
+    return r.top>=Math.max(0,d.top)&&r.bottom<=Math.min(innerHeight,d.bottom);
+ });
+ assert.ok(visible,JSON.stringify({after,before,dialog:await dialog.boundingBox()}));
+});
+
+for(const width of [320,1180])test("Work keyboard · a changed or missing answer action returns to safe text at "+width,async t=>{
+  const {p,open,items,posts}=await decisionFixture(t,width);
+  await open("/#activity");
+  const card=p.locator('#initiatives [data-key="Decision-13"]'),answer=card.getByRole("button",{name:"Answer"});
+  await answer.waitFor();await answer.focus();
+  items[0]={...items[0],revision:19,title:"Updated question"};
+  await p.clock.fastForward(16000);
+  const title=card.getByText("Updated question",{exact:true});await title.waitFor();
+  assert.ok(await title.evaluate(el=>document.activeElement===el));
+  await answer.focus();items.pop();await p.clock.fastForward(16000);
+  await p.locator("#initiatives .empty").waitFor();
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"initiatives-title");
+  assert.deepEqual(posts,[]);
+});
+
+test("Work keyboard · failed retry returns focus and a deliberate move supersedes recovery",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,320);
+  const base=handlers.briefing;
+  handlers.briefing=()=>({status:503,error:"Unavailable"});
+  await open();await p.click("[data-view=activity]");
+  const retry=p.locator("#alert [data-work-retry]");await retry.waitFor();
+  await retry.focus();await p.keyboard.press("Enter");
+  await p.waitForSelector("#alert [data-work-retry]:enabled:focus");
+  const begin=Promise.withResolvers(),pending=Promise.withResolvers();
+  handlers.briefing=()=>{begin.resolve();return pending.promise;};
+  await p.keyboard.press("Enter");await begin.promise;
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"workspace-notice");
+  const work=p.locator("#workspace-work");await work.focus();
+  handlers.briefing=base;pending.resolve(base());
+  await p.waitForSelector("#conversations button");
+  assert.ok(await work.evaluate(el=>document.activeElement===el));
+  assert.deepEqual(posts,[]);
+});

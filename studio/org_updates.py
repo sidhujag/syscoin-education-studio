@@ -76,6 +76,11 @@ def watch(db):
                 # Revoking an already paused approval changes only its audit
                 # state, not the signed current resource inventory.
                 when = f"({when}) AND (OLD.status='active' OR NEW.status='active')"
+            elif name=="peer_entries":
+                # An explicit tool endorsement advances the awaiting reviewer
+                # while the entry remains checked, possibly in the same second.
+                when += (" OR (NEW.state='checked' AND NEW.kind='contribution' AND NEW.audience='studio'"
+                         " AND json_extract(NEW.details,'$.format')='tool')")
             actions.append(("UPDATE OF "+",".join(changes), "NEW", "WHEN "+when))
         if name in ("peer_claims", "people_channels"):
             actions.append(("DELETE", "OLD", ""))
@@ -86,7 +91,7 @@ def watch(db):
                 ref = "CASE WHEN OLD.staffing IS NOT NEW.staffing THEN 'staffing' END"
             # Existing reporting paths must be invalidated alongside their
             # replacements. Capture only the affected old edge (savepoint
-            # rollback also removes it); all other hints have no prior state.
+            # rollback also removes it); private drafts retain only their old state.
             prior = "NULL"
             if name=="members" and op.startswith("UPDATE"):
                 # First old roster descriptor, plus the old direct-report eligibility.
@@ -94,6 +99,8 @@ def watch(db):
                     EXISTS(SELECT 1 FROM org_minds WHERE id=OLD.id))"""
             elif name=="arrivals" and op.startswith("UPDATE"):
                 prior = "json_array(OLD.member,OLD.state,OLD.sponsor,OLD.batch,OLD.identity)"
+            elif name=="peer_entries" and op.startswith("UPDATE"):
+                prior = "OLD.state"
             db.execute(f"""CREATE TEMP TRIGGER notify_{name}_{op.split()[0]}
                 AFTER {op} ON main.org_{name} {clause} BEGIN
                 INSERT INTO studio_changes VALUES('{name}',{ref},{prior});
@@ -186,19 +193,59 @@ def _group_state(db, now, rooms, placed):
                 yield actor
 
 
+def _draft_recipients(db, key, row):
+    """Only the author and exact private review audience, including a handoff."""
+    if not row["draft"]:
+        return None
+    from . import org_peer_methods as methods, org_tool_review
+    details = json.loads(row["draft"])
+    if methods.published(db, key, details):
+        return None
+    actors = {row["actor"]}
+    old = db.execute("""SELECT prior FROM temp.studio_changes
+        WHERE source='peer_entries' AND ref=? ORDER BY rowid LIMIT 1""", (key,)).fetchone()
+    prior = old[0] if old else None
+    state = row["state"] if row["state"] in ("pending", "checked") else prior
+    if state in ("pending", "checked"):
+        try:
+            # Board also requires the original author's exact current seat.
+            # A later cancellation of a held draft has no reviewer to remove.
+            lineage = org_roster._lineage(db, row["actor"])
+            scope = org_peer_access.Scope(db, 0, row["actor"], owner=True, _lineage=lineage)
+            if not scope.current(row["actor"], row["seat"]):
+                return actors
+            review = methods.status(db, key, row["actor"], details, state)
+            if review:
+                awaiting = review["awaiting"]
+                actors.add(awaiting)
+                if prior == row["state"] == "checked":
+                    route = org_tool_review.path(db, row["actor"])
+                    if awaiting in route and (index := route.index(awaiting)):
+                        actors.add(route[index-1])
+        except ValueError:
+            pass  # A stale review never grants a new draft audience.
+    return actors
+
+
 def _board(db, keys, placed):
     # Reuse the board's seat/ancestry stamps, but do not project (or read)
     # the entire task history for each member just to resolve an audience.
     scope = None
     goal = org_expenses.current(db)
     for key in keys:
-        row = db.execute("""SELECT e.audience,e.circle,
+        row = db.execute("""SELECT e.audience,e.circle,e.actor,e.seat,e.state,
+            CASE WHEN e.kind='contribution' AND e.audience='studio' AND e.state<>'active'
+                 AND json_extract(e.details,'$.format')='tool' THEN e.details END AS draft,
             CASE e.kind WHEN 'opportunity' THEN e.id WHEN 'contribution' THEN e.target
                 WHEN 'evidence' THEN p.target END AS root
             FROM org_peer_entries e LEFT JOIN org_peer_entries p
             ON e.kind='evidence' AND p.id=e.target AND p.goal=e.goal AND p.kind='contribution'
             WHERE e.id=? AND e.goal=?""", (key,goal)).fetchone()
         if row and row["audience"]=="studio":
+            private = _draft_recipients(db, key, row)
+            if private is not None:
+                yield from private & placed.keys()
+                continue
             yield from placed
             return
         if row and row["audience"]=="team":

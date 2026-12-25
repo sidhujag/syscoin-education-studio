@@ -7792,11 +7792,11 @@ test("Private updates open only the attached work revision on "+kind+" at "+widt
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1170])test("Compact chat, scoped activity, links, emoji and exact replies at "+width,async t=>{
+for(const width of [320,1170])test("Compact chat, current call activity, links, emoji and exact replies at "+width,async t=>{
   const {p,open,handlers,posts}=await portal(t,{width});
   const messages=[{id:3,member_id:"eng",body:"See https://syscoin.org/docs/quick-start. <test>",created_at:now-20}];
   const snapshot=handlers.snapshot;
-  let phase={label:"Coding"};
+  let phase={label:"On a call"};
   handlers.snapshot=()=>{
     const s=snapshot();s.members.find(m=>m.id==="eng").live=[phase];return s;
   };
@@ -7807,14 +7807,14 @@ for(const width of [320,1170])test("Compact chat, scoped activity, links, emoji 
   };
   await open();await p.click("#branches button");
   await p.waitForSelector("#messages article");
-  assert.equal(await p.textContent("#sector"),"Coding");
-  assert.equal(await p.isVisible("#typing"),false);
+  assert.equal(await p.textContent("#sector"),"On a call");
+  assert.equal(await p.locator("#typing").count(),0);
   assert.equal(await p.getAttribute("#messages .link-card","href"),"https://syscoin.org/docs/quick-start");
   assert.equal(await p.locator("#messages test").count(),0);
   assert.ok((await p.locator("#draft").boundingBox()).height<=44);
-  phase={label:"Reading messages",threads:["dm:eng"]};
-  await p.clock.fastForward(3600);await p.waitForSelector("#typing");
-  assert.match(await p.textContent("#typing"),/Sam is reading messages/);
+  phase={label:"Speaking"};
+  await p.clock.fastForward(3600);await p.waitForSelector("#sector:has-text('Speaking')");
+  assert.equal(await p.locator("#typing").count(),0);
   await p.click("#messages .reply-action");
   await p.fill("#draft","OK !");
   await p.locator("#draft").evaluate(el=>el.setSelectionRange(3,3));

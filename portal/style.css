@@ -506,11 +506,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .link-card{display:flex;flex-direction:column;margin-top:8px;padding:8px 12px;line-height:1.45;font-size:14px;background:#0f201c;
  border:1px solid #385547;border-radius:12px;text-decoration:none}
 .link-card:hover{border-color:var(--mint)}
-#typing{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:13px;padding:3px 6px}
-#typing::before{content:"";background:currentColor;border-radius:8px;width:5px;height:5px;box-shadow:7px 0 currentColor,14px 0 currentColor;color:var(--mint);margin-right:15px}
 @media(prefers-reduced-motion:no-preference){
  @keyframes chatPulse{50%{opacity:.38}}
- #typing::before,.person[data-phase] .time::before{animation:chatPulse 1.4s ease-in-out infinite}
+ .person[data-phase] .time::before{animation:chatPulse 1.4s ease-in-out infinite}
 }
 #direct-mode{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px 10px;margin:0 6px}
 #direct-mode label,#direct-mode a,#direct-ask{font-size:13px}

@@ -26644,3 +26644,132 @@ for(const width of [320,1180])test("Paused permission CTA · temporary hosting r
  assert.ok(await same.evaluate(el=>el.isConnected&&el===document.activeElement&&!el.hidden&&!el.disabled));
  assert.equal(await draft.inputValue(),"Keep the exact permission draft");assert.equal(reads.filter(r=>r==="learning").length,count);assert.deepEqual(posts,[]);
 });
+
+// Media pagination reads attachment metadata, not the recording or photo bytes.
+async function sharedMediaPage(t,width,scale,mode){
+ const f=await portal(t,{width}),{p,handlers,open}=f;
+ handlers.messages=member=>({member,items:[{id:91,member_id:member,created_at:now-90,body:"The spoken explanation is in Shared Media."}]});
+ await pauseBeforeOpen(p,2);
+ const item=id=>({id,member_id:"eng",created_at:now-id,media:[{id:"spoken-note-"+id,mime:"audio/wav",size:12000}]});
+ const page=(items,before=0)=>({thread:"dm:eng",category:"media",items,before});
+ const current=page([item(81),item(80)],80),older=page([item(50)]);
+ const queries=[],state={held:null,fail:mode==="retry"};
+ handlers.thread_files=(thread,_prior,_job,q)=>{
+   if(q.get("category")!=="media")return {thread,category:q.get("category"),items:[],before:0};
+   const before=Number(q.get("before")||0);queries.push({thread,before});
+   if(state.held){state.held.started.resolve();return state.held.response.promise;}
+   if(state.fail)return {status:503,error:"Synthetic unavailable."};
+   return before?older:current;
+ };
+ await open();await p.click("#branches button");await p.waitForSelector("#open-shared");
+ await p.setViewportSize({width,height:340});await p.click("#open-shared");
+ await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ if(scale===2)await p.locator("#side-shared").evaluate(root=>{
+   const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+   nodes.forEach((el,i)=>el.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ return {...f,queries,state,current,older};
+}
+async function mediaPagerFocus(p){
+ return p.evaluate(async()=>{
+   const el=document.activeElement,area=(await import("/ui.js")).elementPlacement(el),r=el.getBoundingClientRect();
+   const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+   return {tag:el.tagName,cls:el.className,id:el.id,category:el.dataset.category||"",full:area?.full,
+     hit:el===hit||el.contains(hit),scroll:document.querySelector("#side-shared").scrollTop};
+ });
+}
+for(const [width,scale] of [[320,1],[320,2],[1180,1]])for(const mode of ["success","failure","retry","unchanged","newer focus","wheel"])
+ test("Shared Media pager · "+mode+" at "+width+" text="+scale,async t=>{
+   const {p,state,current,older,queries,reads,posts}=await sharedMediaPage(t,width,scale,mode);
+   const tab=p.locator('.shelf-tab[data-category="media"]'),control=p.locator(mode==="retry"?".shelf-retry":".shelf-older");
+   // Native keyboard traversal from the roving Media tab, through only
+   // metadata controls. No preview, audio, download or message activation.
+   await tab.focus();
+   for(let i=0;i<10&&!(await control.evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
+   assert.ok(await control.evaluate(el=>el===document.activeElement));
+   const before=await mediaPagerFocus(p);assert.ok(before.full&&before.hit,JSON.stringify(before));
+   const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+   t.after(()=>held.response.resolve(current));const count=queries.length;
+   const poll=mode==="unchanged"||mode==="wheel"?p.clock.fastForward(16000):null;
+   if(!poll)await p.keyboard.press("Enter");
+   await held.started.promise;
+   const during=await mediaPagerFocus(p);
+   if(mode==="newer focus")await p.locator("#side-close").focus();
+   if(mode==="wheel"){
+     const pane=p.locator("#side-shared"),b=await pane.boundingBox();
+     assert.ok(before.scroll>0);
+     await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-3000);
+     await p.waitForFunction(()=>document.querySelector("#side-shared").scrollTop===0);
+   }
+   state.held=null;state.fail=false;
+   held.response.resolve(mode==="failure"?{status:503,error:"Synthetic page unavailable."}:
+     mode==="retry"||poll?current:older);
+   if(poll)await poll;
+   await p.waitForSelector('.shelf-panel[aria-busy="false"]');const after=await mediaPagerFocus(p);
+   assert.deepEqual(queries.slice(count),[{thread:"dm:eng",before:mode==="retry"||poll?0:80}]);
+   assert.equal(await tab.getAttribute("aria-selected"),"true");
+   assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
+   assert.equal(during.cls,"shelf-panel",JSON.stringify({before,during,after}));
+   if(mode==="newer focus")assert.equal(after.id,"side-close");
+   else if(mode==="wheel")assert.ok(after.cls==="shelf-older"&&after.scroll===0&&!after.full,JSON.stringify({before,during,after}));
+   else{
+     const desired=mode==="retry"?"media":mode==="failure"?"shelf-retry":mode==="unchanged"?"shelf-older":"shelf-newer";
+     assert.ok((after.cls===desired||after.category===desired)&&after.full&&after.hit,JSON.stringify({before,during,after}));
+   }
+ });
+
+// Returning to the original scroll offset is still deliberate reader motion.
+// If a cursor disappears or rows are prepended, preserve native clamp/anchor.
+for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cursor","prepended metadata"])
+ test("Shared Media pager · wheel away and return "+change+" at "+width,async t=>{
+   const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,width,scale,"success");
+   const tab=p.locator('.shelf-tab[data-category="media"]'),pager=p.locator(".shelf-older"),pane=p.locator("#side-shared");
+   await tab.focus();for(let i=0;i<10&&!(await pager.evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
+   assert.ok(await pager.evaluate(el=>el===document.activeElement));
+   const geometry=()=>pane.evaluate(el=>({y:el.scrollTop,max:el.scrollHeight-el.clientHeight,
+     focus:document.activeElement.className,category:document.activeElement.dataset.category||""}));
+   const box=await pane.boundingBox();
+   // Native wheel reaches the actual lower boundary (fractional layout can
+   // round the reported scrollHeight/clientHeight by one CSS pixel).
+   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,3000);
+   const boundary=()=>p.waitForFunction(()=>{const e=document.querySelector("#side-shared");return Math.abs(e.scrollTop-e.scrollHeight+e.clientHeight)<=1.5;});
+   await boundary();await p.waitForTimeout(200);
+   const before=await geometry(),focus=await mediaPagerFocus(p);
+   assert.ok(before.y>40&&focus.full&&focus.hit,JSON.stringify({before,focus}));
+   const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+   t.after(()=>held.response.resolve(current));const count=queries.length;
+   const poll=p.clock.fastForward(16000);await held.started.promise;
+   assert.equal((await geometry()).focus,"shelf-panel");
+   await p.mouse.wheel(0,-3000);await p.waitForFunction(()=>document.querySelector("#side-shared").scrollTop===0);
+   const away=await geometry();assert.equal(away.y,0);
+   await p.mouse.wheel(0,3000);await boundary();await p.waitForTimeout(200);
+   const returned=await geometry();assert.equal(returned.y,before.y);
+   // Record real focus restoration and programmatic scroll operations after
+   // the reader returns. The browser picks its own anchor on row insertion.
+   await pane.evaluate(el=>{
+     window.mediaReflow={focus:[],reveals:[],writes:[]};
+     const target=node=>node.matches(".shelf-older,.shelf-newer,.shelf-retry,.shelf-tab")&&el.contains(node);
+     const focus=HTMLElement.prototype.focus,reveal=Element.prototype.scrollIntoView;
+     HTMLElement.prototype.focus=function(...args){if(target(this))mediaReflow.focus.push(el.scrollTop);return focus.apply(this,args);};
+     Element.prototype.scrollIntoView=function(...args){if(target(this))mediaReflow.reveals.push(this.className);return reveal.apply(this,args);};
+     const position=Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop");
+     Object.defineProperty(el,"scrollTop",{configurable:true,get(){return position.get.call(this);},
+       set(value){mediaReflow.writes.push(value);return position.set.call(this,value);}});
+   });
+   const items=[...Array.from({length:7},(_,i)=>({id:100-i,member_id:"eng",created_at:now-100+i,
+     media:[{id:"extra-spoken-note-"+i,mime:"audio/wav",size:12000}]})),...current.items];
+   state.held=null;held.response.resolve(change==="vanished cursor"?{...current,before:0}:{...current,items});
+   await poll;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+   const after=await geometry(),reflow=await p.evaluate(()=>mediaReflow);
+   console.log("MEDIA_READER_REFLOW",JSON.stringify({width,change,before,away,returned,after,reflow}));
+   assert.deepEqual(queries.slice(count),[{thread:"dm:eng",before:0}]);
+   assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
+   assert.equal(reflow.focus.length,1);assert.deepEqual(reflow.reveals,[]);assert.deepEqual(reflow.writes,[]);
+   assert.ok(Math.abs(after.y-reflow.focus[0])<=1,JSON.stringify({before,away,returned,after,reflow}));
+   if(change==="vanished cursor"){
+     assert.ok(after.category==="media"&&!await pager.isVisible()&&after.max>20&&
+       Math.abs(after.y-Math.min(returned.y,after.max))<=1,JSON.stringify({before,away,returned,after}));
+   }else{
+     assert.ok(after.focus==="shelf-older"&&after.y>returned.y,JSON.stringify({before,away,returned,after}));
+   }
+ });

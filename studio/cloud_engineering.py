@@ -73,7 +73,7 @@ def _job(db, row, repositories, *, detail=False):
         return dict(id=row["id"], case_id=row["case_id"], revision=row["revision"], status=status,
                     updated_at=row["updated_at"], historical=True, current=False, cancellable=False,
                     reviewable=False, reassignable=False, title="Repository registration changed",
-                    detail="Restore the original approved commit in CLOUD_REPOSITORIES and restart the worker to see this job.",
+                    detail="The historical source pin is not currently authorized. Only status is available; no worker runs this assignment.",
                     repo="", base="", registration="", head="", engineer="", calls=row["calls"],
                     sandbox_starts=row["sandbox_starts"])
     valid = latest and not historical and org_coding.applicable(db, row)

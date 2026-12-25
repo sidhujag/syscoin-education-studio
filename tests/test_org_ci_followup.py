@@ -1,5 +1,5 @@
 """Prior CI follow-up evidence is read without scheduling another repair."""
-from studio import org_ci_followup as followup, org_store as store
+from studio import org_ci_followup as followup, org_initiative, org_store as store
 from tests.test_org_initiative import PriorProposal
 from tests.historical_engineering_fixture import HEAD
 
@@ -22,7 +22,7 @@ class HistoricalFollowup(PriorProposal):
         self.restart()
         with store.database(self.path) as db:
             self.assertEqual(followup.receipt(db,1,self.now),"Private proposal #1 · declined")
-            self.assertIsNone(followup.offer(db,"rpc",1,self.now))
+            self.assertFalse(org_initiative.targets(db,self.now))
             self.assertIsNone(followup.receipt(db,25,self.now))
             self.assertEqual(db.execute("SELECT count(*) FROM org_coding").fetchone()[0],1)
             self.assertFalse(db.execute("SELECT * FROM org_grant_claims").fetchone())
@@ -31,7 +31,7 @@ class HistoricalFollowup(PriorProposal):
         self.seed(checked=False)
         with store.database(self.path) as db:
             self.assertIn("CI evidence changed",followup.receipt(db,1,self.now))
-            self.assertFalse(followup.offer(db,"rpc",1,self.now))
+            self.assertFalse(org_initiative.targets(db,self.now))
         self.update("UPDATE org_ci_followups SET proof='' WHERE job=1")
         with store.database(self.path) as db:
             self.assertIsNone(followup.receipt(db,1,self.now))

@@ -119,6 +119,31 @@ def withdraw(scope, target, reason):
     return dict(id=target,state="withdrawn")
 
 
+def _chronological(db, terms, end, limit):
+    """Seek the newest distinct current term matches, not all matching postings."""
+    if limit<=0:
+        return []
+    recent = []
+    if db.execute("SELECT 1 FROM pragma_index_list('org_field_reports') WHERE name='org_report_active'").fetchone():
+        cap = 2*limit
+        head = [r[0] for r in db.execute("""SELECT id FROM org_field_reports INDEXED BY org_report_active
+            WHERE withdrawn IS NULL AND id<? ORDER BY id DESC LIMIT ?""",(end,cap))]
+        recent = sorted({r[0] for r in db.execute("""SELECT DISTINCT t.entry
+            FROM json_each(?) w CROSS JOIN json_each(?) i CROSS JOIN org_field_terms t
+            ON t.term=w.value AND t.entry=i.value""",(encode(terms),encode(head)))},reverse=True)
+        if len(head)<cap or len(recent)>=limit:
+            return recent[:limit]
+        end = head[-1]
+    # Any entry below the first remaining distinct rows of one term
+    # is also below the global cutoff. Keep the current union semantics.
+    remaining = limit-len(recent)
+    older = {r[0] for term in terms for r in db.execute("""SELECT t.entry
+        FROM org_field_terms t CROSS JOIN org_field_reports f ON f.id=t.entry
+        WHERE t.term=? AND t.entry<? AND f.withdrawn IS NULL
+        ORDER BY t.entry DESC LIMIT ?""",(term,end,remaining))}
+    return recent + sorted(older,reverse=True)[:remaining]
+
+
 def matches(scope, query, limit=6, *, vector=None, before=None, reference=None):
     from . import org_agent_library, org_peer_resources as resources, org_semantic
     if not scope or not scope.direction or not resources._token(scope.db,scope,"knowledge"):
@@ -146,15 +171,14 @@ def matches(scope, query, limit=6, *, vector=None, before=None, reference=None):
             (org_agent_library.title_query(db,topic),end,limit))]
     else:
         with org_knowledge.literal_view(db) as index_db:
-            order = "t.entry DESC"
-            args = (end,encode(terms))
-            if before is None:
-                order = "studio_title_key(f.title)=? DESC,SUM(t.weight) DESC,t.entry DESC"
-                args += (org_agent_library.title_query(index_db,topic),)
-            ranked = [r[0] for r in index_db.execute(f"""SELECT t.entry FROM org_field_terms t
-                JOIN org_field_reports f ON f.id=t.entry WHERE f.withdrawn IS NULL AND t.entry<?
-                AND t.term IN (SELECT value FROM json_each(?))
-                GROUP BY t.entry ORDER BY {order} LIMIT ?""",(*args,limit))]
+            if before is not None:
+                ranked = _chronological(index_db,terms,end,limit)
+            else:
+                ranked = [r[0] for r in index_db.execute("""SELECT t.entry FROM org_field_terms t
+                    JOIN org_field_reports f ON f.id=t.entry WHERE f.withdrawn IS NULL AND t.entry<?
+                    AND t.term IN (SELECT value FROM json_each(?))
+                    GROUP BY t.entry ORDER BY studio_title_key(f.title)=? DESC,SUM(t.weight) DESC,t.entry DESC LIMIT ?""",
+                    (end,encode(terms),org_agent_library.title_query(index_db,topic),limit))]
     if reference is None and topic and before is None and vector and len(ranked)<limit and not query.casefold().startswith("@guides"):
         ranked.extend(org_semantic.lessons(db,vector,limit))
     found = {}

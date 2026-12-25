@@ -1086,7 +1086,7 @@ class AutomaticHandoffs(TestCase):
         with agent.store() as db:
             return tuple(db.execute("SELECT state,phase,step,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone())
 
-    def _pause_after_ordinary_selection(self,agent,goal,*,state,steps=None,synthetic=False,pause=True):
+    def _pause_after_ordinary_selection(self,agent,goal,*,state,steps=None,synthetic=False,pause=True,named=False):
         original=decisions._decide
         selected,release=Event(),Event()
         def overlap(*args,**kwargs):
@@ -1099,7 +1099,8 @@ class AutomaticHandoffs(TestCase):
         completion=dict(return_value=("home",(10,4))) if synthetic else dict(wraps=agent_models.complete)
         with patch.object(decisions,"_decide",side_effect=overlap), \
                 patch.object(agent_models,"complete",**completion) as model,ThreadPoolExecutor(1) as pool:
-            stale=pool.submit(self.cold(agent).run,decide=True,steps=steps)
+            stale=pool.submit(self.cold(agent).run,decide=True,steps=steps,
+                              **({"goal":goal} if named else {}))
             try:
                 self.assertTrue(selected.wait(15))
                 if pause:
@@ -1169,7 +1170,38 @@ class AutomaticHandoffs(TestCase):
         with agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
 
-    def test_automatic_structured_tail_does_not_survive_pause(self):
+    def test_named_ready_restricted_answer_selection_does_not_survive_recovery(self):
+        agent,goal=self._fresh_ordinary(context="minimal")
+        self._pause_after_ordinary_selection(agent,goal,state="ready",named=True,pause=False)
+        with agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+        with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            self.assertEqual(self.cold(agent).run(goal=goal,decide=True)["state"],"completed")
+            model.assert_called_once()
+
+    def test_named_ready_saved_tool_selection_does_not_survive_recovery(self):
+        f=self.fixture(Decisions)
+        agent=f.a
+        agent.synthesize("Artifact",CASES,objective=OBJECTIVE)
+        agent.prefer(LLAMA)
+        goal=agent.goal(OBJECTIVE,text="Release crate[home]",tool="Artifact")
+        f.reply("select:1",body="crate[home]")
+        original=self.cold(agent).run(goal=goal,decide=True)
+        self.assertEqual(original["state"],"ready")
+        self._pause_after_ordinary_selection(agent,goal,state="ready",steps=2,
+                                             synthetic=True,named=True,pause=False)
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_tool_runs WHERE phase='run'").fetchone())
+        with patch.object(agent_models,"complete",return_value=("home",(10,4))) as model:
+            done=self.cold(agent).run(goal=goal,decide=True,steps=2)
+            self.assertEqual((done["text"],done.get("decision")),("home",original))
+            model.assert_called_once()
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+        f.llama.request.assert_called_once()
+
+    def _structured_tail_after_recovery(self, *, named, pause):
         f=self.fixture(Decisions)
         agent=f.a
         agent.synthesize("Artifact",CASES,objective=OBJECTIVE)
@@ -1178,26 +1210,32 @@ class AutomaticHandoffs(TestCase):
         f.reply("select:1",body="crate[home]")
         ordinary,complete=decisions.agent_local.run,agent_models.complete
         selected,release=Event(),Event()
+        claims=[]
         def overlap(*args,**kwargs):
             row=self._handoff_row(agent,goal)
             self.assertEqual(row[:3],("ready","tool",1))
-            self.assertTrue(kwargs["preclaim"])
-            self.assertEqual(row[3:],(kwargs["preclaim"],0))
+            claim=kwargs.get("preclaim","")
+            claims.append(claim)
+            self.assertEqual(row[3:],(claim,0))
             selected.set(); self.assertTrue(release.wait(15))
             return ordinary(*args,**kwargs)
         def answer(route,prompt,**kwargs):
             return complete(route,prompt,**kwargs) if kwargs.get("schema") else ("home",(10,4))
         with patch.object(decisions.agent_local,"run",side_effect=overlap), \
                 patch.object(agent_models,"complete",side_effect=answer) as model,ThreadPoolExecutor(1) as pool:
-            stale=pool.submit(self.cold(agent).run,decide=True,steps=3)
+            stale=pool.submit(self.cold(agent).run,decide=True,steps=3,
+                              **({"goal":goal} if named else {}))
             try:
                 self.assertTrue(selected.wait(15))
-                self.cold(agent).pause(); self.cold(agent).resume(recover=True)
+                if pause:
+                    self.cold(agent).pause()
+                self.cold(agent).resume(recover=True)
             finally:
                 release.set()
             stopped=stale.result(15)
             self.assertEqual(stopped["state"],"ready")
             self.assertEqual(stopped["decision"]["state"],"ready")
+            self.assertTrue(claims[0])
             model.assert_called_once()
         with agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
@@ -1206,6 +1244,32 @@ class AutomaticHandoffs(TestCase):
             done=self.cold(agent).run(goal=goal,steps=2)
             self.assertEqual((done["text"],done["decision"]),("home",stopped["decision"]))
             model.assert_called_once()
+        f.llama.request.assert_called_once()
+
+    def test_automatic_structured_tail_does_not_survive_pause(self):
+        self._structured_tail_after_recovery(named=False,pause=True)
+
+    def test_named_structured_tail_does_not_survive_pause(self):
+        self._structured_tail_after_recovery(named=True,pause=True)
+
+    def test_named_structured_tail_does_not_survive_explicit_recovery(self):
+        self._structured_tail_after_recovery(named=True,pause=False)
+
+    def test_named_structured_tail_adopts_the_current_marker(self):
+        f=self.fixture(Decisions)
+        agent=f.a
+        agent.synthesize("Artifact",CASES,objective=OBJECTIVE)
+        agent.prefer(LLAMA)
+        goal=agent.goal(OBJECTIVE,text="Release crate[home]",tool="Artifact")
+        f.reply("select:1",body="crate[home]")
+        complete=agent_models.complete
+        def answer(route,prompt,**kwargs):
+            return complete(route,prompt,**kwargs) if kwargs.get("schema") else ("home",(10,4))
+        with patch.object(agent_models,"complete",side_effect=answer) as model:
+            done=self.cold(agent).run(goal=goal,decide=True,steps=3)
+            self.assertEqual((done["state"],done["text"],model.call_count),("completed","home",2))
+            self.assertEqual(done["decision"]["state"],"ready")
+        self.assertEqual(self._handoff_row(agent,goal)[3:],("",0))
         f.llama.request.assert_called_once()
 
     def test_preclaim_rollback_and_duplicate_cannot_release_adopted_lease(self):

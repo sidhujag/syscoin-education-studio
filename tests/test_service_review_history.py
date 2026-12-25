@@ -50,13 +50,23 @@ class ServiceReviewHistory(TestCase):
         def measure():
             with w.db() as db:
                 db.execute("PRAGMA query_only=ON")
-                ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
-                    rows=org_service_receipts.reviews(db)
-                finally:
-                    db.set_progress_handler(None,0)
-                return len(ticks),rows
+                counts=[]
+                previous=None
+                # First read includes the cold schema/statistics load (some
+                # SQLite builds hydrate STAT4 samples after ANALYZE). Measure
+                # the same actual query again on this snapshot to isolate work.
+                for _ in range(2):
+                    ticks=[]
+                    db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                    try:
+                        rows=org_service_receipts.reviews(db)
+                    finally:
+                        db.set_progress_handler(None,0)
+                    if previous is not None:
+                        self.assertEqual(rows,previous)
+                    counts.append(len(ticks))
+                    previous=rows
+                return tuple(counts),rows
 
         reviewed=uncertain("reviewed-unknown")
         before,=read()
@@ -110,14 +120,16 @@ class ServiceReviewHistory(TestCase):
         self.assertEqual(read(),expected)
         stale,actual=measure()
         self.assertEqual(actual,expected)
-        # An unanalyzed ordinary current archive still avoids most unrelated
-        # joins, while the analyzed state/index path seeks the sparse queue.
-        self.assertLess(stale,1100)
+        # Keep the cold archive gate and require a bounded query even before
+        # ANALYZE, without confusing one-time STAT4 hydration with the seek.
+        self.assertLess(stale[0],1100)
+        self.assertLessEqual(stale[1],small[1]+15)
         with w.db(write=True) as db:
             db.execute("ANALYZE")
         mature,actual=measure()
         self.assertEqual(actual,expected)
-        self.assertLessEqual(mature,small+15)
+        self.assertLessEqual(mature[1],small[1]+15)
+        print(f"owner review VM100 cold/warm: {small} -> {stale} -> {mature}")
 
         with w.db(write=True) as db:
             # Several genuine-shaped unresolved receipts, one with an invalid
@@ -144,6 +156,31 @@ class ServiceReviewHistory(TestCase):
                 for event,key in ids[:2]))
         expected=read()
         self.assertEqual([r["id"] for r in expected],[pending,ids[0][0],ids[1][0],reviewed])
+        # At exactly a full reviewed page and then above it, the same raw cap
+        # and checked-time/ID order apply. Neither branch may refill an invalid
+        # proof from beyond the original sixteen SQL rows.
+        for start,end in ((2,15),(15,17)):
+            with w.db(write=True) as db:
+                db.executemany("INSERT INTO org_service_reviews VALUES(?,?,?,?)",(
+                    (event,"recorded",sha256(f"review evidence {event}".encode()).hexdigest(),w.now)
+                    for event,key in ids[start:end]))
+            self.assertEqual([r["id"] for r in read()],[pending,*[e for e,k in ids[:15]]])
+        # A historical relational mismatch fails the SQL join itself;
+        # unlike an invalid digest, it must be replaced by the next raw row.
+        with w.db(write=True) as db:
+            target=db.execute("SELECT target FROM org_service_requests WHERE id=?",(ids[0][0],)).fetchone()[0]
+            db.execute("UPDATE org_service_requests SET target='historical mismatch' WHERE id=?",(ids[0][0],))
+        self.assertEqual([r["id"] for r in read()],[pending,*[e for e,k in ids[1:16]]])
+        with w.db(write=True) as db:
+            db.execute("UPDATE org_service_requests SET target=? WHERE id=?",(target,ids[0][0]))
+        with w.db(write=True) as db:
+            proof=db.execute("SELECT evidence FROM org_grant_claims WHERE id=?",(ids[0][1],)).fetchone()[0]
+            db.execute("UPDATE org_grant_claims SET evidence=? WHERE id=?",
+                       (sha256(b"nonmatching reviewed proof").hexdigest(),ids[0][1]))
+        self.assertEqual([r["id"] for r in read()],[pending,*[e for e,k in ids[1:15]]])
+        with w.db(write=True) as db:
+            db.execute("UPDATE org_grant_claims SET evidence=? WHERE id=?",(proof,ids[0][1]))
+        expected=read()
         with w.db(write=True) as db:
             db.execute("DROP INDEX org_service_due")
             schema=db.execute("PRAGMA schema_version").fetchone()[0]

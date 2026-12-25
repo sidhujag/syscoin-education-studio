@@ -15,16 +15,16 @@ def reviews(db):
         else "(SELECT NULL AS request,NULL AS checked,NULL AS observation,NULL AS evidence)")
     join=f"LEFT JOIN {reviewed} v ON v.request=r.id"
 
-    def select(source, condition, order, limit, *, review_join=""):
+    def select(source, condition, order, limit, *, review_join="", joins="JOIN", args=()):
         return db.execute(f"""SELECT r.id,r.actor,r.connection,r.action,r.operation,r.state,r.created,r.updated,
             r.claim,r.digest,r.request,r.receipt,c.grant_id,c.max_micros,c.spent_micros,c.reported,
             c.request_id,c.evidence AS proof,v.checked,v.observation,v.evidence
-            FROM {source} JOIN org_grant_claims c ON c.id=r.claim
-            JOIN org_grants g ON g.id=c.grant_id {review_join}
+            FROM {source} {joins} org_grant_claims c ON c.id=r.claim
+            {joins} org_grants g ON g.id=c.grant_id {review_join}
             WHERE r.actor=c.actor AND r.action=c.action AND r.target=c.target
               AND c.action=g.action AND c.target=g.target AND r.action IN (?,?,?)
               AND {condition}
-            ORDER BY {order} LIMIT ?""",(*org_grants.SERVICE_ACTIONS,limit)).fetchall()
+            ORDER BY {order} LIMIT ?""",(*args,*org_grants.SERVICE_ACTIONS,limit)).fetchall()
 
     source="org_service_requests r"
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='org_service_due'").fetchone():
@@ -34,8 +34,22 @@ def reviews(db):
         rows=select(f"{source} INDEXED BY org_service_due {join}",
                     "r.state='unknown' AND c.outcome='unknown' AND v.checked IS NULL","r.id",16)
         if has_reviews and len(rows)<16:
-            rows+=select("org_service_reviews v JOIN org_service_requests r ON r.id=v.request",
-                         "v.checked IS NOT NULL","v.checked DESC,r.id",16-len(rows))
+            # The reviewed head orders by its own checked time and request
+            # key. Seek only that raw page through the existing primary keys.
+            # If a historical relation was omitted by the SQL checks, the
+            # complete selector must fill its slot from later reviewed rows.
+            remaining=16-len(rows)
+            head=db.execute("""SELECT count(*) FROM (SELECT 1 FROM org_service_reviews
+                WHERE checked IS NOT NULL LIMIT ?)""",(remaining,)).fetchone()[0]
+            selected=select("""(SELECT request,checked,observation,evidence FROM org_service_reviews
+                    WHERE checked IS NOT NULL ORDER BY checked DESC,request LIMIT ?) v
+                CROSS JOIN org_service_requests r ON r.id=v.request""",
+                "v.checked IS NOT NULL","v.checked DESC,r.id",remaining,
+                joins="CROSS JOIN",args=(remaining,)) if head else []
+            if len(selected)!=head:
+                selected=select("org_service_reviews v JOIN org_service_requests r ON r.id=v.request",
+                    "v.checked IS NOT NULL","v.checked DESC,r.id",remaining)
+            rows+=selected
     else:
         # Older read-only images may not have the state index.
         rows=select(source,"((r.state='unknown' AND c.outcome='unknown') OR v.checked IS NOT NULL)",

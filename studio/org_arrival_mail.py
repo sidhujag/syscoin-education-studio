@@ -141,8 +141,8 @@ def _contact_view(snapshot, actor):
     return result
 
 
-def _contacts(db, who):
-    return _contact_view(_contact_roster(db),who["id"])
+def _contacts(db, who, *, ids=None):
+    return _contact_view(_contact_roster(db,actor=who["id"],ids=ids),who["id"])
 
 
 def _eligible_contacts(contacts, grants, actor):
@@ -830,7 +830,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         key = "post:" + identifier(data["operation"])
         recipient = identifier(data["to"])
         subject = _text(data["subject"], 125, optional=True) or "Team message"
-        if recipient not in _contacts(db, who) or type(data["needs_reply"]) is not bool:
+        if recipient not in _contacts(db, who, ids=[recipient]) or type(data["needs_reply"]) is not bool:
             raise ValueError("Choose a current contact and whether to request a reply.")
     elif action == "deliver" and set(data)-{"supersedes","delivery","attachment","reply_card"} in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
                                                _REPLY | _LOOKUP | _RECALL, _REPLY | {"app_evidence"},

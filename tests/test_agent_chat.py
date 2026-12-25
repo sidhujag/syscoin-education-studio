@@ -30,69 +30,49 @@ class Scenarios:
         self.lead,self.ada,self.bob,self.cam,self.dan=[self.clients[n] for n in ("lead","Ada","Bob","Cam","Dan")]
         self.ids={n:c.status()["member"] for n,c in self.clients.items()}
 
-    def test_exact_signed_group_history_seeks_current_stay(self):
-        from contextlib import contextmanager
-        from studio import org_agent_history as history
+    def test_selected_contact_actions_project_only_selected_relationships(self):
+        from studio import org_arrival_mail as mail
         room=self.create()
-        self.join(room,self.ada,self.cam,"current-history-cam")
-        root=self.ada.chat.post(self.ada.chat.get(room),"Before admission.",operation="history-root")["event_id"]
-        self.join(room,self.ada,self.bob,"current-history-bob")
-        initial=self.ada.chat.post(self.ada.chat.get(room),"Initial stay.",operation="history-initial")["event_id"]
-        read=lambda **kw:self.bob.history(group=str(room),**kw)
-        def measure(read):
-            work=[]
-            database=store.database
-            @contextmanager
-            def count(path,write=False):
-                with database(path,write=write) as db:
-                    db.set_progress_handler(lambda:work.append(1) or 0,100)
-                    try:yield db
-                    finally:db.set_progress_handler(None,0)
-            with patch.object(store,"database",count):
-                page=read()
-            return page,len(work)
-        small,small_work=measure(lambda:read(query="No matching phrase."))
-        self.assertEqual(small,dict(items=[],before=0))
-        self.assertEqual([r["id"] for r in read()["items"]],[initial])
-        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="history-exit")
+        self.invite(room,self.ada,self.bob,"selected-bob")
+        self.invite(room,self.ada,self.cam,"selected-cam")
+        incoming=lambda:self.bob.chat.invitations()
+        admin=lambda:self.ada.chat.get(room)
+        expected_in,expected_room=incoming(),admin()
+        def selected(read, expected):
+            with patch.object(mail,"_contact_roster",wraps=mail._contact_roster) as roster:
+                result=read()
+            self.assertCountEqual([(call.kwargs.get("actor"),call.kwargs.get("ids")) for call in roster.call_args_list],
+                                  [(self.ids[issuer],[self.ids[target]]) for issuer,target in expected])
+            return result
+        self.assertEqual(selected(incoming,[("Ada","Bob")]),expected_in)
+        self.assertEqual(selected(admin,[("Ada","Bob"),("Ada","Cam")]),expected_room)
+        request=lambda:self.bob.post(self.ids["Dan"],"Exact selected contact.",operation="selected-contact-direct")
+        posted=selected(request,[("Bob","Dan")])
+        self.assertEqual(selected(request,[("Bob","Dan")]),posted)
+        peer=self.contact(self.bob,self.dan)
+        self.assertEqual(peer["relation"],"colleague")
+        other=self.create(self.bob)
+        view=self.bob.chat.get(other)
+        def denied_invite():
+            with self.assertRaises(ValueError):
+                self.bob.chat.invite(view,peer,operation="selected-colleague-invite")
+        selected(denied_invite,[("Bob","Dan")])
+        self.dan.chat.preference(self.contact(self.dan,self.bob),"blocked",operation="selected-block")
+        def denied_post():
+            with self.assertRaises(ValueError):
+                self.bob.post(self.ids["Dan"],"Do not deliver.",operation="selected-blocked-note")
+        selected(denied_post,[("Bob","Dan")])
+        self.assertEqual(selected(request,[("Bob","Dan")]),posted)
         with self.team.db() as db:
-            sample=dict(db.execute("SELECT * FROM org_events WHERE id=?",(root,)).fetchone())
-            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
-            db.executemany("INSERT INTO org_events("+",".join(sample)+") VALUES("+",".join(":"+k for k in sample)+")",
-                           (dict(sample,id=base+i+1) for i in range(12000)))
-            db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(?,?,0)",
-                           ((base+i+1,"group:"+str(room)) for i in range(12000)))
-        self.join(room,self.ada,self.bob,"current-history-bob-again")
-        view=self.ada.chat.get(room)
-        with self.team.db() as db:
-            self.assertGreaterEqual(db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",
-                (room,self.ids["Bob"])).fetchone()[0],base+12000)
-            child=org_chat.post(db,self.team.now,dict(group_id=room,revision=view["revision"],
-                body="New child of hidden branch.",reply_to=root),actor="owner",answer=True)["event_id"]
-        current=[self.ada.chat.post(self.ada.chat.get(room),f"Current root {i}.",operation=f"history-current-{i}")["event_id"]
-                 for i in range(7)]
-        miss,large_work=measure(lambda:read(query="No matching phrase."))
-        self.assertEqual(miss,small)
-        self.assertLessEqual(large_work,small_work+500,f"exact current-stay history work: {small_work} -> {large_work}")
-        full=read()
-        self.assertEqual([r["id"] for r in full["items"]],current[::-1])
-        self.assertEqual(self.bob.history(group="Release discussion"),full)
-        first=read(limit=3);second=read(limit=3,before=first["before"]);third,last_work=measure(lambda:read(limit=3,before=second["before"]))
-        self.assertEqual(first["items"]+second["items"]+third["items"],full["items"])
-        self.assertEqual(third["before"],0)
-        self.assertLessEqual(last_work,small_work+500)
-        self.assertEqual([r["id"] for r in self.cam.history(group=str(room),query="New child")["items"]],[child])
-        self.assertEqual(self.dan.history(group=str(room)),dict(items=[],before=0))
-        with self.team.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail WHERE operation='post:selected-contact-direct'").fetchone()[0],1)
+            self.assertFalse(db.execute("SELECT 1 FROM org_arrival_mail WHERE operation='post:selected-blocked-note'").fetchone())
             db.execute("DROP INDEX org_active_role")
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
-            self.assertEqual(history.page(db,self.team.now,self.ids["Bob"],"",group=str(room),wire=True),full)
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="history-exit-again")
-        self.assertEqual(read(),dict(items=[],before=0))
-        self.join(room,self.ada,self.bob,"current-history-bob-third")
-        newest=self.ada.chat.post(self.ada.chat.get(room),"Third stay.",operation="history-third")["event_id"]
-        self.assertEqual([r["id"] for r in read()["items"]],[newest])
+        self.assertEqual(selected(incoming,[("Ada","Bob")]),expected_in)
+        self.assertEqual(selected(admin,[("Ada","Bob"),("Ada","Cam")]),expected_room)
+        with patch.object(mail,"_contact_roster",wraps=mail._contact_roster) as roster:
+            self.assertEqual(len(self.ada.chat.contacts()["items"]),4)
+        self.assertEqual(roster.call_count,1)
+        self.assertIsNone(roster.call_args.kwargs.get("ids"))
 
     def test_contact_projection_is_exact_and_bounded_by_current_edges(self):
         from studio import org_arrival_mail as mail
@@ -184,6 +164,59 @@ class Scenarios:
         self.bob.chat.leave(self.bob.chat.get(room),operation="leave-fresh")
         self.assertFalse(any(e.get("coordination",{}).get("type")=="channel.mention"
                              for page in self.bob.event_pages(limit=7) for e in page["events"]))
+
+    def test_coordination_hint_seeks_current_recipients_not_archived_audiences(self):
+        from studio import org_coord_events as coord, org_updates
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.ada.chat.post(self.ada.chat.get(room),"Current report.",operation="hint-probe",
+                           mentions=[self.ids["Bob"]])
+        with self.team.db() as db:
+            row=db.execute("SELECT event,payload FROM org_coord_events ORDER BY event DESC LIMIT 1").fetchone()
+            event=row["event"]
+            sample=db.execute("SELECT applicant,pin FROM org_coord_audience WHERE event=?",(event,)).fetchone()
+            sender=db.execute("SELECT member_id FROM org_events WHERE id=?",(event,)).fetchone()[0]
+            placed=org_updates._placed(db)
+            def check():
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    self.assertEqual(list(coord.recipients(db,self.team.now,event,placed)),[self.ids["Bob"]])
+                finally:
+                    db.set_progress_handler(None,0)
+                return len(ticks)
+            baseline=check()
+            db.execute("ANALYZE")
+            count=4000
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                ((f"hint-archive-{i}",self.ids["Ada"],f"Archived member {i}") for i in range(count)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'placed',?,?,?,1)""",
+                ((self.team.batch,f"hint-archive-{i}",f"hint-ref-{i}","old") for i in range(count)))
+            people=[r[0] for r in db.execute("SELECT id FROM org_arrivals WHERE reference LIKE 'hint-ref-%' ORDER BY id")]
+            db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
+                VALUES(?,?,'coordination','Coordination update','',?)""",
+                ((base+i+1,sender,self.team.now-100) for i in range(count)))
+            db.executemany("INSERT INTO org_coord_events VALUES(?,?)",
+                ((base+i+1,row["payload"]) for i in range(count)))
+            db.executemany("INSERT INTO org_coord_audience VALUES(?,?,?)",
+                ((applicant,base+i+1,sample["pin"]) for i,applicant in enumerate(people)))
+            # An old, no longer active recipient of this exact event is not
+            # a wake, even if its historical arrival is still marked placed.
+            db.execute("INSERT INTO org_coord_audience VALUES(?,?,?)",(people[0],event,sample["pin"]))
+            check() # exact visibility also holds with stale query statistics
+            db.execute("ANALYZE")
+            self.assertEqual(org_updates._placed(db),placed)
+            self.assertLessEqual(check(),baseline+30)
+        self.bob.chat.leave(self.bob.chat.get(room),operation="hint-leave")
+        with self.team.db() as db:
+            self.assertEqual(list(coord.recipients(db,self.team.now,event,org_updates._placed(db))),[])
+        self.join(room,self.ada,self.bob,"hint-rejoin")
+        with self.team.db() as db:
+            self.assertEqual(list(coord.recipients(db,self.team.now,event,org_updates._placed(db))),[])
 
     def test_signed_contacts_and_replay_without_optional_active_index(self):
         self.bob.post(self.ids["Dan"],"A current private DM.",operation="legacy-index-dm")
@@ -694,6 +727,70 @@ class Scenarios:
 
     def callbacks(self,client):
         return [e for e in self.typed(client) if e["coordination"]["type"]=="card.response"]
+
+    def test_exact_signed_group_history_seeks_current_stay(self):
+        from contextlib import contextmanager
+        from studio import org_agent_history as history
+        room=self.create()
+        self.join(room,self.ada,self.cam,"current-history-cam")
+        root=self.ada.chat.post(self.ada.chat.get(room),"Before admission.",operation="history-root")["event_id"]
+        self.join(room,self.ada,self.bob,"current-history-bob")
+        initial=self.ada.chat.post(self.ada.chat.get(room),"Initial stay.",operation="history-initial")["event_id"]
+        read=lambda **kw:self.bob.history(group=str(room),**kw)
+        def measure(read):
+            work=[]
+            database=store.database
+            @contextmanager
+            def count(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:yield db
+                    finally:db.set_progress_handler(None,0)
+            with patch.object(store,"database",count):
+                page=read()
+            return page,len(work)
+        small,small_work=measure(lambda:read(query="No matching phrase."))
+        self.assertEqual(small,dict(items=[],before=0))
+        self.assertEqual([r["id"] for r in read()["items"]],[initial])
+        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="history-exit")
+        with self.team.db() as db:
+            sample=dict(db.execute("SELECT * FROM org_events WHERE id=?",(root,)).fetchone())
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            db.executemany("INSERT INTO org_events("+",".join(sample)+") VALUES("+",".join(":"+k for k in sample)+")",
+                           (dict(sample,id=base+i+1) for i in range(12000)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(?,?,0)",
+                           ((base+i+1,"group:"+str(room)) for i in range(12000)))
+        self.join(room,self.ada,self.bob,"current-history-bob-again")
+        view=self.ada.chat.get(room)
+        with self.team.db() as db:
+            self.assertGreaterEqual(db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",
+                (room,self.ids["Bob"])).fetchone()[0],base+12000)
+            child=org_chat.post(db,self.team.now,dict(group_id=room,revision=view["revision"],
+                body="New child of hidden branch.",reply_to=root),actor="owner",answer=True)["event_id"]
+        current=[self.ada.chat.post(self.ada.chat.get(room),f"Current root {i}.",operation=f"history-current-{i}")["event_id"]
+                 for i in range(7)]
+        miss,large_work=measure(lambda:read(query="No matching phrase."))
+        self.assertEqual(miss,small)
+        self.assertLessEqual(large_work,small_work+500,f"exact current-stay history work: {small_work} -> {large_work}")
+        full=read()
+        self.assertEqual([r["id"] for r in full["items"]],current[::-1])
+        self.assertEqual(self.bob.history(group="Release discussion"),full)
+        first=read(limit=3);second=read(limit=3,before=first["before"]);third,last_work=measure(lambda:read(limit=3,before=second["before"]))
+        self.assertEqual(first["items"]+second["items"]+third["items"],full["items"])
+        self.assertEqual(third["before"],0)
+        self.assertLessEqual(last_work,small_work+500)
+        self.assertEqual([r["id"] for r in self.cam.history(group=str(room),query="New child")["items"]],[child])
+        self.assertEqual(self.dan.history(group=str(room)),dict(items=[],before=0))
+        with self.team.db() as db:
+            db.execute("DROP INDEX org_active_role")
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            self.assertEqual(history.page(db,self.team.now,self.ids["Bob"],"",group=str(room),wire=True),full)
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="history-exit-again")
+        self.assertEqual(read(),dict(items=[],before=0))
+        self.join(room,self.ada,self.bob,"current-history-bob-third")
+        newest=self.ada.chat.post(self.ada.chat.get(room),"Third stay.",operation="history-third")["event_id"]
+        self.assertEqual([r["id"] for r in read()["items"]],[newest])
 
     def test_amendment_cannot_reveal_prejoin_message_or_replace_another_author(self):
         room=self.create()

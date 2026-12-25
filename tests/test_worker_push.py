@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 from starlette.websockets import WebSocketDisconnect
 
 from studio import agent_arrival as wire, client_stream as client, cloud_worker_stream as server
-from studio import cloud_operator_live, cloud_ring
+from studio import client_ring, cloud_operator_live, cloud_ring
 from studio import org_arrival_context, org_arrival_mail, org_arrival_media, org_store as store, pg_workspace
 from tests import test_worker_stream as sockets
 from tests.independent_fixtures import _Pool, _Workspace
@@ -249,11 +249,13 @@ class Push(TestCase):
         done, stop = Event(), Event()
         interactions = []
 
-        async def listen(service, link, serve):
+        async def listen(service, link, serve, *, stop_after):
             try:
                 self.assertIs(service, self.f.service)
                 self.assertEqual(link["member"], "coordinator")
+                self.assertFalse(stop_after())
                 result = await serve("ticket", {"mode":"test"}, "fake offer", worker_turn={"fixture":"relay"})
+                self.assertFalse(stop_after())
                 interactions.append(result)
                 done.set()
                 await asyncio.Event().wait()
@@ -316,8 +318,18 @@ class Push(TestCase):
 
     def test_listener_reconnects_with_bounded_backoff_without_opening_calls(self):
         failures = [ConnectionError()] * 7 + [None]
-        with patch.object(cloud_ring, "listen", side_effect=failures), patch.object(
+        async def reconnect():
+            send=AsyncMock()
+            async with client_ring.Router(send) as router:
+                await server._voice(self.f.service, {}, router)
+                self.assertFalse(router.exhausted)
+                self.assertIsNone(router.current)
+                self.assertFalse(router.seen)
+                send.assert_not_awaited()
+        with patch.object(cloud_ring, "listen", side_effect=failures) as listen, patch.object(
                 cloud_operator_live, "_private") as private, patch.object(asyncio, "sleep", AsyncMock()) as pause:
-            asyncio.run(server._voice(self.f.service, {}, None))
+            asyncio.run(reconnect())
         self.assertEqual([c.args[0] for c in pause.await_args_list], [1, 2, 4, 8, 16, 30, 30])
+        self.assertEqual(listen.await_count,8)
+        self.assertTrue(all(not call.kwargs["stop_after"]() for call in listen.await_args_list))
         private.assert_not_called()

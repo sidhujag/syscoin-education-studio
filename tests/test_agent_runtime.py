@@ -341,3 +341,122 @@ class Personal(TestCase):
         self.assertEqual(json.loads(output.getvalue())["active_version"], 1)
         goal = self.restore().goal(QUESTION, tool="crate", text=LOG, selection=source_ref.records(LOG, by_format=True))
         self.assertEqual(Agent(self.root / "copy.db").run(goal=goal, steps=3)["text"], "stdio")
+
+
+class ProvideReceiptRecovery(TestCase):
+    postgres=False
+    route="llama:provide-recovery"
+
+    def setUp(self):
+        if self.postgres:
+            from tests.pg_fixture import pg_pool
+            from studio.agent_postgres import Postgres
+            from studio.pg_store import Pool
+            pool=self.enterContext(pg_pool())
+            with pool.connection() as db:
+                schema=db.execute("SELECT current_schema()").fetchone()[0]
+            key=os.urandom(32)
+            path=Postgres(pool,"provide-receipt",key)
+            def cold():
+                fresh=Pool(pool.fixture_dsn,schema=schema)
+                self.addCleanup(fresh.close)
+                return Agent(Postgres(fresh,"provide-receipt",key))
+            self.cold=cold
+        else:
+            for name in ("socket.socket.connect","socket.getaddrinfo"):
+                self.enterContext(patch(name,side_effect=AssertionError("Offline only.")))
+            path=Path(self.enterContext(TemporaryDirectory()))/"worker"
+            self.cold=lambda:Agent(path)
+        self.a=Agent.create(path,"Worker")
+
+    def grant(self):
+        with self.a.store(write=True) as db:
+            agent_inference.grant(db,self.a.actor,route=self.route,private=True,calls=3,payer="own")
+        self.a.prefer(self.route)
+
+    def question_needing_evidence(self):
+        goal=self.a.goal(QUESTION)
+        self.assertEqual(self.a.run(goal=goal)["state"],"help")
+        self.grant()
+        return goal
+
+    def proof(self,goal):
+        with self.a.store() as db:
+            row=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+            key=agent_local._step(self.a.identity,row).key
+            return (key,tuple(row[k] for k in ("brief","state","phase","step","lease")),
+                    agent_inference.receipt(db,self.a.actor,key),
+                    list(map(tuple,db.execute("SELECT * FROM checkpoints WHERE goal=? ORDER BY step",(goal,)))),
+                    list(map(tuple,db.execute("SELECT usage_ref,state FROM org_cost_usage ORDER BY rowid"))))
+
+    def test_provide_preserves_current_completed_uncheckpointed_answer(self):
+        goal=self.question_needing_evidence()
+        old="The previous answer refers to the original question only."
+        with patch.object(agent_models,"complete",return_value=(old,(20,5))) as model:
+            with patch.object(agent_local.Personal,"_save",side_effect=RuntimeError("Lost checkpoint")):
+                with self.assertRaisesRegex(RuntimeError,"Lost checkpoint"):
+                    self.a.run(goal=goal)
+            before=self.proof(goal)
+            self.assertEqual(before[1],("","help","answer",0,""))
+            self.assertEqual((before[2]["state"],before[2]["text"]),("completed",old))
+            self.assertFalse(before[3])
+            with self.assertRaisesRegex(ValueError,"Recover the original model receipt"):
+                self.cold().provide(goal,LOG)
+            self.assertEqual(self.proof(goal),before)
+            self.assertEqual(self.cold().run(goal=goal)["text"],old)
+            model.assert_called_once()
+
+    def test_provide_preserves_current_unknown_uncheckpointed_answer(self):
+        goal=self.question_needing_evidence()
+        infer=agent_local.Personal.infer
+        def lost_status(driver,step):
+            try:
+                return infer(driver,step)
+            except agent_local._Wait as wait:
+                self.assertEqual(wait.state,"unknown")
+                raise RuntimeError("Lost status checkpoint") from None
+        with patch.object(agent_models,"complete",side_effect=TimeoutError("Lost reply")) as model:
+            with patch.object(agent_local.Personal,"infer",lost_status):
+                with self.assertRaisesRegex(RuntimeError,"Lost status checkpoint"):
+                    self.a.run(goal=goal)
+            before=self.proof(goal)
+            self.assertEqual(before[1],("","help","answer",0,""))
+            self.assertEqual(before[2]["state"],"unknown")
+            with self.assertRaisesRegex(ValueError,"Recover the original model receipt"):
+                self.cold().provide(goal,LOG)
+            self.assertEqual(self.proof(goal),before)
+            self.assertEqual(self.cold().run(goal=goal)["state"],"unknown")
+            verified="Authenticated answer to the original question."
+            with self.a.store(write=True) as db:
+                agent_inference.reconcile(db,self.a.actor,before[0],now=agent_local.now(),
+                    evidence="verified:original",spent_micros=0,text=verified)
+            self.assertEqual(self.cold().run(goal=goal)["text"],verified)
+            model.assert_called_once()
+
+    def test_no_receipt_and_prior_completed_clarification_allow_providing_evidence(self):
+        self.grant()
+        goal=self.a.goal(QUESTION,text="Package identity needs more evidence.")
+        answer=dict(action="clarify",text="Supply the build log.",next="keep")
+        with patch.object(agent_models,"complete",return_value=(json.dumps(answer),(20,5))) as model:
+            choice=self.a.run(goal=goal,route=self.route,decide=True)
+            self.assertEqual(choice["state"],"help")
+            model.assert_called_once()
+        old_key=agent_local.decision_key(self.a.identity,goal,0)
+        with self.a.store() as db:
+            original=agent_inference.receipt(db,self.a.actor,old_key)
+            self.assertEqual(original["state"],"completed")
+        self.a.prefer("bm25:passages")
+        other=self.a.goal(QUESTION)
+        self.assertEqual(self.a.run(goal=other)["state"],"help")
+        # Neither this other goal's receipt nor the clarification at an older
+        # step belongs to the exact answer input we are supplying now.
+        for pending in (other,goal):
+            self.cold().provide(pending,LOG)
+            self.assertEqual(self.cold().run(goal=pending,route="bm25:passages")["text"],LOG.splitlines()[1])
+        with self.a.store() as db:
+            self.assertEqual(agent_inference.receipt(db,self.a.actor,old_key),original)
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+class PostgresProvideReceiptRecovery(ProvideReceiptRecovery):
+    postgres=True

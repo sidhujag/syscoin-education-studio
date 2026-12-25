@@ -439,16 +439,24 @@ class Agent:
     def provide(self, goal, text, *, selection=None):
         """Supply missing evidence for an unanswered local question."""
         with self.store(write=True) as db:
-            if not db.execute("""UPDATE goals SET brief=?,state='ready',reason=''
+            row=db.execute("""SELECT id,phase,step FROM goals
                     WHERE id=? AND state='help' AND lease='' AND (phase='answer'
                         OR (trim(brief)='' AND memories='[]' AND
                             ((phase='plan' AND arguments='null')
-                              OR (phase='learn' AND json_extract(arguments,'$.input') IS NULL))))""",
-                    (plain(text, 59000), goal)).rowcount:
+                              OR (phase='learn' AND json_extract(arguments,'$.input') IS NULL))))""",(goal,)).fetchone()
+            if not row:
                 raise ValueError("Choose a question that needs evidence.")
+            # The receipt can commit before the goal moves out of help.
+            # Replacing its input would make cold recovery answer a new brief
+            # using the old inference, or leave an uncertain request hidden.
+            key=agent_local._step(self.identity,row).key
+            if db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
+                    AND state IN ('completed','unknown')""",(self.actor,key)).fetchone():
+                raise ValueError("Recover the original model receipt before replacing its evidence.")
+            db.execute("UPDATE goals SET brief=?,state='ready',reason='' WHERE id=?",(plain(text,59000),goal))
             if selection is not None:
                 from . import source_ref
-                if db.execute("SELECT phase='answer' FROM goals WHERE id=?", (goal,)).fetchone()[0]:
+                if row["phase"]=="answer":
                     raise ValueError("Choose a tool or examples to select an input passage.")
                 source_ref.resolve(text, None, selection)
                 _input(db, goal, selection)

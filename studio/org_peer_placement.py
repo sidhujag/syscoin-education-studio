@@ -190,7 +190,9 @@ def _brief(packet):
     # The full original remains available by the same stamped reference.
     # Share the space fairly across long fields, including multibyte names.
     def excerpt(item, n, labels):
-        brief=deepcopy(item)
+        # Pending profiles contain only flat display fields; current evidence
+        # has nested text and receipt pointers that must stay independent.
+        brief=deepcopy(item) if item["current"] else dict(item)
         if item["current"]:
             task=brief["evidence"].get("task_work",{})
             fields=((task,"interest"),(task,"volunteer"),(task.get("review",{}),"body"))

@@ -231,7 +231,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     let serial=0;
     search.oninput=()=>{++serial;clearTimeout(view.timer);stopReading();list.replaceChildren();view.timer=setTimeout(find,120);};
     search.onkeydown=e=>{
-      if(e.key==="ArrowDown")list.querySelector("button")?.focus();
+      if(e.key==="ArrowDown"&&!e.isComposing&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey)list.querySelector("button")?.focus();
     };
     view.refresh=()=>{clearTimeout(view.timer);find();};
     find();

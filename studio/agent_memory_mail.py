@@ -167,7 +167,7 @@ def _pointer(page, event):
         if not all(isinstance(f, str) for f in fields):
             continue
         return dict(used=[], topic="Studio conversation", insight="", summary="", importance=1,
-                    terms=sorted(memory._terms(" ".join(fields)))[:36], parents=[],
+                    terms=sorted(memory._terms(" ".join(fields)))[:36], literal_terms=True, parents=[],
                     origins=dict(events={str(item["id"]): memory.stamp(item)}))
     return {}
 
@@ -194,7 +194,7 @@ def sending(db, request, data, page, *, app_pointer=None,local_history=False,rel
             previous = saved.get("pointers", {}).get(key)
             saved["draft"] = dict(topic="Studio app",
                 insight="Check the matching app again for current information.", summary="",
-                used=[previous] if previous else [], importance=1, parents=[], terms=terms,
+                used=[previous] if previous else [], importance=1, parents=[], terms=terms, literal_terms=True,
                 origins=dict(events={str(data["event"]): saved["event_check"]}, apps={key: True}))
     db.execute("UPDATE agent_pending_insights SET data=?,checksum=? WHERE request=?",
                (encode(saved), digest(data), request))

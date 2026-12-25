@@ -263,11 +263,11 @@ function runPreview({api,form,fields,evidence,item,decision,registry,current,cha
 // Work is polled. Keep edits and the exact request for an unconfirmed save
 // outside the refreshed list. A newer version can never inherit an old vote.
 export function researchPanel({api,refresh,ready,version,memberName}){
-  let dialog,receiptDialog,shown,benchmarks=[],registry;
+  let dialog,receiptDialog,shown,benchmarks=[],registry,rendered;
   const outdated=new Map();
   const panel=$("research-scopes");
   function clear(){
-    shown=null;receiptDialog=null;benchmarks=[];registry=null;
+    shown=null;receiptDialog=null;benchmarks=[];registry=null;rendered=null;
     outdated.clear();
     if(dialog){dialog.close();dialog.remove();dialog=null;}
     panel.hidden=true;
@@ -452,7 +452,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         }
         return;
       }
-      shown=null;benchmarks=[];registry=null;outdated.clear();
+      shown=null;benchmarks=[];registry=null;rendered=null;outdated.clear();
       panel.hidden=true;panel.replaceChildren();
       return;
     }
@@ -461,6 +461,13 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     for(const [id,revision] of outdated){
       if(!items.some(v=>v.scope_id===id&&v.scope_revision===revision))outdated.delete(id);
     }
+    // Other Work updates need not replace this historical reading pane.
+    // Compare the complete scope/registry and displayed roster labels so an
+    // unchanged projection keeps its text selection and existing controls.
+    const projection=JSON.stringify([items,benchmarks,registry,[...outdated],items.map(item=>[
+      memberName(item.author),item.reason?(item.reviewer==="owner"?"You":memberName(item.reviewer)):null])]);
+    if(rendered===projection&&!panel.hidden&&panel.childElementCount)return;
+    rendered=null;
     const focused=panel.contains(document.activeElement)?document.activeElement.dataset.action||"":"";
     function action(label,decision,item,cls){
       const el=button(label,()=>edit(items,decision,item),cls);
@@ -505,6 +512,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       row.append(buttons);panel.append(row);
     }
     if(focused)restore(focused);
+    rendered=projection;
   }
   return {draw,clear};
 }

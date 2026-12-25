@@ -102,6 +102,77 @@ class Standing(TestCase):
     def test_current_owner_evidence_is_independent_of_retired_roster_size_postgres(self):
         self._bounded_owner_evidence(postgres=True)
 
+    def test_current_owner_contribution_branches_seek_the_selected_author(self):
+        self._bounded_contribution_author(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL")
+    def test_current_owner_contribution_branches_seek_the_selected_author_postgres(self):
+        self._bounded_contribution_author(postgres=True)
+
+    def _bounded_contribution_author(self, *, postgres):
+        from studio import org_peers
+        c = self.fixture(tasks.Tasks)
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=c.p.path.read_bytes()):
+                c.p.path=c.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        actor=c.dan.sync()["actor"]
+        contribution=c.post(c.dan,tasks.recipe(c.key))
+        other=c.post(c.bob,dict(tasks.need(),title="Separate build requirement"))
+        sample=c.post(c.cam,tasks.recipe(other))
+
+        def profile():
+            with store.database(c.p.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    view=org_standing.view(db,actor,c.p.now)
+                finally:
+                    db.set_progress_handler(None,0)
+                return view,len(ticks)
+
+        def index_state():
+            with store.database(c.p.path) as db:
+                return (bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_contribution_author'").fetchone()),
+                        db.execute("SELECT count(*) FROM org_peer_entries").fetchone()[0])
+
+        original,_=profile()
+        self.assertEqual(original["work"]["contributions"],1)
+        self.assertTrue(index_state()[0])
+        with c.p.db() as db:
+            db.execute("DROP INDEX org_peer_contribution_author")
+            entry=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(sample,)).fetchone())
+            del entry["id"]
+            # A previously restored store can retain many current, unrelated
+            # public contributions. The owner only selected Dan's profile.
+            import json
+            details=json.loads(entry["details"])
+            db.executemany(f"INSERT INTO org_peer_entries({','.join(entry)}) VALUES({','.join('?' for _ in entry)})",
+                (tuple(dict(entry,details=store.compact(dict(details,title=f"Other method {n}"))).values())
+                 for n in range(12000)))
+        old,work=profile()
+        self.assertEqual(old,original)
+        before=index_state()
+        self.assertFalse(before[0]) # The legacy profile read is still passive.
+        add=org_peers.Board.add
+        def interrupted(board,item):
+            add(board,item)
+            raise RuntimeError("Rollback contribution")
+        extra=dict(tasks.recipe(other),title="Another checked method",body="Separate checked example.")
+        with patch.object(org_peers.Board,"add",interrupted),self.assertRaisesRegex(RuntimeError,"Rollback contribution"):
+            c.post(c.cam,extra)
+        self.assertEqual(index_state(),before)
+        c.post(c.cam,extra)
+        self.assertEqual(index_state(),(True,before[1]+1))
+        after,seek=profile()
+        self.assertEqual(after,original)
+        self.assertLess(seek,work*3//4)
+        c.dan.withdraw(contribution,grant=c.dan.sync()["grant"],operation="withdraw-profile")
+        self.assertIsNone(profile()[0]["work"])
+
     def _bounded_owner_evidence(self, *, postgres):
         from studio import org_library_view, org_peer_access, org_peers
         c=records.SignedRecords()

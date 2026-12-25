@@ -304,10 +304,19 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.current_private=True
         self.assertTrue(agent_arrival.voice(self.worker.agent,self.worker.f.send,enabled=True,worker=True)["worker"])
         service=NS(config=NS(deployment="test-build"),vault=NS(metadata=lambda:dict(revision=1)))
+        interleaved=[]
         def exchange(packet):
-            with self.worker.f.db() as db:
-                return org_arrivals.exchange(db,self.worker.now,packet,deployment="test-build",
+            read_only=org_arrivals.read_only(packet)
+            with org_store.database(self.worker.f.path,write=not read_only) as db:
+                if read_only:db.execute("PRAGMA query_only=ON")
+                response=org_arrivals.exchange(db,self.worker.now,packet,deployment="test-build",
                   handler=partial(org_arrival_mail.handle,service=service))
+            if "tool" in packet["data"]:
+                # Force the remote watchdog to check while the committed
+                # tool's exact receipt is still awaiting its local ACK.
+                self.assertTrue(self.grant.observer_current())
+                interleaved.append(packet["data"]["tool"]["call_id"])
+            return response
         exchange.studio_origin=self.worker.f.send.studio_origin
         self.enterContext(patch.object(agent_arrival,"https",return_value=exchange))
         browser = RTCPeerConnection(RTCConfiguration(iceServers=[]))
@@ -335,6 +344,9 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(terminal,dict(type="session.closed",reason="close_requested",usage=dict(seconds=7)))
             await browser.close()
             await self.ledger()
+            self.assertEqual(interleaved,["t0"])
+            with self.worker.f.db() as db:
+                self.assertEqual([r[0] for r in db.execute("SELECT request FROM org_voice_tools")],["t0"])
 
     @unittest.skipUnless(os.environ.get("STUDIO_TEST_RTC")=="1", "Requires local WebRTC")
     async def test_authenticated_complete_user_message_is_memory_before_billing(self):

@@ -123,6 +123,11 @@ def host_probe(action, data):
     """Only an exact read-only observation can reuse the current serial."""
     if not isinstance(data,dict):
         return False
+    # The call watchdog only reads current exact authority. Consuming a
+    # serial here can supersede a concurrently committed worker tool reply.
+    if action=="voice" and set(data)=={"ticket","observer"}:
+        return (data["observer"] is True and isinstance(data["ticket"],str)
+                and bool(re.fullmatch(r"[a-zA-Z0-9_-]{20,96}",data["ticket"])))
     if action=="appearance" and data.get("observe") is True:
         return (set(data)=={"action","observe"} and data["action"]=="status"
                 or set(data)=={"action","observe","revision","part"} and data["action"]=="read"

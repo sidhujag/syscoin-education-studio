@@ -581,7 +581,7 @@ export function createApps(host){
   frame.setAttribute("role","region");frame.ariaLabel="Apps";
   body.append(main);frame.append(top,tabs,body,bar);host.root.replaceChildren(frame);
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
-  const cards=new Map();
+  const cards=new Map(),contactChecks=new WeakMap();
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
   let discovery=false,reloadSearch,settingsChange=0,checking,providerView;
   const installs=new Map();
@@ -1269,21 +1269,9 @@ export function createApps(host){
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
       if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
         node("small","",operatorGroupEvidence(hit.checks,hit.uses)));
-      if(kind!=="person"||!host.owner||!host.openPerson)return result;
-      const info=status(),direct=button("Message",async()=>{
-        if(!live(token)||!direct.isConnected||direct.disabled)return;
-        direct.disabled=true;progressInStatus(info,"Opening…","Still opening…");
-        const current=()=>live(token)&&direct.isConnected;
-        try{
-          await exactMatch(ref);
-          if(current()&&[direct,document.body].includes(document.activeElement))
-            info.textContent=host.openPerson(id,false)||"";
-          else if(current())info.textContent="";
-        }catch(e){if(current())info.textContent=message(e);}
-        finally{direct.disabled=false;if(current())recoverFocus(direct);}
-      },"ap-link");
-      direct.ariaLabel="Message "+hit.title;direct.dataset.returnKey="message:"+id;
-      return div("person-result",result,direct,info);
+      if(kind!=="person")return result;
+      const contact=contactAction(id,token,{ref});
+      return contact.length?div("person-result",result,...contact):result;
     }
     const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published methods or tools found.":"No apps available here."});
     if(v.searchOnOpen&&live(token)){
@@ -1335,6 +1323,82 @@ export function createApps(host){
       hit.version!==ref.version)throw changedMatch();
     return hit;
   }
+  // Discovery identifies public authors, not a contact grant. A person may
+  // still have published evidence after leaving the Team. The same current
+  // roster and exact identity check serve search, profiles and source authors.
+  const contactMember=id=>host.owner&&host.openPerson&&host.members?.()?.get(id);
+  function contactAction(id,token,{ref={kind:"person",id},source,profile=false,cls="ap-link",title}={}){
+    const member=contactMember(id);
+    if(!member)return [];
+    const eligible=()=>contactMember(id)?.name===member.name;
+    const info=status(),direct=button(title||(profile?"Open profile":"Message"),async()=>{
+      if(!live(token)||!direct.isConnected||direct.disabled||direct.hidden)return;
+      if(!eligible()){check();return;}
+      const current=()=>live(token)&&direct.isConnected&&!direct.hidden;
+      const focused=document.activeElement===direct;
+      const reveal=focused&&elementPlacement(direct)?.full;
+      const pane=direct.closest(".ap-scroll,.ap-bar");
+      // The new status may fall below a short pane even when the triggering
+      // control was completely visible. Move only its own scrollport.
+      function revealStatus(){
+        if(!pane||!info.getClientRects().length)return;
+        const rect=info.getBoundingClientRect(),box=pane.getBoundingClientRect();
+        const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
+        if(rect.top<top||rect.height>pane.clientHeight)pane.scrollTop+=Math.floor(rect.top-top);
+        else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
+      }
+      progressInStatus(info,"Opening…","Still opening…");
+      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});if(reveal)revealStatus();}
+      const scroll=pane?.scrollTop;
+      let owned=focused&&document.activeElement===info;
+      const abandon=()=>{owned=false;};
+      if(owned)info.addEventListener("blur",abandon,{once:true});
+      const follows=()=>current()&&(owned&&document.activeElement===info||
+        !focused&&[direct,document.body].includes(document.activeElement));
+      direct.disabled=true;
+      try{
+        if(source){
+          const {item}=await host.knowledge(source.key);
+          if(!current())return;
+          if(item?.key!==source.key||item.kind!==source.kind||item.author!==id||
+            item.revision!==source.revision||item.version!==source.version)throw changedMatch();
+        }
+        const hit=await exactMatch(ref);
+        if(current()){
+          const now=contactMember(id);
+          if(!now||now.name!==member.name||hit.title!==member.name)throw changedMatch();
+          info.textContent=follows()?host.openPerson(id,profile)||"":"";
+        }
+      }catch(e){
+        if(current()){
+          const show=owned&&document.activeElement===info&&reveal&&pane?.scrollTop===scroll;
+          info.textContent=message(e);
+          if(show)revealStatus();
+        }
+      }
+      finally{
+        info.removeEventListener("blur",abandon);
+        direct.disabled=false;
+        if(current()&&owned&&document.activeElement===info){
+          // Keep a readable status focused when returning to the button would
+          // put the keyboard focus outside the pane.
+          if(!info.textContent||elementPlacement(direct)?.full)direct.focus({preventScroll:true});
+        }
+        else if(current()&&!focused)recoverFocus(direct);
+      }
+    },cls);
+    if(!profile)direct.ariaLabel="Message "+member.name;
+    direct.dataset.returnKey=(profile?"profile:":"message:")+id;
+    direct.dataset.contact=id;
+    function check(){
+      if(eligible()||direct.hidden)return;
+      info.textContent="This contact changed. Refresh results.";
+      if(document.activeElement===direct){info.tabIndex=-1;info.focus({preventScroll:true});}
+      direct.hidden=true;
+    }
+    contactChecks.set(direct,check);
+    return [direct,info];
+  }
   async function matchPage({ref},token){
     const {kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
     function action(title,go){
@@ -1367,6 +1431,8 @@ export function createApps(host){
         node("p","ap-reading",item.body));
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
+      const author=["method","tool","note"].includes(kind)&&contactMember(item.author);
+      if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+author.name}));
       if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
       return;
     }
@@ -1380,11 +1446,9 @@ export function createApps(host){
         row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
           ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
       main.append(button("Published methods & tools",()=>push({kind:"directory",title:"Published by "+hit.title,author:id}),"ap-link"));
-      action("Open profile",async()=>{
-        await exact();
-        if(live(token)&&(host.root.contains(document.activeElement)||document.activeElement===document.body))
-          return host.openPerson(id);
-      });
+      const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary"});
+      if(contact.length)bar.append(...contact);
+      else main.append(hint("This published contributor is not currently in the Team."));
     }
     if(kind!=="app"&&kind!=="operation")return;
     const operation=kind==="operation";
@@ -2511,7 +2575,7 @@ export function createApps(host){
     const box=div("card",header,resultBody(c),hint(c.audience));
     box.setAttribute("role","group");box.ariaLabel=line(c.name,"Shared by "+c.author);
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
-    let sent=c.sent===true;
+    let sent=c.sent===true,editing=null;
     if(interactive)box.append(actions,editor,notice);
     if(!full)box.append(button("Open",e=>openCard(c,false,e.currentTarget),"ap-open"));
     slot.replaceChildren(box);
@@ -2531,10 +2595,19 @@ export function createApps(host){
     function choose(action,trigger){
       const job=votes.get(c.event),context=host.origin(slot);
       if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done)return;
+      if(editing?.action===action.id&&editing.fields.form.isConnected){
+        focus(editing.fields.form.querySelector("input,select,textarea")||editing.fields.run);
+        return;
+      }
+      if(editing?.draft.size&&editing.fields.form.isConnected){
+        notice.textContent="Finish or cancel this response before choosing another.";
+        if(document.activeElement===trigger)focus(editing.cancel);
+        return;
+      }
       if(job?.done)votes.delete(c.event);
       notice.textContent="";
-      const fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
-        new Map(),values=>{
+      const draft=new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
+        draft,values=>{
           if(!fields.form.isConnected||!mounted())return;
           // Match the signed response bound before removing the editable form.
           if(new TextEncoder().encode(JSON.stringify(values)).length>2000){
@@ -2542,10 +2615,13 @@ export function createApps(host){
           }
           send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
         },null,{author:c.author,again:sent});
+      const cancel=button("Cancel",()=>{
+        const owned=editor.contains(document.activeElement);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
+      },"ap-link");
+      editing={action:action.id,draft,fields,cancel};
       editor.replaceChildren(fields.form);
-      if(fields.run)editor.append(fields.run,button("Cancel",()=>{
-        const owned=editor.contains(document.activeElement);editor.replaceChildren();render();if(owned)focus(trigger);
-      },"ap-link"));
+      if(fields.run)editor.append(fields.run);
+      editor.append(cancel);
       if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
     }
     function render(attempt,item,error){
@@ -2561,7 +2637,7 @@ export function createApps(host){
         return;
       }
       if(job.done)sent=true;
-      editor.replaceChildren();
+      editing=null;editor.replaceChildren();
       notice.textContent=job.done?"Sent privately.":job.pending?"Sending privately…":"Delivery unconfirmed.";
       let retry;
       if(!job.done&&!job.pending){
@@ -2597,5 +2673,8 @@ export function createApps(host){
     }
   }
   return {open,find,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear,
-    refreshMembers(){for(const input of host.root.querySelectorAll('input[role="combobox"]'))memberFields.get(input)?.();}};
+    refreshMembers(){
+      for(const input of host.root.querySelectorAll('input[role="combobox"]'))memberFields.get(input)?.();
+      for(const control of host.root.querySelectorAll("button[data-contact]"))contactChecks.get(control)?.();
+    }};
 }

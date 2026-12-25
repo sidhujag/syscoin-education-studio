@@ -58,9 +58,9 @@ def _contact_roster(db):
     head=org_roster.coordinator(db)
     # All currently placed colleagues are discoverable. Restrict the
     # historical arrival/reader probes to active roster IDs, not the archive.
-    roster={r["id"]:dict(r) for r in db.execute("""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id,
+    roster={r["id"]:dict(r) for r in db.execute(f"""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id,
         EXISTS(SELECT 1 FROM org_minds b WHERE b.id=m.id) AS mind
-        FROM org_members m INDEXED BY org_active_role WHERE m.active=1 ORDER BY m.rowid""")}
+        FROM {org_roster.active_source(db,"m")} WHERE m.active=1 ORDER BY m.rowid""")}
     args=(store.compact(list(roster)),)
     readers={r[0] for r in db.execute("SELECT member_id FROM org_reading WHERE member_id IN (SELECT value FROM json_each(?))",args)}
     siblings=None

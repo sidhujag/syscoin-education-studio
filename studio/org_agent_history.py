@@ -150,7 +150,7 @@ def _candidates(db, params, names):
     yield from merge(*streams,key=lambda r:r["id"],reverse=not forward)
 
 
-def _items(db, now, params, names, terms):
+def _items(db, now, params, names, terms, *, annotate=True):
     actor = params["actor"]
     rows = _candidates(db, params, names)
     if terms:
@@ -204,7 +204,8 @@ def _items(db, now, params, names, terms):
                 item["reply_to"]=row["reply_to"]
             if not terms or _matches(terms, item["name"], item["title"], row["subject"], item["text"]):
                 projected.append(item)
-        org_chat_sources.annotate(db,now,actor,projected)
+        if annotate:
+            org_chat_sources.annotate(db,now,actor,projected)
         yield from projected
 
 
@@ -534,7 +535,8 @@ def _event_view(db,now,applicant,after,limit,*,ids=None):
     # existing eligible delivery, not arbitrary private historical text.
     from . import org_arrival_mail, org_shared_work
     who, names = store.member(db,actor), _names(db)
-    visible = {item["id"]:item for item in islice(_items(db,now,params,names,()),limit)}
+    # Replay annotates the combined history and incoming-only delivery once.
+    visible = {item["id"]:item for item in islice(_items(db,now,params,names,(),annotate=False),limit)}
     for mail in org_arrival_mail._incoming(db,now,who,applicant,org_shared_work.access(db),
                                          replay_after=after,replay_limit=limit,scope=scope,candidates=ids):
         if mail["id"] in visible:

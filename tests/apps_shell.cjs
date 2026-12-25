@@ -949,7 +949,7 @@ test("A late chooser search cannot replace a newer result, even with long labels
   await p.locator(".ap-form").waitFor();assert.deepEqual(writes,[]);
 });
 
-for(const role of ["owner","participant"])for(const width of [320,1320])for(const mode of ["same","removed","newer","clipped","failure","refocus","blur","query","superseded","dismiss","resize","pending wheel","pending wheel return"])test("Pass53 chooser passive exact keyboard "+role+" "+width+" "+mode,async t=>{
+for(const role of ["owner","participant"])for(const width of [320,1320])for(const mode of ["same","removed","newer","clipped","failure","refocus","blur","query","superseded","dismiss","resize","pending wheel","pending wheel return","native Tab","native Shift+Tab"])test("Pass53 chooser passive exact keyboard "+role+" "+width+" "+mode,async t=>{
  const {p,dm,state,app,requests,writes,channel}=await mount(t,{role,width,height:mode.startsWith("pending wheel")?240:380});if(role==="owner")await dm();
  const items=[app,...Array.from({length:7},(_,i)=>({...app,id:"fixture-"+i,name:"App "+(i+1)}))];let gate;
  const hold=()=>{const started=Promise.withResolvers(),response=Promise.withResolvers();gate={started,response};return gate;};
@@ -986,6 +986,13 @@ for(const role of ["owner","participant"])for(const width of [320,1320])for(cons
    second=hold();channel.app_revision++;await p.clock.fastForward(6500);assert.deepEqual(await second.started.promise,{action:"catalog",query:""});assert.equal((await measure()).focus,"SMALL");
  }
  if(mode==="dismiss"){await p.keyboard.press("Escape");await chooser.waitFor({state:"hidden"});}
+ if(mode.startsWith("native")){
+   const trace=[];for(let i=0;i<12;i++){
+     await p.keyboard.press(mode.slice(7));const sample=await p.evaluate(()=>({active:document.activeElement.id||document.activeElement.className||document.activeElement.tagName,hasFocus:document.hasFocus()}));trace.push(sample);
+     if(!sample.hasFocus&&sample.active==="BODY")break;
+   }
+   console.log("CHOOSER_NATIVE_DEPARTURE",JSON.stringify({role,width,mode,trace}));assert.ok(trace.some(s=>!s.hasFocus&&s.active==="BODY"));
+ }
  if(mode==="resize"){await p.setViewportSize({width:width===320?1320:320,height:340});await p.clock.fastForward(50);await p.waitForTimeout(80);}
  if(mode.startsWith("pending wheel")){
    const prior=await measure();assert.ok(prior.menuMax>2,JSON.stringify(prior));
@@ -1020,6 +1027,7 @@ for(const role of ["owner","participant"])for(const width of [320,1320])for(cons
  if(["removed","failure","refocus","query"].includes(mode))assert.equal(after.focus,"INPUT");
  if(mode==="newer")assert.match(after.focus,/apps-browse/);
  if(mode==="blur")assert.equal(after.focus,"BODY");
+ if(mode.startsWith("native"))assert.deepEqual(await p.evaluate(()=>[document.activeElement.tagName,document.hasFocus()]),["BODY",false]);
  if(mode==="query")assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd]),["new query",2,5]);
 });
 

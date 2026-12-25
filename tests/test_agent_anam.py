@@ -18,13 +18,29 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.session = Session()
         self.replies, self.requests = [], []
+        self.local_outputs=[]
         self.text = await self.enterAsyncContext(text_client(self.replies, self.requests))
         self.live = agent_anam.Conversation(self.text, self.session.client, MEDIA)
         self.addAsyncCleanup(self.live.close)
 
+    async def media_recv(self):
+        while True:
+            event=await self.live.recv()
+            if event.type not in agent_call_memory.RENDERER_OUTPUTS:
+                return event
+            self.local_outputs.append(event)
+
+    async def media_empty(self):
+        # Only local-only observation events can be removed here. Existing
+        # assertions still fail on an unexpected media/input/terminal event.
+        while (not self.live.queue.empty() and
+               self.live.queue._queue[0].type in agent_call_memory.RENDERER_OUTPUTS):
+            self.local_outputs.append(await self.live.recv())
+        return self.live.queue.empty()
+
     async def start(self):
         await self.live.send(dict(type="session.start", session=profile()))
-        self.assertEqual((await self.live.recv()).session.id, self.session.session_id)
+        self.assertEqual((await self.media_recv()).session.id, self.session.session_id)
         self.assertFalse(self.session.client.connect_async.call_args.args[0].enable_session_replay)
 
     async def hear(self, value="Is anyone there?", key="first"):
@@ -34,7 +50,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
 
     async def wait_for(self, kind):
         async with asyncio.timeout(3):
-            while (packet := await self.live.recv()).type != kind:
+            while (packet := await self.media_recv()).type != kind:
                 self.assertNotEqual(packet.type,"session.closed")
             return packet
 
@@ -50,12 +66,12 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             await self.live._enqueue(NS(type="session.output_audio.delta",delta="queued"))
         self.assertEqual(self.live.queue.qsize(),128)
         await self.live._lost()
-        original=await self.live.recv()
+        original=await self.media_recv()
         self.assertEqual((original.type,original.delta),(agent_call_memory.INPUT_PARTIAL,
                          "A real received fragment."))
         for _ in range(127):
-            self.assertEqual((await self.live.recv()).type,"session.output_audio.delta")
-        terminal=await self.live.recv()
+            self.assertEqual((await self.media_recv()).type,"session.output_audio.delta")
+        terminal=await self.media_recv()
         self.assertEqual((terminal.type,terminal.reason),("session.closed","connection_lost"))
         self.assertFalse(self.requests)
 
@@ -76,7 +92,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         talk, = self.session.speech
         self.assertEqual(talk.sent, ["I", " can hear you."])
         self.assertTrue(talk.done.is_set())
-        self.assertTrue(self.live.queue.empty())
+        self.assertTrue(await self.media_empty())
         self.session.tone()
         first = await self.wait_for("session.output_audio.delta")
         self.assertEqual(len(b64decode(first.delta)), 960)
@@ -87,14 +103,14 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         delivered = await self.wait_for("session.output_draft.delta")
         self.assertEqual(delivered.delta, "I can hear you.")
         self.assertGreater(delivered.end_ms, delivered.start_ms)
-        self.assertTrue(self.live.queue.empty())
+        self.assertTrue(await self.media_empty())
 
     async def test_agent_performance_baseline_serializes_only_public_direction(self):
         config=dict(profile(),delivery="curious",performance={
             "speaking":"Cheerful, relaxed smile","listening":"Attentive, gentle nods","expressivity":.75})
         before=self.session.client.get_persona_config().to_dict()
         await self.live.send(dict(type="session.start",session=config))
-        await self.live.recv()
+        await self.media_recv()
         expected={"customStylePrompt":"Cheerful, relaxed smile. Current mood: curious",
                   "customIdlingStylePrompt":"Attentive, gentle nods","expressivity":.75}
         self.assertEqual(self.session.client.get_persona_config().to_dict(),dict(before,directorNotes=expected))
@@ -111,21 +127,21 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.live.directed=False  # older media model, no Director Notes
         config=dict(profile(),performance={"speaking":"Cheerful","listening":"Attentive","expressivity":1})
         await self.live.send(dict(type="session.start",session=config))
-        await self.live.recv()
+        await self.media_recv()
         self.assertNotIn("directorNotes",self.session.client.get_persona_config().to_dict())
 
     async def test_a_style_outside_the_presets_keeps_the_same_face_and_voice(self):
         config = dict(profile(),delivery="reflective")
         before = self.session.client.get_persona_config().to_dict()
         await self.live.send(dict(type="session.start",session=config))
-        await self.live.recv()
+        await self.media_recv()
         self.assertEqual(self.session.client.get_persona_config().to_dict(),
                          dict(before,directorNotes={"customStylePrompt":"reflective"}))
 
     async def test_delivery_is_separate_from_the_callers_words_and_confirmed_speech(self):
         config = dict(profile(), delivery="warm")
         await self.live.send(dict(type="session.start", session=config))
-        await self.live.recv()
+        await self.media_recv()
         persona = self.session.client.get_persona_config().to_dict()
         self.assertEqual(persona["directorNotes"], {"presetStyle":"warm"})
         self.assertNotIn("private preference",str(persona))
@@ -187,12 +203,90 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Will stop", str(self.live.history))
         self.assertEqual((await self.session.mic.get())[1],dict(sample_rate=24000,num_channels=1))
 
+    async def test_provider_interruption_stops_active_model_before_separate_signal(self):
+        import anam
+        from unittest.mock import AsyncMock
+        await self.start()
+        previous=None
+        for i,complete in enumerate((False,True)):
+            with self.subTest(complete=complete):
+                release=asyncio.Event()
+                sends=[]
+                class Signals:
+                    def register_talk_stream(self,key,talk):
+                        self.talk=talk
+                    async def send_talk_stream_input(self,**kw):
+                        if kw["admitted"]():
+                            sends.append(kw["content"])
+                signal=Signals()
+                def open_talk(correlation_id):
+                    stream=anam.TalkMessageStream(correlation_id,signal,self.session.client)
+                    self.session.speech.append(stream)
+                    return stream
+                class Response:
+                    async def __aenter__(self):return self
+                    async def __aexit__(self,*args):return None
+                    async def __aiter__(self):
+                        yield NS(type="response.output_text.delta",delta="Larch initial ")
+                        await release.wait()
+                        yield NS(type="response.output_text.delta",delta="unheard tail")
+                invoke=AsyncMock(return_value=Response())
+                with patch.object(self.session,"create_talk_stream",side_effect=open_talk),patch.object(
+                        self.live.client.responses,"create",new=invoke):
+                    await self.hear(key=f"interruption-{i}")
+                    await until(lambda:sends==["Larch initial "])
+                    talk=self.session.speech[-1]
+                    self.assertTrue(talk.is_active)
+                    if previous:
+                        await self.session.data("speechText",message_id="stale-interrupt",role="persona",
+                            content="Larch initial ",content_index=0,end_of_speech=True,
+                            interrupted=True,utterance_id=previous)
+                        self.assertIs(self.live.stream,talk)
+                        self.assertFalse(self.live.reply.done())
+                        # The older engine's identical delayed echo is genuine
+                        # provider text, but cannot cancel this newer speech.
+                        await self.session.data("speechText",message_id="stale-legacy",role="persona",
+                            content="Larch initial ",content_index=0,end_of_speech=True,
+                            interrupted=True)
+                        self.assertIs(self.live.stream,talk)
+                        self.assertEqual(self.live.playback,talk.correlation_id)
+                        self.assertFalse(self.live.reply.done())
+                        await self.wait_for(agent_call_memory.INPUT_COMPLETE)
+                        legacy=await self.live.recv()
+                        self.assertEqual((legacy.type,legacy.start_ms,legacy.end_ms),
+                                         (agent_call_memory.OUTPUT_INTERRUPTED,0,0))
+                        self.assertEqual(sends,["Larch initial "])
+                    previous=talk.correlation_id
+                    # A complete-only exact provider utterance and a correlated
+                    # streaming fragment are both authenticated interruptions.
+                    if complete:
+                        await self.session.client._emit(anam.AnamEvent.MESSAGE_RECEIVED,
+                            anam.Message(f"persona::output-{i}",anam.MessageRole.ASSISTANT,
+                                         "Larch initial ",interrupted=True,
+                                         utterances=[anam.MessageUtterance(talk.correlation_id,"Larch initial ")]))
+                    else:
+                        await self.session.data("speechText",message_id=f"output-{i}",role="persona",
+                            content="Larch initial ",content_index=0,end_of_speech=False,
+                            interrupted=True,utterance_id=talk.correlation_id)
+                        await self.wait_for(agent_call_memory.INPUT_COMPLETE)
+                    observed=await self.live.recv()
+                    self.assertEqual((observed.type,observed.delta),
+                                     (agent_call_memory.OUTPUT_INTERRUPTED,"Larch initial"))
+                    release.set()
+                    await until(lambda:self.live.reply.done())
+                    self.assertTrue(self.live.reply.cancelled())
+                    self.assertEqual(sends,["Larch initial "])
+                    await self.session.client._handle_talk_stream_interrupted(talk.correlation_id)
+                    self.assertEqual(sends,["Larch initial "])
+                    self.assertNotIn("Larch initial",str(self.live.history))
+                    invoke.assert_awaited_once()
+
     async def test_camera_start_and_stop_use_approved_call_result(self):
         await self.start()
         self.replies.extend([[tool()], ["Hello."], [tool("t1",False)],["Off."]])
         self.session.frame()
         await until(self.session.picture.empty)
-        self.assertTrue(self.live.queue.empty())
+        self.assertTrue(await self.media_empty())
         for i, active in enumerate((True, False)):
             await self.hear("Can we change the view?",str(i))
             while True:
@@ -251,7 +345,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.live.send(dict(type="session.close"))
         self.session.client.close.assert_awaited_once()
         self.live.duration.assert_called_once_with(sid)
-        terminal=await self.live.recv()
+        terminal=await self.media_recv()
         self.assertEqual((terminal.session.id,terminal.usage.seconds,terminal.local_terminal),(sid,56,True))
         await self.live.close()
         self.session.client.close.assert_awaited_once()
@@ -264,7 +358,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.session.client.close.side_effect=close
         self.live.duration=Mock(return_value=None)
         await self.live.send(dict(type="session.close"))
-        terminal=await self.live.recv()
+        terminal=await self.media_recv()
         self.assertEqual(terminal.session.id,sid)
         self.assertFalse(terminal.local_terminal)
         self.assertFalse(hasattr(terminal,"usage"))
@@ -306,6 +400,13 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.session.words("reply","Ready.",role="persona",
                                  utterance_id=self.session.speech[0].correlation_id)
         self.assertNotIn("Ready.",str(self.live.history))
+        fragment=await self.live.recv()
+        provider=await self.live.recv()
+        self.assertEqual((fragment.type,fragment.delta,fragment.start_ms,fragment.end_ms),
+                         (agent_call_memory.OUTPUT_PARTIAL,"Ready.",0,0))
+        self.assertEqual((provider.type,provider.delta,provider.start_ms,provider.end_ms),
+                         (agent_call_memory.OUTPUT_PROVIDER,"Ready.",0,0))
+        self.assertEqual(fragment.event_id,provider.event_id)
         self.session.tone(7)
         await until(lambda:self.live.said and self.session.sound.empty())
         self.session.tone(25, silent=True)
@@ -316,6 +417,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.session.words("follow-up", "Thanks.")
         delivered=await self.wait_for("session.output_draft.delta")
         self.assertEqual(delivered.delta,"Ready.")
+        self.assertEqual(delivered.event_id,provider.event_id)
         self.assertGreater(delivered.end_ms-delivered.start_ms,20)
 
     async def test_label_position_does_not_cut_audio_or_shorten_the_recorded_interval(self):
@@ -337,21 +439,21 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                         self.session.sound.put_nowait((frames[i], split + i*.02))
                         await until(self.session.sound.empty)
                 for expected in frames:
-                    packet = await self.live.recv()
+                    packet = await self.media_recv()
                     self.assertEqual(packet.type, "session.output_audio.delta")
                     self.assertEqual(b64decode(packet.delta), expected)
                 self.quiet_track(split + len(frames)*.02)
                 caption = await self.wait_for("session.output_draft.delta")
                 self.assertEqual(caption.delta, text)
                 self.assertEqual(caption.end_ms - caption.start_ms, 20*len(frames))
-                self.assertTrue(self.live.queue.empty())
+                self.assertTrue(await self.media_empty())
                 await self.session.data("userSpeechStarted")
                 await self.session.data("userSpeechEnded")
                 self.replies.append([])
                 await self.session.words(f"next-{split}", "Go on.")
-                self.assertEqual((await self.live.recv()).delta, "Go on.")
-                self.assertEqual((await self.live.recv()).type, "response.event")
-                self.assertTrue(self.live.queue.empty())
+                self.assertEqual((await self.media_recv()).delta, "Go on.")
+                self.assertEqual((await self.media_recv()).type, "response.event")
+                self.assertTrue(await self.media_empty())
 
     async def test_later_media_survives_caption_settlement_until_explicit_interruption(self):
         self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
@@ -371,7 +473,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.live._interrupted(talk)
         self.session.sound.put_nowait((b"z"*960, .52))
         await until(self.session.sound.empty)
-        self.assertTrue(self.live.queue.empty())
+        self.assertTrue(await self.media_empty())
         self.assertEqual(sum(batch[0]["role"] == "assistant" for batch in self.live.history), 1)
 
     async def test_new_mic_activity_after_silence_preserves_the_finished_reply(self):
@@ -423,7 +525,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                 await self.session.data("userSpeechEnded")
                 await self.session.words(f"again-{i}", "Can you repeat that?")
                 captions = []
-                while (event := await self.live.recv()).type != "response.event":
+                while (event := await self.media_recv()).type != "response.event":
                     self.assertNotEqual(event.type, "session.closed")
                     if event.type == "session.output_draft.delta":
                         captions.append(event.delta)
@@ -444,7 +546,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.wait_for("session.output_audio.delta")
         await self.session.words("early", "In progress.", role="persona", utterance_id=key)
         await asyncio.sleep(.35)
-        self.assertTrue(self.live.queue.empty())
+        self.assertTrue(await self.media_empty())
         self.quiet_track(1, count=6)
         self.session.sound.put_nowait((b"y"*960, 1.12))
         self.quiet_track(2, count=6)
@@ -474,7 +576,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     await self.session.data("userSpeechStarted")
                     await self.session.data("userSpeechEnded")
                 await self.session.words(f"correction-{i}", "Go back.")
-                self.assertEqual((await self.live.recv()).type, agent_call_memory.INPUT_COMPLETE)
+                self.assertEqual((await self.media_recv()).type, agent_call_memory.INPUT_COMPLETE)
                 await self.wait_for("response.event")
                 await self.session.client._handle_talk_stream_interrupted(key)
                 self.assertNotIn("Partly played.", str(self.live.history))
@@ -498,7 +600,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                 if order in ("awaiting recognition", "unplayed tail"):
                     await self.session.data("userSpeechEnded")
                     await asyncio.sleep(.5)
-                    self.assertTrue(self.live.queue.empty())
+                    self.assertTrue(await self.media_empty())
                     self.assertNotIn("Interrupted.", str(self.live.history))
                     if order == "unplayed tail":
                         self.session.sound.put_nowait((b"y"*960, i+.02))
@@ -516,7 +618,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     await final
                 else:
                     await asyncio.sleep(.25)
-                    self.assertTrue(self.live.queue.empty())
+                    self.assertTrue(await self.media_empty())
                     if order == "withheld audio":
                         self.session.sound.put_nowait((b"y"*960, i+.02))
                         await until(self.session.sound.empty)
@@ -524,7 +626,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                         await self.session.client._handle_talk_stream_interrupted(key)
                     await self.session.data("userSpeechEnded")
                     await self.session.words(f"correction-{i}", "Stop.")
-                self.assertEqual((await self.live.recv()).type, agent_call_memory.INPUT_COMPLETE)
+                self.assertEqual((await self.media_recv()).type, agent_call_memory.INPUT_COMPLETE)
                 await self.wait_for("response.event")
                 self.assertFalse(any(r.get("role") == "assistant" for r in self.requests[-1]["input"]))
                 self.assertNotIn("Interrupted.", str(self.live.history))
@@ -541,7 +643,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.start()
         await self.live.send(dict(type="session.close"))
         await self.session.words("gone","One last thing")
-        event=await self.live.recv()
+        event=await self.media_recv()
         self.assertEqual((event.type,event.reason),("session.closed","close_requested"))
         self.assertFalse(hasattr(event,"usage"))
         self.assertFalse(self.requests)

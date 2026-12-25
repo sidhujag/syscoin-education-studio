@@ -1,5 +1,7 @@
 """Signed resource review across a real independently placed hierarchy."""
-from unittest import TestCase
+import os
+import json
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival, org_peer_compute as cpu, org_peer_resources as resources
@@ -111,6 +113,136 @@ class Review(TestCase):
         self.assertFalse(self.one("SELECT count(*) FROM org_peer_rulings"))
         self.assertEqual(self.notice()["page"]["events"][0]["purpose"],"Check public examples.")
 
+    def test_current_categories_survive_unrelated_recent_historical_use(self):
+        new = Client(self.p.submit("Second worker"),self.p.exchange)
+        preview = self.founder.placements()
+        plan = current(preview["packet"])
+        row = next(r for r in preview["packet"]["applications"] if r["name"]=="Second worker")
+        plan["Second worker"] = place(row["application"],plan["Lead"]["application"],"engineering",role="Build support")
+        self.assertEqual(self.founder.place(preview,dict(placements=list(plan.values())),operation="second-worker")["placed"],1)
+        other = new.sync()["actor"]
+        event = self.search("Independent current work for review.")["use"]
+        old = self.choice(f"event:{event}",operation="old-current")
+        grant = self.send(new,"catalog")["resources"]["knowledge"]
+        for i in range(16):
+            self.p.now += 1
+            self.send(new,"knowledge",grant=grant,purpose=f"Current support check {i}",query="Synthetic local references",ids=[])
+        notice = self.notice()
+        self.assertIn(f"event:{event}",notice["offered"])
+        self.assertEqual(notice["offered"][f"event:{event}"],old["stamp"])
+        self.assertEqual(len(notice["page"]["events"]),2)
+        self.p.now += 1
+        preview = self.founder.placements()
+        plan = current(preview["packet"])
+        plan["Second worker"]["role"] = "Packaging review"
+        self.assertEqual(self.founder.place(preview,dict(placements=list(plan.values())),operation="update-second-role")["changed"],1)
+        self.assertEqual(self.notice()["offered"],{f"event:{event}":old["stamp"]})
+        with self.p.db() as db:
+            first = resources.overview(db,self.lead,self.p.now)
+            second = resources.overview(db,self.lead,self.p.now,before=first["before"])
+            self.assertEqual(len(first["events"]),16)
+            self.assertTrue(all(r["actor"]==other and not r["allowed"] for r in first["events"]))
+            self.assertTrue(next(r for r in second["events"] if r["id"]==event)["allowed"])
+            def measured():
+                work = []
+                db.set_progress_handler(lambda:work.append(1) or 0,100)
+                try:
+                    result = review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
+                finally:
+                    db.set_progress_handler(None,0)
+                return result,len(work)
+            before,small = measured()
+            columns = "at,actor,name,resource,purpose,summary,reference,binding,supervisors,request,result_digest"
+            record = tuple(db.execute(f"SELECT {columns} FROM org_peer_use WHERE actor=? ORDER BY id DESC LIMIT 1",(other,)).fetchone())
+            db.executemany(f"INSERT INTO org_peer_use({columns},operation) VALUES({','.join('?' for _ in range(12))})",
+                           ((*record,f"archive-{i}") for i in range(12000)))
+            after,large = measured()
+            self.assertEqual(after,before)
+            self.assertLessEqual(large,small+20)
+            db.execute("DROP INDEX org_peer_use_current")
+            schema = db.execute("PRAGMA schema_version").fetchone()[0]
+            self.assertEqual(measured()[0],before)
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_use_current'").fetchone())
+        self.assertEqual(self.restrict(old),{"state":"restricted"})
+        self.assertEqual(self.restrict(old),{"state":"restricted"})
+        self.assertEqual(self.one("SELECT count(*) FROM org_peer_rulings"),1)
+        # Ordinary signed record installation restores the optional index.
+        grant = self.send(new,"catalog")["resources"]["knowledge"]
+        self.send(new,"knowledge",grant=grant,purpose="Current task after role review",query="Synthetic local references",ids=[])
+        self.assertEqual(self.one("SELECT count(*) FROM sqlite_master WHERE name='org_peer_use_current'"),1)
+
+    def test_current_category_latest_id_seek_and_time_fallback(self):
+        first = self.search("Current category use.")["use"]
+        now = self.p.now
+
+        def read():
+            with self.p.db() as db:
+                ticks = []
+                db.execute("PRAGMA query_only=ON")
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    result = review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
+                finally:
+                    db.set_progress_handler(None,0)
+                    db.execute("PRAGMA query_only=OFF")
+                return result,len(ticks)
+
+        def copies(db,event,count,prefix):
+            row = db.execute("SELECT * FROM org_peer_use WHERE id=?",(event,)).fetchone()
+            fields = ("at","actor","name","resource","purpose","summary","reference","binding",
+                      "supervisors","request","result_digest")
+            db.executemany("""INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,reference,
+                binding,supervisors,request,result_digest,operation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ((*tuple(row[k] for k in fields),f"{prefix}-{i}") for i in range(count)))
+
+        small = read()
+        with self.p.db() as db:
+            copies(db,first,12000,"active")
+            latest = db.execute("SELECT max(id) FROM org_peer_use").fetchone()[0]
+        large = read()
+        self.assertEqual(list(large[0][1]),[f"event:{latest}"])
+        self.assertLessEqual(large[1],small[1]+30)
+        # A real signed use made while the manager is a reader lacks that
+        # exact historic supervisor, even though the worker token is unchanged.
+        with self.p.db() as db:
+            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(self.lead,))
+        hidden = self.search("A use while manager is a reader.")["use"]
+        with self.p.db() as db:
+            row = db.execute("SELECT binding,supervisors FROM org_peer_use WHERE id=?",(hidden,)).fetchone()
+            self.assertEqual(row["binding"],db.execute("SELECT binding FROM org_peer_use WHERE id=?",(first,)).fetchone()[0])
+            self.assertNotIn(self.lead,json.loads(row["supervisors"]))
+            db.execute("DELETE FROM org_reading WHERE member_id=?",(self.lead,))
+        result,ticks = read()
+        self.assertEqual(result,large[0])
+        self.assertLessEqual(ticks,small[1]+30)
+        grant = self.send(self.other,"catalog")["resources"]["knowledge"]
+        other = self.send(self.other,"knowledge",grant=grant,purpose="Independent other branch use.",query="Local reference",ids=[])["use"]
+        with self.p.db() as db:
+            copies(db,other,64,"outsider")
+        result,ticks = read()
+        self.assertEqual(result,large[0])
+        self.assertLessEqual(ticks,small[1]+30)
+        self.p.now = now+86401
+        expired = read()
+        self.assertFalse(expired[0][1])
+        self.assertLessEqual(expired[1],small[1]+30)
+        self.p.now = now
+        with self.p.db() as db:
+            db.execute("UPDATE org_peer_use SET at=? WHERE operation LIKE 'active-%'",(now+86401,))
+        future = read()
+        self.assertEqual(list(future[0][1]),[f"event:{first}"])
+        self.assertLessEqual(future[1],small[1]+30)
+        with self.p.db() as db:
+            db.execute("DROP INDEX org_peer_use_latest")
+            db.execute("DROP INDEX org_peer_use_current")
+        self.assertEqual(read()[0],future[0])
+        with self.p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('org_peer_use_latest','org_peer_use_current')").fetchone())
+        self.search("Fresh current authorized use.")
+        with self.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sqlite_master WHERE name IN ('org_peer_use_latest','org_peer_use_current')").fetchone()[0],2)
+
     def test_signed_manager_sees_its_branch_without_a_hosted_turn(self):
         self.grant()
         self.search("Check the public glossary.")
@@ -189,3 +321,14 @@ class Review(TestCase):
             event.update(purpose="Compare two source documents.")
             self.assertEqual(self.restrict(choice),{"state":"stale"})
             restrict.assert_not_called()
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use an isolated PostgreSQL workspace.")
+class PostgresReview(Review):
+    def setUp(self):
+        super().setUp()
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        pool = self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+            self.p.path = self.p.service.swarm.db_path = pg_workspace.Workspace(pool,None)

@@ -19,10 +19,10 @@ def _identity(db, actor):
             JOIN org_voice_grants v ON a.id=v.applicant
             WHERE a.state='placed' AND a.member=?""", (actor,)).fetchone()
     portrait = org_portraits.current(db, actor)
+    motion = camera_source(actor, portrait, db=db)
     binding = [actor, person["created_at"], person["parent_id"], person["role"], portrait,
-               revision[0] if revision else 0, list(grant) if grant else None,
-               camera_source(actor, portrait, db=db), clips()]
-    return portrait, sha256(store.compact(binding).encode()).hexdigest()
+               revision[0] if revision else 0, list(grant) if grant else None, motion, clips()]
+    return portrait, motion, sha256(store.compact(binding).encode()).hexdigest()
 
 
 def camera_source(actor, portrait, *, db=None):
@@ -36,7 +36,7 @@ def camera_source(actor, portrait, *, db=None):
 
 
 def media_options(db, actor):
-    portrait, binding = _identity(db, actor)
+    portrait, motion, binding = _identity(db, actor)
     saved = None
     if org_peer_access.installed(db, "org_meet_visuals"):
         saved = db.execute("SELECT * FROM org_meet_visuals WHERE actor=?", (actor,)).fetchone()
@@ -45,7 +45,7 @@ def media_options(db, actor):
     grants = {name: saved[name+"_grant"] if saved and name+"_grant" in saved.keys() else 0
               for name in ("camera", "present")}
     return dict(camera=current and bool(saved["camera"]), present=current and bool(saved["present"]), grants=grants,
-                portrait=portrait, motion=camera_source(actor,portrait,db=db), revision=revision, binding=binding)
+                portrait=portrait, motion=motion, revision=revision, binding=binding)
 
 
 def settings(service, data, *, authorize):

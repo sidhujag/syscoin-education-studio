@@ -325,15 +325,17 @@ class Study:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_outbox'").fetchone():
                 return {}
             pins = self._pins(db)
-            saved = list(db.execute("""SELECT operation,json_extract(result,'$.id'),
+            # Close the store before reconciling any lost ACK, but retain
+            # only the current pinned passes, not the entire receipt archive.
+            saved = [(operation,entry,target,proof) for operation,entry,target,proof in db.execute(
+                    """SELECT operation,json_extract(result,'$.id'),
                     json_extract(payload,'$.item.target'),json_extract(payload,'$.item.receipt')
                     FROM peer_outbox WHERE workspace=? AND reference=?
                     AND json_extract(payload,'$.grant')=? AND json_extract(payload,'$.item.result')='pass'""",
-                    (*self.binding["link"],self.binding["grant"])))
+                    (*self.binding["link"],self.binding["grant"]))
+                     if latest.get(target) and pins.get(target)==proof and (entry is None or entry==latest[target])]
         current = {}
         for operation,entry,target,proof in saved:
-            if not latest.get(target) or pins.get(target)!=proof:
-                continue
             if entry is None:
                 # An earlier worker may have lost the acknowledgement. Read
                 # the exact receipt outside the local lock, never resubmit it.

@@ -555,6 +555,68 @@ class Scenarios:
             self.assertTrue(any(r["id"]==reply["event_id"] for r in client.events(after=0)["events"]))
 
 
+    def test_current_human_stays_share_one_participant_projection(self):
+        from contextlib import contextmanager
+        from studio import org_agent_chat as channels, org_people
+
+        room=self.create()
+        p=self.team
+        old=store.database
+        def legacy(db, room):
+            return [dict(person,after=db.execute("""SELECT joined_after FROM org_people_channels
+                WHERE group_id=? AND person=?""",(room,person["id"])).fetchone()[0])
+                for person in org_people.people(db,room)]
+
+        def read():
+            return self.ada.chat.get(room)
+
+        def exact():
+            with p.db() as db:
+                self.assertEqual(channels._people(db,room),legacy(db,room))
+                public=org_people.people(db,room)
+                self.assertTrue(all(set(person)=={"id","name"} for person in public))
+            with patch.object(channels,"_people",legacy):
+                prior=read()
+            trace=[]
+            @contextmanager
+            def measured(path,write=False):
+                with old(path,write=write) as db:
+                    db.set_trace_callback(trace.append)
+                    try:yield db
+                    finally:db.set_trace_callback(None)
+            with patch.object(store,"database",measured):
+                current=read()
+            self.assertEqual(current,prior)
+            self.assertEqual(current["people"],public)
+            self.assertFalse(any("SELECT joined_after FROM org_people_channels" in q for q in trace))
+            self.assertEqual(sum("c.joined_after AS after FROM org_people_channels" in q for q in trace),int(bool(public)))
+            return current
+
+        def change(action, **data):
+            with p.db() as db:
+                revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+                return org_people.change(db,p.now,dict(action=action,group_id=room,revision=revision,**data),
+                                         owner="owner@example.invalid")["id"]
+
+        empty=exact()
+        for n in range(20):
+            change("add",email=f"person{n}@example.invalid",name="Synthetic A"+chr(65+n))
+        current=exact()
+        self.assertEqual(len(current["people"]),20)
+        self.assertNotEqual(current["audience"],empty["audience"])
+        person=current["people"][0]
+        change("remove",id=person["id"])
+        removed=exact()
+        self.assertEqual(len(removed["people"]),19)
+        self.assertNotEqual(removed["audience"],current["audience"])
+        self.ada.chat.post(removed,"One newer room update.",operation="human-after")
+        replacement=change("add",email="person0@example.invalid",name="Synthetic AA")
+        self.assertNotEqual(replacement,person["id"])
+        rejoined=exact()
+        self.assertEqual(len(rejoined["people"]),20)
+        self.assertNotEqual(rejoined["audience"],current["audience"])
+        self.assertNotIn(person["id"],{row["id"] for row in rejoined["people"]})
+
     def test_current_channel_stays_share_one_current_audience(self):
         from contextlib import contextmanager
         from studio import org_agent_chat as channels,org_peer_access,org_people

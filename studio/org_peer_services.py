@@ -83,7 +83,8 @@ def _page(services, seat, deployment, data, *, first=0):
 
 
 def _record(db, actor, *, key=None, request=None):
-    if access.installed(db, "org_peer_service_jobs"):
+    if (access.installed(db, "org_peer_service_jobs")
+            and access.installed(db, "org_peer_service_grants")):
         return db.execute("""SELECT r.id,r.state,r.digest,r.receipt,r.updated,r.target,r.response,r.operation AS method,
             c.max_micros,c.spent_micros,c.grant_id,c.revision,j.payload,j.packet,p.seat,p.deployment
             FROM org_service_requests r JOIN org_grant_claims c ON c.id=r.claim

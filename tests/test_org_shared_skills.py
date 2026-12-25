@@ -33,7 +33,6 @@ def packet(db,actor):
     schema = {"properties":{}}
     who = store.member(db,actor)
     skills.offer(db,who,context,schema,NOW)
-    eco.offer(db,who,context,schema,NOW)
     return context
 
 
@@ -92,15 +91,19 @@ class SharedSkills(TestCase):
         with store.database(self.f.path,write=True) as db:
             self.assertEqual(eco.receipt(db,NOW+4,initial["id"])["status"],"invalidated")
             skills.call(db,"marketing",NOW+5,1,2,PUBLIC)
-            self.assertEqual(eco._uses(db,"marketing"),[])
+            same=next(r for r in skills.recent(db,"marketing",NOW+5) if r["phase"]=="run")
+            prior=eco.adopt(db,"marketing",NOW+5,same["trial_id"],"largest_gap","Same inputs.")
+            self.assertEqual((prior["id"],prior["status"]),(initial["id"],"invalidated"))
+            self.assertEqual(len(eco.evidence(db,NOW+5)),1)
             skills.call(db,"marketing",NOW+6,1,2,[*PUBLIC,"comparison"])
-            current,=eco._uses(db,"marketing")
+            current=next(r for r in skills.recent(db,"marketing",NOW+6) if r["phase"]=="run")
+            self.assertEqual(skills.trial(db,"marketing",current["trial_id"])["refs"],[*PUBLIC,"comparison"])
             new=eco.adopt(db,"marketing",NOW+7,current["trial_id"],"largest_gap","Three pages.")
             self.assertTrue(new["earned"])
             self.assertFalse(new["allocated"])
             self.assertNotEqual(initial["id"],new["id"])
             self.assertEqual(eco.summary(db,"operations",NOW+7)["earned"],1)
-            self.assertEqual(eco._uses(db,"marketing"),[])
+            self.assertEqual(eco.adopt(db,"marketing",NOW+7,current["trial_id"],"largest_gap","Replay."),new)
             self.assertEqual(len(eco.evidence(db,NOW+7)),2)
 
     def test_unused_successor_cannot_restore_an_old_priority_on_rollback(self):
@@ -206,17 +209,16 @@ class SharedSkills(TestCase):
             self.assertIn("approved",release(db,"protocol",**dict(APPROVE,id=2)))
             trial = run(db,1,"visual")
             clone = run(db,2,"visual")
-            context = packet(db,"visual")
             proof = eco.adopt(db,"visual",NOW,trial,"largest_gap","My own use.")
-            duplicate = dict(action="adopt",id=clone,objective="largest_gap",reason="Double count.",replace=0)
-            actor = store.member(db,"visual")
-            self.assertIn("held",eco.apply(db,actor,context,{"economy":duplicate},NOW))
+            self.assertEqual(eco.adopt(db,"visual",NOW,clone,"largest_gap","Double count."),proof)
             self.assertEqual(eco.summary(db,"auxpow",NOW)["earned"],0)
             self.assertEqual(eco.summary(db,"operations",NOW)["earned"],1)
             self.assertEqual(len(eco.evidence(db,NOW)),2)
             eco.withdraw(db,"visual",NOW,proof["id"],"This comparison was superseded.")
             self.assertEqual(eco.summary(db,"operations",NOW)["earned"],0)
-            self.assertIn("held",eco.apply(db,actor,context,{"economy":duplicate},NOW))
+            withdrawn=eco.adopt(db,"visual",NOW,clone,"largest_gap","Retry the withdrawn use.")
+            self.assertEqual((withdrawn["id"],withdrawn["status"]),(proof["id"],"withdrawn"))
+            self.assertEqual(len(eco.evidence(db,NOW)),2)
 
     def test_cross_team_compute_uses_only_consumers_own_current_receipts(self):
         from studio import org_compute, org_fleet, org_knowledge

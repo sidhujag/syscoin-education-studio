@@ -92,7 +92,12 @@ def _candidates(db, params, names):
         ORDER BY l.event_id {"ASC" if forward else "DESC"}""", values)
 
     if params["thread"]:
-        yield from stream("l.thread=:thread",params)
+        scope="l.thread=:thread"
+        if params["thread"].startswith("group:"):
+            scope += """ AND l.event_id>(SELECT joined_after FROM org_chat_members
+                WHERE group_id=CAST(substr(:thread,7) AS INTEGER)
+                AND :thread='group:'||group_id AND member_id=:actor)"""
+        yield from stream(scope,params)
         return
     if "ids" in params:
         # Exact source checks already have their event keys. Retain the

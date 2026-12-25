@@ -4,7 +4,7 @@ from unittest import TestCase,skipUnless
 from unittest.mock import patch
 
 from studio import org_knowledge,org_perspective,org_store as store
-from tests.historical_workspace_fixture import History
+from tests.historical_workspace_fixture import History, seed_influence
 
 
 class PerspectiveRead(TestCase):
@@ -57,12 +57,14 @@ class PerspectiveRead(TestCase):
                     VALUES(?,1,?,?,'fixture','completed')""",(actor,f.now,f.now+60)).lastrowid
                 db.execute("INSERT INTO org_perspectives VALUES(?,?,?,?,?,?,?,?,?)",
                            (key,actor,turn,"goal","checklist","active","likely","",replaces))
+            seed_influence(db,actor,turn,f.now,note,"Review the checklist",lesson=note)
             org_knowledge.depends_on(db,note,[source])
         front,description,changes,foreign=read()
         self.assertEqual(front,[note])
         self.assertEqual(description[note]["replaces"],prior)
         self.assertEqual(changes[0]["body"],"Corrected interpretation")
         self.assertEqual(changes[0]["previous"],"Old interpretation")
+        self.assertEqual(changes[0]["action"],dict(step="Review the checklist",at=f.now,lesson=note,applied=0))
         self.assertEqual(foreign,{})
         with store.database(f.path,write=True) as db:
             org_knowledge.withdraw(db,source,now=f.now+1)
@@ -71,6 +73,8 @@ class PerspectiveRead(TestCase):
         with store.database(f.path) as db:
             self.assertTrue(org_perspective.installed(db))
             self.assertEqual(db.execute("SELECT count(*) FROM org_perspectives").fetchone()[0],2)
+            self.assertEqual(tuple(db.execute("SELECT member_id,origin,step,lesson FROM org_influences").fetchone()),
+                             (actor,note,"Review the checklist",note))
 
     def test_clean_independent_workspace_has_no_hosted_writer_schema(self):
         import sqlite3

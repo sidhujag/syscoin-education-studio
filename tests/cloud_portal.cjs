@@ -21523,7 +21523,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat fa
  assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","method","",""],["release","method","",""],["release","method","",""],...(mode==="repeat failure then success"?[["release","method","",""]]:[])]);
  assert.deepEqual(posts,[]);
 });
-for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220,"failure"],[568,220,"failure"],[568,220,"boundary"]])test("Pass26 Knowledge first-page Retry keyboard reader wheel "+mode+" at "+width,async t=>{
+for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220,"failure"],[568,220,"failure"],[568,247,"boundary"],[568,231,"small motion"],[568,220,"compact motion"]])test("Pass26 Knowledge first-page Retry keyboard reader wheel "+mode+" at "+width,async t=>{
  const {p,open,handlers,user,posts}=await portal(t,{width:width===568?390:width});await p.setViewportSize({width,height});
  Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
  const item={key:"method:2",kind:"method",title:"Updated release reference",byline:"Alex Reed",timestamp:now-40,summary:"Compare public evidence.",scope:"Studio",status:"reference",revision:1,task_key:"",body:"Current exact evidence.",checks:0,uses:0,evidence:[]};
@@ -21541,10 +21541,16 @@ for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220
  const before=await viewport();await p.keyboard.press("Enter");await began.promise;await retry.waitFor({state:"detached"});const pending=await viewport();
  assert.equal(pending.active,"knowledge-status");
  const browser=box.locator(".kb-browser"),bounds=await browser.boundingBox(),initial=pending.browser+pending.results;
- const direction=mode==="boundary"?-1:initial>10?-1:1,available=direction<0?initial:pending.limit-initial;
+ // Intrinsic heights of the enlarged input and close glyph change the
+ // available scroll region. Distinguish a true boundary from genuine small
+ // and compact-viewport movement, while the status retains keyboard focus.
+ const direction=["boundary","small motion","compact motion"].includes(mode)?-1:initial>10?-1:1,available=direction<0?initial:pending.limit-initial;
+ if(mode==="boundary")assert.equal(initial,0);
+ if(mode==="small motion")assert.ok(available>0&&available<=10,JSON.stringify(pending));
+ if(mode==="compact motion")assert.ok(available>10,JSON.stringify(pending));
  console.log("KNOWLEDGE_FIRST_RETRY_WHEEL_INITIAL",JSON.stringify({width,before,pending,available,direction}));
  await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,70*direction);
- if(available>10)await p.waitForFunction(({y,dir})=>{const b=document.querySelector("#knowledge .kb-browser"),r=document.getElementById("knowledge-results");return dir*(b.scrollTop+r.scrollTop-y)>5;},{y:initial,dir:direction});
+ if(available>10||mode==="small motion")await p.waitForFunction(({y,dir,min})=>{const b=document.querySelector("#knowledge .kb-browser"),r=document.getElementById("knowledge-results");return dir*(b.scrollTop+r.scrollTop-y)>min;},{y:initial,dir:direction,min:mode==="small motion"?0:5});
  await p.waitForTimeout(250);const chosen=await viewport();assert.equal(chosen.active,"knowledge-status");
  held.resolve(mode==="failure"?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:1,disputed:0});
  const target=mode==="failure"?retry:box.locator('[data-item="method:2"]');await target.waitFor();const after=await viewport();
@@ -21554,6 +21560,7 @@ for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220
    assert.equal(chosen.browser+chosen.results,initial);
    assert.ok(after.hit&&after.top>=0&&after.bottom<=height,JSON.stringify(after));
  }else{
+   if(["small motion","compact motion"].includes(mode))assert.equal(chosen.browser+chosen.results,0);
    assert.notEqual(chosen.browser+chosen.results,initial);
    assert.equal(after.browser+after.results,chosen.browser+chosen.results);
  }

@@ -121,6 +121,8 @@ async function measure(browser, width, height, scale) {
     if (geometry.readerContentHeight + .5 < geometry.readerLineHeight)
       violations.push("Reader content viewport has less than one text line of space");
     for (const c of geometry.controls) {
+      if (c.id === "knowledge-close" && (c.box.width < 44 || c.box.height < 44))
+        violations.push("Knowledge close target smaller than 44px");
       if (!c.hit || !inside(c.box, geometry.header) || !inside(c.box, geometry.dialog) || !inside(c.box, geometry.viewport))
         violations.push(c.id + " clipped or not hit-visible");
       // A glyph can extend beyond its button's line box, but it must never

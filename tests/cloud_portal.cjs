@@ -5146,6 +5146,53 @@ for(const width of [320,1180])test("Resources · read without response identifie
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["new","edit","replace","selector"])test("Pass57 Resources local editor keyboard focus "+width+" "+mode,async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});
+ if(mode==="edit"||mode==="replace"){
+  Object.assign(inventory.servers.sequencer,{mode:"ssh",configured:true,label:"Synthetic server",revision:1,jobs:false,online:false});await p.click("#resource-refresh");await p.waitForSelector('#ssh-open:text-is("Edit server")');
+ }
+ handlers.resource=()=>{throw Error("Unexpected local editor operation");};await pauseAfterSetup(p);
+ const opener=p.locator("#ssh-open"),form=p.locator("#ssh"),label=p.locator("#ssh-label"),replace=p.locator("#ssh-replace"),cancel=p.locator("#ssh-cancel"),selector=p.locator("#server");
+ const measure=()=>p.evaluate(()=>{const e=document.activeElement,r=e.getBoundingClientRect();return {focus:e.id||e.tagName,y:scrollY,top:r.top,bottom:r.bottom,h:innerHeight,hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});const count=reads.length;
+ if(mode==="selector"){await selector.focus();await p.keyboard.press("ArrowDown");assert.ok(await selector.evaluate(e=>e===document.activeElement&&!e.disabled));assert.ok(await form.isHidden());await p.keyboard.press("End");await form.waitFor();assert.equal(await selector.inputValue(),"new");assert.ok(await selector.isDisabled());}
+ else{await opener.focus();await p.keyboard.press("Enter");await form.waitFor();}
+ const opened=await measure();console.log("LOCAL_EDITOR_OPEN",JSON.stringify({width,mode,opened}));
+ assert.equal(opened.focus,"ssh-label");assert.ok(opened.hit&&opened.top>=-1&&opened.bottom<=opened.h+1,JSON.stringify(opened));
+ if(mode==="replace"){
+  await replace.focus();await p.keyboard.press("Enter");await p.waitForSelector("#ssh-login");const replaced=await measure();console.log("LOCAL_EDITOR_REPLACE",JSON.stringify({width,replaced}));assert.equal(replaced.focus,"ssh-host");assert.ok(replaced.hit&&replaced.top>=-1&&replaced.bottom<=replaced.h+1,JSON.stringify(replaced));
+ }
+ await label.fill("Unsaved synthetic label");await cancel.focus();await p.keyboard.press("Enter");await form.waitFor({state:"hidden"});const closed=await measure();console.log("LOCAL_EDITOR_CANCEL",JSON.stringify({width,mode,closed}));
+ assert.equal(closed.focus,"ssh-open");assert.ok(closed.hit&&closed.top>=-1&&closed.bottom<=closed.h+1,JSON.stringify(closed));assert.equal(await label.inputValue(),"");
+ assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+for(const [width,height,input] of [[320,340,"pointer"],[1180,340,"pointer"],[320,340,"touch"],[568,320,"touch"],[1180,340,"touch"]])test("Pass57 Resources local editor existing "+input+" behavior "+width,async t=>{
+ const {p,handlers,reads,posts}=await resourcesPage(t,{width:input==="touch"?320:width});await p.setViewportSize({width,height});handlers.resource=()=>{throw Error("Unexpected local editor operation");};await pauseAfterSetup(p);
+ const opener=p.locator("#ssh-open"),form=p.locator("#ssh"),label=p.locator("#ssh-label"),cancel=p.locator("#ssh-cancel"),count=reads.length;
+ const activate=async target=>{await target.scrollIntoViewIfNeeded();if(input==="pointer")await target.click();else{const r=await target.boundingBox();assert.ok(r);await p.touchscreen.tap(r.x+r.width/2,r.y+r.height/2);}};
+ // Native focus clearing after hiding the active control may wait for a
+ // rendering frame, especially with application timers paused. Neither
+ // pointer nor touch activation should hand focus to the keyboard target.
+ const nativeBlur=async hidden=>{
+  const focus=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  assert.ok(focus==="BODY"||focus===hidden,focus);
+  await p.clock.runFor(32);
+  await p.waitForFunction(()=>document.activeElement===document.body,{},{polling:50});
+ };
+ await activate(opener);await form.waitFor();await nativeBlur("ssh-open");
+ await label.fill("Unsaved synthetic label");await activate(cancel);await form.waitFor({state:"hidden"});await nativeBlur("ssh-cancel");
+ assert.equal(await label.inputValue(),"");assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const mode of ["newer","untrusted selector"])test("Pass57 Resources local editor preserves other current focus "+width+" "+mode,async t=>{
+ const {p,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});handlers.resource=()=>{throw Error("Unexpected local editor operation");};await pauseAfterSetup(p);
+ const opener=p.locator("#ssh-open"),form=p.locator("#ssh"),cancel=p.locator("#ssh-cancel"),selector=p.locator("#server"),prefs=p.locator("#prefs"),count=reads.length;
+ if(mode==="newer"){
+  await prefs.focus();await opener.evaluate(e=>e.click());await form.waitFor();assert.ok(await prefs.evaluate(e=>e===document.activeElement));await cancel.evaluate(e=>e.click());await form.waitFor({state:"hidden"});assert.ok(await prefs.evaluate(e=>e===document.activeElement));
+ }else{
+  await selector.focus();await p.keyboard.press("ArrowDown");assert.ok(await selector.evaluate(e=>e===document.activeElement&&!e.disabled));await selector.selectOption("new");await form.waitFor();assert.ok(await selector.isDisabled());assert.equal(await p.evaluate(()=>document.activeElement.tagName),"BODY");
+ }
+ assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+
 async function resourceRefreshGeometry(refresh){return refresh.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,y:scrollY,top:r.top,bottom:r.bottom,h:innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});}
 for(const [width,height] of [[320,340],[568,320],[1180,420]])test("Resources · explicit Refresh failure and keyboard Retry retain whole control at "+width+"x"+height,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height});

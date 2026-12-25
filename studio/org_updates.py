@@ -384,11 +384,21 @@ def _permission_changes(db, now, changes, placed):
             if (actor in current and placed.get(actor)==current[actor]["id"]
                     and row["seat"]==org_peer_services.binding(scope,row["deployment"],actor=actor)):
                 yield actor
+    cpu = set()
     if keys := changes.get("peer_cpu_grants"):
+        cpu.update(map(tuple,db.execute("""SELECT actor,binding FROM org_peer_cpu_grants
+                WHERE id IN (SELECT value FROM json_each(?)) AND expires>?""",(json.dumps(sorted(keys)),now))))
+    if keys := changes.get("peer_cpu_jobs"):
+        # Terminal receipts outlive a grant for the owner's audit. They do
+        # not notify a new seat which cannot read the original job.
+        cpu.update(map(tuple,db.execute("""SELECT g.actor,g.binding FROM org_peer_cpu_jobs j
+            JOIN org_peer_cpu_grants g ON g.id=j.grant_id
+            WHERE j.id IN (SELECT value FROM json_each(?)) AND j.state NOT IN ('queued','claimed','running')""",
+            (json.dumps(sorted(keys)),))))
+    if cpu:
         from . import org_peer_compute
         view = org_peer_compute._View(db,now)
-        for actor,binding in db.execute("""SELECT actor,binding FROM org_peer_cpu_grants
-                WHERE id IN (SELECT value FROM json_each(?)) AND expires>?""",(json.dumps(sorted(keys)),now)):
+        for actor,binding in cpu:
             if actor in placed and (member:=view.members.get(actor)) and member[1]==binding:
                 yield actor
 
@@ -502,11 +512,6 @@ def collect(db, watched):
                         add(member)
             elif placed.get(actor)==applicant:
                 add(actor)
-    for key in changes["peer_cpu_jobs"]:
-        for actor, in db.execute("""SELECT g.actor FROM org_peer_cpu_jobs j
-            JOIN org_peer_cpu_grants g ON g.id=j.grant_id
-            WHERE j.id=? AND j.state NOT IN ('queued','claimed','running')""",(key,)):
-            add(actor)
     if changes["service_requests"] and org_peer_access.installed(db, "org_peer_service_jobs"):
         for key in changes["service_requests"]:
             for actor, in db.execute("""SELECT r.actor FROM org_service_requests r

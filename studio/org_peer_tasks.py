@@ -58,6 +58,12 @@ def _install(db):
         through INTEGER NOT NULL, output INTEGER NOT NULL, submission INTEGER NOT NULL,
         reservation TEXT NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_task ON org_peer_task_events(target,id)")
+    # Owner standing discovers one member's submitted roots, not another
+    # member's retained progress. Older read-only stores keep the same query.
+    if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+        AND name='org_peer_task_submit_actor' AND tbl_name='org_peer_task_events'""").fetchone():
+        db.execute("""CREATE INDEX IF NOT EXISTS org_peer_task_submit_actor
+            ON org_peer_task_events(actor,target) WHERE step='submit'""")
 
 
 def release(db, output, now):

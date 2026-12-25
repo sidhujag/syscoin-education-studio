@@ -1492,6 +1492,29 @@ for(const width of [320,1180])test("Unified work · ordinary navigation and revi
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Workspace navigation · page title and keyboard focus at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await engineering(t,{width});
+  user.briefing=true;user.conversations=true;
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  await open();
+  assert.equal(await p.title(),"Team · Syscoin Studio");
+  await p.focus("#workspace-work");await p.keyboard.press("Enter");
+  await p.waitForSelector("#work-tools");
+  assert.equal(await p.title(),"Work · Syscoin Studio");
+  assert.ok(await p.isVisible("#workspace-work:focus"));
+  await p.focus("#engineering-tab");await p.keyboard.press("Enter");
+  await p.waitForSelector("#job-list button");
+  assert.equal(await p.title(),"Review · Syscoin Studio");
+  assert.ok(await p.isVisible("#heading:focus"));
+  await p.focus("#prefs");await p.keyboard.press("Enter");
+  await p.waitForSelector('#settings[data-ready="true"]');
+  assert.equal(await p.title(),"Settings · Syscoin Studio");
+  assert.ok(await p.isVisible("#prefs:focus"));
+  await p.goto(new URL("/#engineering",p.url()).href);await p.waitForSelector("#job-list button");
+  assert.equal(await p.title(),"Review · Syscoin Studio");
+  assert.deepEqual(posts,[]);
+});
+
 test("Review opens with existing work first and never offers hosted assignment on mobile",async t=>{
   const {p,open,user,data,posts}=await engineering(t,{width:390});
   await open("/#engineering");
@@ -1825,6 +1848,11 @@ test("Work gives an initiative and a private follow-up without sending on click"
   await open("/#activity");
   await p.waitForSelector("#initiatives:has-text('Shorten wallet setup')");
   assert.equal(await p.isVisible("#shared-activity"),false);
+  assert.equal(await p.locator("#timeline > *,#jobs > *").count(),0);
+  const lastSync=await p.textContent("#sync");
+  await p.clock.fastForward(6000);
+  await p.waitForFunction(last=>document.querySelector("#sync").textContent!==last,lastSync);
+  assert.equal(await p.locator("#timeline > *,#jobs > *").count(),0);
   await p.getByText("Ask Aster",{exact:true}).click();
   assert.equal(await p.textContent("#person"),"Aster");
   assert.match(await p.inputValue("#draft"),/project #17/);
@@ -5417,6 +5445,27 @@ for(const width of [320,390])test("Retired patch proposal is inert and unsaved s
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   p.once("dialog",d=>d.accept());await p.click('[data-view="activity"]');
   await p.locator("#activity").waitFor();assert.equal(await item("evidence").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
+test("Workspace navigation · cancel preserves title, focus and draft, then retry at 390",async t=>{
+  const page=await learningPage(t,390,"settings");
+  const {p,posts}=page;
+  await chooseGrant(page);
+  const evidence="Preserve the original service receipt.";
+  const input=p.locator(grantForm+"[name=evidence]");
+  await input.fill(evidence);
+  await p.focus("#workspace-work");
+  p.once("dialog",d=>d.dismiss());
+  await p.keyboard.press("Enter");await p.waitForURL("**/#settings");
+  await p.waitForSelector("#workspace-work:focus");
+  assert.equal(await p.title(),"Settings · Syscoin Studio");
+  assert.equal(await input.inputValue(),evidence);
+  p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
+  await p.waitForSelector("#activity:visible");
+  assert.equal(await p.title(),"Work · Syscoin Studio");
+  assert.ok(await p.isVisible("#workspace-work:focus"));
+  assert.equal(await input.count(),0);
   assert.deepEqual(posts,[]);
 });
 

@@ -19884,6 +19884,17 @@ for(const width of [320,1180]){
     assert.deepEqual(posts.map(r=>[r.body.body,r.body.mentions]),[["@Alex Reed Don't ship this build.",["dev-1"]]]);
   });
 
+  test("Owner composer · implicit mention follows native caret and selection at "+width,async t=>{
+    const {p,start,channel,posts}=await chatDesk(t,width);await start();await p.click(channel);await p.waitForSelector("#draft:enabled");
+    const draft=p.locator("#draft"),text="Please review @Al";
+    for(const move of ["Home","Shift+Home"]){
+      await draft.fill("Please review ");await p.keyboard.type("@Al");await p.locator("#mentions button:has-text('Alex Reed')").waitFor();
+      await p.keyboard.press(move);assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[0,move==="Home"?0:text.length]);
+      await p.keyboard.press("Tab");assert.equal(await draft.inputValue(),text);assert.ok(!await draft.evaluate(el=>el===document.activeElement));assert.ok(await p.isHidden("#mentions"));
+    }
+    assert.deepEqual(posts,[]);
+  });
+
   test("Owner composer · selected duplicate-name identity stays exact through editing at "+width,async t=>{
     const {p,start,channel,handlers,posts}=await chatDesk(t,width);
     handlers.snapshot().members.find(m=>m.id==="eng").name="Alex Reed";

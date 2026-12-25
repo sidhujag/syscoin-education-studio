@@ -495,6 +495,22 @@ for(const width of [320,1180])test("Tab chooses a highlighted mention and otherw
   assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==="channel-post")),false);
 });
 
+for(const width of [320,1180])for(const mode of ["caret","selection","pointer","escape","Tab","Enter",...(width===320?["newline"]:[])])test("Implicit participant mention · current caret and native key intent "+mode+" at "+width,async t=>{
+  const p=await mount(t,width),draft=typed(p,"Message #Release planning"),text="Please review @An";
+  await draft.fill("Please review ");await p.keyboard.type("@An");await button(p,"@Ana Cruz").waitFor();
+  assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[text.length,text.length]);
+  if(mode==="selection")await p.keyboard.press("Shift+Home");
+  else if(mode==="pointer")await draft.click({position:{x:2,y:11}});
+  else if(["caret","escape","newline"].includes(mode))await p.keyboard.press("Home");
+  if(!["Tab","Enter"].includes(mode))assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[0,mode==="selection"?text.length:0]);
+  if(mode==="escape")await p.keyboard.press("Escape");
+  await p.keyboard.press(["Enter","newline"].includes(mode)?"Enter":"Tab");
+  const after=await draft.evaluate(el=>({value:el.value,focused:el===document.activeElement,open:!el.closest(".ph-compose").querySelector(".ph-choices").hidden}));
+  const chosen=["Tab","Enter"].includes(mode);
+  assert.deepEqual(after,{value:chosen?"Please review @Ana Cruz ":mode==="newline"?"\n"+text:text,focused:chosen||mode==="newline",open:false});
+  assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==="channel-post")),false);
+});
+
 for(const width of [320,1180])test("Selected agent mention uses the exact ID and receipt at "+width,async t=>{
   const p=await mount(t,width),draft=typed(p,"Message #Release planning");
   await p.evaluate(()=>fixture.lost=true);

@@ -435,10 +435,11 @@ function requiredInputs(schema){
   const draft3=schema.$schema==="http://json-schema.org/draft-03/schema"||schema.$schema==="http://json-schema.org/draft-03/schema#";
   if(!draft3)return schema.required===undefined?[]:Array.isArray(schema.required)?schema.required:null;
   const properties=Object.entries(schema.properties||{});
-  // Draft-03 marks properties as required. A reference can supply a different
-  // schema; let the SDK and Studio resolve it, rather than showing wrong fields.
-  if((schema.required!==undefined&&typeof schema.required!=="boolean")||Object.hasOwn(schema,"$ref")||
-     properties.some(([,s])=>s&&Object.hasOwn(s,"$ref")))return null;
+  // Draft-03 marks properties as required. References and inheritance can
+  // supply different fields; let the SDK and Studio resolve those contracts.
+  const unresolved=s=>s&&(Object.hasOwn(s,"$ref")||Object.hasOwn(s,"extends"));
+  if((schema.required!==undefined&&typeof schema.required!=="boolean")||unresolved(schema)||
+     properties.some(([,s])=>unresolved(s)))return null;
   return properties.filter(([,s])=>s?.required===true).map(([key])=>key);
 }
 function operationForm(app,tool,draft,submit,choice,interaction,members){

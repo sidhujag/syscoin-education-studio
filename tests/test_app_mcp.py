@@ -280,6 +280,26 @@ class Remote(unittest.TestCase):
                         self.assertEqual(self.calls[-1][1], args)
                     self.assertEqual((len(self.calls), len(self.starts)), (earlier[0]+2, earlier[1]+2))
 
+    def test_draft3_unresolved_browser_inheritance_keeps_exact_service_contract(self):
+        base = {"$schema": "http://json-schema.org/draft-03/schema#", "type": "object", "required": True,
+                "properties": {"stage": {"type": "string", "enum": ["Test", "Release"], "required": False}}}
+        root = dict(base, extends={"type": "object", "properties": {
+            "build": {"type": "string", "minLength": 1, "required": True}}})
+        field = dict(base, properties=dict(base["properties"], build={
+            "type": "string", "required": True, "extends": [{"enum": ["735"]}]}))
+        for schema,bad in ((root,[{"stage": "Test"}]),(field,[{}, {"build": "bad"}])):
+            self.pages[0][0]["inputSchema"] = schema
+            item, = app_mcp.discovery(self.peer)
+            self.assertEqual(item["inputSchema"], schema)
+            earlier = len(self.calls),len(self.starts)
+            for args in bad:
+                with self.assertRaises(app_mcp.Rejected):
+                    self._invoke(item["version"], args)
+            self.assertEqual((len(self.calls),len(self.starts)),earlier)
+            args = {"build": "735", "stage": "Release"}
+            self.assertEqual(self._invoke(item["version"], args)["summary"], "OK")
+            self.assertEqual(self.calls[-1][1],args)
+
     def test_revoked_at_last_check_or_inputs_edited(self):
         def revoke():
             raise PermissionError("No longer authorized")

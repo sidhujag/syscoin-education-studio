@@ -1264,3 +1264,18 @@ for(const [role,width,rootRequired] of [["owner",320,true],["participant",1180,f
   assert.deepEqual(log("call")[0].arguments,{build:"735"});
   assert.equal(log("call")[0].form_ref.event,39);
 });
+
+for(const [role,width] of [["owner",320],["participant",1180]])for(const root of [true,false])test("Draft-03 extends stays unsupported in shared form · "+(root?"root":"field")+" for "+role,async t=>{
+  const {p,row,log,tool}=await mount(t,role,width);
+  const schema={$schema:"http://json-schema.org/draft-03/schema",type:"object",required:true,
+    properties:{stage:{type:"string",title:"Stage",enum:["Test","Release"],required:false}}};
+  if(root)schema.extends={type:"object",properties:{build:{type:"string",minLength:1,required:true}}};
+  else schema.properties.build={type:"string",title:"Build",required:true,extends:[{enum:["735"]}]};
+  tool.inputSchema=schema;
+  const toggle=button(row,"Fill privately");await toggle.focus();await toggle.press("Enter");
+  await p.locator(".ap-form").waitFor();
+  assert.equal(await button(p,"Run privately").count(),0,"shared unresolved inherited inputs must not appear runnable");
+  await p.getByText(/can’t display yet/).waitFor();
+  assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);
+  assert.deepEqual(log("call"),[]);
+});

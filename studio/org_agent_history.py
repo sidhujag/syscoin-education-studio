@@ -506,31 +506,22 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
     return dict(items=items, before=items[-1]["id"] if more else 0)
 
 
-def events(db, now, applicant, data):
-    """Read current visible chat in event order; never mark a message answered."""
-    from . import agent_arrival as wire, agent_messages, org_arrivals
-    actor = applicant["member"]
-    if set(data) not in ({"after", "limit"}, {"cursor", "limit"}):
-        raise ValueError("Choose an event position and page size.")
-    limit = store.integer(data["limit"], 1, 20, "event count")
-    signer = org_arrivals._signer(db)
-    workspace = wire._public(signer)
-    if "cursor" in data:
-        after = agent_messages.event_cursor(data["cursor"], workspace, applicant["reference"], actor)["through"]
-    else:
-        after = store.integer(data["after"], 0, 2**63-1, "event position")
+def _event_view(db,now,applicant,after,limit,*,ids=None):
+    actor=applicant["member"]
     placed, scope = _placement_scope(db,now,actor,communication=True)
     params = dict(placed=placed, now=now, search=False,
                   actor=actor, direct="dm:"+actor, thread="", direction="both",
                   author="", before=2**63-1, exclude=0, after=after, wire=True)
+    if ids is not None:
+        params["ids"]=store.compact(ids)
     # Current inbox delivery can include an addressed private message whose
     # text must not be reopened as historical context. Include precisely the
     # existing eligible delivery, not arbitrary private historical text.
     from . import org_arrival_mail, org_shared_work
     who, names = store.member(db,actor), _names(db)
-    visible = {item["id"]:item for item in islice(_items(db,now,params,names,()),limit+1)}
+    visible = {item["id"]:item for item in islice(_items(db,now,params,names,()),limit)}
     for mail in org_arrival_mail._incoming(db,now,who,applicant,org_shared_work.access(db),
-                                         replay_after=after,replay_limit=limit+1,scope=scope):
+                                         replay_after=after,replay_limit=limit,scope=scope,candidates=ids):
         if mail["id"] in visible:
             continue
         key,sender,kind = mail["id"],mail["sender"],mail["kind"]
@@ -541,11 +532,32 @@ def events(db, now, applicant, data):
                             name=names.get(sender,sender),title=mail["subject"],text=mail["body"])
     org_chat_sources.annotate(db,now,actor,list(visible.values()))
     from . import org_coord_events
-    visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit+1,scope=scope))
+    visible.update((item["id"],item) for item in org_coord_events.items(db,now,applicant,after,limit,scope=scope,ids=ids))
     from . import org_interactive
     if org_shared_work.access(db)["enabled"]:
         org_interactive.pointers(db,now,actor,visible.values())
     org_arrival_mail.quiet_events(db,applicant,visible.values())
+    return visible
+
+
+def events(db, now, applicant, data):
+    """Read current visible chat in event order, or exact shared source stamps."""
+    from . import agent_arrival as wire, agent_messages, org_arrivals
+    actor=applicant["member"]
+    signer=org_arrivals._signer(db)
+    workspace=wire._public(signer)
+    if set(data)=={"ids"}:
+        ids=agent_messages.event_ids(data["ids"])
+        scope=(workspace,applicant["reference"],actor)
+        visible=_event_view(db,now,applicant,0,len(ids),ids=ids)
+        return dict(stamps={str(key):agent_messages.event_body_stamp(scope,item)
+                            for key,item in visible.items()})
+    if set(data) not in ({"after","limit"},{"cursor","limit"}):
+        raise ValueError("Choose an event position and page size.")
+    limit=store.integer(data["limit"],1,20,"event count")
+    after=(agent_messages.event_cursor(data["cursor"],workspace,applicant["reference"],actor)["through"]
+           if "cursor" in data else store.integer(data["after"],0,2**63-1,"event position"))
+    visible=_event_view(db,now,applicant,after,limit+1)
     items, more = _bounded_page((item for _, item in sorted(visible.items())), limit)
     through = items[-1]["id"] if items else after
     cursor = agent_messages.issue_event_cursor(signer, applicant["reference"], actor,

@@ -234,7 +234,7 @@ async def _serve(service, updates, serve, key, packet):
         await asyncio.gather(call,stop,return_exceptions=True)
 
 
-async def listen(service, link, serve):
+async def listen(service, link, serve, *, stop_after=None):
     """Wait on this verified placement, including a first check after subscription."""
     from .cloud_vault import _material
     try:
@@ -264,5 +264,7 @@ async def listen(service, link, serve):
                     pass
                 finally:
                     await asyncio.to_thread(_finish,service,key,result)
+                if stop_after and stop_after():
+                    return
     except Exception:
         raise ConnectionError(_UNAVAILABLE) from None

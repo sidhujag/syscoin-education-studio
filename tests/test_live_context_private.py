@@ -29,6 +29,17 @@ class Context(TestCase):
             _record=dict(member=self.f.actor),api_key=accounts.KEYS[0],anam_account=None,
             observer_current=lambda:True,current=lambda:True)
         self.enterContext(patch.object(agent_arrival,"https",return_value=self.f.team.exchange))
+        # These tests have a synthetic voice authority, but actual signed
+        # Studio event selection. Actual combined voice/source exchange is
+        # exercised in RemoteConsent and the SQLite/PG RTC fixtures.
+        def source_snapshot(pins,native):
+            if not self.grant.observer_current():
+                raise ValueError("Check the current call authority.")
+            visible=agent_call_memory.shared_context_visible(self.grant,pins)
+            if not self.grant.current():
+                raise ValueError("Check the current call authority.")
+            return visible,set()
+        self.grant.source_snapshot=source_snapshot
 
     def test_native_append_rechecks_exact_fresh_source_after_context_read(self):
         import asyncio
@@ -117,7 +128,7 @@ class Context(TestCase):
                 provider.send.assert_not_awaited()
             # The same in-flight scratch read continues, not a third replay.
             await relay.refresh_context()
-            self.assertEqual(calls,["observer","events","events","observer","events"])
+            self.assertEqual(calls,["observer","events","events","observer","observer","events"])
             frames=[call.args[0] for call in provider.send.await_args_list]
             self.assertTrue(frames)
             self.assertTrue(all(frame["type"]=="session.thinking.append" for frame in frames))
@@ -144,7 +155,7 @@ class Context(TestCase):
         checks=[]
         def observer():
             checks.append(1)
-            if len(checks)==2:
+            if len(checks)==3:
                 self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
             return True
         self.grant.observer_current=observer
@@ -153,7 +164,7 @@ class Context(TestCase):
             provider=SimpleNamespace(send=AsyncMock())
             relay=agent_live_sdk._Relay(self.grant,provider,None,set(),"fixture",worker=object())
             await relay.refresh_context()
-            self.assertEqual(len(checks),2)
+            self.assertEqual(len(checks),3)
             provider.send.assert_not_awaited()
             self.assertEqual(relay.context_seen,{})
             self.f.dm("A newly authorized owner source.")
@@ -412,6 +423,55 @@ class Context(TestCase):
             self.assertFalse(grant.local_recall_allowed())
             self.assertFalse(grant.context_access({"studio_chat"}))
             self.assertIsInstance(grant.live_tool("local_recall","denied",json.dumps(dict(query="Atlas",cursor="",open=[])))["result"],str)
+
+    def test_recall_source_withdrawn_during_observer_does_not_return_raw_item(self):
+        import json
+        room=self.f.room()
+        self.f.post(room,"Birch source removed during voice observer.")
+        agent_messages.catch_up(self.agent,self.f.team.exchange)
+        grant=agent_live.Grant(accounts.KEYS[0],"model","","private","ticket",self.agent,self.agent,
+                               self.grant._cfg,self.grant._record)
+        def snapshot(pins,native):
+            if not grant.observer_current():
+                raise ValueError("Check the current call authority.")
+            return agent_call_memory.shared_context_visible(grant,pins),set()
+        self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=snapshot))
+        with patch.object(agent_live.Grant,"observer_current",return_value=True),patch.object(agent_live.Grant,"current",return_value=True):
+            raw=grant.local_recall(json.dumps(dict(query="Birch",cursor="",open=[])))
+            self.assertTrue(raw["result"]["items"])
+            def observer():
+                self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+                return True
+            with patch.object(agent_live.Grant,"observer_current",side_effect=observer):
+                value=grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+            self.assertEqual(value["items"],[])
+
+    def test_recall_result_pins_reopen_current_local_source_without_copying_body(self):
+        import json
+        from studio import agent_live_sdk
+        self.f.dm("A retained Cedar source.")
+        agent_messages.catch_up(self.agent,self.f.team.exchange)
+        grant=agent_live.Grant(accounts.KEYS[0],"model","","private","ticket",self.agent,self.agent,
+                               self.grant._cfg,self.grant._record)
+        def snapshot(pins,native):
+            if not grant.observer_current():
+                raise ValueError("Check the current call authority.")
+            return agent_call_memory.shared_context_visible(grant,pins),set()
+        self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=snapshot))
+        with patch.object(agent_live.Grant,"observer_current",return_value=True),patch.object(agent_live.Grant,"current",return_value=True):
+            raw=grant.local_recall(json.dumps(dict(query="Cedar",cursor="",open=[])))
+            value=grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+            self.assertEqual(len(value["items"]),1)
+            relay=agent_live_sdk._Relay(grant,None,None,set(),"fixture",worker=object())
+            relay.remember_recall("r1",value,raw)
+            self.assertEqual(relay.current_tool_results({"r1"}),{"r1"})
+            self.assertNotIn("A retained Cedar source.",str(relay.recall_results))
+            self.agent.consume_observations([value["items"][0]["id"]],retain=False)
+            self.assertEqual(relay.current_tool_results({"r1"}),set())
+            # A current provider grant alone cannot restore a discarded raw source.
+            with patch.object(agent_live.Grant,"current",return_value=False):
+                with self.assertRaises(ValueError):
+                    relay.current_tool_results({"r1"})
 
 
 from unittest import IsolatedAsyncioTestCase

@@ -2112,6 +2112,49 @@ class PostgresChannels(Scenarios,TestCase):
         from studio import pg_workspace
         self.team.path=self.team.service.swarm.db_path=pg_workspace.Workspace(self.pool,None)
 
+    def test_exact_event_stamps_read_one_snapshot_during_concurrent_withdrawal(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from studio import org_agent_history
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        first=self.ada.chat.post(self.ada.chat.get(room),"Shared before withdrawal.",operation="first")["event_id"]
+        with self.team.db() as db:
+            second=store.event(db,self.team.now,"owner","message","Independent","Still visible.",
+                               peer=self.ids["Bob"],notify=True)
+        expected=self.bob.event_stamps([first,second])
+        self.assertEqual(set(expected),{first,second})
+        from studio import agent_messages
+        cursor=agent_messages.observations(self.bob)["acknowledged"]
+        entered,writing=threading.Event(),threading.Event()
+        original=org_agent_history._items
+        load=self.ws._load
+        def items(db,now,params,names,terms):
+            for item in original(db,now,params,names,terms):
+                if params.get("ids") and item["id"]==first and not entered.is_set():
+                    entered.set()
+                    self.assertTrue(writing.wait(5))
+                yield item
+        def checkout(pg,write,publish):
+            if write and entered.is_set():
+                writing.set()
+            return load(pg,write,publish)
+        def withdraw():
+            self.assertTrue(entered.wait(5))
+            return self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="withdraw")
+        with patch.object(org_agent_history,"_items",side_effect=items), \
+                patch.object(self.ws,"_load",side_effect=checkout), ThreadPoolExecutor(2) as executor:
+            reader=executor.submit(self.bob.event_stamps,[first,second])
+            writer=executor.submit(withdraw)
+            self.assertEqual(reader.result(timeout=10),expected)
+            writer.result(timeout=10)
+        self.assertEqual(self.bob.event_stamps([first,second]),{second:expected[second]})
+        # Neither digest-only read acknowledged or advanced ordinary replay.
+        self.assertEqual(agent_messages.observations(self.bob)["acknowledged"],cursor)
+        replay={e["id"] for e in self.bob.events()["events"]}
+        self.assertIn(second,replay)
+        self.assertNotIn(first,replay)
+
     def test_invitation_hints_only_for_exact_recipient_and_no_replay(self):
         room=self.create()
         self.hints.reset_mock()

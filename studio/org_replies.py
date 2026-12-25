@@ -344,7 +344,7 @@ def _linked_answer(db,now,event,member,answer):
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,origin["member_id"]))
 
 
-def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,incoming_groups=False):
+def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,incoming_groups=False,events=None):
     """Use the same visible receipts for scheduling, pagination and delivery."""
     if not _installed(db):
         return []
@@ -355,6 +355,8 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
     # Seek the existing (member,event) open-queue index before lineage checks.
     if incoming_groups:
         cursor += " AND r.answer IS NULL AND r.member=:actor AND r.room IS NOT NULL"
+    if events is not None:
+        cursor+=" AND r.event IN (SELECT value FROM json_each(:events))"
     rows=db.execute(f"""SELECT r.*,m.id AS actor,e.member_id AS sender,e.created_at AS asked_at,
                 parent.room AS return_room,
                 CASE WHEN r.answer IS NOT NULL THEN (
@@ -385,6 +387,7 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
                OR (r.answer IS NOT NULL AND NOT reader))
           {cursor}
         ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,"after":after,
+                "events":store.compact(list(events)) if events is not None else None,
                 "since":now-1800,"visibility":group_status,
                 "rooms":store.compact(list(rooms)) if rooms is not None else None}).fetchall()
     if not include_waiting:

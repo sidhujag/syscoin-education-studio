@@ -33,7 +33,7 @@ def request(origin, message):
         return None
     with _LOCK:
         session = _READY.get(address)
-        if not session or not protocol.matches(session.fields, message):
+        if not session or session.retiring or not protocol.matches(session.fields, message):
             return None
         session.invalidate()
         session.busy += 1
@@ -201,7 +201,7 @@ class Mail:
         except Exception:
             return False
         with _LOCK:
-            return (self._session.active and self._revision == self._session.revision
+            return (self._session.active and not self._session.retiring and self._revision == self._session.revision
                     and time.monotonic() < self._deadline)
 
 
@@ -214,6 +214,7 @@ class _Session:
         self.thread = threading.current_thread()
         self.address = _address(link.origin, self.fields)
         self.active = True
+        self.retiring = False
         self.pending = {}
         self.serial = 0
         self.sequence = self.revision = self.busy = 0
@@ -252,7 +253,7 @@ class _Session:
             return
         content = agent_store.digest([data["poll"], data["context"]])
         with _LOCK:
-            if not self.active or self.revision != revision:
+            if not self.active or self.retiring or self.revision != revision:
                 return
             self.mail_serial = data["serial"]
             self.mail = Mail(data["poll"], data["context"], data["serial"], self.epoch,
@@ -445,9 +446,25 @@ class Connections:
         session.context_changed.set()
         self.wake(slot, frame["area"])
 
+    async def _renew(self,session,router):
+        await router.drained.wait()
+        with _LOCK:
+            session.retiring=True
+            session.invalidate()
+        # Already selected signed exchanges stay on this exact connection.
+        # New requests can use HTTPS; they were never dispatched here.
+        while session.active:
+            with _LOCK:
+                busy=session.busy
+            if not busy:
+                await session.socket.close()
+                return
+            await asyncio.sleep(.05)
+
     async def _read(self, slot, session, handler):
         decode = client_ring.decode if handler else protocol.decode
         async with client_ring.Router(session.send, handler=handler) as router:
+            renewal=asyncio.create_task(self._renew(session,router)) if handler else None
             try:
                 self.wake(slot, "all")
                 while session.active:
@@ -462,6 +479,9 @@ class Connections:
                         self._event(slot, session, frame)
                     frame = None  # Do not keep the last inbox while awaiting another frame.
             finally:
+                if renewal:
+                    renewal.cancel()
+                    await asyncio.gather(renewal,return_exceptions=True)
                 session.detach()
                 if self._sessions.get(slot) is session:
                     del self._sessions[slot]

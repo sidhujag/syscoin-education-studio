@@ -1,5 +1,6 @@
 """A single agent on this machine. Run python -m studio.agent --help."""
 from contextlib import contextmanager
+from heapq import nlargest
 import json
 import sqlite3
 from uuid import uuid4
@@ -180,15 +181,18 @@ class Agent:
         terms = set(_terms(plain(query, 2000)))
         with self.store() as db:
             profile = agent_store.preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0])
-            matches = []
-            for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
-                # Expand the note only. A phrase in the query stays one concept.
-                indexed = _terms(row["text"])
-                score = len(terms.intersection(indexed))
-                if score:
-                    matches.append((score, dict(row)))
-            matches.sort(key=lambda pair: -pair[0])
-            return [item for _, item in matches[:profile.get("recall", 6)]]
+            limit = profile.get("recall", 6)
+            if limit not in (3, 6):
+                raise ValueError("Set recall (3 or 6).")
+            def candidates():
+                for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
+                    # Expand the note only. A phrase in the query stays one concept.
+                    indexed = _terms(row["text"])
+                    score = len(terms.intersection(indexed))
+                    if score:
+                        yield score, row
+            # Stable bounded ranking projects only the notes being returned.
+            return [dict(row) for _, row in nlargest(limit, candidates(), key=lambda pair: pair[0])]
 
     def preferences(self, **changes):
         """Edit personal display preferences independently of provider grants."""

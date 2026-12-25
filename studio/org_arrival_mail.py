@@ -31,14 +31,29 @@ def _private_text(db, now, actor, messages):
     return [k for k in ids if k in allowed]
 
 
-def external(db):
-    """A departed independent seat must never fall back to hosted inference."""
+def _external_rows(db):
     from . import org_founder
     if org_founder.independent(db):
-        return {r[0] for r in db.execute("SELECT id FROM org_members")}
-    if not _installed(db, "org_arrivals"):
+        return "SELECT id AS actor FROM org_members"
+    if _installed(db, "org_arrivals"):
+        return "SELECT member AS actor FROM org_arrivals WHERE sponsor='' AND member!=''"
+
+
+def external(db, actors=None):
+    """A departed independent seat must never fall back to hosted inference."""
+    query = _external_rows(db)
+    if not query:
         return set()
-    return {r[0] for r in db.execute("SELECT member FROM org_arrivals WHERE sponsor='' AND member!=''")}
+    if actors is not None:
+        return {r[0] for r in db.execute(f"SELECT actor FROM ({query}) WHERE actor IN (SELECT value FROM json_each(?))",
+                                         (store.compact(list(actors)),))}
+    return {r[0] for r in db.execute(query)}
+
+
+def any_external(db):
+    """An existence check also includes archived independent identities."""
+    query = _external_rows(db)
+    return bool(query and db.execute(query+" LIMIT 1").fetchone())
 
 
 def _leave(db, now, applicant):

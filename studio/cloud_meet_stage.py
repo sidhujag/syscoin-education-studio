@@ -66,7 +66,7 @@ class Stage:
     def permission(self, db):
         from . import org_arrival_mail
         options = call_media.media_options(db, self.invite.actor)
-        self.worker = self.invite.actor in org_arrival_mail.external(db)
+        self.worker = self.invite.actor in org_arrival_mail.external(db,[self.invite.actor])
         self.camera = bool(options["camera"] and options["motion"])
         self.live = bool(self.camera and "stream" in options["motion"])
         self.present = options["present"]

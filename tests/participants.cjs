@@ -716,6 +716,49 @@ for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,
   assert.ok(await p.evaluate(()=>fixture.calls.every(r=>["channel-list","channel-read"].includes(r.op))));
 });
 
+for(const width of [320,1280])test("Pass28 passive public task labels distinguish contributions from current activity at "+width,async t=>{
+  const p=await mount(t,width);
+  const rows=[
+    {key:"peer:10",title:"Submitted reading",state:"submitted",workers:["ana"],label:"Submitted",names:"Ana Cruz"},
+    {key:"peer:11",title:"Approved comparison",state:"approved",workers:["kai"],label:"Approved",names:"Kai Lee"},
+    {key:"peer:12",title:"Amend the summary",state:"changes",workers:["ana"],label:"Changes requested",names:"Ana Cruz"},
+    {key:"peer:13",title:"Read the notes",state:"question",workers:[],label:"Needs clarification",names:"No listed members"},
+    {key:"peer:14",title:"Earlier reference",state:"held",workers:[],label:"Held",names:"No listed members"},
+    {key:"peer:15",title:"Another comparison",state:"revise",workers:["kai"],label:"Revision requested",names:"Kai Lee"},
+    {key:"peer:16",title:"Reading invitation",state:"offered",workers:[],label:"Invited",names:"No listed members"},
+    {key:"peer:17",title:"Current reading",state:"working",workers:["ana","kai"],label:"Working",names:"Ana Cruz, Kai Lee"},
+    {key:"peer:18",title:"Unlisted contributor",state:"open",workers:["unlisted"],label:"Open",names:"No listed members"}
+  ];
+  // A participant task exposes its state and currently visible associated
+  // member IDs, not proof that all named people are actively working.
+  await p.evaluate(async rows=>{
+    fixture.info.channels=[];fixture.info.tasks=rows.map(({label,names,...task})=>({...task,links:[]}));
+    await home.refresh("work");fixture.calls.length=0;
+  },rows);
+  const main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await main.getByText(rows[0].title,{exact:true}).waitFor();
+  const found=[];
+  for(const item of rows){
+    const card=main.locator('[data-anchor="task:'+item.key+'"]');
+    const cardLabel=await card.locator(".ph-label").innerText(),cardNames=await card.locator("small").innerText();
+    await card.click();await side.getByText(item.title,{exact:true}).waitFor();
+    const detailLabel=await side.locator(".ph-heading small").innerText(),heading=await side.locator(".ph-content .ph-label").innerText();
+    const people=await side.locator(".ph-content .ph-member strong").allInnerTexts();
+    const detailNames=people.length?people.join(", "):await side.locator(".ph-content .ph-empty").innerText();
+    found.push({cardLabel,cardNames,detailLabel,heading,detailNames});
+    await fits(p);await button(p,"Back").click();
+  }
+  await menu(p,width);
+  const search=p.getByRole("searchbox"),result=p.locator(".ph-list .ph-task");
+  const queries=["Changes requested","changes","Needs clarification","question","Revision requested","revise","Invited","offered"];
+  const matches=[];
+  for(const q of queries){await search.fill(q);matches.push(await result.locator("strong").allInnerTexts());}
+  assert.deepEqual(await p.evaluate(()=>fixture.calls),[],"local task reading and filtering need no extra requests");
+  assert.deepEqual(found,rows.map(r=>({cardLabel:r.label,cardNames:r.names,detailLabel:r.label,heading:"Task members",detailNames:r.names})));
+  assert.deepEqual(matches,["Amend the summary","Amend the summary","Read the notes","Read the notes",
+    "Another comparison","Another comparison","Reading invitation","Reading invitation"].map(title=>[title]));
+});
+
 test("Mobile viewer navigation, channel people and explicit zero states",async t=>{
   const p=await mount(t,320);
   await p.evaluate(()=>{

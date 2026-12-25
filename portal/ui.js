@@ -190,12 +190,27 @@ export function waitTime(seconds){
   return (h>=24?Math.floor(h/24)+"d ":"")+h%24+"h"+(m?" "+m+"m":"");
 }
 
+// Retain the existing display budget without cutting a translated character,
+// accent or emoji in half. Older browsers still never split a surrogate pair.
+function citationTitle(value){
+  const title=typeof value==="string"?value.trim():"";
+  if(title.length<=140)return title;
+  const segments=typeof Intl.Segmenter==="function"?
+    new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(title):title;
+  let end=0;
+  for(const part of segments){
+    const piece=typeof part==="string"?part:part.segment;
+    if(end+piece.length>140)break;
+    end+=piece.length;
+  }
+  return title.slice(0,end);
+}
 export function citation(raw,title=""){
   if(typeof raw!=="string"||raw.length>2048||!/^https?:\/\//i.test(raw))return;
   try{
     const url=new URL(raw);
     if(url.username||url.password)return;
-    const label=typeof title==="string"&&title.trim()?title.trim().slice(0,140)+" · "+url.host:raw;
+    const shown=citationTitle(title),label=shown?shown+" · "+url.host:raw;
     const a=node("a","citation",label);
     a.href=url.href;a.target="_blank";a.rel="noopener noreferrer";
     return a;

@@ -36,6 +36,35 @@ class Wake(TestCase):
         self.model.assert_not_called()
         self.assertTrue(agent_messages.observations(agent)["items"])
 
+    def test_unavailable_onboarding_slot_does_not_drop_a_sibling_wake(self):
+        from tests import test_agent_onboarding as enrollment
+        missing, healthy = "unavailable-enrollment", self.t.slots[0]
+        path = self.t.f.root / "onboard.json"
+        path.write_text(json.dumps(dict(studio=hiring.ORIGIN, slots={missing: dict(
+            approve_join=True, profile=enrollment.PROFILE, inbox=enrollment.INBOX)})))
+        self.t.ask(0)
+        argv = [missing, healthy, "--mail", "--onboard", str(path)]
+        self.assertEqual(self.inbox.respond(argv, {missing: "chat", healthy: "chat"}), ["completed"])
+        self.model.assert_called_once()
+        with self.assertRaises(FileNotFoundError):
+            online.Agent(self.t.f.fleet.slot(missing))
+        self.assertEqual([m["identity"] for m in self.t.f.sent if m["action"] == "deliver"],
+                         [self.t.workers[0].identity])
+
+    def test_corrupt_slot_does_not_prevent_another_workers_passive_replay(self):
+        from studio import agent_messages
+        broken, healthy = "broken", self.t.slots[0]
+        path = self.t.f.root / broken
+        path.write_text("Not a database.")
+        self.t.workers[0].memory(enabled=True, profile="A natural conversational agent.")
+        self.t.ask(0)
+        lookup = self.t.f.fleet.slot
+        with patch.object(self.t.f.fleet, "slot", side_effect=lambda name: path if name == broken else lookup(name)):
+            self.assertEqual(self.inbox.respond([broken, healthy], {healthy: "chat"}), ["idle"])
+        self.model.assert_not_called()
+        self.assertTrue(agent_messages.observations(self.t.workers[0])["items"])
+        self.assertEqual(path.read_text(), "Not a database.")
+
     def test_chat_burst_yields_one_work_turn_without_a_second_decision(self):
         from studio import agent_initiative, agent_placement
         slot, other, _ = self.t.slots

@@ -4,8 +4,9 @@ A catalog describes an operation. Its adapter still decides who may use it,
 which inputs are permitted, and what must be true immediately before dispatch.
 """
 import json
+from itertools import islice
 
-from . import agent_arrival as wire, org_arrivals, org_knowledge, org_peer_access as seats
+from . import agent_arrival as wire, org_arrivals, org_peer_access as seats
 from . import org_roster, org_store as store
 from .agent_store import digest, encode, identifier
 
@@ -165,10 +166,10 @@ def _knowledge(db, scope, signed, data, *, vector=None):
     if key:
         results = [n for n in org_agent_library.cited_note(db,scope.actor,key) if not ids or n["id"] in ids]
     else:
-        results=org_knowledge.search(db,query,only_scope="shared",member_id=scope.actor,
-                                    sector=store.member(db,scope.actor)["sector"],ids=ids or None,limit=10,
-                                    vector=None if ids else vector,rank_titles=True)
-    notes=[{k:n[k] for k in ("id","kind","title","body","source","created_at")} for n in results]
+        # The legacy signed resource route must project the same public
+        # text as a history search or exact citation, before taking its page.
+        results=org_agent_library._notes(db,scope.actor,query,None if ids else vector,10,ids=ids or None)
+    notes=list(islice(results,10))
     summary = ", ".join(f"#{n['id']}" for n in notes)
     event = _record(db,scope,"knowledge",signed,purpose,
                     "Read shared references "+summary if notes else "Shared search returned no matches.",notes)

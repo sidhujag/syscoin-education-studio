@@ -9,12 +9,35 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from studio import app_mcp, org_store
+from studio import app_mcp, client_json, org_store
 from tests import seeded_roster
 
 
 _SDK = unittest.skipUnless(find_spec("mcp") and find_spec("httpx2"), "Install the hosted MCP dependencies")
 _EXAMPLE = Path(__file__).resolve().parents[1] / "ops/apps/build-status/server.py"
+
+
+class WireValues(unittest.TestCase):
+    def test_ambiguous_json_poisoned_before_or_after_sdk_normalization(self):
+        valid = '{"result":{"price":1,"other":{"price":2}}}'
+        for raw in ('{"result":{},"result":{}}',
+                    '{"result":{"price":99,"price":1}}',
+                    '{"result":[{"price":1,"\\u0070rice":1}]}'):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "Repeated JSON field"):
+                json.loads(raw, object_pairs_hook=client_json.unique)
+            for normalize in (False, True):
+                provider = app_mcp._Provider()
+                # Both stdio and HTTP must reject the whole exchange even
+                # if the SDK can parse and validate the surviving value.
+                wire = provider.numbers
+                data = json.loads(wire.normalize(raw)) if normalize else wire.decode(raw)
+                with self.assertRaisesRegex(app_mcp.Rejected, "repeated JSON fields"):
+                    provider.public(data)
+                # A later ordinary frame cannot recover an ambiguous exchange.
+                with self.assertRaises(app_mcp.Rejected):
+                    provider.public(wire.decode(valid))
+        provider = app_mcp._Provider()
+        self.assertEqual(provider.public(provider.numbers.decode(valid)), json.loads(valid))
 
 
 @_SDK
@@ -51,7 +74,14 @@ for line in sys.stdin:
             else:
                 self.assertRaises(app_mcp.Rejected, app_mcp.invoke, *args, before_call=lambda: calls.append(1))
             self.assertEqual(calls, [1])
-        self.assertRaises(app_mcp.Rejected, app_mcp.discovery, {"command": [*command, "0.30000000000000001", "0"]})
+        for raw in ("0.30000000000000001", '3,"multipleOf":2'):
+            self.assertRaises(app_mcp.Rejected, app_mcp.discovery, {"command": [*command, raw, "0"]})
+        item, = app_mcp.discovery({"command": [*command, "3", "0"]})
+        calls = []
+        server = {"command": [*command, '3,"multipleOf":3', "0"]}
+        with self.assertRaises(app_mcp.Rejected):
+            app_mcp.invoke(server, "read", item["version"], {}, before_call=lambda: calls.append(1))
+        self.assertEqual(calls, [])
 
     def test_only_server_file_needed_across_restarts(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -372,7 +402,8 @@ class Remote(unittest.TestCase):
         for events in (False, True):
             for raw, step, expected in [("9007199254740993.0", 2, None), ("9.007199254740993e15", 2, None),
                                         ("9007199254740993.0", 3, 9007199254740993),
-                                        ("0.30000000000000001", 0.1, None), ("0.3", 0.1, 0.3)]:
+                                        ("0.30000000000000001", 0.1, None), ("0.3", 0.1, 0.3),
+                                        ('3,"n":6', 3, None), ('6,"n":6', 3, None)]:
                 with self.subTest(raw=raw, step=step, events=events):
                     self.pages[0][0]["outputSchema"] = {
                         "type": "object", "properties": {"n": {"type": "number", "multipleOf": step}}}

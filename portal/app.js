@@ -147,6 +147,7 @@ async function showChannels(user){
   const {participantHome}=await import("./participants.js");
   if(retired||!channelsOnly()||session!==user||document.hidden)return;
   const root=$("participant-home");
+  document.title="Channels · Syscoin Studio";
   $("profile").hidden=root.hidden=false;
   $("account").hidden=$("workspace").hidden=true;
   $("human-channels").hidden=user.role!=="viewer"||!user.channels;
@@ -728,6 +729,10 @@ function directory(){
   $("department-purpose").hidden=!purpose;
   text("department-purpose",purpose||"");
   const people=team.filter(p=>matchesMember(p,term));
+  const filtered=!!(term||filter),count=(filtered?people.length+" of "+state.members.length:people.length)+
+    (state.members.length===1?" member":" members");
+  if($("directory-count").textContent!==count)text("directory-count",count);
+  $("directory-clear").hidden=!filtered;
   $("people").replaceChildren(...people.map(p=>{
     const person=personCard(p);
     if(!hasRail()||!p.assignment?.key)return person;
@@ -742,6 +747,15 @@ function directory(){
   }));
   if(!people.length)$("people").append(node("p","",team.length?"No matching members.":
     filter?"No members in this department yet.":"No agents have joined yet."));
+}
+function selectDepartment(group){
+  filter=group;
+  for(const b of $("filters").children)b.setAttribute("aria-pressed",String(b.dataset.group===group));
+  directory();
+}
+function focusDirectory(){
+  $("find").focus({preventScroll:true});
+  $("find").scrollIntoView({block:"center"});
 }
 function listRow(key,p,title,when){
   const row=node(p?"button":"div","lineitem");
@@ -865,7 +879,7 @@ function render(){
       const b=node("button","",aliases.has(group)?"Department · "+group:departmentName(group)||"Everyone");
       if(group&&!occupied.has(group))b.append(node("small",""," · Vacant"));
       b.setAttribute("aria-pressed",String(group===filter));b.dataset.group=group;
-      b.onclick=()=>{filter=group;for(const s of $("filters").children)s.setAttribute("aria-pressed",String(s===b)); directory();};
+      b.onclick=()=>selectDepartment(group);
       return b;
     }));
     directory();
@@ -873,15 +887,24 @@ function render(){
   }
   if(view==="activity"){
     workSections();
-    const timeline=sharedRows("timeline",state.activity.map(e=>["event:"+(e.id??JSON.stringify([e.member_id,e.kind,e.at])),
-      roster.get(e.member_id),labels[e.kind]||"Activity",e.at]),"Shared updates will appear here as the team works.");
-    // Case and project IDs are allocated independently; never confuse them
-    // when a poll changes their ordering or lead.
-    const work=[...state.projects.map(j=>["project",j]),...state.cases.map(j=>["case",j])]
-      .sort(([,a],[,b])=>b.updated_at-a.updated_at);
-    const jobs=sharedRows("jobs",work.map(([kind,j])=>[kind+":"+(j.id??j.title),roster.get(j.lead_id),
-      j.title+" · "+j.status.replaceAll("_"," "),j.updated_at]),"No shared projects or cases yet.");
-    if(active?.row&&(active.section.id==="timeline"?timeline:jobs))restoreMemberFocus(active);
+    if(!$("shared-activity").hidden){
+      const timeline=sharedRows("timeline",state.activity.map(e=>["event:"+(e.id??JSON.stringify([e.member_id,e.kind,e.at])),
+        roster.get(e.member_id),labels[e.kind]||"Activity",e.at]),"Shared updates will appear here as the team works.");
+      // Case and project IDs are allocated independently; never confuse them
+      // when a poll changes their ordering or lead.
+      const work=[...state.projects.map(j=>["project",j]),...state.cases.map(j=>["case",j])]
+        .sort(([,a],[,b])=>b.updated_at-a.updated_at);
+      const jobs=sharedRows("jobs",work.map(([kind,j])=>[kind+":"+(j.id??j.title),roster.get(j.lead_id),
+        j.title+" · "+j.status.replaceAll("_"," "),j.updated_at]),"No shared projects or cases yet.");
+      if(active?.row&&(active.section.id==="timeline"?timeline:jobs))restoreMemberFocus(active);
+    }else{
+      // Briefing owners use a different list. Skip even the signature work,
+      // and discard legacy rows if a previously visible section is hidden.
+      for(const id of ["timeline","jobs"]){
+        if($(id).childElementCount)$(id).replaceChildren();
+        sharedRowsRendered.delete(id);
+      }
+    }
   }
   if(teamChanged)restoreMemberFocus(active);
 }
@@ -1239,12 +1262,20 @@ function adoptRoster(next){
   }
 }
 let returningWork,workIntent=false;
+let routeFocus;
+function moveToView(target,trigger){
+  if(location.hash==="#"+target)return;
+  // Fragment navigation may drop focus before hashchange runs. Retain the
+  // explicit focused launcher for just this transition.
+  routeFocus=trigger&&document.activeElement===trigger?{target,trigger}:null;
+  location.hash=target;
+}
 function openWorkspaceWork(){
   if(view==="activity"){
     if(owner()&&session.conversations===true&&!$("task-directory").hidden)$("task-directory").open=true;
     return;
   }
-  workIntent=true;location.hash="activity";
+  workIntent=true;moveToView("activity",$("workspace-work"));
 }
 function prepareWork(){
   if(!session||retired||Date.now()>=session.expires_at*1000){
@@ -1985,14 +2016,19 @@ async function refresh(verified,overview=false,signal){
 }
 function navigate(verified){
   let target=location.hash.slice(1);
+  const trigger=routeFocus?.target===target?routeFocus.trigger:null;
+  routeFocus=null;
   if(session?.role==="participant"){refresh(session);return;}
   if(!["team","activity"].includes(target)&&!(target==="channels"&&session?.channels)&&
      !(["settings","engineering"].includes(target)&&owner()))target="team";
   if(target!==view&&!retired&&(learning.editing()||community.hasDraft()||participant?.hasDraft()||hosting.hasDraft())&&
      !confirm("Discard unsaved edits and drafts to leave this section?")){
     workIntent=false;history.replaceState(null,"","#"+view);
+    if(document.activeElement===document.body&&trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     return;
   }
+  const prior=trigger||document.activeElement;
+  const outgoingFocus=target!==view&&$(view).contains(prior);
   if(target!=="activity")workIntent=false;
   if(target!==view)portraits.close();
   if(channelsOnly()&&target!==view)closeChannels();
@@ -2007,7 +2043,9 @@ function navigate(verified){
   view=target;
   if(view!=="activity")community.clear();
   if(view!=="engineering")focusJob=0;
-  text("heading",{team:"The team",activity:"Work",channels:"Channels",engineering:"Review",settings:"Settings"}[view]);
+  const heading={team:"The team",activity:"Work",channels:"Channels",engineering:"Review",settings:"Settings"}[view];
+  text("heading",heading);
+  document.title=(view==="team"?"Team":heading)+" · Syscoin Studio";
   for(const b of document.querySelectorAll("[data-view]")){
     $(b.dataset.view).hidden=b.dataset.view!==view;
     if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
@@ -2019,6 +2057,16 @@ function navigate(verified){
   }
   else if(!state&&view!=="activity")$("workspace").hidden=true;
   else if(state)showProgress($("sync"),"Updating…","Still updating…");
+  // A link inside the old section (e.g. Review archive) disappears on
+  // navigation. Keep keyboard users oriented at the new heading. Persistent
+  // navigation controls retain their own focus.
+  if(document.activeElement===document.body||document.activeElement===prior){
+    if(trigger?.getClientRects().length)trigger.focus({preventScroll:true});
+    else if(outgoingFocus&&$("heading").getClientRects().length){
+      $("heading").tabIndex=-1;
+      $("heading").focus();
+    }
+  }
   readView(verified);
 }
 function readView(verified){
@@ -2026,7 +2074,7 @@ function readView(verified){
   const active=viewRead=new AbortController();
   refresh(verified,false,active.signal).finally(()=>{if(viewRead===active)viewRead=null;});
 }
-for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>location.hash=b.dataset.view;
+for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>moveToView(b.dataset.view,b);
 $("workspace-work").onclick=openWorkspaceWork;
 $("team-find").onclick=()=>apps?.find($("team-find"));
 $("profile-methods").onclick=()=>{
@@ -2035,6 +2083,12 @@ $("profile-methods").onclick=()=>{
 };
 window.addEventListener("hashchange",navigate);
 $("find").oninput=directory;
+$("directory-jump").onclick=focusDirectory;
+$("directory-clear").onclick=()=>{
+  $("find").value="";
+  selectDepartment("");
+  focusDirectory();
+};
 $("work-paused").querySelector("a").onclick=()=>{openSharing=true;};
 $("team-sharing").onclick=$("setup-coordinator").onclick=()=>{
   if(!owner()||view!=="team"||(!state?.founder_pending&&!roster.get(coordinatorId())?.independent))return;

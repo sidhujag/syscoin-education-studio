@@ -1041,6 +1041,38 @@ for(const width of [320,1180])test("Shared work · stable keyboard selection and
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Team directory · jump past long reporting structure, find and reset at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const roster=handlers.snapshot().members;
+  for(let i=0;i<24;i++)roster.push({id:"lead-"+i,manager_id:"coordinator",sector:"engineering",name:"Lead "+i,role:"Lead"});
+  await open();
+  const jump=p.getByRole("button",{name:"Find a member"});
+  const field=p.getByRole("searchbox",{name:"Search by name, role or department"});
+  assert.ok(await field.evaluate(el=>el.getBoundingClientRect().top>innerHeight));
+  await jump.press("Enter");
+  assert.ok(await field.evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+  assert.equal(await p.textContent("#directory-count"),"27 members");
+  assert.equal(await p.getAttribute("#directory-count","role"),"status");
+  await p.locator('#filters [data-group="engineering"]').click();
+  assert.equal(await p.textContent("#directory-count"),"26 of 27 members");
+  await field.fill("unmatched");
+  assert.equal(await p.textContent("#directory-count"),"0 of 27 members");
+  assert.match(await p.textContent("#people"),/No matching members/);
+  await p.getByRole("button",{name:"Clear search and filters"}).press("Enter");
+  assert.ok(await field.evaluate(el=>document.activeElement===el));
+  assert.equal(await field.inputValue(),"");
+  assert.equal(await p.locator('#filters [aria-pressed="true"]').getAttribute("data-group"),"");
+  assert.equal(await p.textContent("#directory-count"),"27 members");
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(await p.title(),"Team · Syscoin Studio");
+  await p.click("#workspace-work");await p.waitForSelector("#activity:visible");
+  assert.equal(await p.title(),"Work · Syscoin Studio");
+  await p.click('#nav [data-view="team"]');await p.waitForSelector("#team:visible");
+  assert.equal(await p.title(),"Team · Syscoin Studio");
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Departments · filters and profiles use the roster’s names at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;
@@ -1492,6 +1524,29 @@ for(const width of [320,1180])test("Unified work · ordinary navigation and revi
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Workspace navigation · page title and keyboard focus at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await engineering(t,{width});
+  user.briefing=true;user.conversations=true;
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  await open();
+  assert.equal(await p.title(),"Team · Syscoin Studio");
+  await p.focus("#workspace-work");await p.keyboard.press("Enter");
+  await p.waitForSelector("#work-tools");
+  assert.equal(await p.title(),"Work · Syscoin Studio");
+  assert.ok(await p.isVisible("#workspace-work:focus"));
+  await p.focus("#engineering-tab");await p.keyboard.press("Enter");
+  await p.waitForSelector("#job-list button");
+  assert.equal(await p.title(),"Review · Syscoin Studio");
+  assert.ok(await p.isVisible("#heading:focus"));
+  await p.focus("#prefs");await p.keyboard.press("Enter");
+  await p.waitForSelector('#settings[data-ready="true"]');
+  assert.equal(await p.title(),"Settings · Syscoin Studio");
+  assert.ok(await p.isVisible("#prefs:focus"));
+  await p.goto(new URL("/#engineering",p.url()).href);await p.waitForSelector("#job-list button");
+  assert.equal(await p.title(),"Review · Syscoin Studio");
+  assert.deepEqual(posts,[]);
+});
+
 test("Review opens with existing work first and never offers hosted assignment on mobile",async t=>{
   const {p,open,user,data,posts}=await engineering(t,{width:390});
   await open("/#engineering");
@@ -1825,6 +1880,11 @@ test("Work gives an initiative and a private follow-up without sending on click"
   await open("/#activity");
   await p.waitForSelector("#initiatives:has-text('Shorten wallet setup')");
   assert.equal(await p.isVisible("#shared-activity"),false);
+  assert.equal(await p.locator("#timeline > *,#jobs > *").count(),0);
+  const lastSync=await p.textContent("#sync");
+  await p.clock.fastForward(6000);
+  await p.waitForFunction(last=>document.querySelector("#sync").textContent!==last,lastSync);
+  assert.equal(await p.locator("#timeline > *,#jobs > *").count(),0);
   await p.getByText("Ask Aster",{exact:true}).click();
   assert.equal(await p.textContent("#person"),"Aster");
   assert.match(await p.inputValue("#draft"),/project #17/);
@@ -5417,6 +5477,27 @@ for(const width of [320,390])test("Retired patch proposal is inert and unsaved s
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   p.once("dialog",d=>d.accept());await p.click('[data-view="activity"]');
   await p.locator("#activity").waitFor();assert.equal(await item("evidence").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
+test("Workspace navigation · cancel preserves title, focus and draft, then retry at 390",async t=>{
+  const page=await learningPage(t,390,"settings");
+  const {p,posts}=page;
+  await chooseGrant(page);
+  const evidence="Preserve the original service receipt.";
+  const input=p.locator(grantForm+"[name=evidence]");
+  await input.fill(evidence);
+  await p.focus("#workspace-work");
+  p.once("dialog",d=>d.dismiss());
+  await p.keyboard.press("Enter");await p.waitForURL("**/#settings");
+  await p.waitForSelector("#workspace-work:focus");
+  assert.equal(await p.title(),"Settings · Syscoin Studio");
+  assert.equal(await input.inputValue(),evidence);
+  p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
+  await p.waitForSelector("#activity:visible");
+  assert.equal(await p.title(),"Work · Syscoin Studio");
+  assert.ok(await p.isVisible("#workspace-work:focus"));
+  assert.equal(await input.count(),0);
   assert.deepEqual(posts,[]);
 });
 
@@ -10733,6 +10814,190 @@ async function chatDesk(t,width){
   };
   return {...fixture,queries,start,channel,aster,rail};
 }
+
+for(const width of [320,1180])test("Chats rail · a new search starts a fresh loading timer at "+width,async t=>{
+  const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+  const original=handlers.conversations,oldStarted=Promise.withResolvers(),oldRead=Promise.withResolvers();
+  const newStarted=Promise.withResolvers(),newRead=Promise.withResolvers();
+  t.after(()=>{oldRead.resolve();newRead.resolve();});
+  handlers.conversations=async(...args)=>{
+    const result=original(...args),term=args[3].get("search");
+    if(term==="old"){oldStarted.resolve();await oldRead.promise;return {...result,channels:[{id:99,title:"Stale channel"}]};}
+    if(term==="Café & QA"){newStarted.resolve();await newRead.promise;}
+    return result;
+  };
+  await start();await pauseAfterSetup(p);
+  const status=p.locator("#rail-channels .rail-empty");
+  await p.fill("#rail-search","old");assert.equal(await status.textContent(),"Loading…");
+  await p.clock.fastForward(151);await oldStarted.promise;
+  await p.clock.fastForward(1850);assert.equal(await status.textContent(),"Still loading channels…");
+  const old=await status.elementHandle();
+  await p.fill("#rail-search","Café & QA");
+  assert.equal(await status.textContent(),"Loading…");
+  assert.equal(await old.evaluate(el=>el.isConnected),false);
+  await p.clock.fastForward(151);await newStarted.promise;
+  oldRead.resolve();
+  await p.clock.fastForward(1800);
+  assert.equal(await status.textContent(),"Loading…");
+  assert.equal(await p.locator('#rail-channels [data-thread="group:99"]').count(),0);
+  await p.clock.fastForward(50);assert.equal(await status.textContent(),"Still loading channels…");
+  newRead.resolve();await p.waitForSelector('#rail-channels [data-thread="group:25"]');
+  assert.equal(await status.count(),0);
+  assert.ok(await p.isVisible("#rail-search:focus"));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats rail · failed paging retries the requested page and clears stale intent at "+width,async t=>{
+  const {p,start,handlers,queries,channel,aster,rail,reads,posts}=await chatDesk(t,width);
+  const original=handlers.conversations,cursor="c".repeat(34),cursor2="d".repeat(34);
+  const older="#rail-channels [data-thread='group:25']",oldest="#rail-channels [data-thread='group:31']";
+  let fail=null;
+  handlers.conversations=(member,before,job,q)=>{
+    const result=original(member,before,job,q);
+    if(before===cursor)result.before=cursor2;
+    if(before===cursor2){result.channels=[{id:31,title:"Archived QA",updated_at:now-120}];result.before=null;}
+    return (fail==="older"&&before===cursor||fail==="oldest"&&before===cursor2||
+      fail==="newer"&&!before&&!q.get("search"))?{status:503,error:"Temporarily unavailable"}:result;
+  };
+  const retry=p.locator("#rail-retry"),idle=()=>p.waitForFunction(()=>!document.getElementById("rail-channels").hasAttribute("aria-busy"));
+  const failed=async(action,kind)=>{fail=kind;await p.click(action);await retry.waitFor();await idle();};
+  await start();
+  await failed("#rail-more","older");
+  assert.deepEqual(queries.at(-1),{before:cursor,search:""});
+  assert.ok(await p.isVisible(channel));
+  // The next click must retry the requested older page, not the last good page.
+  fail=null;await retry.press("Enter");await idle();
+  assert.deepEqual(queries.at(-1),{before:cursor,search:""});
+  await p.waitForSelector(older);assert.ok(await retry.isHidden());
+  // Retrying deeper navigation must keep the full cursor stack so Newer
+  // returns to the intermediate page, not the beginning.
+  await failed("#rail-more","oldest");fail=null;
+  await retry.click();await p.waitForSelector(oldest);
+  assert.deepEqual(queries.at(-1),{before:cursor2,search:""});
+  await p.click("#rail-newer");await p.waitForSelector(older);
+  assert.deepEqual(queries.at(-1),{before:cursor,search:""});
+  // Another explicit direction replaces the failed destination.
+  await failed("#rail-more","oldest");fail=null;
+  await p.click("#rail-newer");await p.waitForSelector(channel);assert.ok(await retry.isHidden());
+  await p.click("#rail-more");await p.waitForSelector(older);
+  await failed("#rail-newer","newer");
+  assert.deepEqual(queries.at(-1),{before:null,search:""});
+  assert.ok(await p.isVisible(older));
+  fail=null;await retry.click();await p.waitForSelector(channel);
+  assert.deepEqual(queries.at(-1),{before:null,search:""});assert.ok(await retry.isHidden());
+  // A normal polling refresh of the good page must not dismiss a failed
+  // explicit page navigation or silently move into the older page.
+  await failed("#rail-more","older");fail=null;
+  const poll=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversations");
+  await p.clock.fastForward(15000);await poll;await idle();
+  assert.deepEqual(queries.at(-1),{before:null,search:""});
+  assert.ok(await p.isVisible(channel)&&await retry.isVisible());
+  await retry.click();await p.waitForSelector(older);
+  await p.click("#rail-newer");await p.waitForSelector(channel);
+  // Changing the search replaces the failed cursor with a new intent.
+  await failed("#rail-more","older");fail=null;
+  await p.fill("#rail-search","Café & QA");await p.waitForSelector(older);
+  assert.deepEqual(queries.at(-1),{before:null,search:"Café & QA"});assert.ok(await retry.isHidden());
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+  await p.fill("#rail-search","");await p.waitForSelector(channel);
+  // A selected chat can park an unsent draft. Leaving it supersedes failed
+  // paging without dropping the usable rail, sending, or losing the draft.
+  await p.click(channel);await p.waitForSelector("#messages [data-message='44']");
+  await p.fill("#draft","Keep this draft after failed paging");
+  await rail();await failed("#rail-more","older");fail=null;
+  await p.click(aster);await p.waitForSelector("#messages:has-text('Hello from coordinator')");
+  await rail();assert.ok(await retry.isHidden());
+  await p.click(channel);
+  await p.waitForFunction(()=>document.getElementById("draft").value==="Keep this draft after failed paging");
+  // A delayed paging reply from a previous chat must not navigate the
+  // new chat's rail after an explicit conversation switch.
+  const entered=Promise.withResolvers(),late=Promise.withResolvers(),read=handlers.conversations;
+  t.after(()=>late.resolve());
+  handlers.conversations=async(...args)=>{
+    const result=read(...args);
+    if(args[1]===cursor){entered.resolve();await late.promise;}
+    return result;
+  };
+  await rail();await p.click("#rail-more");await entered.promise;
+  await p.click(aster);await p.waitForSelector("#messages:has-text('Hello from coordinator')");
+  late.resolve();await rail();await idle();
+  assert.ok(await p.isVisible(channel)&&await p.locator(older).isHidden()&&await retry.isHidden());
+  await p.click(channel);
+  await p.waitForFunction(()=>document.getElementById("draft").value==="Keep this draft after failed paging");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Focused Chats contact stays visible when recent contacts reorder at "+width,async t=>{
+  const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+  const {members}=handlers.snapshot();
+  const others=Array.from({length:25},(_,i)=>({id:"peer-"+i,sector:"engineering",name:"Peer "+i,role:"Engineer",manager_id:"eng"}));
+  members.push(...others);
+  const original=handlers.conversations;
+  let rearrange=0;
+  handlers.conversations=(...args)=>{
+    const page=original(...args);
+    if(rearrange===1)page.recent=["coordinator","dev-1",...others.map(m=>m.id),"eng"];
+    if(rearrange===2)page.recent=["coordinator","dev-1",...others.slice(0,19).map(m=>m.id),"eng",...others.slice(19).map(m=>m.id)];
+    return page;
+  };
+  await start();
+  const row=p.locator('#rail-dms [data-thread="dm:eng"]');
+  await row.focus();const handle=await row.elementHandle();
+  const metrics=()=>row.evaluate(el=>{
+    const r=el.getBoundingClientRect(),s=document.getElementById("rail-scroll"),v=s.getBoundingClientRect();
+    return {focused:el===document.activeElement,within:r.top>=v.top-1&&r.bottom<=v.bottom+1,top:r.top,bottom:r.bottom,scrollerTop:v.top,scrollerBottom:v.bottom,scroll:s.scrollTop};
+  });
+  const before=await metrics();assert.ok(before.focused&&before.within,JSON.stringify(before));
+  rearrange=1;await p.clock.fastForward(15000);
+  await p.waitForFunction(()=>document.querySelector('#rail-dms [data-thread]:last-child')?.dataset.thread==="dm:eng");
+  const after=await metrics();assert.ok(after.focused&&after.within,JSON.stringify({before,after}));
+  assert.ok(await handle.evaluate(el=>el.isConnected&&el===document.activeElement));
+  // A reader can deliberately scroll elsewhere while a button remains
+  // focused. A subsequent poll must not jump back to that offscreen row.
+  await p.evaluate(()=>document.getElementById("rail-scroll").scrollTop=0);
+  const away=await metrics();assert.ok(away.focused&&!away.within&&away.scroll===0,JSON.stringify(away));
+  rearrange=2;await p.clock.fastForward(15000);
+  await p.waitForFunction(()=>document.querySelector('#rail-dms [data-thread]:nth-child(22)')?.dataset.thread==="dm:eng");
+  const stayed=await metrics();assert.ok(stayed.focused&&!stayed.within&&stayed.scroll===0,JSON.stringify(stayed));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats rail · live refresh preserves current controls and returns removed focus safely at "+width,async t=>{
+  const {p,start,handlers,channel,aster,reads,posts}=await chatDesk(t,width);
+  const original=handlers.conversations;
+  const roster=handlers.snapshot().members;
+  let available=true, fail=false;
+  handlers.conversations=(...args)=>fail?{status:503,error:"Temporarily unavailable"}:
+    available?original(...args):{recent:[],channels:[],before:null};
+  await start();
+  const contact=p.locator(aster),other=p.locator('#rail-dms [data-thread="dm:eng"]');
+  const handle=await contact.elementHandle();
+  const heading=p.getByRole("button",{name:"Direct messages",exact:true});
+  const channelHeading=p.getByRole("button",{name:"Channels",exact:true});
+  const sync=async()=>{
+    const previous=await p.textContent("#sync");
+    await p.clock.fastForward(5200);
+    await p.waitForFunction(before=>document.getElementById("sync").textContent!==before,previous);
+  };
+  await contact.focus();
+  roster.find(m=>m.id==="eng").name="Samuel";
+  await sync();
+  await other.filter({hasText:"Samuel"}).waitFor();
+  assert.ok(await handle.evaluate(el=>el.isConnected&&el===document.activeElement));
+  roster.splice(roster.findIndex(m=>m.id==="coordinator"),1);
+  await sync();await contact.waitFor({state:"detached"});
+  assert.ok(await heading.evaluate(el=>el===document.activeElement));
+  assert.ok(await heading.evaluate(el=>el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+  await p.focus(channel);
+  fail=true;
+  await p.clock.fastForward(15000);
+  await p.waitForSelector("#rail-retry:visible");
+  assert.ok(await p.locator(channel).evaluate(el=>el===document.activeElement));
+  fail=false;available=false;
+  await p.click("#rail-retry");await p.locator(channel).waitFor({state:"detached"});
+  assert.ok(await channelHeading.evaluate(el=>el===document.activeElement));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,1180])test("Member discovery · Team, Group and Chats agree at "+width,async t=>{
   const {p,open,handlers,posts,reads,queries}=await chatDesk(t,width);

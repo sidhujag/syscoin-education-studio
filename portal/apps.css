@@ -210,10 +210,9 @@
 .ap-values dd,.ap-items li{margin:0;white-space:pre-wrap;font-variant-numeric:tabular-nums}
 .ap-values dd:has(>.ap-values,>.ap-records,>.ap-series,>.ap-table-wrap){grid-column:1/-1;margin-bottom:5px}
 .ap-values dt:has(+dd>.ap-values,+dd>.ap-records,+dd>.ap-series,+dd>.ap-table-wrap){grid-column:1/-1;font-weight:600;color:var(--ap-ink)}
-.ap-table-wrap{min-width:0;container-type:inline-size}
+.ap-table-wrap{min-width:0}
 .ap-table{min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:thin;scrollbar-color:#406757 transparent;border:1px solid var(--ap-line);border-radius:10px}
-.ap-table-hint{display:none;color:var(--ap-note);font-size:12px;padding-top:4px}
-@container (max-width:350px){.ap-table-wide .ap-table-hint{display:block}}
+.ap-table-hint{display:block;color:var(--ap-note);font-size:12px;padding-top:4px}
 .ap-table table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.4}
 .ap-table :is(th,td){text-align:start;vertical-align:top;padding:9px clamp(7px,1.2vw,12px);min-width:4.7rem;max-width:16rem;overflow-wrap:anywhere;white-space:pre-wrap}
 .ap-table th{color:var(--ap-note);font-weight:600;background:#1b3329}

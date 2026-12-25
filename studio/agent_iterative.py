@@ -882,6 +882,13 @@ class Iterative(agent_local.Personal):
             # use the ordinary delayed-ready selector when settled usage rolls
             # off. Neither create a replacement nor reopen an uncertain call.
             raise _Wait("ready",receipt["reason"],retry_at=retry)
+        if (config.get("local_attention") and choices.local_ids and receipt["state"]=="held"
+                and receipt.get("usage_ref") is None and receipt.get("input_too_large")):
+            # This page never reserved or dispatched inference. Retire only
+            # this exact unspent allocation, preserving the underlying
+            # observations. The next eligible poll may split it within the
+            # same standing limit; an unknown receipt never gets this path.
+            raise _Wait("help",attention.BUDGET_REASON)
         if receipt["state"] != "completed" or receipt["route"] != route or receipt["effort"] != effort:
             raise _Wait(receipt["state"] if receipt["state"] != "completed" else "held",
                         receipt["reason"] or "The decision receipt no longer matches its approved route.")
@@ -1122,6 +1129,7 @@ class Iterative(agent_local.Personal):
                             from . import agent_mailbox
                             agent_mailbox.approve_reply(db,self.agent,self.goal,step.key,reply)
                         attention.apply(db,self.agent,page,value["consider"])
+                        attention.considered(db,config,page)
                     except (ValueError,KeyError,TypeError):
                         raise _Wait("held","Check the original local observation consideration.") from None
                 if value["action"]=="local_attention":

@@ -10,6 +10,8 @@ _SENSITIVE = re.compile(r"password|passphrase|secret|credential|api[ _-]?key|pri
 
 def _scalar(value):
     if type(value) is str:
+        if "join1_" in value:
+            raise ValueError("Keep invitations out of chat cards.")
         return text(value, 800, empty=True)
     if type(value) is bool or value is None or type(value) is int and abs(value) <= _SAFE_INT:
         return value
@@ -67,7 +69,10 @@ def descriptor(body, actor, now):
             or not now<body["expires"]<=now+7*86400 or not isinstance(body["actions"],list)
             or not 0<=len(body["actions"])<=8):
         raise ValueError("Choose an expiring card with up to eight actions and yourself as the private receiver.")
-    if len(encode(body).encode())>8192:
+    encoded=encode(body)
+    if "join1_" in encoded:
+        raise ValueError("Keep invitations out of chat cards.")
+    if len(encoded.encode())>8192:
         raise ValueError("Choose a smaller card.")
     text(body["title"],120); text(body["text"],1200,empty=True)
     _display(body["data"])

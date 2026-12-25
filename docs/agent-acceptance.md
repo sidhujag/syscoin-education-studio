@@ -141,11 +141,16 @@ Use an empty disposable **loopback** PostgreSQL instance with test schema creati
 
 ```sh
 python -B -m unittest discover -s tests -t .
-node --test tests/cloud_gateway.cjs
-node --test tests/cloud_portal.cjs
+node --test --test-concurrency=1 tests/*.cjs tests/*.mjs
 ```
 
 `STUDIO_PORTAL_SETUP_TIMEOUT_MS` defaults to 20000 (allowed range: 4000–120000 milliseconds) for the offline portal fixture's initial navigation and ready-state wait. This accommodates shared test-machine contention without changing the normal four-second action/assertion timeout or any virtual-clock behavior check. Preserve the original timing failure if rerunning with a different setup allowance; it is not a successful behavioral assertion.
+
+The Node command includes the gateway, portal, Apps, participants, presence,
+call stage, conversation files and TURN relay suites. Run them serially on a
+clean copy to avoid overloading Chromium or sharing browser state. A passing
+subset is useful during iteration but is not a full release verdict. If a
+suite or dependency cannot run, record that separately from passing checks.
 
 Run the original review separately with `python -B /path/to/Studio-checks/run_checks.py`. That folder belongs to the supplied archive. It is unchanged. The baseline reproduced the eight issues. In the updated build the historical evidence case passed, but the runner still exits 1. Two assertions encode the earlier behavior. `check_mission.py` expects `review` and now observes `inconclusive`. `check_study_cost.py` expects 2,500,000 and now observes 1,250,000 microdollars. Use the permanent tests in this repository for the corrected expectations.
 

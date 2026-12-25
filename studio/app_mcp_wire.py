@@ -1,4 +1,4 @@
-"""Retain exact JSON numbers before the MCP SDK turns decimal tokens into floats."""
+"""Check JSON before the MCP SDK rounds numbers or collapses duplicate fields."""
 from contextlib import asynccontextmanager
 import json
 
@@ -6,9 +6,9 @@ from . import client_json
 
 
 class Numbers:
-    """One connection. Refuse a lossy message even if its rounded value would validate."""
+    """One connection. Refuse ambiguous or lossy messages before any result is used."""
 
-    invalid = False
+    invalid = ""
 
     def _number(self, token):
         try:
@@ -16,11 +16,21 @@ class Numbers:
         except ValueError:
             # Let the SDK settle the request by ID. The caller rejects the
             # entire exchange before using any of the response, including null.
-            self.invalid = True
+            self.invalid = "The app returned an unsupported number."
             return None
 
+    def _object(self, pairs):
+        try:
+            return client_json.unique(pairs)
+        except ValueError:
+            # As with lossy numbers, let the SDK finish correlation, but
+            # poison the exchange even when the remaining value validates.
+            self.invalid = "The app returned repeated JSON fields."
+            return dict(pairs)
+
     def decode(self, raw):
-        return json.loads(raw, parse_float=self._number, parse_constant=self._number)
+        return json.loads(raw, object_pairs_hook=self._object,
+                          parse_float=self._number, parse_constant=self._number)
 
     def normalize(self, raw):
         return json.dumps(self.decode(raw), separators=(",", ":"), allow_nan=False)

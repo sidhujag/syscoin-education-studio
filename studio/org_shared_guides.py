@@ -5,7 +5,7 @@ use receipt is enough to recheck the exact result without storing another copy.
 """
 import json
 
-from . import org_agent_library, org_guides, org_peer_access, org_peer_resources as resources
+from . import org_agent_library, org_peer_access, org_peer_resources as resources
 from . import org_store as store
 from .agent_store import digest, encode, identifier
 
@@ -32,7 +32,12 @@ def _read(scope, data):
         cards = org_agent_library.cited(db, scope.now, actor, scope, {"knowledge": True, "tools": False}, key)
         items = next(iter(cards.values()), [])
         return items if len(encode(items).encode()) <= 6000 else []
-    cards = org_guides.references(db, scope.now, actor, "@guides:" + query, limit=6)
+    # Screen the same public projection as exact citations and signed
+    # history, before the guide limit. Restricted examples cannot displace
+    # an eligible result or escape through this older topic lookup.
+    cards = org_agent_library.matching_guides(db, scope.now, actor, scope,
+                                              {"knowledge": True, "tools": False},
+                                              "@guides:" + query, 6, None)
     reports = org_field_reports.matches(scope, query)
     # Deliberately exclude conversations, private notes, team shelves and
     # executable artifacts. Member contributions retain their actual results.

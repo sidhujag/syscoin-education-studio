@@ -148,6 +148,29 @@ class History(TestCase):
         self.assertEqual(self.ids(person="Ada"), [])
         self.assertEqual(self.ids(person=self.ada), [contact])
 
+    def test_signed_group_filter_matches_current_explicit_communication(self):
+        room = self.room("Private release room")
+        event = self.f.owner("group_message", group_id=room, revision=1,
+                             body="Check the revised package.")["event_id"]
+        def signed(**filters):
+            page = self.f.call(self.f.bob, "history", agent_history.selector(**filters))
+            return [r["id"] for r in page["items"]]
+        self.assertEqual(signed(), [event])
+        self.assertEqual(signed(group=str(room)), [event])
+        self.assertEqual(signed(group="Private release room"), [event])
+        # Model-context lookups keep their narrower audience and evidence
+        # gate, and the signed selectors cannot regain a previous stay.
+        self.assertEqual(self.ids(group=str(room)), [])
+        self.assertEqual(self.ids(group="Private release room"), [])
+        self.f.owner("remove_group", members=[self.bob], group_id=room, revision=1)
+        self.assertEqual(signed(group=str(room)), [])
+        self.assertEqual(signed(group="Private release room"), [])
+        self.f.owner("add_group", members=[self.bob], group_id=room, revision=2)
+        late = self.f.owner("group_message", group_id=room, revision=3,
+                            body="Check the current package.")["event_id"]
+        self.assertEqual(signed(group=str(room)), [late])
+        self.assertEqual(signed(group="Private release room"), [late])
+
     def test_group_heading_tracks_its_own_withdrawal(self):
         room = self.room("Poppy release")
         original = self.post(room, "Old plan.")

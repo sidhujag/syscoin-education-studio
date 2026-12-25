@@ -1424,10 +1424,13 @@ function rememberAudience(group){
 // Keep the visible recipient review as exact as the existing roster labels.
 function audienceLabels(group,previous=audience){
   const people=group?.people||[],prior=previous?.id===group?.id?previous:null;
-  // Previous confirmed identities only distinguish current recipients.
-  const former=(prior?.knownMembers||[]).filter(p=>!roster.has(p.id));
-  const humans=new Map([...(prior?.people||[]),...people].map(p=>[p.id,p]));
-  const labels=former.length||humans.size?memberDisambiguators([...roster.values(),...former,...humans.values()]):rosterLabels;
+  // Previous confirmed labels can differ even if the identity stays in the
+  // roster. Compare the old label without treating it as another recipient.
+  const aliases=[...(prior?.knownMembers||[]),...(prior?.people||[])].filter(p=>{
+    const current=roster.get(p.id)||people.find(other=>other.id===p.id);
+    return !current||p.name!==current.name||p.role!==current.role||p.sector!==current.sector;
+  });
+  const labels=aliases.length||people.length?memberDisambiguators([...roster.values(),...people],aliases):rosterLabels;
   return [...(group?.members||[]).map(id=>({id,name:memberName(id)})),...people]
     .map(p=>[p.name,labels.get(p.id)].filter(Boolean).join(" · "));
 }

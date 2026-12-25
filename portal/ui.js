@@ -292,16 +292,21 @@ export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]
 export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).join(" · ");
 // Current roster presentation only: use role for a name collision, then
 // preserve the exact ID wherever a complete display label would collide.
-export function memberDisambiguators(people){
+export function memberDisambiguators(people,context=[]){
   const names=new Map(),roles=new Map(),key=s=>visibleName(s).toLowerCase();
   const roleKey=p=>JSON.stringify([key(p.name),key(memberRole(p))]);
   const members=[...people];
-  for(const p of members){
-    const name=key(p.name),role=roleKey(p);
-    names.set(name,(names.get(name)||0)+1);roles.set(role,(roles.get(role)||0)+1);
+  // Context can include an earlier known name for the same exact identity.
+  // Count distinct IDs; render and reserve labels only for current members.
+  const count=(map,value,id)=>{
+    if(!map.has(value))map.set(value,new Set());
+    map.get(value).add(id);
+  };
+  for(const p of [...members,...context]){
+    count(names,key(p.name),p.id);count(roles,roleKey(p),p.id);
   }
-  const named=p=>!key(p.name)||names.get(key(p.name))>1;
-  const initial=new Map(members.filter(named).map(p=>[p.id,!key(p.name)||!memberRole(p)||roles.get(roleKey(p))>1?p.id:""]));
+  const named=p=>!key(p.name)||names.get(key(p.name)).size>1;
+  const initial=new Map(members.filter(named).map(p=>[p.id,!key(p.name)||!memberRole(p)||roles.get(roleKey(p)).size>1?p.id:""]));
   const detail=(p,mark)=>mark?line(memberRole(p),mark):named(p)?memberRole(p):"";
   const marks=identitySuffixes(members,p=>p.name,p=>p.id,{initial,labels:(p,mark)=>{
     const full=detail(p,mark);

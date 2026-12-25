@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import guide_sources, org_experiments, org_guides, org_knowledge, org_lineage, org_store as store
+from studio import guide_sources, org_learning, org_guides, org_knowledge, org_lineage, org_store as store
 from tests import test_org_guide_methods as methods, test_org_review_memory as reviews
 
 
@@ -22,7 +22,7 @@ class TrialSources(TestCase):
         f.t.path=t.f.path
         f.t.now=t.f.now
         f.t.db=f.db=self.enterContext(store.database(f.t.path,write=True))
-        org_experiments.install(f.db)
+        org_learning.install(f.db)
         f.design=methods.fixtures.with_control(f.db,f.t.now,methods.fixtures.DESIGN)
         f.card("share",0)
         self.original=f.adopt(1)

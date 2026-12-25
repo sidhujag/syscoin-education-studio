@@ -4,7 +4,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_learning, org_experiments, org_grants, org_knowledge, org_outcome_costs as costs
+from studio import cloud_learning, org_grants, org_knowledge, org_outcome_costs as costs
 from studio import org_expenses, org_sessions, org_store as store
 from tests import test_cloud_learning as desk, test_org_grants as permissions, test_org_learning as studies, test_org_quality as quality
 from tests import seeded_roster
@@ -89,27 +89,16 @@ class OutcomeCosts(TestCase):
             current,previous=shown["objectives"]
             self.assertEqual(current["tasks"]["per_outcome_micros"],70_000)
             self.assertIsNone(previous["tasks"]["per_outcome_micros"])
-            def fresh(body):
-                context=dict(outcome_costs=shown,messages=[dict(sender="owner",body=body)])
-                return org_experiments.current(db,now+5,context)
-            question="What is the current objective's cost per verified task?"
-            spanish="¿Cuántas tareas están verificadas para el objetivo actual?"
             reviewer=db.execute("SELECT reviewer FROM org_quality WHERE job=?",(past,)).fetchone()[0]
             case.review(db,quality.vote(past),reviewer)
-            self.assertTrue(fresh(question))
-            self.assertTrue(fresh(spanish))
-            self.assertFalse(fresh("Compare cost per verified task for the current objective and "
-                                   +previous["objective"]+"."))
-            self.assertFalse(fresh("Compara cada tarea verificada para el objetivo actual y "
-                                   +previous["objective"].upper()+"."))
-            self.assertFalse(fresh("How many verified tasks across current and previous goals?"))
+            updated=costs.oversight(db,now+5)
+            self.assertEqual(updated["objectives"][0],current)
+            self.assertEqual(updated["objectives"][1]["tasks"]["outcomes"],1)
+            self.assertEqual(updated["objectives"][1]["tasks"]["per_outcome_micros"],110_000)
             org_knowledge.withdraw(db,note,now=now+4)
             after=costs.oversight(db,now+5)
             self.assertEqual(shown["categories"]["tasks"],after["categories"]["tasks"])
             self.assertEqual([r["tasks"]["outcomes"] for r in after["objectives"]],[0,1])
-            self.assertFalse(fresh(question))
-            self.assertFalse(fresh(spanish))
-            self.assertTrue(fresh("How much did voice cost?"))
 
 
     def test_sessions_keep_failed_costs_and_retract_evidence_after_withdrawal(self):
@@ -128,11 +117,8 @@ class OutcomeCosts(TestCase):
             self.assertEqual(read()["outcomes"],0)
             before=costs.oversight(db,now+5)
             case.review(db,quality.vote(job))
-            for text,current in (("How much did voice cost?",True),("Pilot outcomes?",True),
-                                 ("¿Cuántas tareas están verificadas?",False),
-                                 ("What did all sessions cost per outcome?",False)):
-                context=dict(outcome_costs=before,messages=[dict(sender="owner",body=text)])
-                self.assertEqual(org_experiments.current(db,now+5,context),current,text)
+            after=costs.oversight(db,now+5)
+            self.assertNotEqual(after["categories"]["tasks"],before["categories"]["tasks"])
             data=read()
             self.assertEqual((data["attempts"],data["failed"],data["outcomes"],data["negative"]),(2,1,1,1))
             self.assertEqual(data["per_outcome_micros"],480_000)

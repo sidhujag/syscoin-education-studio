@@ -85,10 +85,12 @@ export function communityPanel(api){
       const restoreRead=readInfo.contains(document.activeElement);
       const restoreRefresh=!payload&&passive&&redraw&&document.activeElement===refreshControl();
       const bounds=restoreRefresh&&document.activeElement.getBoundingClientRect();
-      // An empty valid read can hide the entire disclosure. Capture only
-      // the read control we still own immediately before it disappears.
+      // A valid empty read hides the whole disclosure, including any
+      // control the reader deliberately moved back to during the request.
+      // Only the actual current focus inside that disappearing surface
+      // needs a fallback; a surviving outside control keeps its focus.
       if(!payload&&redraw&&!data.can_invite&&!data.projects.length&&
-         (restoreRead||restoreRefresh||follow&&document.activeElement===parking))hiddenOwned=document.activeElement;
+         root.contains(document.activeElement))hiddenOwned=document.activeElement;
       readInfo.replaceChildren();readInfo.remove();
       if(redraw){
         last=tag;draw(data,payload);

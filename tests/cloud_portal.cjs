@@ -15569,3 +15569,20 @@ for(const width of [320,1180])test("Community focus · passive redraw leaves del
   const after=await refresh.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,y:scrollY,focus:el===document.activeElement}));
   assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const target of ["manual summary","passive summary","passive field"])test("Community focus · final removal after deliberate return to "+target+" at "+width,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+ const project={id:"trial",label:"Feedback",brief:"Share feedback.",kind:"general",start:now-5,initial_end:now+604795,end:now+1209595,members:[{id:9,revision:1,state:"active",posts:[]}]};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ await open("/#activity");await p.click("#community > summary");const panel=p.locator("#community-panel"),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});
+ await pauseAfterSetup(p);await refresh.focus();const calls=reads.filter(x=>x==="community").length;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return pending.promise;};
+ let tick;if(target.startsWith("passive"))tick=p.clock.fastForward(23000);else await p.keyboard.press("Enter");await started.promise;
+ await p.locator("#logout").focus();
+ const moved=target.endsWith("field")?panel.locator('[name="body"]'):p.locator("#community > summary");
+ await moved.focus();assert.ok(await moved.evaluate(el=>el===document.activeElement));
+ pending.resolve({owner:false,can_invite:false,now,projects:[]});if(tick)await tick;
+ await p.waitForSelector("#community",{state:"hidden"});await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ const heading=p.locator("#heading"),state=await heading.evaluate(el=>({focus:el===document.activeElement,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,height:innerHeight}));
+ assert.ok(state.focus&&state.top>=0&&state.bottom<=state.height,JSON.stringify(state));
+ assert.equal(reads.filter(x=>x==="community").length,calls+1);assert.deepEqual(posts,[]);
+});

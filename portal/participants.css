@@ -38,6 +38,14 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-sidebar{
   display:flex;flex-direction:column;flex:none;width:var(--ph-rail);
   background:#0d1513;border-right:1px solid var(--hair);
+  overflow:auto;overscroll-behavior-x:contain;scrollbar-width:thin;
+}
+/* An unusually tall identity/search header must not squeeze the directory
+   below one readable text line. Preserve the list's own scrolling and
+   allow the enclosing sidebar to scroll when those regions no longer fit.
+   Vertical wheel/touch scrolling may also reach the page on short screens. */
+#participant-home .ph-sidebar>.ph-list{
+  min-height:min(4.5em,65dvh);overscroll-behavior-y:auto;
 }
 #participant-home .ph-main{flex:1}
 #participant-home .ph-side{flex:0 0 clamp(320px,30vw,416px);border-left:1px solid var(--hair);background:#131e1b}

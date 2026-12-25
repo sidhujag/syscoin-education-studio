@@ -285,6 +285,73 @@ class CardPagingCases:
         self.assertEqual(len(calls),2)
         self.assertEqual(c.model.call_count,2)
 
+    def plain_group_reply(self, *, lost=False, withdraw=False):
+        from studio import agent_arrival, agent_messages
+        from studio.agent_store import digest
+        c=self.context()
+        c.actor.memory(enabled=True)
+        room,event,author,client=c.native_question()
+        body="Amber release evidence was delivered."
+        c.model.return_value=decision("answer",body)
+        def drop(packet):
+            answer=c.p.exchange(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return answer
+        self.assertEqual(c.f.wake(decide=True,**({"send":drop} if lost else {})),
+                         "check slot" if lost else "completed")
+        payload,=c.requests("deliver")
+        self.assertEqual((payload["event"],payload["body"]),(event,body))
+        reply=c.f.history(f"group:{room}")[-1]["id"]
+        self.assertGreater(reply,event)
+        checksum=digest(payload)
+        def local():
+            return [r for r in agent_messages.observations(c.actor,pending=False)["items"] if r["id"]==reply]
+        # No later feed sweep is needed for a confirmed receipt, and the
+        # original SDK authority does not change when the process restarts.
+        self.assertEqual(len(local()),0 if lost else 1)
+        if withdraw:
+            client.leave(client.get(room),operation="leave-before-receipt")
+        c.actor=Agent(c.f.fleet.slot("agent"))
+        request=lambda:agent_arrival.call(c.actor,"poll",dict(receipt=event,checksum=checksum),c.p.exchange)["result"]
+        bad=agent_arrival.call(c.actor,"poll",dict(receipt=event,checksum="0"*64),c.p.exchange)["result"]
+        self.assertEqual(bad,{"event":0})
+        self.assertEqual(agent_arrival.call(c.p.agent,"poll",dict(receipt=event,checksum=checksum),c.p.exchange)["result"],{"event":0})
+        if withdraw:
+            self.assertEqual(request(),{"event":0})
+            self.assertFalse(local())
+        else:
+            recovered=request()
+            self.assertEqual(recovered["event"],reply)
+            self.assertEqual(recovered["observation"]["text"],body)
+            self.assertEqual(request(),recovered)
+            saved,=local()
+            self.assertEqual((saved["text"],saved["thread"],saved["reply_to"],saved["pending"]),
+                             (body,f"group:{room}",event,False))
+            # Preserve the admitted own copy when subsequent audience changes
+            # prohibit source replay. Reopening the exact receipt cannot widen it.
+            client.leave(client.get(room),operation="leave-after-receipt")
+            self.assertEqual(request(),{"event":0})
+        self.assertEqual(agent_messages.catch_up(c.actor,c.p.exchange),"caught_up")
+        self.assertEqual(len(local()),0 if withdraw else 1)
+        if not withdraw:
+            row,=[r for r in c.actor.history("Amber release evidence")["personal"]["items"]
+                  if r["source"]=="studio_chat" and body in r["text"]]
+            self.assertEqual((row["direction"],row["audience"]),("outgoing","group"))
+        self.assertEqual(len(c.requests("deliver")),1)
+        self.assertEqual(c.model.call_count,1)
+        with c.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=?",(event,)).fetchone()[0],1)
+
+    def test_plain_group_receipt_preserves_authored_memory_before_replay(self):
+        self.plain_group_reply()
+
+    def test_plain_group_lost_ack_recovers_exact_receipt_after_restart(self):
+        self.plain_group_reply(lost=True)
+
+    def test_plain_group_lost_ack_cannot_open_withdrawn_audience(self):
+        self.plain_group_reply(lost=True,withdraw=True)
+
     def test_private_card_after_local_memory_page_and_lost_ack(self):
         self.card_page(lost=True)
 

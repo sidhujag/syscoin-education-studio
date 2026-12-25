@@ -89,6 +89,22 @@ class CurrentGuideTrialIndex(TestCase):
     def page(self, query, operation):
         return self.viewer.guides(query,grant=self.grant,purpose="Review the public reference.",operation=operation)
 
+    def archive(self, db, *, relevant):
+        rows=[dict(db.execute("SELECT * FROM org_studies WHERE id=?",(r["id"],)).fetchone())
+              for r in (self.first,self.second)]
+        columns=[key for key in rows[0] if key!="id"]
+        def values(i):
+            row=rows[i%2] if relevant else rows[0]
+            design=json.loads(row["design"])
+            artifact=design["artifact"] if relevant else f"guide:1/v:{i+3}"
+            # Keep the valid current verdict newest, except for one equal-end
+            # withdrawn tie per artifact: its newer ID must not erase approval.
+            end=row["end"]-(int(i>1) if relevant else 0)
+            row=dict(row,design=store.compact(dict(design,artifact=artifact,end=end)),end=end,status="withdrawn")
+            return tuple(row[key] for key in columns)
+        db.executemany("INSERT INTO org_studies("+",".join(columns)+") VALUES("+",".join("?" for _ in columns)+")",
+                       (values(i) for i in range(12000)))
+
     def exercise(self, postgres):
         self.fixture(postgres)
         p = self.p
@@ -105,12 +121,8 @@ class CurrentGuideTrialIndex(TestCase):
         small = self.check(exact)
 
         with p.db() as db:
-            row = dict(db.execute("SELECT * FROM org_studies WHERE id=?",(self.first["id"],)).fetchone())
-            columns = [key for key in row if key!="id"]
-            design = json.loads(row["design"])
-            db.executemany("INSERT INTO org_studies("+",".join(columns)+") VALUES("+",".join("?" for _ in columns)+")",
-                (tuple(store.compact(dict(design,artifact=f"guide:1/v:{i+3}")) if k=="design" else
-                       "withdrawn" if k=="status" else row[k] for k in columns) for i in range(12000)))
+            first = db.execute("SELECT max(id) FROM org_studies").fetchone()[0]
+            self.archive(db,relevant=False)
             db.execute("ANALYZE")
         legacy = self.check(exact)
         self.assertGreater(legacy,small+1000)
@@ -140,6 +152,27 @@ class CurrentGuideTrialIndex(TestCase):
             self.assertLess(self.check(exact),legacy//2)
             self.assertLess(self.check(topic),legacy_topic//2)
             self.assertEqual(self.owner(),owner)
+
+        # Relevant history differs from obsolete revisions: all retained
+        # trials qualify, so a cross-artifact sort would regress dense reads.
+        # Compare the same real signed cards against the old chronological index.
+        with p.db() as db:
+            db.execute("DELETE FROM org_studies WHERE id>? AND id<=?",(first,first+12000))
+            self.archive(db,relevant=True)
+            db.execute("DROP INDEX org_guide_trials_artifact")
+            db.execute("""CREATE INDEX org_guide_trials ON org_studies(end DESC,id DESC)
+                WHERE json_extract(design,'$.guide_author') IS NOT NULL""")
+            db.execute("ANALYZE")
+        relevant_exact = self.check(exact)
+        relevant_topic = self.check(topic)
+        self.assertEqual(self.owner(),owner)
+        with p.db() as db:
+            self.act(db,fresh,"stop_study","owner",reason="Synthetic next trial closed.")
+            self.propose(db,2)
+            db.execute("ANALYZE")
+        self.assertLessEqual(self.check(exact),relevant_exact+20)
+        self.assertLessEqual(self.check(topic),relevant_topic+20)
+        self.assertEqual(self.owner(),owner)
 
         # Withdrawal still removes the exact verified revision and selects
         # the separately adopted base; no retained obsolete verdict is revived.

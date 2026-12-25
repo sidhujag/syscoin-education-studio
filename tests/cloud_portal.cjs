@@ -10734,6 +10734,41 @@ async function chatDesk(t,width){
   return {...fixture,queries,start,channel,aster,rail};
 }
 
+for(const width of [320,1180])test("Focused Chats contact stays visible when recent contacts reorder at "+width,async t=>{
+  const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+  const {members}=handlers.snapshot();
+  const others=Array.from({length:25},(_,i)=>({id:"peer-"+i,sector:"engineering",name:"Peer "+i,role:"Engineer",manager_id:"eng"}));
+  members.push(...others);
+  const original=handlers.conversations;
+  let rearrange=0;
+  handlers.conversations=(...args)=>{
+    const page=original(...args);
+    if(rearrange===1)page.recent=["coordinator","dev-1",...others.map(m=>m.id),"eng"];
+    if(rearrange===2)page.recent=["coordinator","dev-1",...others.slice(0,19).map(m=>m.id),"eng",...others.slice(19).map(m=>m.id)];
+    return page;
+  };
+  await start();
+  const row=p.locator('#rail-dms [data-thread="dm:eng"]');
+  await row.focus();const handle=await row.elementHandle();
+  const metrics=()=>row.evaluate(el=>{
+    const r=el.getBoundingClientRect(),s=document.getElementById("rail-scroll"),v=s.getBoundingClientRect();
+    return {focused:el===document.activeElement,within:r.top>=v.top-1&&r.bottom<=v.bottom+1,top:r.top,bottom:r.bottom,scrollerTop:v.top,scrollerBottom:v.bottom,scroll:s.scrollTop};
+  });
+  const before=await metrics();assert.ok(before.focused&&before.within,JSON.stringify(before));
+  rearrange=1;await p.clock.fastForward(15000);
+  await p.waitForFunction(()=>document.querySelector('#rail-dms [data-thread]:last-child')?.dataset.thread==="dm:eng");
+  const after=await metrics();assert.ok(after.focused&&after.within,JSON.stringify({before,after}));
+  assert.ok(await handle.evaluate(el=>el.isConnected&&el===document.activeElement));
+  // A reader can deliberately scroll elsewhere while a button remains
+  // focused. A subsequent poll must not jump back to that offscreen row.
+  await p.evaluate(()=>document.getElementById("rail-scroll").scrollTop=0);
+  const away=await metrics();assert.ok(away.focused&&!away.within&&away.scroll===0,JSON.stringify(away));
+  rearrange=2;await p.clock.fastForward(15000);
+  await p.waitForFunction(()=>document.querySelector('#rail-dms [data-thread]:nth-child(22)')?.dataset.thread==="dm:eng");
+  const stayed=await metrics();assert.ok(stayed.focused&&!stayed.within&&stayed.scroll===0,JSON.stringify(stayed));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chats rail · live refresh preserves current controls and returns removed focus safely at "+width,async t=>{
   const {p,start,handlers,channel,aster,reads,posts}=await chatDesk(t,width);
   const original=handlers.conversations;

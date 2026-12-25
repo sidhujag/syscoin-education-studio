@@ -168,6 +168,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     const active=document.activeElement;
     const focus=active?.dataset?.thread;
     const section=active?.closest("#rail-room-list,#rail-person-list");
+    const inView=el=>{
+      const r=el.getBoundingClientRect(),bounds=scroller.getBoundingClientRect();
+      return r.top>=bounds.top-1&&r.bottom<=bounds.bottom+1;
+    };
+    const focusVisible=section&&inView(active);
     const top=scroller.getBoundingClientRect().top;
     const anchor=scroller.scrollTop&&items.find(b=>b.getClientRects().length&&b.getBoundingClientRect().bottom>top);
     const y=anchor&&anchor.getBoundingClientRect().top;
@@ -197,8 +202,13 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(section&&(!active.isConnected||!active.getClientRects().length||document.activeElement!==active)){
       const target=restored||[...sections].find(b=>b.getAttribute("aria-controls")===section.id);
       if(target&&document.activeElement!==target){
-        target.focus({preventScroll:true});target.scrollIntoView({block:"nearest"});
+        target.focus({preventScroll:true});
+        if(!restored||focusVisible)target.scrollIntoView({block:"nearest"});
       }
+    }else if(focusVisible&&!inView(active)){
+      // Moving other rows can keep the focused node connected yet clip it.
+      // Reveal just that row when a refresh displaced visible keyboard focus.
+      active.scrollIntoView({block:"nearest"});
     }
   }
   async function load(next=stack){

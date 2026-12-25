@@ -174,11 +174,11 @@
   display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;
 }
 .ap-row .ap-copy strong{-webkit-line-clamp:2}
-/* Exact lesson titles distinguish otherwise similar educational results.
-   Only relax their preview cap when the actual text column is narrow. */
-.ap-row[data-return-key^='["solution",'] .ap-copy{container:lesson-match / inline-size}
-@container lesson-match (max-width:16em){
-  .ap-row[data-return-key^='["solution",'] .ap-copy strong{-webkit-line-clamp:unset}
+/* Exact lesson and guide titles distinguish otherwise similar educational
+   results. Relax their preview cap only when the actual text column is narrow. */
+.ap-row:is([data-return-key^='["solution",'],[data-return-key^='["guide",']) .ap-copy{container:educational-match / inline-size}
+@container educational-match (max-width:16em){
+  .ap-row:is([data-return-key^='["solution",'],[data-return-key^='["guide",']) .ap-copy strong{-webkit-line-clamp:unset}
 }
 .ap-row svg{width:16px;color:var(--ap-note)}
 .ap-kind{display:block;color:var(--ap-accent);font-size:13px;font-weight:550;line-height:1.4}

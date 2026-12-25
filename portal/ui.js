@@ -65,6 +65,15 @@ export function elementPlacement(target){
     full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
 }
 
+// Page within an oversized highlighted option without changing its selection.
+export function pageListOption(list,option,direction){
+  const r=option?.getBoundingClientRect(),box=list.getBoundingClientRect();
+  const top=list.scrollTop+(r?r.top-box.top-list.clientTop:0);
+  const next=list.scrollTop+direction*Math.max(1,Math.floor(list.clientHeight*.8));
+  const target=r&&r.height>list.clientHeight?Math.max(top,Math.min(next,top+r.height-list.clientHeight)):next;
+  list.scrollTo({top:target,behavior:"instant"});
+}
+
 // Actual trusted reader motion, scoped to the currently focused control.
 // Works for the page or an independent scrollport. A gesture at its boundary
 // or programmatic layout movement does not release automatic reveal.
@@ -265,11 +274,7 @@ export function memberLookup(input,members){
       // A single wrapped result may be taller than the popup; read it
       // without changing the highlighted member or sending the form.
       e.preventDefault();fitPopup();list.scrollIntoView({block:"nearest",inline:"nearest"});
-      const option=options[index],r=option?.getBoundingClientRect(),box=list.getBoundingClientRect();
-      const top=list.scrollTop+(r?r.top-box.top-list.clientTop:0);
-      const next=list.scrollTop+(e.key==="PageDown"?1:-1)*Math.max(1,Math.floor(list.clientHeight*.8));
-      const target=r&&r.height>list.clientHeight?Math.max(top,Math.min(next,top+r.height-list.clientHeight)):next;
-      list.scrollTo({top:target,behavior:"instant"});
+      pageListOption(list,options[index],e.key==="PageDown"?1:-1);
     }else if(e.key==="Enter"&&!list.hidden&&index>=0){
       e.preventDefault();options[index].click();revealField();
     }

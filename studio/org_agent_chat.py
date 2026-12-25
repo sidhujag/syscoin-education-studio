@@ -108,7 +108,7 @@ def _open(view):
 
 def _contact(db, scope, issuer, actor):
     from . import org_arrival_mail
-    contacts=org_arrival_mail._contacts(db,store.member(db,issuer))
+    contacts=org_arrival_mail._contacts(db,store.member(db,issuer),ids=[actor])
     # A direct colleague can be messaged without a reporting relationship.
     # Room invitations retain their original reporting/team eligibility and
     # still require the target's own explicit acceptance.

@@ -109,6 +109,10 @@ committed choice under the same current mailbox policy, suppression checks,
 recipient and daily limits. A missing or uncertain receipt never retries
 automatically. A positive native reply receipt may be checked via
 `agent.mailbox.recover_reply(operation,candidate=...,confirmed=True)`.
+If a dispatch returns an exact accepted receipt after another worker has
+retired its stale claim to unknown, that same command retires only the matched
+original draft without another provider request or new permission. An unresolved
+receipt or a missing original intent proof is not authorization to resend.
 No automatic response follows from an email arriving.
 
 A provider-integrated credential

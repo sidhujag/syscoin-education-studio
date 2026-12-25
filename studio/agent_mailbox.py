@@ -222,6 +222,112 @@ def _reply_current(db,agent,reply,*,state):
     return p,body,old
 
 
+def _reply_stamp(reply):
+    try:
+        original=dict(reply,state="draft")
+        original.pop("claimed",None)
+        return store.digest(original)
+    except (ValueError,TypeError,RecursionError,OverflowError):
+        raise ValueError(_ERROR) from None
+
+
+def _digest_field(value):
+    return isinstance(value,str) and len(value)==64 and not set(value)-set("0123456789abcdef")
+
+
+@dataclass(frozen=True)
+class _ReplyIntent:
+    stamp: str
+    mailbox: str
+    binding: str
+
+
+def _reply_intent(db,agent,reply):
+    """Prove a committed original choice, without acquiring current mail authority."""
+    try:
+        _require(reply and reply["state"] in ("ready","sending","reserved","unknown")
+                 and reply["operation"]=="mail-reply-"+store.digest([agent.identity,reply["goal"],reply["decision"]])
+                 and _digest_field(reply["permission"]))
+        pin=dict(operation=reply["operation"],id=reply["observation"],stamp=_reply_stamp(reply))
+        # The model receipt alone is not approval. Seek checkpoints only for
+        # this exact goal; the decision key identifies the original step.
+        for step,value in db.execute("SELECT step,value FROM checkpoints WHERE goal=? AND phase='iterate'",(reply["goal"],)):
+            if agent_local.decision_key(agent.identity,reply["goal"],step)==reply["decision"]:
+                choice=json.loads(value)
+                _require(choice.get("action")=="answer" and choice.get("mail_reply")==pin)
+                break
+        else:
+            raise ValueError(_ERROR)
+        old=db.execute("SELECT * FROM personal_mail_observations WHERE id=?",(reply["observation"],)).fetchone()
+        _require(old and old["payload"] is not None and old["pending"]==0
+                 and old["generation"]==reply["permission"] and _digest_field(old["mailbox"]))
+        body=json.loads(old["payload"])
+        _require(store.digest(dict(body,id=reply["observation"]))==reply["stamp"]
+                 and store.digest({k:v for k,v in body.items() if k!="observed"})==old["stamp"]
+                 and body["redacted"] is False)
+        origin=body["origin"]
+        _require(isinstance(origin,list) and len(origin)==3 and org_mail._id(origin[0])
+                 and all(_digest_field(value) for value in origin[1:]))
+        binding=store.digest([store.text(body["reply_purpose"],240),org_mail._address(body["sender"]).lower(),
+                              store.text(body["title"],200),store.text(reply["body"],6000),origin])
+        return _ReplyIntent(pin["stamp"],old["mailbox"],binding)
+    except (ValueError,KeyError,TypeError,IndexError,AttributeError,OverflowError,RecursionError):
+        raise ValueError(_ERROR) from None
+
+
+def _reply_receipt(db,agent,operation):
+    request=store.digest([agent.identity,"local-mail",operation])
+    return db.execute("SELECT * FROM personal_mail_receipts WHERE operation=?",(request,)).fetchone()
+
+
+def _matched_reply_receipt(agent,reply,intent,receipt,*,scope=None):
+    """Never adopt or release a different operation's receipt by ID alone."""
+    _require(receipt and intent.stamp==_reply_stamp(reply)
+             and receipt["operation"]==store.digest([agent.identity,"local-mail",reply["operation"]])
+             and receipt["binding"]==intent.binding and receipt["mailbox"]==intent.mailbox
+             and "origin_permission" in receipt.keys() and receipt["origin_permission"]==reply["permission"]
+             and "inbox_scope" in receipt.keys()
+             and _digest_field(receipt["inbox_scope"])
+             and (scope is None or receipt["inbox_scope"]==scope)
+             and receipt["state"] in ("reserved","unknown","refused","accepted"))
+    if receipt["state"]=="accepted":
+        org_mail._id(receipt["remote"])
+    else:
+        _require(receipt["remote"] is None)
+
+
+def _settle_reply_claim(db,agent,reply,*,stale=False,admitted=None,scope=None,result=None):
+    """Retire this claim only; an unrelated or unproven receipt stays untouched."""
+    receipt=_reply_receipt(db,agent,reply["operation"])
+    state,clear="held",not bool(receipt)
+    if receipt:
+        try:
+            # A live completed dispatch already pinned the source before its
+            # POST. After a concurrent withdrawal, that same confirmed send
+            # can retire its body without re-opening or disclosing the source.
+            live=(admitted is not None and result is not None and result["state"]=="accepted"
+                  and receipt["state"]=="accepted" and result["remote"]==receipt["remote"])
+            intent=admitted if live else _reply_intent(db,agent,reply)
+            _matched_reply_receipt(agent,reply,intent,receipt,scope=scope)
+            state=receipt["state"]
+            if stale and state=="reserved":
+                # The same immutable sending claim, even if slow source
+                # reads delayed its reservation. Never retire another binding.
+                _require(db.execute("""UPDATE personal_mail_receipts SET state='refused'
+                    WHERE operation=? AND binding=? AND mailbox=? AND origin_permission=?
+                    AND inbox_scope=? AND state='reserved'""",
+                    (receipt["operation"],intent.binding,intent.mailbox,reply["permission"],receipt["inbox_scope"])).rowcount==1)
+                state="refused"
+            clear=state in ("accepted","refused")
+        except ValueError:
+            # No proof of this draft's outcome. Do not acknowledge the other
+            # receipt, release its claim, or discard the original unresolved body.
+            state,clear="held",False
+    db.execute("UPDATE personal_mail_replies SET state=?"+(",body=NULL" if clear else "")+
+               " WHERE operation=? AND state='sending' AND claimed=?",(state,reply["operation"],reply["claimed"]))
+    return state
+
+
 def stage_reply(db,actor,request_id,goal,selected):
     """Store text only in the encrypted device, atomically with model receipt."""
     from types import SimpleNamespace
@@ -639,26 +745,17 @@ class Tools:
                 return "idle"
             # A cold worker can retire an interrupted action from its own
             # original receipt. A waiting receipt never authorizes a resend.
-            stale=db.execute("SELECT operation FROM personal_mail_replies WHERE state='sending' AND claimed<=? ORDER BY rowid LIMIT 1",
+            stale=db.execute("SELECT * FROM personal_mail_replies WHERE state='sending' AND claimed<=? ORDER BY rowid LIMIT 1",
                              (now-_CLAIM_AGE,)).fetchone()
             if stale:
-                operation=stale["operation"]
-                receipt=store.digest([self.agent.identity,"local-mail",operation])
-                # This is the same immutable sending claim, even if its
-                # reservation was created later during slow source reads.
-                db.execute("""UPDATE personal_mail_receipts SET state='refused'
-                    WHERE operation=? AND state='reserved'""",(receipt,))
-                prior=db.execute("SELECT state FROM personal_mail_receipts WHERE operation=?",(receipt,)).fetchone()
-                state=prior["state"] if prior else "held"
-                db.execute("UPDATE personal_mail_replies SET state=?"+
-                           (",body=NULL" if state in ("accepted","refused","held") else "")+
-                           " WHERE operation=? AND state='sending'",(state,operation))
-                return state
+                return _settle_reply_claim(db,self.agent,stale,stale=True)
             row=db.execute("SELECT * FROM personal_mail_replies WHERE state='ready' ORDER BY rowid LIMIT 1").fetchone()
             if not row:
                 return "idle"
             try:
                 p,source,_=_reply_current(db,self.agent,row,state="ready")
+                admitted=_reply_intent(db,self.agent,row)
+                _require(admitted.mailbox==_mailbox(p) and source["reply_purpose"]==p["purpose"])
             except ValueError:
                 source=None
             operation=row["operation"]
@@ -669,18 +766,20 @@ class Tools:
                 return "held"
             _require(db.execute("UPDATE personal_mail_replies SET state='sending',claimed=? WHERE operation=? AND state='ready'",
                                 (now,operation)).rowcount==1)
+        result=None
         try:
             result=self._send(operation,purpose=p["purpose"],to=source["sender"],
                               subject=source["title"],text=body,reply_plan=source["origin"])
-            state=result["state"]
         except (ValueError,OSError):
-            prior=self.receipt(operation)
-            state=prior["state"] if prior else "held"
+            pass  # Reconcile only the exact original binding below.
         with self.agent.store(write=True) as db:
-            db.execute("UPDATE personal_mail_replies SET state=?"+
-                       (",body=NULL" if state in ("accepted","refused","held") else "")+
-                       " WHERE operation=? AND state='sending'",(state,operation))
-        return state
+            row=db.execute("SELECT * FROM personal_mail_replies WHERE operation=?",(operation,)).fetchone()
+            if not row or row["state"]!="sending" or row["claimed"]!=now:
+                return row["state"] if row and row["state"]!="sending" else "held"
+            if _reply_stamp(row)!=admitted.stamp:
+                return "held"
+            return _settle_reply_claim(db,self.agent,row,admitted=admitted,
+                scope=store.digest([_PROVIDER,p["inbox"]]),result=result)
 
     def recover(self,operation,*,purpose,to,subject,text,candidate,confirmed=False):
         """Adopt an operator-reviewed exact provider sent message. Never send."""
@@ -690,20 +789,33 @@ class Tools:
     def recover_reply(self,operation,*,candidate,confirmed=False):
         """Adopt a matching provider-native threaded reply from its private intent."""
         _require(confirmed is True)
-        with self.agent.store() as db:
+        agent_cloud._sealed(self.agent)
+        candidate=org_mail._id(candidate)
+        store.identifier(operation)
+        with self.agent.store(write=True) as db:
             row=db.execute("SELECT * FROM personal_mail_replies WHERE operation=?",(operation,)).fetchone()
             _require(row and row["state"] in ("unknown","reserved") and row["body"])
+            intent=_reply_intent(db,self.agent,row)
+            receipt=_reply_receipt(db,self.agent,operation)
+            _matched_reply_receipt(self.agent,row,intent,receipt)
+            if receipt["state"]=="accepted":
+                # A stale worker may have retired the sending claim to
+                # unknown before the admitted dispatch returned its receipt.
+                # Retire that exact body without reopening mail authority.
+                _require(row["state"]=="unknown" and receipt["remote"]==candidate)
+                _require(db.execute("UPDATE personal_mail_replies SET state='accepted',body=NULL WHERE operation=? AND state='unknown'",
+                                    (operation,)).rowcount==1)
+                return dict(state="accepted",remote=candidate)
+            _require(receipt["state"] in ("reserved","unknown"))
             p,source,_=_reply_current(db,self.agent,row,state=row["state"])
             body=row["body"]
-        result=self._recover(operation,purpose=p["purpose"],to=source["sender"],subject=source["title"],
-                             text=body,candidate=candidate,confirmed=True,reply_plan=source["origin"])
-        with self.agent.store(write=True) as db:
-            db.execute("UPDATE personal_mail_replies SET state='accepted',body=NULL WHERE operation=? AND state IN ('unknown','reserved')",
-                       (operation,))
-        return result
+            claim=dict(row)
+        return self._recover(operation,purpose=p["purpose"],to=source["sender"],subject=source["title"],
+                             text=body,candidate=candidate,confirmed=True,reply_plan=source["origin"],reply_claim=claim)
 
-    def _recover(self,operation,*,purpose,to,subject,text,candidate,confirmed=False,reply_plan=None):
+    def _recover(self,operation,*,purpose,to,subject,text,candidate,confirmed=False,reply_plan=None,reply_claim=None):
         _require(confirmed is True)
+        _require(bool(reply_plan)==bool(reply_claim))
         request=store.digest([self.agent.identity,"local-mail",store.identifier(operation)])
         to=org_mail._address(to).lower()
         subject,text=store.text(subject,200),store.text(text,6000)
@@ -711,15 +823,33 @@ class Tools:
         p,key,epoch=self._start(purpose)
         mailbox=store.digest([p["inbox"],p["address"]])
         candidate=org_mail._id(candidate)
+        def matching_reply(db,receipt):
+            if reply_claim is None:
+                return None
+            row=db.execute("SELECT * FROM personal_mail_replies WHERE operation=?",(operation,)).fetchone()
+            _require(row and dict(row)==reply_claim)
+            _reply_current(db,self.agent,row,state=row["state"])
+            intent=_reply_intent(db,self.agent,row)
+            _require(intent.binding==binding and intent.mailbox==mailbox)
+            _matched_reply_receipt(self.agent,row,intent,receipt,scope=store.digest([_PROVIDER,p["inbox"]]))
+            return row
+
+        def compact_reply(db):
+            if reply_claim is not None:
+                _require(db.execute("UPDATE personal_mail_replies SET state='accepted',body=NULL WHERE operation=? AND state=?",
+                                    (operation,reply_claim["state"])).rowcount==1)
+
         with self.agent.store(write=True) as db:
             self._guard(db,p,key,epoch)
             scope=_receipt_scope(db,p)
             row=db.execute("SELECT * FROM personal_mail_receipts WHERE operation=?",(request,)).fetchone()
             _require(row and row["binding"]==binding and row["inbox_scope"] in (scope,""))
+            matching_reply(db,row)
             original=dict(row)
             if row["state"]=="accepted":
                 _require(row["remote"]==candidate)
                 if row["inbox_scope"]==scope:
+                    compact_reply(db)
                     return dict(state="accepted",remote=candidate)
                 # An older accepted receipt with unknown scope can be bound
                 # only by checking the exact original native record below.
@@ -743,6 +873,13 @@ class Tools:
                  and original["created"]<=org_mail._at(data.get("timestamp"))<=agent_local.now())
         with self.agent.store(write=True) as db:
             self._guard(db,p,key,epoch)
+            if reply_claim is not None:
+                # The provider read can overlap a withdrawal, correction or
+                # a different local claim. Recheck before settling either
+                # the receipt or the draft in this same transaction.
+                latest=_reply_receipt(db,self.agent,operation)
+                _require(latest and dict(latest)==original)
+                matching_reply(db,latest)
             if original["state"]=="accepted":
                 _require(db.execute("""UPDATE personal_mail_receipts SET inbox_scope=?
                     WHERE operation=? AND binding=? AND mailbox=? AND state='accepted' AND remote=?
@@ -758,6 +895,7 @@ class Tools:
                 # after reconfiguration, and a legacy row cannot prove one.
                 if original["mailbox"]==mailbox and original["origin_permission"]==p["permission"]:
                     _observe_sent(db,p,key,candidate,to,subject,text,org_mail._at(data["timestamp"]))
+            compact_reply(db)
         return dict(state="accepted",remote=candidate)
 
     def stop(self):

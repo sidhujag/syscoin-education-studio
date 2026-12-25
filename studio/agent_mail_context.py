@@ -88,16 +88,21 @@ class _Mail(Choices):
                      "Use answer with at most 1200 characters of plain text in the sender's language.")
         actions = ["answer", *self.methods]
         if self.card:
-            guide += (" For a useful read-only visual instead of a text reply, choose answer_card. "
-                      "Put one JSON object in text with exactly title (up to 120 bytes), text (up to 1200 bytes), "
-                      "and data (bounded plain scalar values, lists and objects; no scripts, external embeds or actions). "
+            guide += (" For a useful visual instead of a text reply, choose answer_card. "
+                      "Put one JSON object in text with title (up to 120 bytes), text (up to 1200 bytes), "
+                      "and data (bounded plain scalar values, lists and objects; no scripts or external embeds). "
                       'For a table use {"columns":["Item","Status"],"rows":[["Build","Ready"]]}; '
                       "an ordered list of 4–24 integers is a small chart, and lists of objects with title "
                       "and summary are readable entries. Combine those in nested data when useful; "
                       "ordinary key-value data remains valid. Studio renders these native shapes without code. ")
             guide += ("This card is deliberately shared with this channel's current audience, not sent privately."
-                      " Only include facts you choose to share with everyone here." if self.channel else
-                      "This card is a private reply to the owner in Studio chat, not spoken or shared in a meeting.")
+                      " Only include facts you choose to share with everyone here; no action fields." if self.channel else
+                      "This card is a private reply to the owner in Studio chat, not spoken or shared in a meeting. "
+                      "When useful, add actions: up to eight objects with id, label, inputSchema. Each inputSchema "
+                      "is an object with up to four properties (string, integer, boolean, optional enum), required "
+                      "and additionalProperties false. The owner may explicitly send their choices privately to you; "
+                      "no action executes a tool, spends funds or grants authority. Omit actions for a display-only card. "
+                      "Never ask for passwords, tokens, keys or private credentials.")
             actions.append("answer_card")
         if self.destination:
             guide += (" The owner explicitly routed this request to a current Meet visit. Answer remains private Studio text. "
@@ -131,9 +136,9 @@ class _Mail(Choices):
             from . import client_cards
             from .client_provider import _unique
             if len(text.encode())>8192:
-                raise ValueError("Choose a smaller read-only card.")
+                raise ValueError("Choose a smaller card.")
             body=json.loads(text,object_pairs_hook=_unique)
-            client_cards.read_only(body,"self",0)
+            (client_cards.read_only if self.channel else client_cards.reply_attachment)(body,"self",0)
             return client_cards.BODY,dict(action="answer",attachment=body,reply_card=self.card)
         if action == "answer":
             return _text(text,1200), dict(action="answer")
@@ -538,7 +543,7 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
                 or proposal.get("action")!="answer" or receipt["text"]!=client_cards.BODY):
             return result("held",block=True)
         try:
-            client_cards.read_only(attachment,"self",0)
+            (client_cards.read_only if channel else client_cards.reply_attachment)(attachment,"self",0)
         except (ValueError,TypeError):
             return result("held",block=True)
         proposal={k:v for k,v in proposal.items() if k not in ("attachment","reply_card")}

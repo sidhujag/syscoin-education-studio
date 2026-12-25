@@ -148,6 +148,76 @@ class Queue(TestCase):
             self.assertEqual(len(initial["grants"]),1)
             self.assertEqual(initial["grants"][0]["expires"],NOW+600)
 
+    def test_signed_status_seeks_current_grants_on_legacy_ledgers(self):
+        index = "org_peer_cpu_current_permissions"
+
+        def indexed(db):
+            return next((r for r in db.execute("PRAGMA index_list(org_peer_cpu_grants)")
+                         if r["name"]==index),None)
+
+        with self.write() as db:
+            cpu._install(db)
+            self.assertIsNotNone(indexed(db))
+            view=cpu._View(db,NOW,"fixture")
+            name,binding,_,_=view.members[self.member.actor]
+            # Preserve old grants, including identical expired index keys.
+            # Neither an old receipt nor an expired permission is current.
+            db.executemany("""INSERT INTO org_peer_cpu_grants(actor,name,binding,slot,revision,image,
+                deployment,created,expires,quota,revoked,revoker,reason)
+                VALUES(?,?,?,?,1,?,'fixture',?,?,1,?,?,?)""",
+                ((self.member.actor,name,binding,SLOT,IMAGE,NOW-1_000_000+60*(i//2),
+                  NOW-999_940+60*(i//2),0 if i%4<2 else NOW-900_000+60*(i//2),
+                  "" if i%4<2 else "owner","" if i%4<2 else "Former permission.")
+                 for i in range(12000)))
+        self.grant(limit=2)
+        with self.write() as db:
+            first=self.submit(db)
+            second=self.submit(db,key="job-2")
+            expected=self.member.call(db,NOW,action="status")
+            self.assertEqual([g["grant"] for g in expected["grants"]],[self.token])
+            self.assertEqual([j["id"] for j in expected["jobs"]],[second["id"],first["id"]])
+            db.execute("DROP INDEX "+index)
+            legacy_schema=db.execute("PRAGMA schema_version").fetchone()[0]
+
+        def read():
+            with store.database(self.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                view=cpu._View(db,NOW,"fixture")
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try: result=cpu._status(view,self.member.actor)
+                finally: db.set_progress_handler(None,0)
+                self.assertEqual(result,expected)
+                return indexed(db),len(ticks),db.execute("PRAGMA schema_version").fetchone()[0]
+
+        absent,before,version=read()
+        self.assertIsNone(absent)
+        self.assertEqual(version,legacy_schema)
+        self.assertGreater(before,300)
+        # A signed status already settles expired jobs; the schema change
+        # belongs to that transaction, never a cold read or a failed write.
+        with self.assertRaisesRegex(RuntimeError,"abort migration"):
+            with self.write() as db:
+                self.assertEqual(self.member.call(db,NOW,action="status"),expected)
+                self.assertIsNotNone(indexed(db))
+                raise RuntimeError("abort migration")
+        absent,_,version=read()
+        self.assertIsNone(absent)
+        self.assertEqual(version,legacy_schema)
+        with self.write() as db:
+            packet=self.member.sign(action="status")
+            reply=org_arrivals.exchange(db,NOW,packet,handler=True,deployment="fixture")
+            self.assertEqual(wire._verify(self.member.workspace,b"reply",reply)["result"],expected)
+        present,after,upgraded=read()
+        self.assertEqual((present["unique"],present["partial"]),(0,1))
+        self.assertEqual(upgraded,legacy_schema+1)
+        self.assertLess(after,20)
+        with self.write() as db:
+            self.assertEqual(self.member.call(db,NOW,action="status"),expected)
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],upgraded)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_grants").fetchone()[0],12001)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_jobs").fetchone()[0],2)
+
     def test_signed_submission_quota_retry_and_public_inspection(self):
         self.grant(limit=1)
         data = dict(action="submit",grant=self.token,operation="job-1",purpose=PURPOSE,program=PROGRAM)

@@ -20,6 +20,8 @@ _JOBS, _MINUTES = 8, 60
 _IMAGE = re.compile("sha256:[0-9a-f]{64}")
 _CHANGED = "Check the current team, CPU permission and server before trying again."
 _STATES = ("queued", "claimed", "running", "completed", "failed", "unknown", "cancelled")
+_PERMISSIONS_INDEX = """CREATE INDEX IF NOT EXISTS org_peer_cpu_current_permissions
+    ON org_peer_cpu_grants(actor,expires) WHERE revoked=0"""
 
 
 def installed(db):
@@ -36,6 +38,7 @@ def _install(db):
         created INTEGER NOT NULL, expires INTEGER NOT NULL, quota INTEGER NOT NULL, used INTEGER DEFAULT 0,
         revoked INTEGER DEFAULT 0, revoker TEXT DEFAULT '', reason TEXT DEFAULT '')""")
     db.execute("CREATE INDEX org_peer_cpu_actor ON org_peer_cpu_grants(actor,id)")
+    db.execute(_PERMISSIONS_INDEX)
     db.execute("""CREATE TABLE org_peer_cpu_jobs(
         id INTEGER PRIMARY KEY, grant_id INTEGER REFERENCES org_peer_cpu_grants(id),
         request TEXT NOT NULL, program_sha256 TEXT NOT NULL, state TEXT NOT NULL,
@@ -468,6 +471,9 @@ def expire(db, now):
     """Abandoned claims never go back to the queue. A possibly sent job is unknown."""
     if not installed(db):
         return
+    # Signed status already settles expirations in a write transaction. Upgrade
+    # older CPU ledgers here without changing their read-only views or receipts.
+    db.execute(_PERMISSIONS_INDEX)
     view = _View(db,now)
     for job in db.execute("""SELECT * FROM org_peer_cpu_jobs
             WHERE state IN ('queued','claimed') OR (state='running' AND deadline<=?)""",(now,)).fetchall():

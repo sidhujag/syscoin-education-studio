@@ -165,7 +165,7 @@ def _bills(ledger,objective,reports,bills,group,people):
             member["unallocated_attempts"]=member.get("unallocated_attempts",0)+1
 
 
-def snapshot(db, now, *, members=False, objectives=None, receipts=None):
+def snapshot(db, now, *, members=False, objectives=None, receipts=None, owner_page=()):
     """All recorded attempts. Aster gets aggregate counts without underlying receipts."""
     groups={}
     people={}
@@ -198,7 +198,7 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None):
                 and report.get("unknown_costs") and report["id"] in unresolved):
             receipts.studies.append(report["id"])
     billed,unresolved=org_study_expenses.exposure(bills)
-    studies=org_learning.summary(db,now,bills=bills,on_started=started)
+    studies=org_learning.summary(db,now,bills=bills,on_started=started,owner_page=owner_page)
     for ident,(actor,values) in reports.items():
         if ident in billed:
             values["unknown"]=ident in unresolved

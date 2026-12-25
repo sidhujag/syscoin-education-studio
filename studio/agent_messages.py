@@ -65,8 +65,8 @@ def deliver(agent, event, body, transport, *, source=None, supersedes=None, deli
         from . import client_cards
         if (attachment is None or not agent_arrival._hex(reply_card,64) or body!=client_cards.BODY
                 or supersedes is not None or delivery is not None):
-            raise ValueError("Choose a read-only card and its exact offered reply audience.")
-        client_cards.read_only(attachment,row["member"],0)
+            raise ValueError("Choose a card and its exact offered reply audience.")
+        client_cards.reply_attachment(attachment,row["member"],0)
         data.update(attachment=attachment,reply_card=reply_card)
     return agent_arrival.call(agent, "deliver", data, agent_arrival._bound(transport, row))
 
@@ -479,7 +479,7 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None,chec
                 or not agent_arrival._hex(ref["revision"],64)
                 or body is not None and (body!=client_cards.BODY or attachment!=card)):
             raise ValueError("Check the original authored card receipt.")
-        client_cards.read_only(card,scope[2],0)
+        (client_cards.read_only if is_group else client_cards.reply_attachment)(card,scope[2],0)
     elif attachment is not None:
         raise ValueError("Check the original authored reply receipt.")
     from .client_dialogue import mail_text

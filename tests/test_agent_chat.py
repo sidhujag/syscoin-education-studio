@@ -827,6 +827,133 @@ class Scenarios:
             page,_,_=cloud_briefing.owner_history(db,self.team.now,"dm:"+member,None,apps=hub)
             self.assertNotIn("app_card",page["items"][-1])
 
+    def test_owner_dm_actions_are_private_exact_responses_without_group_or_tool_authority(self):
+        from studio import org_app_chat,org_apps,org_coord_events,agent_observation_turn
+        member=self.ids["Bob"]
+        with self.team.db() as db:
+            event=store.event(db,self.team.now,"owner","message","Question","Choose useful options.",peer=member,notify=True)
+        msg,=self.bob.inbox()["result"]["messages"]
+        card={k:v for k,v in self.attachment("Bob").items() if k in ("title","text","data","actions")}
+        result=self.bob.reply(event,source=msg["source"],attachment=card,reply_card=msg["reply_card"])["result"]
+        key=result["event"]
+        self.assertEqual(result["observation"]["card_content"],card)
+        self.assertEqual(self.bob.reply(event,source=msg["source"],attachment=card,reply_card=msg["reply_card"])["result"],result)
+        self.assertEqual(agent_observation_turn._body(result["observation"])["card_actions"],card["actions"])
+        self.assertFalse(self.bob.chat.card(key)["can_respond"])
+        self.assertRaises(ValueError,self.cam.chat.card,key)
+        with self.team.db() as db:
+            owner=org_app_chat._View(db,self.team.now,None,"owner").exact(key)
+            self.assertTrue(owner["can_respond"])
+            self.assertEqual(owner["actions"],card["actions"])
+            self.assertEqual(owner["destination"],dict(thread="owner:"+member,root=0))
+            response=dict(action="respond",event=key,stamp=owner["stamp"],button="choose",
+                          values=dict(note="Private answer.",count=0),request_id="private_reply_001")
+            for actor in (self.ids["Bob"],self.ids["Cam"],"human-other"):
+                self.assertRaises((ValueError,PermissionError),org_app_chat.dispatch,db,self.team.now,None,actor,response)
+            self.assertRaises(ValueError,org_app_chat.dispatch,db,self.team.now,None,"owner",dict(response,stamp="forged"))
+            self.assertRaises(ValueError,org_app_chat.dispatch,db,self.team.now,None,"owner",dict(response,values=dict(note="Wrong",count=2)))
+            self.assertEqual(org_app_chat.dispatch(db,self.team.now,None,"owner",response),dict(event=key,submitted=True))
+            self.assertEqual(org_app_chat.dispatch(db,self.team.now,None,"owner",response),dict(event=key,submitted=True))
+            self.assertRaises(ValueError,org_app_chat.dispatch,db,self.team.now,None,"owner",dict(response,values=dict(note="changed",count=0)))
+            self.assertTrue(org_app_chat._View(db,self.team.now,None,"owner").exact(key)["sent"])
+            self.assertNotIn("Private answer.",str(org_chat.history(db,self.team.now,"dm:"+member)))
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        callback,=self.callbacks(self.bob)
+        self.assertEqual(callback["sender"],"owner")
+        self.assertEqual(callback["coordination"],dict(type="card.response",object=f"card:{key}",revision=key,
+                         facts=dict(button="choose",values=dict(note="Private answer.",count=0)),expires=0))
+        self.assertEqual(self.callbacks(self.cam),[])
+        self.assertEqual(self.callbacks(self.ada),[])
+        self.assertEqual(self.callbacks(self.lead),[])
+        with self.team.db() as db:
+            self.assertFalse(org_coord_events.owner_visible(db,callback["id"]))
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_log WHERE event_id=?",(callback["id"],)).fetchone())
+            after=owner["expires"]+1
+            self.assertFalse(org_app_chat._View(db,after,None,"owner").exact(key)["can_respond"])
+            self.assertRaises(ValueError,org_app_chat.dispatch,db,after,None,"owner",dict(response,request_id="private_reply_002"))
+            self.assertEqual(org_app_chat.dispatch(db,after,None,"owner",response),dict(event=key,submitted=True))
+        self.team.share(False)
+        self.assertEqual(self.callbacks(self.bob),[])
+        with self.team.db() as db:
+            self.assertRaises(ValueError,org_app_chat.dispatch,db,self.team.now,None,"owner",dict(response,request_id="private_reply_003"))
+            self.assertEqual(org_app_chat.dispatch(db,self.team.now,None,"owner",response),dict(event=key,submitted=True))
+
+    def test_owner_dm_callback_replay_reuses_current_page_authority(self):
+        from studio import org_agent_history,org_app_chat,org_chat_sources
+        from tests.test_event_replay_scale import instruction_count
+        member=self.ids["Bob"]
+        card={k:v for k,v in self.attachment("Bob").items() if k in ("title","text","data","actions")}
+        original=[]
+        for index in range(2):
+            with self.team.db() as db:
+                event=store.event(db,self.team.now,"owner","message",f"Question {index}",
+                                  f"Choose option {index}.",peer=member,notify=True)
+            msg,=self.bob.inbox()["result"]["messages"]
+            result=self.bob.reply(event,source=msg["source"],attachment=card,reply_card=msg["reply_card"])["result"]
+            original.append((event,result["event"]))
+        after=original[-1][1]
+        with self.team.db() as db:
+            for _,key in original:
+                owner=org_app_chat._View(db,self.team.now,None,"owner").exact(key)
+                for i in range(5):
+                    org_app_chat.dispatch(db,self.team.now,None,"owner",dict(action="respond",event=key,
+                        stamp=owner["stamp"],button="choose",values=dict(note=f"Private choice {i}",count=0),
+                        request_id=f"private_choice_{key}_{i}"))
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(member,)).fetchone()
+            def read():
+                return org_agent_history.events(db,self.team.now,applicant,dict(after=after,limit=20))
+            first,baseline=instruction_count(db,read)
+            self.assertEqual([e["coordination"]["object"] for e in first["events"]],
+                             [f"card:{key}" for _,key in original for _ in range(5)])
+            # Retired placements, position versions and historical reading
+            # rows must not be loaded again for each callback in a page.
+            count=200 if isinstance(self,PostgresChannels) else 24000
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                personality,interests,active,created_at,retired_at)
+                VALUES(?,'coordinator','engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                ((f"card-archive-{i}",f"Archived member {i}") for i in range(count)))
+            db.executemany("""INSERT INTO org_arrivals(batch,reference,invite_hash,expires,state,member)
+                VALUES(?,?,?,1,'left',?)""",((self.team.batch,f"archived-ref-{i}",f"archived-hash-{i}",
+                    f"card-archive-{i}") for i in range(count)))
+            db.executemany("INSERT INTO org_peer_positions(actor,revision) VALUES(?,1)",
+                           ((f"card-archive-{i}",) for i in range(count)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",
+                           ((f"card-archive-{i}",) for i in range(count)))
+            second,work=instruction_count(db,read)
+            self.assertEqual(second,first)
+            self.assertLess(work,baseline+count//2+1000,(baseline,work,count))
+        self.assertEqual(self.bob.events(after=after)["events"],first["events"])
+        self.assertEqual(self.cam.events(after=after)["events"],[])
+        # A new replay transaction must see the source change. The unrelated
+        # second card remains available and no cached prior scope survives.
+        with self.team.db() as db:
+            corrected=store.event(db,self.team.now,"owner","message","Correction","Do not choose.",
+                                  peer=member,notify=True)
+            org_chat_sources.add(db,self.team.now,"owner",corrected,original[0][0])
+        current=self.bob.events(after=after)["events"]
+        self.assertEqual([e["coordination"]["object"] for e in current if e["kind"]=="coordination"],
+                         [f"card:{original[1][1]}"]*5)
+        self.team.share(False)
+        self.assertFalse([e for e in self.bob.events(after=after)["events"] if e["kind"]=="coordination"])
+
+    def test_owner_card_actions_cannot_expand_group_reply_or_change_recipient(self):
+        member=self.ids["Bob"]
+        card={k:v for k,v in self.attachment("Bob").items() if k in ("title","text","data","actions")}
+        with self.team.db() as db:
+            event=store.event(db,self.team.now,"owner","message","Question","Choose useful options.",peer=member,notify=True)
+        msg,=self.bob.inbox()["result"]["messages"]
+        for extra in (dict(receiver=self.ids["Cam"]),dict(expires=self.team.now+1),dict(actions=[])):
+            self.assertRaises(ValueError,self.bob.reply,event,source=msg["source"],attachment=dict(card,**extra),reply_card=msg["reply_card"])
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        post=self.ada.chat.post(self.ada.chat.get(room),"Reply privately?",operation="group-question",mentions=[member])["event_id"]
+        # Ordinary private owner mail receives priority, handle it first.
+        self.bob.reply(event,"Acknowledged.",source=msg["source"])
+        group=next(m for m in self.bob.inbox()["result"]["messages"] if m["id"]==post)
+        self.assertRaises(ValueError,self.bob.reply,post,source=group["source"],attachment=card,reply_card=group["reply_card"])
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",(post,)).fetchone())
+
     def test_owner_card_offer_is_bound_to_exact_original_question(self):
         member=self.ids["Bob"]
         with self.team.db() as db:

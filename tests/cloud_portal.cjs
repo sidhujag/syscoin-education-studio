@@ -10592,6 +10592,226 @@ test("Learning · rejected findings differ from early stops, withdrawals and ope
   assert.equal(posts.length,1);
 });
 
+
+for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["success","unknown retry","newer focus","declined"])test("Learning observation keyboard · "+mode+" at "+width+"x"+height,async t=>{
+ const {p,handlers,inspect,posts,reads,response}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");
+ await p.fill('[name=source_ref]',"cohort-es-04");await p.fill('[name=cost]',"0.001021");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message"),
+  retry=p.locator('#experiments button:text-is("Retry same request")'),summary=p.locator("#experiments > summary");
+ const view=el=>el.evaluate(el=>{const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=Math.min(innerHeight-1,Math.max(1,r.top+r.height/2));
+  return {focus:el===document.activeElement,active:document.activeElement.tagName+":"+document.activeElement.textContent.trim().slice(0,60),
+    y:scrollY,top:r.top,bottom:r.bottom,hit:el.contains(document.elementFromPoint(x,y))};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const initial=await view(submit);assert.ok(initial.focus&&initial.hit&&initial.top>=0&&initial.bottom<=height,JSON.stringify(initial));
+ const first=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=body=>{started.resolve(body);return first.promise;};
+ const readCount=reads.filter(x=>x==="learning").length;
+ p.once("dialog",d=>mode==="declined"?d.dismiss():d.accept());await p.keyboard.press("Enter");
+ if(mode==="declined"){assert.deepEqual(posts,[]);assert.ok(await submit.evaluate(el=>el===document.activeElement));return;}
+ const body=await started.promise;
+ assert.deepEqual(body,{action:"observe",id:7,revision:2,numerator:9,denominator:10,source_ref:"cohort-es-04",cost_micros:1021,request_id:body.request_id});
+ assert.ok(body.request_id);assert.equal(posts.length,1);
+ const pending=await view(message);
+ if(mode==="newer focus"){await summary.focus();const chosen=await view(summary);first.resolve(response(body));
+  await message.getByText(/Observation recorded/).waitFor();const final=await view(summary);
+  console.log(JSON.stringify({mode,width,initial,pending,chosen,final}));
+  assert.ok(final.focus&&Math.abs(final.y-chosen.y)<2,JSON.stringify({chosen,final}));
+ }else{
+  first.resolve(mode==="unknown retry"?"drop":response(body));
+  await message.getByText(mode==="unknown retry"?/No confirmation/:/Observation recorded/).waitFor();
+  const final=await view(message);console.log(JSON.stringify({mode,width,initial,pending,final}));
+  assert.ok(pending.focus&&pending.hit&&pending.top>=0&&pending.bottom<=height,JSON.stringify(pending));
+  assert.ok(final.focus&&final.hit&&final.top>=0&&final.bottom<=height,JSON.stringify(final));
+  if(mode==="unknown retry"){
+   assert.ok(await retry.isEnabled());assert.equal(posts.length,1);
+   const again=Promise.withResolvers(),began=Promise.withResolvers();handlers.learning_action=b=>{began.resolve(b);return again.promise;};
+   await retry.focus();p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
+   assert.deepEqual(await began.promise,body);assert.deepEqual(posts,[posts[0],posts[0]]);
+   assert.ok((await view(message)).focus);again.resolve(response(body));
+   await message.getByText(/Observation recorded/).waitFor();assert.ok((await view(message)).focus);
+  }
+ }
+ assert.equal(reads.filter(x=>x==="learning").length,readCount);
+ assert.equal(posts.length,mode==="unknown retry"?2:1);
+});
+
+for(const [width,height] of [[320,240],[1180,240]])for(const mode of ["definite refusal","conflict","offscreen","wheel","wheel return","newer refocus"])test("Learning observation keyboard reader · "+mode+" at "+width+"x"+height,async t=>{
+ const {p,handlers,inspect,posts,reads}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message"),
+  summary=p.locator("#experiments > summary");
+ await p.locator("#experiments").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const geometry=()=>message.evaluate(el=>{const active=document.activeElement,r=active.getBoundingClientRect(),
+  hit=active.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));return {focus:active===el,y:scrollY,
+    max:document.documentElement.scrollHeight-innerHeight,top:r.top,bottom:r.bottom,hit,full:r.top>=0&&r.bottom<=innerHeight};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ assert.ok(await submit.evaluate(el=>el===document.activeElement));
+ if(mode==="offscreen")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ const initial=await geometry();assert.ok(mode==="offscreen"?initial.top>=height:initial.full&&initial.hit,JSON.stringify(initial));
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return pending.promise;};
+ const count=reads.filter(x=>x==="learning").length;
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ assert.equal(body.id,7);assert.equal(body.revision,2);assert.ok(body.request_id);assert.equal(posts.length,1);
+ const parked=await geometry();assert.ok(parked.focus&&(mode==="offscreen"?parked.y===0:parked.full&&parked.hit),JSON.stringify(parked));
+ if(mode==="wheel"||mode==="wheel return"){
+   await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-120);
+   await p.waitForFunction(y=>scrollY<y,parked.y);await p.waitForTimeout(180);
+   if(mode==="wheel return"){
+    const from=await p.evaluate(()=>scrollY);await p.mouse.wheel(0,parked.y-from);
+    await p.waitForFunction(y=>scrollY===y,parked.y);await p.waitForTimeout(180);
+   }
+ }else if(mode==="newer refocus"){
+   await summary.focus();await message.evaluate(el=>{window.scrollTo({top:0,behavior:"instant"});el.focus({preventScroll:true});});
+ }
+ const chosen=await geometry();assert.ok(chosen.focus,JSON.stringify(chosen));
+ if(mode==="wheel return")assert.equal(chosen.y,parked.y);
+ if(mode==="wheel")assert.ok(chosen.y<parked.y);
+ if(mode==="offscreen"||mode==="newer refocus")assert.equal(chosen.y,0);
+ await message.evaluate(el=>{window.studyReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this===el)studyReveals.push(args);return native.apply(this,args);};});
+ pending.resolve(mode==="definite refusal"?{error:"synthetic refusal",status:422}:mode==="conflict"?{error:"synthetic conflict",status:409}:"drop");
+ await message.getByText(mode==="definite refusal"?/Could not save/:mode==="conflict"?/Access or the record changed/:/No confirmation/).waitFor();
+ const final=await geometry(),reveals=await p.evaluate(()=>studyReveals);
+ console.log("LEARNING_OBSERVATION_MOTION",JSON.stringify({mode,width,initial,parked,chosen,final,reveals}));
+ assert.ok(final.focus);
+ if(mode==="definite refusal"||mode==="conflict"){
+   assert.ok(final.full&&final.hit,JSON.stringify(final));
+   assert.equal(await submit.isEnabled(),mode==="definite refusal");
+   assert.ok(await p.locator('#experiments button:text-is("Retry same request")').isHidden());
+ }else{
+   assert.equal(final.y,Math.min(chosen.y,final.max),JSON.stringify({chosen,final}));
+   assert.deepEqual(reveals,[]);
+   assert.ok(await p.locator('#experiments button:text-is("Retry same request")').isEnabled());
+ }
+ assert.equal(reads.filter(x=>x==="learning").length,count);assert.equal(posts.length,1);
+});
+
+for(const [width,height] of [[320,240],[568,300],[1180,240]])test("Learning observation keyboard · enlarged stationary receipt and Tab retry at "+width+"x"+height,async t=>{
+ const {p,handlers,inspect,posts,reads,response}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message"),
+  retry=p.locator('#experiments button:text-is("Retry same request")');
+ await p.locator("#experiments").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ if(width===320)await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
+ const view=el=>el.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+  const glyphs=[...range.getClientRects()].filter(r=>r.width&&r.height);return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,
+    glyphTop:Math.min(...glyphs.map(r=>r.top)),glyphBottom:Math.max(...glyphs.map(r=>r.bottom)),y:scrollY,
+    hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const initial=await view(submit);assert.ok(initial.focus&&initial.hit&&initial.top>=0&&initial.bottom<=height,JSON.stringify(initial));
+ const first=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return first.promise;};
+ const count=reads.filter(x=>x==="learning").length;
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ const pending=await view(message);assert.ok(pending.focus&&pending.hit&&pending.top>=0&&pending.bottom<=height,JSON.stringify(pending));
+ await p.keyboard.press("Enter");assert.equal(posts.length,1);
+ await p.clock.fastForward(2200);await message.getByText("Still saving…",{exact:true}).waitFor();const slow=await view(message);
+ first.resolve("drop");await message.getByText(/No confirmation/).waitFor();const unknown=await view(message);
+ console.log("LEARNING_STATIONARY",JSON.stringify({width,initial,pending,slow,unknown}));
+ assert.ok(slow.focus&&slow.hit&&slow.glyphTop>=0&&slow.glyphBottom<=height,JSON.stringify(slow));
+ assert.ok(unknown.focus&&unknown.hit&&unknown.glyphTop>=0&&unknown.glyphBottom<=height,JSON.stringify(unknown));
+ await p.keyboard.press("Tab");const retryView=await view(retry);
+ // Native Tab can leave a subpixel border beyond the viewport. Unlike a
+ // programmatic status reveal, check the whole actionable label and hit target.
+ assert.ok(retryView.focus&&retryView.hit&&retryView.glyphTop>=0&&retryView.glyphBottom<=height&&retryView.top>=-.5&&retryView.bottom<=height+.5,JSON.stringify(retryView));
+ const second=Promise.withResolvers(),again=Promise.withResolvers();handlers.learning_action=b=>{again.resolve(b);return second.promise;};
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");assert.deepEqual(await again.promise,body);
+ const retryPending=await view(message);assert.ok(retryPending.focus&&retryPending.hit&&retryPending.top>=0&&retryPending.bottom<=height,JSON.stringify(retryPending));
+ second.resolve(response(body));await message.getByText(/Observation recorded/).waitFor();const receipt=await view(message);
+ console.log("LEARNING_STATIONARY_RETRY",JSON.stringify({width,retryView,retryPending,receipt}));
+ assert.ok(receipt.focus&&receipt.hit&&receipt.glyphTop>=0&&receipt.glyphBottom<=height,JSON.stringify(receipt));
+ assert.deepEqual(posts,[posts[0],posts[0]]);assert.equal(reads.filter(x=>x==="learning").length,count);
+});
+
+
+for(const [width,height,nextWidth,nextHeight,scale,mode="stationary"] of [[320,340,568,300,2],[568,300,320,240,2],
+ [1180,340,320,340,1],[320,340,1180,240,1],
+ ...["wheel before","wheel after","raw after","resize return","newer"].map(mode=>[320,340,1180,240,1,mode])])test("Learning observation keyboard · rotation "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight+" "+scale,async t=>{
+ const {p,handlers,inspect,posts}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
+ if(scale===2)await p.locator("#experiments").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const geometry=()=>message.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+  const glyphs=[...range.getClientRects()].filter(r=>r.width&&r.height);return {focus:el===document.activeElement,y:scrollY,max:document.documentElement.scrollHeight-innerHeight,top:r.top,bottom:r.bottom,
+   glyphTop:Math.min(...glyphs.map(r=>r.top)),glyphBottom:Math.max(...glyphs.map(r=>r.bottom)),hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=0&&r.bottom<=innerHeight};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const first=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return first.promise;};
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");await started.promise;
+ const before=await geometry();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const wheel=async()=>{const from=await p.evaluate(()=>scrollY);await p.mouse.move(100,100);await p.mouse.wheel(0,-120);await p.waitForFunction(y=>scrollY<y,from);await p.waitForTimeout(120);};
+ if(mode==="wheel before")await wheel();
+ await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+ const rotated=await geometry();assert.ok(rotated.focus,JSON.stringify(rotated));
+ if(mode==="wheel after")await wheel();
+ if(mode==="raw after")await p.evaluate(()=>scrollBy({top:-120,behavior:"instant"}));
+ if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);}
+ const summary=p.locator("#experiments > summary");if(mode==="newer")await summary.focus();
+ const chosen=await geometry();await message.evaluate(el=>{window.studyRotateReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this===el)studyRotateReveals.push(args);return native.apply(this,args);};});
+ first.resolve("drop");await message.getByText(/No confirmation/).waitFor();const after=await geometry(),reveals=await p.evaluate(()=>studyRotateReveals);
+ console.log("LEARNING_OBSERVATION_ROTATION",JSON.stringify({width,nextWidth,scale,mode,before,rotated,chosen,after,reveals}));
+ if(mode==="stationary"||mode==="resize return"){
+   assert.ok(after.focus&&after.hit&&after.glyphTop>=0&&after.glyphBottom<=(mode==="resize return"?height:nextHeight),JSON.stringify(after));
+ }else{
+   if(mode==="newer")assert.ok(await summary.evaluate(el=>el===document.activeElement));
+   else assert.ok(after.focus);
+   assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));assert.deepEqual(reveals,[]);
+ }
+ assert.equal(posts.length,1);
+});
+
+
+for(const [width,height,nextWidth,nextHeight,scale,mode] of [[1180,340,320,340,1,"pending"],[320,340,1180,240,1,"pending"],[320,340,568,300,2,"success"],
+ ...["wheel before","wheel after","raw before","raw after","offscreen","newer","resize return"].map(mode=>[320,340,1180,240,1,mode]),
+ [320,340,568,300,2,"positive raw before"],[320,340,568,300,2,"positive wheel after"]])
+test("Learning observation keyboard · pending responsive "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
+ const {p,handlers,inspect,posts,reads,response}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
+ if(scale===2)await p.locator("#experiments").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const geometry=()=>message.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+  const glyphs=[...range.getClientRects()].filter(r=>r.width&&r.height);return {focus:el===document.activeElement,y:scrollY,max:document.documentElement.scrollHeight-innerHeight,top:r.top,bottom:r.bottom,
+   glyphTop:Math.min(...glyphs.map(r=>r.top)),glyphBottom:Math.max(...glyphs.map(r=>r.bottom)),hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=0&&r.bottom<=innerHeight};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ if(mode==="offscreen")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ const first=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return first.promise;};
+ const count=reads.filter(x=>x==="learning").length;
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ const before=await geometry();assert.ok(before.focus&&(mode==="offscreen"?!before.hit:before.full&&before.hit),JSON.stringify(before));
+ const summary=p.locator("#experiments > summary");
+ const wheel=async()=>{const from=await p.evaluate(()=>scrollY);await p.mouse.move(100,100);await p.mouse.wheel(0,-120);await p.waitForFunction(y=>scrollY<y,from);await p.waitForTimeout(120);};
+ await message.evaluate(el=>{window.learningPendingReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this===el)learningPendingReveals.push(args);return native.apply(this,args);};});
+ if(mode==="wheel before")await wheel();
+ if(mode.endsWith("raw before")){await p.evaluate(()=>scrollBy({top:-120,behavior:"instant"}));await p.waitForTimeout(150);assert.ok((await geometry()).y<before.y);}
+ if(mode==="newer")await summary.focus();
+ await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+ const rotated=await geometry();
+ if(mode.endsWith("wheel after"))await wheel();
+ if(mode==="raw after")await p.evaluate(()=>scrollBy({top:-120,behavior:"instant"}));
+ if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);}
+ const stationary=["pending","success","resize return"].includes(mode),positive=mode==="success"||mode.startsWith("positive");
+ // A reader choosing newer movement after the resize may have allowed its
+ // prior native handoff; never impose another reveal after that choice.
+ const revealsAtChoice=await p.evaluate(()=>learningPendingReveals.length);
+ if(mode.endsWith("before")||mode==="offscreen"||mode==="newer")assert.equal(revealsAtChoice,0);
+ await p.clock.fastForward(2200);await message.getByText("Still saving…",{exact:true}).waitFor();const slow=await geometry();
+ first.resolve(positive?response(body):"drop");await message.getByText(positive?/Observation recorded/:/No confirmation/).waitFor();const after=await geometry(),reveals=await p.evaluate(()=>learningPendingReveals);
+ console.log("LEARNING_POSITIVE_PENDING_RESIZE",JSON.stringify({width,nextWidth,scale,mode,before,rotated,slow,after,revealsAtChoice,reveals}));
+ if(stationary){
+   const currentHeight=mode==="resize return"?height:nextHeight;
+   assert.ok(slow.focus&&slow.hit&&slow.glyphTop>=0&&slow.glyphBottom<=currentHeight,JSON.stringify(slow));
+   assert.ok(after.focus&&after.hit&&after.glyphTop>=0&&after.glyphBottom<=currentHeight,JSON.stringify(after));
+ }else{
+   if(mode==="newer")assert.ok(await summary.evaluate(el=>el===document.activeElement));
+   else assert.ok(after.focus);
+   assert.equal(after.y,Math.min(slow.y,after.max),JSON.stringify({slow,after}));
+   assert.equal(reveals.length,revealsAtChoice,JSON.stringify(reveals));
+ }
+ assert.equal(posts.length,1);assert.equal(reads.filter(x=>x==="learning").length,count);
+});
+
 test("Learning · stale observation waits for a new review",async t=>{
   const {p,inspect,handlers,posts,click}=await learningPage(t,1180,"activity");
   await inspect("Faster first transfer");await inspect("Add observation");

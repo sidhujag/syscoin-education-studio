@@ -118,7 +118,7 @@ def draft_review(db, goal, item, author, seat, target, details, state):
 
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
-    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None):
+    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None, formats=None):
         self.scope = scope
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
@@ -148,6 +148,9 @@ class Board:
             if author is not None:
                 params["author"]=author
                 restrict += " AND actor=:author"
+            if formats is not None:
+                params["formats"]=store.compact(formats)
+                restrict += " AND json_extract(details,'$.format') IN (SELECT value FROM json_each(:formats))"
             branch = f"""AND e.id IN (
                 WITH outputs(id,parent) AS (
                     SELECT id,target FROM org_peer_entries WHERE goal=:goal AND kind='contribution'

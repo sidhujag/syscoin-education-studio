@@ -558,6 +558,75 @@ class Collaboration(Workers):
             method, = agent_tools.discover(db, author.actor, now=self.team.now)
         return author, method
 
+    def _stopped_publication(self, *, postgres, known):
+        self.start(postgres=postgres)
+        author, _ = self.queued_method()
+        before = self.report(0, "maker")
+        self.assertEqual(before["posted"], 0)
+        with author.store() as db:
+            pending = json.loads(work._row(db, "maker")["progress"])["pending"]
+        operation = pending["operation"]
+
+        def lose_remote_ack(packet):
+            reply = self.transport(packet)
+            if packet["action"] == "board" and packet["data"].get("operation") == operation:
+                raise Interrupted
+            return reply
+
+        with self.assertRaises(Interrupted):
+            if known:
+                # The signed acknowledgement is durable locally, but the
+                # study's own progress checkpoint never gets saved.
+                with patch.object(work.Study, "finish", side_effect=Interrupted):
+                    self.tick(0)
+            else:
+                self.tick(0, lose_remote_ack)
+        posted = self.method()["id"]
+        with author.store() as db:
+            proof = dict(db.execute("SELECT * FROM peer_outbox WHERE operation=?", (operation,)).fetchone())
+        self.assertEqual(json.loads(proof["payload"])["item"], pending["item"])
+        self.assertEqual(json.loads(proof["result"])["id"] if known else proof["result"], posted if known else None)
+        self.assertEqual([r["kind"] for r in self.published()], ["opportunity", "contribution"])
+        self.assertEqual(self.report(0, "maker")["posted"], posted if known else 0)
+
+        work.stop(self.team.reopen(0), "maker")
+        self.assertEqual(self.tick(0), "idle")
+        calls = len(self.packets)
+        # This is historical reporting, not another approval or a receipt
+        # probe. Even reopening a stopped study must stay local.
+        with patch.object(agent_models, "complete", side_effect=AssertionError("No inference.")), \
+             patch.object(agent_wasm, "run", side_effect=AssertionError("No sandbox.")):
+            after = self.report(0, "maker")
+            self.assertEqual(after, dict(before, state="stopped", posted=posted if known else 0))
+            if known:
+                # A receipt from another (synthetic) placement or request
+                # must not be mistaken for this exact original publication.
+                for field in ("workspace", "reference", "operation", "checksum"):
+                    other = "older-" + proof[field]
+                    with author.store(write=True) as db:
+                        db.execute(f"UPDATE peer_outbox SET {field}=? WHERE operation=?", (other, operation))
+                    self.assertEqual(self.report(0, "maker")["posted"], 0)
+                    with author.store(write=True) as db:
+                        db.execute(f"UPDATE peer_outbox SET {field}=? WHERE operation=?",
+                                   (proof[field], other if field == "operation" else operation))
+                self.assertEqual(self.report(0, "maker"), after)
+        self.assertEqual(len(self.packets), calls)
+        self.assertEqual([r["kind"] for r in self.published()], ["opportunity", "contribution"])
+
+    def test_stopped_publication_reports_original_known_receipt(self):
+        self._stopped_publication(postgres=False, known=True)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
+    def test_stopped_publication_reports_original_known_receipt_postgres(self):
+        self._stopped_publication(postgres=True, known=True)
+
+    def test_stopped_publication_without_local_ack_remains_unconfirmed(self):
+        self._stopped_publication(postgres=False, known=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
+    def test_stopped_publication_without_local_ack_remains_unconfirmed_postgres(self):
+        self._stopped_publication(postgres=True, known=False)
+
     def test_rollback_after_staging_prevents_first_publication(self):
         self.start()
         author, method = self.queued_method()

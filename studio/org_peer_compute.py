@@ -271,9 +271,17 @@ def _report(view, actor=None):
         prefix = """WITH visible AS (
             SELECT g.* FROM org_peer_cpu_grants g
             JOIN json_each(:bindings) a ON a.key=g.actor AND a.value=g.binding) """
-    for row in db.execute(prefix+f"""SELECT * FROM {source} WHERE id IN
+    query = prefix+f"""SELECT * FROM {source} WHERE id IN
             (SELECT id FROM {source} ORDER BY id DESC LIMIT 64)
-            OR (expires>:now AND revoked=0) ORDER BY id DESC""",params):
+            OR (expires>:now AND revoked=0) ORDER BY id DESC"""
+    if actor is None and db.execute("SELECT 1 FROM pragma_index_list('org_peer_cpu_grants') WHERE name='org_peer_cpu_current_permissions'").fetchone():
+        # The owner receives both recent and still-unexpired grants. Seek the
+        # two ID sets separately; IN deduplicates grants that meet both rules.
+        query = """SELECT * FROM org_peer_cpu_grants WHERE id IN (
+            SELECT id FROM (SELECT id FROM org_peer_cpu_grants ORDER BY id DESC LIMIT 64)
+            UNION ALL SELECT id FROM org_peer_cpu_grants INDEXED BY org_peer_cpu_current_permissions
+            WHERE expires>:now AND revoked=0) ORDER BY id DESC"""
+    for row in db.execute(query,params):
         if actor is not None and not view.manages(actor,row):
             continue
         host = view.hosts.get(row["slot"])

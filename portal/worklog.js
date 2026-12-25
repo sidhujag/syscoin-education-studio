@@ -43,7 +43,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
   };
   taskQuery.onkeydown=e=>{
     if(e.key==="ArrowDown"&&!busy&&taskQuery.value.trim()===(page?.search||"")){
-      const first=root.querySelector(".task-card");
+      const first=root.querySelector(".task-card:enabled");
       if(first){e.preventDefault();first.focus();}
     }
   };
@@ -189,9 +189,9 @@ function browser({root,api,name,openChat,current,changed,contact}){
     if(next)bar.append(action(caption,()=>load(next),key("older",next)));
     parent.append(bar);
   }
-  function title(card,now){
-    const head=node("div","task-byline");
-    head.append(node("span","",types[card.key.split(":")[0]]||"Task"),time(card.updated,now));
+  function title(card,now,showKey=false){
+    const head=node("div","task-byline"),kind=types[card.key.split(":")[0]]||"Task";
+    head.append(node("span","",showKey?kind+" · "+card.key:kind),time(card.updated,now));
     return head;
   }
   function status(card){
@@ -236,7 +236,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
         load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
       item.dataset.key=card.key;
-      item.append(title(card,data.now),node("strong","",card.title));
+      item.append(title(card,data.now,!!page.search),node("strong","",card.title));
       const sub=node("div","task-byline");
       const people=card.assignees.map(id=>display(data.names,id));
       sub.append(status(card),node("span","task-team",people.join(", ")||"No assignee"));

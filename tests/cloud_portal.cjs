@@ -28966,3 +28966,67 @@ for(const width of [320,1180])test("Work task search · wheel reader preserves f
  const after=await scope.evaluate(el=>({scroll:el.scrollTop,focus:document.activeElement.matches(".task-search input")}));
  console.log("WORK_SEARCH_SCROLL_PROBE",JSON.stringify({width,chosen,after}));assert.deepEqual(after,chosen);assert.equal(await field.inputValue(),"unsent query");assert.deepEqual(posts,[]);await kept();
 });
+
+for(const width of [320,1180])for(const mode of ["duplicate","historical only","read history"])test("Work task search · exact enabled keyboard choice "+mode+" at "+width,async t=>{
+  const {p,handlers,card,posts,kept}=await taskChat(t,width),base=handlers.worklog;
+  const first={...card,key:"peer:30",historical:true},second={...card,key:"peer:32"};
+  handlers.worklog=(member,cursor,job,q)=>{
+    const data=base(member,cursor,job,q);
+    if(q.has("item"))return {...data,card:q.get("item")===first.key?first:q.get("item")===second.key?second:card};
+    if(q.has("search"))return {...data,search:q.get("search"),items:mode==="historical only"?[first]:[first,card,second],before:""};
+    return data;
+  };
+  handlers["task-link"]=body=>({...body,linked:true});
+  if(mode==="read history")await p.click("#open-work");
+  else await p.click('[data-message="83"] .link-to-task');
+  const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});
+  await scope.locator(".task-card").first().waitFor();await field.fill("wallet");await field.press("Enter");
+  const historical=scope.locator('.task-card[data-key="peer:30"]'),current=scope.locator('.task-card[data-key="peer:31"]'),other=scope.locator('.task-card[data-key="peer:32"]');
+  await historical.waitFor();
+  if(mode!=="read history")assert.ok(await historical.isDisabled());else assert.ok(await historical.isEnabled());
+  await field.focus();await field.press("ArrowDown");
+  console.log("TASK_SEARCH_KEYBOARD",JSON.stringify({width,mode,focused:await scope.evaluate(el=>document.activeElement.dataset.key||document.activeElement.tagName),labels:await scope.locator(".task-card").allInnerTexts()}));
+  assert.match(await historical.innerText(),/peer:30/);
+  if(mode==="historical only"){
+    assert.ok(await field.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+  }else if(mode==="read history"){
+    assert.ok(await historical.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");
+    await scope.getByText(/Previous coordination/).waitFor();assert.deepEqual(posts,[]);
+  }else{
+    assert.ok(await current.evaluate(el=>el===document.activeElement));
+    assert.match(await current.innerText(),/peer:31/);assert.match(await other.innerText(),/peer:32/);
+    assert.equal(await scope.getByRole("button",{name:/peer:31/}).count(),1);assert.equal(await scope.getByRole("button",{name:/peer:32/}).count(),1);
+    await p.keyboard.press("Tab");assert.ok(await other.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");await scope.locator(".task-title").waitFor();
+    assert.equal(posts.length,1);assert.equal(posts[0].op,"task-link");
+    assert.equal(posts[0].body.key,second.key);assert.equal(posts[0].body.stamp,second.stamp);assert.equal(posts[0].body.event,83);
+  }
+  await kept();
+});
+
+for(const [width,height] of [[320,340],[568,300]])test("Work task search · long exact keys remain distinct enlarged at "+width+"x"+height,async t=>{
+  const {p,handlers,card,posts,kept}=await taskChat(t,width===568?390:width),base=handlers.worklog;
+  const ids=["peer:1234567890123456781","peer:1234567890123456782"],rows=ids.map(key=>({...card,key,title:"Verify current curriculum reference and source receipt"}));
+  handlers.worklog=(member,cursor,job,q)=>{
+    const data=base(member,cursor,job,q);
+    if(q.has("item"))return {...data,card:rows.find(r=>r.key===q.get("item"))||card};
+    return q.has("search")?{...data,search:q.get("search"),items:rows,before:""}:data;
+  };
+  handlers["task-link"]=body=>({...body,linked:true});
+  await p.setViewportSize({width,height});await p.click('[data-message="83"] .link-to-task');
+  const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});await scope.locator(".task-card").first().waitFor();
+  await field.fill("curriculum");await field.press("Enter");
+  const first=scope.locator('[data-key="'+ids[0]+'"]'),second=scope.locator('[data-key="'+ids[1]+'"]');await second.waitFor();
+  await scope.evaluate(el=>{for(const [node,size] of [...el.querySelectorAll(".task-card,.task-card *")].map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]))node.style.setProperty("font-size",size*2+"px","important");});
+  assert.ok(await scope.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.equal(await scope.getByRole("button",{name:new RegExp(ids[0])}).count(),1);assert.equal(await scope.getByRole("button",{name:new RegExp(ids[1])}).count(),1);
+  await field.focus();await field.press("ArrowDown");assert.ok(await first.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Tab");assert.ok(await second.evaluate(el=>el===document.activeElement));
+  const suffix=()=>second.evaluate(el=>{const label=el.querySelector(".task-byline span").firstChild,range=document.createRange();range.setStart(label,label.length-2);range.setEnd(label,label.length);
+    const r=range.getBoundingClientRect(),b=el.closest("#side-work").getBoundingClientRect(),top=Math.max(0,b.top),bottom=Math.min(innerHeight,b.bottom);
+    return {hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),top:r.top,bottom:r.bottom,clipTop:top,clipBottom:bottom};});
+  let glyph=await suffix();
+  if(!glyph.hit||glyph.top<glyph.clipTop||glyph.bottom>glyph.clipBottom){const b=await scope.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,glyph.top<glyph.clipTop?Math.floor(glyph.top-glyph.clipTop)-5:Math.ceil(glyph.bottom-glyph.clipBottom)+5);await p.waitForTimeout(200);glyph=await suffix();}
+  assert.ok(glyph.hit&&glyph.top>=glyph.clipTop&&glyph.bottom<=glyph.clipBottom,JSON.stringify(glyph));
+  await p.keyboard.press("Enter");await scope.locator(".task-title").waitFor();assert.equal(posts.length,1);assert.equal(posts[0].body.key,ids[1]);assert.equal(posts[0].body.stamp,card.stamp);await kept();
+});

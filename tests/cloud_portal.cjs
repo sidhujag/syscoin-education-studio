@@ -630,6 +630,59 @@ for(const width of [320,1180])test("Community read recovery clears stale error w
   assert.equal(posts.length,1);assert.equal(posts[0].op,"contribute");
 });
 
+
+for(const width of [320,1180])test("Pass21 diagnostic · unchanged historical public totals preserve text selection at "+width,async t=>{
+ const {p,open,handlers,config,posts,reads}=await portal(t,{width});
+ Object.assign(config,independentConfig,{founder_pending:false});
+ const account=projectAccount({provider:"reddit",state:"disconnected",subreddit:"sample",writable:0});
+ Object.assign(account.outcomes,{accepted:3,questions:2,operations:5,fee_ceiling:123000});
+ const inventory={servers:{sequencer:{},explorer:{},faucet:{}},providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{accounts:[account],posts:[],questions:[]}};
+ handlers.resources=()=>inventory;
+ await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");await p.click("#project-totals > summary");
+ const totals=p.locator("#project-measures"),first=totals.locator("p").first();await first.waitFor();
+ const old=await first.elementHandle();const held=Promise.withResolvers(),started=Promise.withResolvers();
+ handlers.resources=()=>{started.resolve();return held.promise;};
+ await totals.evaluate(el=>{window.measuresRemoved=0;new MutationObserver(records=>{for(const r of records)measuresRemoved+=r.removedNodes.length;}).observe(el,{childList:true});});
+ const count=reads.filter(op=>op==="resources").length;
+ await p.click("#resource-refresh");await started.promise;
+ const before=await first.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();});
+ assert.match(before,/3 accepted posts/);
+ held.resolve(inventory);await p.waitForSelector("#resource-refresh:enabled");
+ const after=await p.evaluate(()=>({removed:measuresRemoved,selection:getSelection().toString()}));
+ const retained=await old.evaluate(el=>el.isConnected);
+ console.log(JSON.stringify({width,before,...after,retained,reads:reads.filter(op=>op==="resources").length-count}));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);
+ assert.equal(after.removed,0);assert.ok(retained);assert.equal(after.selection,before);
+});
+
+for(const width of [320,1180])test("Pass21 diagnostic · historical public totals update changed rows and clear missing counters at "+width,async t=>{
+ const {p,open,handlers,config,posts,reads}=await portal(t,{width});
+ Object.assign(config,independentConfig,{founder_pending:false});
+ const account=projectAccount({provider:"reddit",state:"disconnected",subreddit:"sample",writable:0});
+ Object.assign(account.outcomes,{accepted:3,questions:2,operations:5,fee_ceiling:123000});
+ const inventory={servers:{sequencer:{},explorer:{},faucet:{}},providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{accounts:[account],posts:[],questions:[]}};
+ handlers.resources=()=>inventory;
+ await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");await p.click("#project-totals > summary");
+ const totals=p.locator("#project-measures"),rows=totals.locator("p");await rows.first().waitFor();
+ const second=await rows.nth(1).elementHandle(),third=await rows.nth(2).elementHandle();
+ const select=await rows.nth(1).evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();});
+ assert.match(select,/2 questions/);
+ const read=async change=>{
+   const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.resources=()=>{started.resolve();return held.promise;};
+   const count=reads.filter(op=>op==="resources").length;
+   await p.click("#resource-refresh");await started.promise;await change?.();held.resolve(inventory);
+   await p.waitForSelector("#resource-refresh:enabled");assert.equal(reads.filter(op=>op==="resources").length,count+1);
+ };
+ account.outcomes.accepted=4;account.outcomes.fee_ceiling=250000;
+ const change=()=>rows.nth(1).evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);});
+ await read(change);assert.match(await rows.first().textContent(),/4 accepted posts/);assert.match(await rows.nth(2).textContent(),/\$0.25 total ceiling/);
+ assert.ok(await second.evaluate(el=>el.isConnected));assert.ok(await third.evaluate(el=>el.isConnected));
+ assert.equal(await p.evaluate(()=>getSelection().toString()),select);
+ const saved=account.outcomes;delete account.outcomes;await read();assert.ok(await p.isHidden("#project-totals"));assert.equal(await rows.count(),0);assert.equal(await totals.textContent(),"");
+ account.outcomes=saved;await read();await p.waitForSelector("#project-totals:visible");assert.match(await rows.first().textContent(),/4 accepted posts/);
+ assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Public receipts · unchanged server poll preserves read-only receipt DOM at "+width,async t=>{
   const {p,inventory,posts,reads}=await resourcesPage(t,{width});
   inventory.servers.sequencer.configured=true;

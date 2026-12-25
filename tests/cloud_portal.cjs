@@ -19868,3 +19868,61 @@ for(const width of [320,1180])test("Member profile · manager changes retire exa
   assert.equal(await p.locator("#person").innerText(),"Aster");
   assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,300,2],[1180,760,1],[1180,340,2]])test("Work participation · current review and handoff context stays within its authorized packet at "+width+"x"+height+" text="+scale,async t=>{
+ const {p,handlers,posts,kept,reads}=await taskChat(t,width),original=handlers.worklog;
+ handlers.worklog=(...args)=>{
+   const data=original(...args);
+   if(data.commitments){
+     data.commitments=[
+       {member:"eng",state:"changes",at:now-300,body:"Private example not repeated here.",reviewer:"coordinator",review_id:15,output:3},
+       {member:"dev-1",state:"offered",at:now-720,body:"Handoff wording not repeated here.",from_member:"eng",offer_id:14,output:0},
+       {member:"dev-1",state:"approved",at:now-3600,reviewer:"not-in-packet"},
+       {member:"eng",state:"working",at:now-90,reviewer:"coordinator",from_member:"dev-1"},
+       {member:"eng",state:"offered",at:null,from_member:"coordinator"},
+       {member:"dev-1",state:"submitted",at:now-32,reviewer:"coordinator"}
+     ];
+     // The first review includes an exact reviewer, but the handoff from
+     // the coordinator's ID is deliberately absent from this authorized
+     // packet in the following rebuild (the full roster still knows her).
+     if(data.commitments.length&&handlers.hideContext)delete data.names.coordinator;
+   }
+   return data;
+ };
+ await p.setViewportSize({width,height});await p.click(".linked-task");
+ const scope=p.locator("#side-work"),heading=scope.getByRole("heading",{name:"Participation",exact:true});
+ await heading.waitFor();
+ if(scale===2)await scope.evaluate(el=>{
+   const sizes=[...el.querySelectorAll(".task-byline,.task-byline span,.task-byline time")].map(e=>[e,parseFloat(getComputedStyle(e).fontSize)]);
+   for(const [e,size] of sizes)e.style.setProperty("font-size",size*2+"px","important");
+ });
+ const rows=()=>heading.evaluate(el=>{
+   const result=[];for(let row=el.nextElementSibling;row?.matches(".task-byline");row=row.nextElementSibling)
+     result.push({text:row.textContent,time:row.querySelector("time")?.dateTime||null,
+       overflow:row.scrollWidth-row.clientWidth,buttons:row.querySelectorAll("button,a").length});
+   return result;
+ });
+ const visible=await rows();
+ assert.deepEqual(visible.map(x=>x.text),["SamChanges requested · Reviewed by Aster5m ago","Alex ReedInvited · Handoff from Sam12m ago",
+   "Alex ReedApproved1h ago","SamAccepted1m ago","SamInvited · Handoff from Aster","Alex ReedSubmittedJust now"]);
+ assert.equal(visible[0].time,new Date((now-300)*1000).toISOString());assert.equal(visible[4].time,null);
+ assert.ok(visible.every(x=>x.overflow<=1&&!x.buttons),JSON.stringify(visible));
+ assert.doesNotMatch(await scope.innerText(),/Private example not repeated here|Handoff wording not repeated here|not-in-packet/);
+ const before=reads.filter(op=>op==="worklog").length;
+ handlers.hideContext=true;await scope.getByRole("button",{name:"Refresh",exact:true}).click();
+ await p.waitForFunction(()=>!document.querySelector("#side-work").textContent.includes("Reviewed by Aster"));
+ const current=await rows();
+ assert.equal(current[0].text,"SamChanges requested5m ago");
+ assert.equal(current[4].text,"SamInvited");
+ assert.equal(reads.filter(op=>op==="worklog").length,before+1);
+ await kept();assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Work participation · viewer has no owner commitment detail or private Worklog read at "+width,async t=>{
+ const {p,open,reads,posts}=await portal(t,{width,role:"viewer"});
+ await open("/#activity");
+ assert.ok(await p.isHidden("#task-directory"));
+ assert.equal(await p.getByRole("heading",{name:"Participation",exact:true}).count(),0);
+ assert.ok(!reads.includes("worklog")&&!reads.includes("conversation")&&!reads.includes("messages"));
+ assert.deepEqual(posts,[]);
+});

@@ -14,9 +14,19 @@ export function engineeringPanel({api,access,notice}){
     heading.tabIndex=-1;
     return heading;
   }
+  function revealFocused(target){
+    target.scrollIntoView({block:"nearest",behavior:"instant"});
+    // Nearest scrolling can round a viewport edge to a whole CSS pixel.
+    // Correct only the subpixel residue on the focus we meant to reveal.
+    const r=target.getBoundingClientRect();
+    if(document.activeElement===target&&r.height<=innerHeight){
+      const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+      if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+    }
+  }
   function focusHeading(){
     const heading=reviewHeading();
-    heading.focus({preventScroll:true});heading.scrollIntoView({block:"nearest"});
+    heading.focus({preventScroll:true});revealFocused(heading);
   }
   function closeJob(restore=false){
     const reading=opened;
@@ -90,7 +100,7 @@ export function engineeringPanel({api,access,notice}){
         if(document.activeElement!==target)target.focus({preventScroll:true});
         // Passive reads must not undo deliberate scroll just because the
         // focused record vanished. Only reveal a previously visible target.
-        if(focusVisible&&(!same||!inView(target)))target.scrollIntoView({block:"nearest"});
+        if(focusVisible&&(!same||!inView(target)))revealFocused(target);
       }
     }
     $("older-jobs").hidden=!next.before;$("latest-jobs").hidden=!beforeJob;

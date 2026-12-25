@@ -1941,6 +1941,30 @@ for(const width of [320,1180])for(const mode of ["removed","changed"])for(const 
   assert.ok(Math.abs(after.y-before.y)<4,JSON.stringify({before,after}));
 });
 
+for(const width of [320,1180])for(const mode of ["removed","changed"])test("Review keyboard · fully visible "+mode+" record reveals whole safe heading at "+width,async t=>{
+ const {p,open,data,job,requests,posts}=await engineering(t,{width});
+ const title="Historical tested engineering work. Review the exact patch, build checks and independent test evidence before deciding.";
+ data.jobs=Array.from({length:12},(_,i)=>({...job,id:100-i,case_id:100-i,title}));
+ await open("/#engineering");
+ const nth=8,record=p.locator("#job-list button").nth(nth),prior=data.jobs[nth];
+ await record.focus();const before=await record.evaluate(el=>{
+   el.scrollIntoView({block:"center",behavior:"instant"});const r=el.getBoundingClientRect();
+   const heading=document.querySelector("#engineering-board h2").getBoundingClientRect();
+   return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,heading:heading.bottom,y:scrollY,height:innerHeight};
+ });
+ assert.ok(before.focus&&before.top>=0&&before.bottom<=before.height&&before.heading<0,JSON.stringify(before));
+ if(mode==="removed")data.jobs.splice(nth,1);
+ else Object.assign(prior,{head:"9".repeat(40),status:"failed"});
+ await p.clock.fastForward(5100);
+ if(mode==="removed")await p.waitForFunction(id=>![...document.querySelectorAll("#job-list strong")].some(el=>el.textContent.startsWith("#"+id+" ·")),prior.id);
+ else await p.waitForSelector("#job-list small:has-text('failed')");
+ assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+ const after=await p.locator("#engineering-board h2").evaluate(el=>{
+   const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,y:scrollY,height:innerHeight};
+ });
+ assert.ok(after.focus&&after.top>=0&&after.bottom<=after.height,JSON.stringify({before,after}));
+});
+
 async function resourcesPage(t,options={}){
   const scope=await portal(t,options);
   const {handlers,p,open,reads}=scope;

@@ -1448,8 +1448,16 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[320,260,2],[320,261,
   },width===320);
   for(let i=0;i<10&&!await pane.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
   assert.ok(await pane.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
+  const settleScroll=async()=>assert.ok(await pane.evaluate(async el=>{
+    let last=el.scrollTop,stable=0;
+    for(let i=0;i<90&&stable<4;i++){await new Promise(requestAnimationFrame);const y=el.scrollTop;stable=y===last?stable+1:0;last=y;}
+    return stable===4;
+  }),"Native scroll settles");
   await p.keyboard.press("End");
   await p.waitForFunction(()=>{const el=document.querySelector(".apps-host .ap-scroll");return el.scrollTop>0&&Math.abs(el.scrollHeight-el.clientHeight-el.scrollTop)<=1;});
+  // Reaching the end tolerance can precede completion of native smooth scroll.
+  // Finish that gesture before measuring or sending an opposite ArrowUp.
+  await settleScroll();
   const lineState=()=>reading.evaluate(el=>{
     const text=el.firstChild,r=document.createRange();r.setStart(text,text.length-"Checkpoint.".length);r.setEnd(text,text.length);
     const pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect(),top=b.top+pane.clientTop,bottom=top+pane.clientHeight;
@@ -1462,7 +1470,7 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[320,260,2],[320,261,
     // viewport, End reaches the topic rather than the preceding body line.
     await p.keyboard.press("ArrowUp");
     await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop<y,checkpoint.scroll);
-    await pane.evaluate(async el=>{let last=el.scrollTop,stable=0;for(let i=0;i<90&&stable<4;i++){await new Promise(requestAnimationFrame);const y=el.scrollTop;stable=y===last?stable+1:0;last=y;}});
+    await settleScroll();
     checkpoint=await lineState();
   }
   assert.ok(checkpoint.visible,"The reading pane retains a reachable final line: "+JSON.stringify({atEnd,checkpoint}));

@@ -44,14 +44,19 @@ const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCas
 // saved keys into the same visible name (or an empty-looking field name).
 function factNames(entries){
   const names=entries.map(([key])=>[key,label(key)]);
-  const visible=text=>text.replace(/\s+/g," ").trim();
+  // Canonically equivalent text and default-ignorable characters can
+  // produce indistinguishable labels. Keep the raw keys in the data and
+  // use visible JSON escapes only when an exact quoted label is needed.
+  const visible=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
+  const exactName=key=>JSON.stringify(key).replace(/[^\x20-\x7e]/g,ch=>
+    "\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"));
   const counts=new Map(),quoted=new Set(),used=new Set();
   for(const [,name] of names){
     const text=visible(name);counts.set(text,(counts.get(text)||0)+1);
   }
   for(const [key,name] of names){
     const text=visible(name);
-    if(!text||counts.get(text)>1){quoted.add(key);used.add(visible(JSON.stringify(key)));}
+    if(!text||counts.get(text)>1){quoted.add(key);used.add(visible(exactName(key)));}
   }
   // Literal quotation marks can themselves appear in a key. Don't let a
   // humanized label collide with one of the newly explicit exact names.
@@ -59,10 +64,10 @@ function factNames(entries){
   do{
     changed=false;
     for(const [key,name] of names)if(!quoted.has(key)&&used.has(visible(name))){
-      quoted.add(key);used.add(visible(JSON.stringify(key)));changed=true;
+      quoted.add(key);used.add(visible(exactName(key)));changed=true;
     }
   }while(changed);
-  return new Map(names.map(([key,name])=>[key,quoted.has(key)?{name:JSON.stringify(key),exact:true}:{name,exact:false}]));
+  return new Map(names.map(([key,name])=>[key,quoted.has(key)?{name:exactName(key),exact:true}:{name,exact:false}]));
 }
 const id=()=>crypto.randomUUID();
 const identity=app=>({app:app.id,revision:app.revision});

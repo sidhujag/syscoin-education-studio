@@ -330,6 +330,42 @@ for(const width of [320,1180])test("Pass31 passive saved receipt retains visibly
     {label:'"comparison set"',region:'"comparison set" scroll area',cells:["Second","2"]}]);
 });
 
+for(const width of [320,1180])test("Independent passive saved receipt Unicode keys have visible labels at "+width,async t=>{
+  const data={"xé":"First","xe\u0301":"Second","\u200b":"Zero width space","\u200d":"Zero width joiner"};
+  const p=await mount(t,width,{summary:"Saved educational report",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const facts=p.locator(".ap-result>.ap-values");await facts.waitFor();
+  const keys=await facts.locator(":scope>dt").evaluateAll(items=>items.map(el=>{
+    const range=document.createRange();range.selectNodeContents(el);return {text:el.textContent,normalized:el.textContent.normalize("NFC"),width:range.getBoundingClientRect().width,exact:el.classList.contains("ap-exact-key")};
+  }));
+  assert.deepEqual(await facts.locator(":scope>dd").allInnerTexts(),Object.values(data));
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+  assert.ok(new Set(keys.map(k=>k.normalized)).size===keys.length&&keys.every(k=>k.width>0),JSON.stringify(keys));
+});
+
+for(const width of [320,1180])test("Pass184 passive report Unicode quotes distinguish exact keys without changing multilingual data at "+width,async t=>{
+  const data={"xé":"Composed","xe\u0301":"Decomposed","\u200b":"Zero width space","\u200d":"Zero width joiner",
+    plain:"Visible","plain\u200b":"Invisible suffix",'"x\\u00e9"':"Literal escape-looking key",
+    "日本語":"Ordinary Japanese","café":"Ordinary accent",
+    nested_details:{"café":1,"cafe\u0301":2,"\u{E0100}":3,normal_field:4}};
+  const p=await mount(t,width,{summary:"Saved multilingual educational report",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const facts=p.locator(".ap-result>.ap-values");await facts.waitFor();
+  const dt=facts.locator(":scope>dt"),dd=facts.locator(":scope>dd");
+  const expected=['"x\\u00e9"','"xe\\u0301"','"\\u200b"','"\\u200d"','"plain"','"plain\\u200b"',
+    JSON.stringify('"x\\u00e9"'),"日本語","Café","Nested details"];
+  assert.deepEqual(await dt.allTextContents(),expected);
+  assert.deepEqual((await dd.allInnerTexts()).slice(0,9),Object.values(data).slice(0,9));
+  const nested=dd.nth(9).locator(".ap-values");
+  assert.deepEqual(await nested.locator(":scope>dt").allTextContents(),['"caf\\u00e9"','"cafe\\u0301"','"\\udb40\\udd00"',"Normal field"]);
+  assert.deepEqual(await nested.locator(":scope>dd").allInnerTexts(),["1","2","3","4"]);
+  assert.deepEqual(await dt.evaluateAll(items=>items.map(el=>el.classList.contains("ap-exact-key"))),[true,true,true,true,true,true,true,false,false,false]);
+  await p.locator(".ap-json summary").press("Enter");
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+  await check(p,"pass184-unicode-keys-"+width);
+});
+
 test("Unknown and mismatched table shapes stay ordinary exact data",async t=>{
   const data={wrongWidth:{columns:["A","B"],rows:[[1]]},
     duplicate:{columns:["A","A"],rows:[[1,2]]},

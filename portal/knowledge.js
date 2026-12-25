@@ -104,7 +104,21 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // the previous viewport's visibility with that intermediate geometry.
     if(!sourceFocus||sourceFocus.width===innerWidth&&sourceFocus.height===innerHeight)rememberSourceFocus();
   },{passive:true});
+  const resultBrowser=scroll.parentElement;
+  function retireHiddenResult(focused){
+    // A compact selected view hides the entire results browser. Retire
+    // only its exact attached hidden focus, not ordinary row replacement.
+    if(valid()&&key&&resultBrowser.contains(focused)&&!resultBrowser.getClientRects().length&&
+       !focused.getClientRects().length&&detail.getClientRects().length)
+      detail.focus({preventScroll:true});
+  }
+  resultBrowser.addEventListener("focusout",event=>{
+    // Native layout may clear focus before or after delivering resize.
+    // A real move to another current control never follows this fallback.
+    if(event.isTrusted&&!event.relatedTarget&&document.activeElement===document.body)retireHiddenResult(event.target);
+  });
   window.addEventListener("resize",()=>{
+    retireHiddenResult(document.activeElement);
     const previous=sourceFocus,current=sourcePosition();
     if(previous&&current&&previous.link===current.link&&
        (previous.width!==current.width||previous.height!==current.height)&&

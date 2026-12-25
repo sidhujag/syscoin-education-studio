@@ -100,7 +100,7 @@ def status(db,agent,run):
         return dict(goal=goal,state="unknown" if unknown else state,calls=used)
 
 
-def hold(db,agent,run,reason):
+def hold(db,agent,run,reason,*,expired=None):
     """Retire an idle exact assignment, without touching its execution receipts."""
     offer=run and run.get("work_offer")
     goal=_goal(db,offer)
@@ -111,8 +111,9 @@ def hold(db,agent,run,reason):
     if (db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_studio_turn'").fetchone()
             and db.execute("SELECT 1 FROM agent_studio_turn WHERE goal=? AND state='unknown'",(goal,)).fetchone()):
         return
-    return bool(db.execute("""UPDATE goals SET state='held',reason=?,deadline=0
-                  WHERE id=? AND state=? AND lease=''""",(reason,goal,agent_iterative.READY)).rowcount)
+    return bool(db.execute("""UPDATE goals SET state='held',reason=?,lease='',deadline=0
+                  WHERE id=? AND state=? AND (lease='' OR deadline<=?)""",
+                  (reason,goal,agent_iterative.READY,expired)).rowcount)
 
 
 def hold_retired(db,agent,operation,run):
@@ -122,6 +123,36 @@ def hold_retired(db,agent,operation,run):
         reason=("The initiative approval was stopped." if active["state"]=="stopped"
                 else "The original assigned work is no longer active.")
         return hold(db,agent,run,reason)
+
+
+def recover_retired(db,agent,now):
+    """A cold local wake can retire abandoned leases without contacting Studio."""
+    if db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
+                  ('peer_initiative','goal_operations','reserved_goals','agent_goal_loops')""").fetchone()[0]!=4:
+        return
+    # Only ready reserved assignment goals count, not terminal goal history
+    # or other locally/cooperatively reserved work. An active exact run can
+    # still recover its own lease; its initiative row is the ownership fence.
+    rows=list(db.execute("""SELECT g.id,o.operation,l.config FROM goals g
+        CROSS JOIN reserved_goals r ON r.goal=g.id
+        CROSS JOIN goal_operations o ON o.goal=g.id
+        CROSS JOIN agent_goal_loops l ON l.goal=g.id
+        WHERE g.state='loop_ready' AND (g.lease='' OR g.deadline<=?)
+        AND o.operation GLOB 'task-work-*' AND json_type(l.config,'$.assignment')='object'
+        AND json_extract(l.config,'$.identity')=?""",(now,agent.identity)))
+    if not rows:
+        return
+    active=db.execute("SELECT run FROM peer_initiative WHERE state='active'").fetchone()
+    owner=json.loads(active["run"]).get("work_offer") if active and active["run"] else None
+    for row in rows:
+        if owner and _bound(db,owner,row["id"]):
+            continue
+        stopped=any(_bound(db,json.loads(p["run"])["work_offer"],row["id"]) for p in db.execute(
+            """SELECT run FROM peer_initiative WHERE state='stopped'
+               AND json_extract(run,'$.work_offer.operation')=?""",(row["operation"],)))
+        reason=("The initiative approval was stopped." if stopped else "The original assigned work is no longer active.")
+        hold(db,agent,dict(work_offer=dict(operation=row["operation"],config=json.loads(row["config"]))),
+             reason,expired=now)
 
 
 def _terminal(db,agent,offer,goal):

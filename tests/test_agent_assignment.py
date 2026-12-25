@@ -1,5 +1,6 @@
 """The reference worker chooses and performs an accepted task on its own host."""
 import json
+from contextlib import contextmanager
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -447,6 +448,75 @@ class Assigned(TestCase):
         self.assertEqual(self.wake(),"waiting")
         self.held_assignment(goal,"The original assigned work is no longer active.")
 
+    def lose_lease_release_transaction(self,goal,retire):
+        original=type(self.agent).store
+        armed=[]
+        class LostRelease:
+            def __init__(self,db):
+                self.db=db
+            def __getattr__(self,name):
+                return getattr(self.db,name)
+            def execute(self,sql,*args,**kw):
+                if "UPDATE goals SET lease='',deadline=0 WHERE lease=?" in sql:
+                    armed.clear()
+                    raise RuntimeError("Lost process before release commit.")
+                return self.db.execute(sql,*args,**kw)
+        @contextmanager
+        def store(agent,write=False):
+            with original(agent,write=write) as db:
+                yield LostRelease(db) if armed and write else db
+        def before_loss():
+            retire()
+            armed.append(True)
+        with patch.object(type(self.agent),"store",store), self.assertRaisesRegex(RuntimeError,"before release commit"):
+            self.retire_during_checkpoint(goal,before_loss)
+        with self.w.reopen(0).store() as db:
+            state,lease,deadline=db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()
+            self.assertEqual(state,agent_iterative.READY)
+            self.assertTrue(lease)
+        return lease,deadline
+
+    def recover_expired_assignment(self,goal,retire,reason,expected):
+        lease,deadline=self.lose_lease_release_transaction(goal,retire)
+        cold=self.w.reopen(0)
+        with patch.object(agent_local,"now",return_value=deadline-1):
+            self.assertEqual(cold.run()["state"],"idle")
+            with cold.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),
+                                 (agent_iterative.READY,lease))
+        with patch.object(agent_local,"now",return_value=deadline+1):
+            self.assertEqual(self.wake(),expected)
+            self.held_assignment(goal,reason)
+            with cold.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),("",0))
+
+    def test_cold_wake_recovers_stopped_assignment_after_lease_release_rolls_back(self):
+        self.prepare();self.tools();goal=self.start()
+        self.recover_expired_assignment(goal,lambda: self.assertEqual(self.status(stop=True)["state"],"stopped"),
+                                        "The initiative approval was stopped.","idle")
+
+    def test_cold_wake_recovers_stale_sibling_assignment_after_release_rolls_back(self):
+        self.prepare();self.tools();goal=self.start()
+        def retire():
+            self.manage(1,"duplicate")
+            self.assertEqual(self.wake(),"ready")
+            self.assertEqual(self.status()["last"],"stale")
+        self.recover_expired_assignment(goal,retire,"The original assigned work is no longer active.","waiting")
+
+    def test_cold_local_wake_does_not_retire_an_active_exact_assignment(self):
+        self.prepare();self.tools();goal=self.start()
+        lease,deadline=self.lose_lease_release_transaction(goal,lambda: None)
+        cold=self.w.reopen(0)
+        with patch.object(agent_local,"now",return_value=deadline+1):
+            self.assertEqual(cold.run()["state"],"idle")
+            with cold.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),
+                                 (agent_iterative.READY,lease))
+            self.assertEqual(self.wake(),"ready")  # the active initiative reclaims its exact tool step
+        self.assertEqual(self.model.call_count,3)
+        with cold.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+
     def test_stop_preserves_completed_goal_and_lost_submission_receipt(self):
         self.prepare();self.tools();goal=self.start()
         self.model.side_effect=lambda *a,**k: (json.dumps(dict(action="answer",text="Checked.",
@@ -462,6 +532,7 @@ class Assigned(TestCase):
         self.assertEqual(self.history()["task"]["state"],"submitted")
         stopped=self.status(stop=True)
         self.assertEqual(stopped["work"]["state"],"completed")
+        self.assertEqual(self.wake(),"idle")
         self.assertEqual(self.w.reopen(0).inspect()["goals"],before)
         self.assertEqual(self.model.call_count,3)
         self.assertEqual(len([e for e in self.history()["events"] if e["step"]=="submit"]),1)
@@ -500,5 +571,6 @@ class Assigned(TestCase):
         before=self.w.reopen(0).inspect()["goals"]
         stopped=self.status(stop=True)
         self.assertEqual(stopped["work"]["state"],"unknown")
+        self.assertEqual(self.wake(),"idle")
         self.assertEqual(self.w.reopen(0).inspect()["goals"],before)
         self.assertEqual(self.model.call_count,3)

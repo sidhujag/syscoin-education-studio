@@ -887,11 +887,9 @@ class PostgresActorAudio(ActorAudio):
     async def test_atomic_source_voice_snapshot_survives_concurrent_queued_withdrawal(self):
         from threading import Event
         from studio import cloud_apps,agent_observation_turn as attention,pg_workspace
-        from tests.pg_fixture import pg_pool
         # Use actual PostgreSQL for both workspace snapshot and sealed actor.
-        pool=self.enterContext(pg_pool())
         with patch.object(pg_workspace,"_initial_image",return_value=self.hiring.path.read_bytes()):
-            ws=pg_workspace.Workspace(pool,None)
+            ws=pg_workspace.Workspace(self.workspace_pool,None)
         self.hiring.path=ws
         selected,calls=await self.native_measurement()
         self.native_source_event=self.owner("Native source remains current.")
@@ -939,6 +937,8 @@ class PostgresActorAudio(ActorAudio):
     def prepare_store(self):
         from tests.pg_fixture import pg_pool
         pool=self.enterContext(pg_pool())
+        if self._testMethodName=="test_atomic_source_voice_snapshot_survives_concurrent_queued_withdrawal":
+            self.workspace_pool=self.enterContext(pg_pool())
         class FixturePool:
             db=NS(close=lambda:None)
             connection=pool.connection

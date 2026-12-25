@@ -441,6 +441,7 @@ class Grant:
         reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,observer=True,sources=checks),transport)
         result=reply["result"]
         if (reply["state"]!="placed" or reply["member"]!=self._record["member"]
+                or not isinstance(result,dict) or set(result)!={"state","seconds","final","authorized","sources"}
                 or result.get("authorized") is not True or result.get("state")!="open"):
             raise ValueError("Check the current call authority.")
         values=result["sources"]

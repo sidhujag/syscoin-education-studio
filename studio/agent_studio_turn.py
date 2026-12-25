@@ -799,7 +799,10 @@ class NativeReader:
                 fields["source_stamp"]=value["source_stamp"]
                 if plan["tool"].get("protocol",{}).get("channel")=="reference-search":
                     fields["query"]=plan["arguments"]["query"]
-            checks[fields["request_id"]]=fields
+            key=fields["request_id"]
+            if key in checks and checks[key]!=fields:
+                raise ValueError("The original native source changed.")
+            checks[key]=fields
         return list(checks.values())
 
     def checked_results(self,records,valid):

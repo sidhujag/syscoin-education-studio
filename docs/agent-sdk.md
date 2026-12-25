@@ -149,7 +149,12 @@ IDs and their projection digests, not message bodies, an event page or a
 cursor. Compare digests only for the same placement and exact event
 projection; absence does not revive a local retained source or authorize
 another audience. This exact lookup does not acknowledge replay or write
-any event.
+any event. Before newly exposing selected shared or native app data in a live
+provider request, the worker requalifies the current voice ticket and all
+selected exact source pins in one signed workspace read. That read uses the
+same event projection, authored receipt and native source checks, returns
+only digests and approved receipt IDs, and never sends private transcripts
+or dispatches another app operation. Local-only memory remains actor-owned.
 
 ### Attention hints and work deadlines
 

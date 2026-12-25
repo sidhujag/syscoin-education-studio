@@ -119,6 +119,8 @@ def receipt(db, applicant, ticket, *, observer=False, deployment=None):
 def source_receipt(db,service,applicant,now,data):
     """One coherent signed workspace snapshot for voice and every selected source."""
     from . import agent_messages, client_live, cloud_apps, org_arrival_mail, org_agent_chat
+    if applicant["sponsor"]:
+        raise ValueError("Use the original independent worker.")
     checks=client_live.source_checks(data["sources"])
     ticket=data["ticket"]
     def observer():

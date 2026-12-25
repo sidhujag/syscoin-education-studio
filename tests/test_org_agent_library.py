@@ -1061,13 +1061,33 @@ class GenericGuides(TestCase):
         db_source=fixture.p
         # Avoid nesting a signed write under the owner's publishing transaction.
         author=fixture.ada.sync()["actor"]
-        def publish(title,summary,action="share_studio"):
+        def publish(title,summary,action="share_studio",example="Check the produce.",**fields):
             with db_source.db() as db:
                 card=dict(CARD,title=title,summary=summary,id=0,revision=0,source_note=0,
-                          action=action,example="Check the produce.")
+                          action=action,example=example)
+                card.update(fields)
                 result=org_guides.apply(db,store.member(db,author),{},dict(guide=card),db_source.now)
                 self.assertIsInstance(result,str)
                 return card,int(result.split("#")[1].split()[0])
+        # A member guide can match the query but be ineligible for public
+        # projection. Its existence cannot change a provider-only page or
+        # retire its exact signed read receipt.
+        reader=fixture.dan
+        access=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Review startup references.")
+        before=reader.guides("aida openai",operation="before-screened",**access)
+        _,screened=publish("AiDA OpenAI private example","Reference test.",example="Keep package confidential.")
+        after=reader.guides("aida openai",operation="after-screened",**access)
+        self.assertEqual(after["cards"],before["cards"])
+        self.assertNotIn(screened,{row.get("id") for row in after["cards"]})
+        self.assertEqual(reader.resource(dict(action="guide_check",reference=before["reference"])),
+                         {"cards":before["cards"]})
+        source_card,source_key=publish("Packing manual","Sort the packages.",url="https://docs.example.org/orchard")
+        mixed=reader.guides("openai orchard",operation="source-only",**access)["cards"]
+        self.assertIn(source_key,{row.get("id") for row in mixed})
+        self.assertTrue(any("OpenAI" in row["title"] for row in mixed))
+        with db_source.db() as db:
+            self.assertIn("Withdrew",org_guides.apply(db,store.member(db,author),{},
+                dict(guide=dict(source_card,action="withdraw",id=source_key,revision=1)),db_source.now))
         card,key=publish("Gemini Orchard packaging","Sort fruit and label café packages.")
         _,private=publish("Orchard private procedure","Fruit private team instructions.","share")
         def read(query):

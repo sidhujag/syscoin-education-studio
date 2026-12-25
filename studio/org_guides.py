@@ -430,7 +430,12 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
         page=[(card,words(card)) for card in selected]
         missing=literal-set().union(*(hits for _,hits in page))
         if missing:
-            candidates=((card,words(card)) for card in ranked)
+            # A screened-out member must not turn a provider-only result
+            # into another ranking. If the page is still all starter cards,
+            # only an eligible member can introduce new topic coverage.
+            member_shown=any(card["kind"]=="member note" for card in selected)
+            candidates=((card,words(card)) for card in ranked
+                        if member_shown or card["kind"]=="member note")
             page=org_knowledge.covered_page(page,candidates,limit,
                     exact=lambda card: bool(wanted and library.title_key(card["title"])==wanted))
             selected=[card for card,_ in page]

@@ -23,7 +23,11 @@ export function engineeringPanel({api,access,notice}){
   function drawEngineering(next){
     $("setup").hidden=!!next?.jobs?.length||!!beforeJob;
     if(!next)return;
-    const redraw=JSON.stringify(board?.jobs)!==JSON.stringify(next.jobs);
+    // Keep the archive's unchanged list projection and row identity in place.
+    // Detail-only fields are read freshly when a reader opens a row.
+    const previous=board?.jobs;
+    const redraw=!previous||previous.length!==next.jobs.length||next.jobs.some((job,i)=>
+      !sameJob(previous[i],job)||previous[i].title!==job.title||previous[i].historical!==job.historical);
     board=next;$("engineering-board").hidden=!next.jobs.length&&!beforeJob;
     $("review-empty").hidden=!$("engineering-board").hidden;
     if(redraw){

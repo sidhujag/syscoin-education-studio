@@ -15969,3 +15969,44 @@ for(const width of [320,1180])test("Pass16 passive Learning · delayed refresh r
   assert.equal(await p.locator("#experiments summary").filter({hasText:"Saved method"}).first().locator("..").evaluate(el=>el.open),true);
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Pass16 diagnostic · historical archive projection retains row identity at "+width,async t=>{
+ const {p,open,data,job,requests,posts}=await engineering(t,{width});
+ Object.assign(job,{current:false,historical:true,reviewable:false});
+ data.jobs=Array.from({length:25},(_,i)=>({...job,id:12+i,title:"Earlier record "+i}));
+ await open("/#engineering");
+ const rows=p.locator("#job-list button");await rows.first().waitFor();assert.equal(await rows.count(),25);
+ await rows.first().focus();const original=await rows.first().elementHandle();
+ await p.evaluate(()=>{window.archiveRemoved=0;new MutationObserver(records=>{for(const record of records)archiveRemoved+=record.removedNodes.length;}).observe(document.getElementById("job-list"),{childList:true});});
+ const poll=async()=>{const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="engineering");await p.clock.fastForward(5500);await (await response).finished();await p.waitForTimeout(75);};
+ await poll();
+ const first=await p.evaluate(()=>archiveRemoved);assert.equal(first,0);
+ const count=requests.length;
+ // A field only displayed in the read-only detail changes; list labels and identity remain exact.
+ data.jobs[24].detail="Updated historical note";
+ await poll();
+ const after=await p.evaluate(()=>archiveRemoved);
+ const retained=await original.evaluate(el=>el.isConnected&&document.activeElement===el);
+ console.log(JSON.stringify({width,rows:25,unchangedRemoved:first,unrelatedDetailRemoved:after,retained,readDelta:requests.length-count}));
+ assert.deepEqual(posts,[]);assert.equal(requests.length,count+1);
+ assert.equal(after,0);assert.ok(retained);
+});
+
+for(const width of [320,1180])test("Pass16 diagnostic · historical archive visible change and identity refresh at "+width,async t=>{
+ const {p,open,data,job,extra,requests,posts}=await engineering(t,{width});
+ Object.assign(job,{current:false,historical:true,reviewable:false});
+ await open("/#engineering");
+ const row=p.locator("#job-list button");await row.waitFor();
+ const before=await row.elementHandle();
+ const poll=async()=>{const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="engineering");await p.clock.fastForward(5500);await (await response).finished();await p.waitForTimeout(75);};
+ job.title="Updated historical title";await poll();
+ assert.match(await row.textContent(),/Updated historical title/);assert.ok(!await before.evaluate(el=>el.isConnected));
+ const second=await row.elementHandle();job.revision++;await poll();
+ assert.ok(!await second.evaluate(el=>el.isConnected),"identity changes invalidate the old row");
+ const newest=await row.elementHandle();extra.summary="Fresh historical summary";job.detail="Fresh historical detail";await poll();
+ assert.ok(await newest.evaluate(el=>el.isConnected),"detail-only refresh leaves the row attached");
+ const count=requests.length;await row.click();await p.waitForSelector("#job-content details");
+ assert.match(await p.textContent("#job-content"),/Fresh historical summary/);
+ assert.equal(requests.length,count+1);assert.equal(requests.at(-1).id,"12");
+ assert.deepEqual(posts,[]);
+});

@@ -70,10 +70,22 @@ def _space(db):
             or db.execute("SELECT coalesce(sum(length(bytes)),0) FROM agent_image_assets").fetchone()[0]<=15*_LIMIT)
 
 
+def _decoder():
+    """Optional local PNG support must be usable before any paid request."""
+    try:
+        from PIL import Image, PngImagePlugin, features
+        if (features.check_codec("zlib") and PngImagePlugin.PngImageFile.format in Image.OPEN
+                and PngImagePlugin.PngImageFile.format in Image.SAVE):
+            return Image
+    except (ImportError, OSError, AttributeError):
+        pass
+    return None
+
+
 def offer(db, actor, route, now, action="image_generation"):
     """Capability discovery is read-only. No credentials, provider probes or automatic spend."""
     profile=approved(db,actor,route,action)
-    if not profile or not _space(db):
+    if not profile or not _decoder() or not _space(db):
         return None
     grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(actor,route)).fetchone()
     calls, used, unresolved=ai._window(db,grant["payer"],now)
@@ -85,8 +97,8 @@ def offer(db, actor, route, now, action="image_generation"):
 
 def _normalize(raw, size):
     """Bound decode and strip metadata. The stored bytes are the reviewed asset."""
-    from PIL import Image
-    if type(raw) is not bytes or not 0<len(raw)<=_LIMIT:
+    Image = _decoder()
+    if Image is None or type(raw) is not bytes or not 0<len(raw)<=_LIMIT:
         raise ValueError("Invalid image response.")
     with Image.open(BytesIO(raw),formats=("PNG",)) as picture:
         if (picture.size!=_size(size) or getattr(picture,"n_frames",1)!=1
@@ -398,7 +410,8 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
         return ((not before_send or before_send(tx))
                 and tuple(tx.execute("SELECT epoch,paused FROM person").fetchone())==(epoch,0)
                 and tx.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(agent.actor,route)).fetchone()==grant
-                and ai._ready(tx,grant) and _profile(route,action)=={k:capability[k] for k in (_EDIT_FIELDS if source else _FIELDS)}
+                and ai._ready(tx,grant) and _decoder() is not None
+                and _profile(route,action)=={k:capability[k] for k in (_EDIT_FIELDS if source else _FIELDS)}
                 and (not source or _source_current(tx,agent.actor,source)))
     state,reason,asset,counts,estimate="unknown","No confirmed image receipt.",None,None,None
     called=monotonic_ns()

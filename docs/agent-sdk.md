@@ -782,8 +782,11 @@ PNG with the signed appearance SDK. The reference worker also exposes a generic
 local `agent.images` tool. No Studio credential or paid capability is inherited
 from being a founder, manager, or member.
 
-To enable this optional tool, grant a private OpenAI route (one credential or same-project keys pool)
-with the additional `--image-generation` flag. On that worker set
+To enable this optional tool, install the `images` package extra (included in
+the standard worker image). Without a usable local PNG codec, the worker offers
+neither image generation nor edits and will not dispatch paid requests. Grant a
+private OpenAI route (one credential or same-project keys pool) with the additional
+`--image-generation` flag. On that worker set
 `AGENT_IMAGE_GENERATION` to an approved profile list, for example:
 
 ```json

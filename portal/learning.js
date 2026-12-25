@@ -876,20 +876,26 @@ function section(box,draw,{api,expires,members,owner,ask}){
     if(!here()||loading||saving)return;
     if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
     const seq=++serial;
-    let scrollOwner=null,keyScroll=null;
+    let scrollOwner=null,readerMotion=null,touchStart=null;
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
     const outcomeControl=()=>{
       const active=document.activeElement;
       return active?.tagName==="SUMMARY"&&active.parentElement?.parentElement===body&&
         outcomeKeys.has(active.parentElement)?active:null;
     };
-    const rememberKeyboard=()=>{
-      if(keyScroll&&outcomeControl()===keyScroll.control&&scrollY!==keyScroll.y)
-        scrollOwner=keyScroll.control;
+    const rememberMotion=()=>{
+      if(readerMotion&&outcomeControl()===readerMotion.control&&scrollY!==readerMotion.y)
+        scrollOwner=readerMotion.control;
     };
     if(box.id==="experiments"){
-      // A real reader scroll releases auto-reveal even while the focused
-      // outcome still fits. Keyboard intent requires actual viewport motion.
+      // Preserve the reader's chosen viewport even while the outcome fits.
+      // Key and touch intent must be accompanied by actual viewport motion.
+      window.addEventListener("focusin",()=>{
+        const control=outcomeControl();
+        if(scrollOwner!==control)scrollOwner=null;
+        if(readerMotion?.control!==control)readerMotion=null;
+        if(touchStart?.control!==control)touchStart=null;
+      },options);
       window.addEventListener("wheel",event=>{
         const control=outcomeControl();
         if(event.isTrusted&&(event.deltaX||event.deltaY)&&control)scrollOwner=control;
@@ -897,16 +903,34 @@ function section(box,draw,{api,expires,members,owner,ask}){
       window.addEventListener("keydown",event=>{
         const control=outcomeControl();
         if(event.isTrusted&&control&&["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(event.key))
-          keyScroll={control,y:scrollY};
+          readerMotion={control,y:scrollY};
       },options);
-      window.addEventListener("scroll",rememberKeyboard,options);
+      window.addEventListener("touchstart",event=>{
+        const control=outcomeControl();
+        if(event.isTrusted&&control&&event.touches.length===1)
+          touchStart={control,y:scrollY};
+      },options);
+      window.addEventListener("touchmove",event=>{
+        if(event.isTrusted&&touchStart&&outcomeControl()===touchStart.control)
+          readerMotion=touchStart;
+      },options);
+      window.addEventListener("touchend",event=>{
+        if(!event.isTrusted)return;
+        rememberMotion();
+        if(readerMotion===touchStart)readerMotion=null;
+        touchStart=null;
+      },options);
+      // The browser cancels touch delivery when it takes over scrolling;
+      // retain a trusted movement candidate until that viewport motion lands.
+      window.addEventListener("touchcancel",event=>{if(event.isTrusted)touchStart=null;},options);
+      window.addEventListener("scroll",rememberMotion,options);
     }
     loading=true;controls();showProgress(message,"Loading…","Still loading experiments…");
     try{
       const data=await api("learning");
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      rememberKeyboard();show(data,null,scrollOwner);
+      rememberMotion();show(data,null,scrollOwner);
       message.textContent=pending?"Still awaiting confirmation. Check the list before retrying.":"";
     }catch{
       if(seq!==serial)return;

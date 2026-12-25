@@ -7471,6 +7471,48 @@ for(const width of [320,1180])test("Pass20 passive Outcomes scroll · visible su
   assert.ok(await target.evaluate(el=>el.parentElement===window.outcomeOwned));
   assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
 });
+for(const mode of ["swipe","swipe then newer focus","untrusted touch","stationary touch"])test("Pass20 passive Outcomes touch reader · "+mode+" at 320",async t=>{
+  const width=320,{p,data,handlers,posts,reads}=await passiveOutcomePage(t,width);await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),target=outcomeSummary(section,20);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  const before=await ownOutcome(p,target);
+  await target.evaluate(el=>{window.outcomeOwned=el.parentElement;});
+  if(mode==="untrusted touch"){
+    await p.evaluate(()=>{for(const type of ["touchstart","touchmove","touchend"])window.dispatchEvent(new Event(type,{bubbles:true}));});
+    await target.evaluate(()=>scrollBy({top:-60,behavior:"instant"}));
+  }else{
+    const cdp=await p.context().newCDPSession(p);
+    const send=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:145,y}]});
+    await send("touchStart",100);
+    if(mode.startsWith("swipe")){
+      for(const y of [115,135,155,175]){await send("touchMove",y);await p.waitForTimeout(40);}
+      await send("touchEnd");
+      await p.waitForFunction(y=>scrollY<y,before.y);
+      await p.waitForTimeout(400);
+    }else await send("touchCancel");
+    await cdp.detach();
+  }
+  if(mode==="swipe then newer focus"){
+    await outcomeSummary(section,21).evaluate(el=>el.focus({preventScroll:true}));
+    await target.evaluate(el=>el.focus({preventScroll:true}));
+  }
+  const prior=await outcomeGeometry(target);
+  assert.ok(prior.focus&&prior.open&&prior.top>=0&&prior.bottom<=prior.height,JSON.stringify({before,prior}));
+  if(mode!=="stationary touch")assert.ok(prior.y<before.y,JSON.stringify({before,prior}));
+  else assert.equal(prior.y,before.y);
+  const outcomes=data.outcomes.filter((row,i)=>i!==20);outcomes.push(data.outcomes[20]);
+  late.resolve({...data,outcomes});await waitOutcomeRefresh(p);
+  const after=await outcomeGeometry(target);
+  assert.ok(after.focus&&after.open,JSON.stringify({prior,after}));
+  if(mode==="swipe"){
+    assert.ok(after.top>=after.height,JSON.stringify({prior,after}));
+    assert.equal(after.y,prior.y,JSON.stringify({prior,after}));
+  }else assert.ok(after.top>=0&&after.bottom<=after.height,JSON.stringify({prior,after}));
+  assert.ok(await target.evaluate(el=>el.parentElement===window.outcomeOwned));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
 for(const width of [320,1180])for(const mode of ["failure","mixed","newer row"])test("Pass20 passive Outcomes current reader · "+mode+" at "+width,async t=>{
   const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
     board.studies=mode==="mixed"?[{...board.studies[1],id:7,status:"inconclusive",title:"Archived lesson"}]:[];

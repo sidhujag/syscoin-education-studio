@@ -105,9 +105,11 @@ def _open(view):
         raise store.Conflict("Reopen the channel before making this change.")
 
 
-def _contact(db, scope, issuer, actor):
+def _contact(db, scope, issuer, actor, *, contacts=None):
     from . import org_arrival_mail
-    if actor not in org_arrival_mail._contacts(db,store.member(db,issuer)):
+    if contacts is None:
+        contacts=org_arrival_mail._contacts(db,store.member(db,issuer))
+    if actor not in contacts:
         return None
     a = _placed(db,actor,scope)
     if a:
@@ -240,7 +242,7 @@ def _read(db, now, applicant, scope, data):
         from . import org_arrival_mail
         contacts=org_arrival_mail._contacts(db,store.member(db,actor))
         return dict(items=[dict(c,seat=target[1]) for key,c in sorted(contacts.items())
-                           if (target:=_contact(db,scope,actor,key))])
+                           if (target:=_contact(db,scope,actor,key,contacts=contacts))])
     if action=="invitations" and set(data)=={"action","before"}:
         before=store.integer(data["before"],0,_MAX,"before")
         items=[]

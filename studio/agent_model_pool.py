@@ -37,8 +37,9 @@ def install(db):
 
 
 def cooling(db, actor, pool, now):
-    return db.execute("""SELECT 1 FROM agent_account_sends
-                         WHERE actor=? AND pool=? AND until>? LIMIT 1""", (actor, pool, now)).fetchone()
+    """Exact current not-before time, or none; existing callers use truthiness."""
+    return db.execute("""SELECT max(until) FROM agent_account_sends
+                         WHERE actor=? AND pool=? AND until>?""", (actor, pool, now)).fetchone()[0]
 
 
 def _person(db, actor):

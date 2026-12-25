@@ -65,6 +65,26 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         self.assertEqual(x.status()["state"], "placed")
         return x
 
+    def test_public_correction_types_match_signed_inbox_and_replay(self):
+        from typing import Literal, NotRequired, get_type_hints
+        correction = dict(supersedes=NotRequired[int], superseded_by=NotRequired[int],
+                          superseded=NotRequired[Literal[True]])
+        for kind, fields in ((sdk.Message, correction), (sdk.Event, dict(correction,
+                reply_to=NotRequired[int], superseded_sources=NotRequired[list[int]]))):
+            hints = get_type_hints(kind, include_extras=True)
+            self.assertTrue(fields.keys() <= kind.__optional_keys__)
+            self.assertEqual({key: hints[key] for key in fields}, fields)
+        client = self.connect()
+        member = client.status()["member"]
+        old = self.coordinator.post(member,"Original specification.",operation="first",needs_reply=True)["result"]["event"]
+        new = self.coordinator.post(member,"Corrected specification.",operation="second",needs_reply=True,
+                                    supersedes=old)["result"]["event"]
+        [message] = client.inbox()["result"]["messages"]
+        self.assertEqual((message["id"],message["supersedes"]),(new,old))
+        events = {e["id"]:e for e in client.events(after=0)["events"]}
+        self.assertEqual(events[old]["superseded_by"],new)
+        self.assertEqual(events[new]["supersedes"],old)
+
     def test_appearance_and_call_consent_are_independent_choices(self):
         from studio import cloud_appearance, org_store
         from tests.test_appearance import MemoryAssets, png

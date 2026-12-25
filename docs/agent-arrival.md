@@ -151,7 +151,7 @@ python -m studio.agent_arrival --db tala.db --studio "$STUDIO" leave
 
 ## Live updates
 
-In the [Docker host](../ops/agent/README.md#work-and-recovery), `serve` opens a connection for a placed slot when you use `--mail`, `--mail-tools`, `--participate`, `--serve-resources` or `--live-route`. Each flag enables its own work. For example, `--live-route` alone accepts eligible private calls without enabling text replies. Keep `AGENT_REALTIME=1` in `.env` for calls. `AGENT_REALTIME=0` leaves scheduled HTTPS sweeps only. A one-off `studio.agent_worker` invocation doesn't stay connected.
+In the [Docker host](../ops/agent/README.md#work-and-recovery), `serve` opens connections for eligible placed slots, including a local memory or observation-wake allowance, and for an actor’s configured personal mailbox. Each flag enables its own work. An ordinary local slot with neither a connection allowance nor mailbox does not dial a provider. For example, `--live-route` alone accepts eligible private calls without enabling text replies. Keep `AGENT_REALTIME=1` in `.env` for calls. `AGENT_REALTIME=0` leaves scheduled HTTPS sweeps only. A one-off `studio.agent_worker` invocation doesn't stay connected.
 
 A placed worker can open one outbound WebSocket to `wss://<studio>/api/studio?op=agent-stream`. No public port is needed on the agent's machine. The reference client is [agent_stream.py](../studio/agent_stream.py). Other runtimes can follow [client_stream.py](../studio/client_stream.py) for the exact envelopes.
 

@@ -490,7 +490,20 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             cheaper = [k for k, c in candidates.items() if c["structured"] == anchor["structured"]
                        and (task != "decision" or bool(c["input_rate"]) == bool(anchor["input_rate"]))]
             if route or not cheaper:
-                return dict(base, reason="The rolling call or spend allowance is exhausted.")
+                unavailable=dict(base, reason="The rolling call or spend allowance is exhausted.")
+                # Only known settled usage can prove that this rolling
+                # capacity will change by itself. An intrinsically too-large
+                # request or an unknown charge stays held, never guessed at.
+                budget=anchor["budget_micros"]
+                if budget is None or anchor["reserve_micros"]<=budget:
+                    expiry=db.execute("""SELECT min(max(started,coalesce(ended,started)))
+                        FROM agent_model_runs WHERE payer=? AND state!='unknown'
+                        AND max(started,coalesce(ended,started))>?
+                        AND (? OR coalesce(cost,reserve)>0)""",
+                        (anchor["payer"],now-86400,anchor["remaining_calls"]==0)).fetchone()[0]
+                    if expiry is not None:
+                        unavailable["retry_at"]=expiry+86400
+                return unavailable
             chosen = min(cheaper, key=lambda k: (candidates[k]["reserve_micros"], k))
             reason = "Replanned before dispatch within the same payer's remaining allowance."
             policy = "fixed"
@@ -815,7 +828,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                           input_bound=size, output_limit=output_limit, steering=owner_control)
         target = decision["route"]
         if not decision["available"]:
-            return _hold(target, decision["reason"])
+            hold=_hold(target, decision["reason"])
+            if "retry_at" in decision:
+                hold["retry_at"]=decision["retry_at"]
+            return hold
         if frame and personal is None and not decision["structured"]:
             # A local extractive method can win a price comparison after
             # pricing the augmented prompt. It returns verbatim input lines.
@@ -874,8 +890,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                                                                accounts=accounts)):
                 return _hold(target, "Check the encrypted personal worker and its current permission.")
             if accounts:
-                if pools.cooling(db, actor, row["key_env"], now):
-                    return _hold(target, "Wait for the provider cooldown before starting more work.")
+                if retry_at:=pools.cooling(db, actor, row["key_env"], now):
+                    return dict(_hold(target, "Wait for the provider cooldown before starting more work."),
+                                retry_at=retry_at)
                 grant = dict(key_env=row["key_env"], calls=decision["calls"])
                 ticket = pools.reserve(db, actor, request_id, grant, keys.index(key), decision["remaining_calls"])
         else:

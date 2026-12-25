@@ -40,6 +40,37 @@ function rounded(value){
 const lossless=()=>JSON.rawJSON&&JSON.isRawJSON&&JSON.parse("0",(_,v,context)=>context?.source==="0");
 const lostDigits=r=>!lossless()&&rounded(r.data);
 const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
+// Keep readable labels for ordinary facts, but don't turn two different
+// saved keys into the same visible name (or an empty-looking field name).
+function factNames(entries){
+  const names=entries.map(([key])=>[key,label(key)]);
+  // Canonically equivalent text and default-ignorable characters can
+  // produce indistinguishable labels. Keep the raw keys in the data and
+  // use visible JSON escapes only when an exact quoted label is needed.
+  const visible=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
+  // Space is escaped in exact labels too: accessible names collapse
+  // repeated spaces even when the visible quoted text differs.
+  const exactName=key=>JSON.stringify(key).replace(/[^\x21-\x7e]/g,ch=>
+    "\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"));
+  const counts=new Map(),quoted=new Set(),used=new Set();
+  for(const [,name] of names){
+    const text=visible(name);counts.set(text,(counts.get(text)||0)+1);
+  }
+  for(const [key,name] of names){
+    const text=visible(name);
+    if(!text||counts.get(text)>1){quoted.add(key);used.add(visible(exactName(key)));}
+  }
+  // Literal quotation marks can themselves appear in a key. Don't let a
+  // humanized label collide with one of the newly explicit exact names.
+  let changed;
+  do{
+    changed=false;
+    for(const [key,name] of names)if(!quoted.has(key)&&used.has(visible(name))){
+      quoted.add(key);used.add(visible(exactName(key)));changed=true;
+    }
+  }while(changed);
+  return new Map(names.map(([key,name])=>[key,quoted.has(key)?{name:exactName(key),exact:true}:{name,exact:false}]));
+}
 const id=()=>crypto.randomUUID();
 const identity=app=>({app:app.id,revision:app.revision});
 const when=time=>time?new Date(time*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}):"";
@@ -216,7 +247,7 @@ function resultBody(result,choose){
       extra.append(toggle,render(details,depth,true));row.append(extra);
     }
   }
-  function render(value,depth=0,inArray=false,group=null,choices=[]){
+  function render(value,depth=0,inArray=false,group=null,choices=[],groupLabel=null){
     if(value===null)return node("span","ap-empty","Not provided");
     if(value==="")return node("span","ap-empty","Empty text");
     if(typeof value!=="object"||exact(value))return display(value);
@@ -236,7 +267,7 @@ function resultBody(result,choose){
          new Set(columns).size===columns.length&&rows.every(r=>Array.isArray(r)&&r.length===columns.length&&r.every(scalar))){
         remaining-=cells+rows.length;
         const headers=node("tr"),head=node("thead"),body=node("tbody"),table=node("table");
-        table.ariaLabel=group?label(group):"Data table";
+        table.ariaLabel=groupLabel??(group?label(group):"Data table");
         for(const title of columns){
           const cell=node("th","",title);cell.scope="col";headers.append(cell);
         }
@@ -289,7 +320,7 @@ function resultBody(result,choose){
       }
       return ordered?series(value,list):list;
     }
-    const values=node("dl","ap-values");
+    const values=node("dl","ap-values"),names=factNames(entries);
     for(const [key,item] of entries){
       if(!depth&&result.choices&&Array.isArray(item)&&item.length===result.choices.length&&
         item.every((v,i)=>v===result.choices[i]))continue;
@@ -297,11 +328,11 @@ function resultBody(result,choose){
          choices.some(a=>a.arguments[key]===item||
            /^[a-f0-9]{64}$/i.test(item)&&Object.values(a.arguments).includes(item)))continue;
       if(!depth&&choose&&key==="before"&&typeof item==="string"&&(!item||actions.some(a=>a.arguments.before===item)))continue;
-      const detail=node("dd");
+      const detail=node("dd"),fact=names.get(key);
       const time=(!depth||depth===2&&inArray)&&times.has(key)&&timestamp(item);
-      detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null));
-      const plain=key==="items"&&detail.firstElementChild?.classList.contains("ap-articles");
-      values.append(node("dt",plain?"ap-articles-label":"",label(key)),detail);
+      detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null,undefined,depth===0?fact.name:null));
+      const plain=key==="items"&&!fact.exact&&detail.firstElementChild?.classList.contains("ap-articles");
+      values.append(node("dt",[plain?"ap-articles-label":"",fact.exact?"ap-exact-key":""].filter(Boolean).join(" "),fact.name),detail);
     }
     return values;
   }

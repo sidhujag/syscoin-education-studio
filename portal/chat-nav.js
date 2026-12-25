@@ -25,11 +25,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     }
   };
   const current=()=>modal.open&&allowed();
+  function showChat(){if(current()&&phone.matches&&showList)toggleList(false);}
   const library=knowledge({api,allowed,thread,addCitation,
     dock:done=>current()&&!!thread()&&!phone.matches&&tools.dockKnowledge(done),
     dismiss:()=>tools.closeKnowledge(),
-    task:(key,back)=>tools.openTask(key,back),
-    showChat(){if(current()&&phone.matches&&showList)toggleList(false);}
+    task:(key,back)=>tools.openTask(key,back),showChat
   });
   function visible(){
     return current()&&!rail.hidden;
@@ -320,7 +320,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     modal.setAttribute("aria-labelledby","person");
   }
   return {
-    clear,recheck,reference:library.reference,
+    clear,recheck,showChat,reference:library.reference,
     begin(fresh=false){
       labelExit($("close"));
       if(!allowed())return clear();

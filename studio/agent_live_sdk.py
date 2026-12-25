@@ -567,12 +567,15 @@ class _Relay:
         # A stalled remote observer must not postpone checking a locally
         # acknowledged pause, revocation, or provider withdrawal.
         refresh=asyncio.Event()
-        tasks=[asyncio.create_task(self._local_authority(deadline)),
-               asyncio.create_task(self._remote_authority(deadline,refresh))]
+        watchdogs=[asyncio.create_task(self._local_authority(deadline)),
+                   asyncio.create_task(self._remote_authority(deadline,refresh))]
+        tasks=list(watchdogs)
         if self.worker is not None:
             tasks.append(asyncio.create_task(self._context_updates(refresh)))
         try:
-            done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+            # Optional context may finish normally during terminal drain.
+            # Only the local/remote authority watchdogs can stop the call.
+            done,_=await asyncio.wait(watchdogs,return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 task.result()
         finally:
@@ -737,16 +740,26 @@ class _Relay:
                 task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
             await self._discard_context()
-            if notes and not notes.done():
-                # Final bounded batch can finish after provider receipt or
-                # browser disconnect. It never opens a provider session.
-                try:
-                    async with asyncio.timeout(3):
-                        await self.captions.put(None)
-                        await notes
-                except TimeoutError:
-                    notes.cancel()
-                    await asyncio.gather(notes,return_exceptions=True)
+            if notes:
+                if not notes.done():
+                    # Final bounded batch can finish after provider receipt
+                    # or disconnect; never reopen the provider session.
+                    drain=asyncio.timeout(3)
+                    try:
+                        async with drain:
+                            await self.captions.put(None)
+                            await notes
+                    except TimeoutError:
+                        if not drain.expired():
+                            raise  # A local writer error is not the drain deadline.
+                        if not notes.done():
+                            notes.cancel()
+                            await asyncio.gather(notes,return_exceptions=True)
+                # The writer can fail while the reader is returning its
+                # exact terminal receipt. Observe that error even if the
+                # writer finished before we reached the drain above.
+                if not notes.cancelled():
+                    notes.result()
 
 
 async def _avatar(grant, config, packet, names, receive, send, dispatch, *, transport=None):

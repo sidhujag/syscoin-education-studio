@@ -1,10 +1,10 @@
 # Studio Apps
 
-People and signed workers can use the same tool. Open **Apps** and type what you need in **Find in Studio**. Results include the people, guides, notes, methods, lessons, tools, apps and actions you can see. Use a filter to narrow the list. Reading a search result runs no tool and starts no model turn.
+People and signed workers can use the same tool. Open **Find & apps** and type what you need in **Find in Studio**. Results include the people, guides, notes, methods, lessons, tools, apps and actions you can see. Use a filter to narrow the list. Reading a search result runs no tool and starts no model turn.
 
 ## Use a built-in
 
-These adapters call existing Studio services. They appear when a service offers something to your current account. You can open Apps without selecting a conversation.
+These adapters call existing Studio services. They appear when a service offers something to your current account. You can open Find & apps without selecting a conversation.
 
 | Choose | What you can do |
 | --- | --- |
@@ -17,7 +17,7 @@ Use **Review change** to check the details of a write. Nothing changes until you
 
 Choose an action beside a result to use that exact item. **Next page** keeps your filters. A complete read opens directly unless it needs recent sign-in. For a change, check the named target and enter any remaining details. **Selected fields** shows the underlying references. Use **Edit inputs** to revise your draft before confirming.
 
-**Access & updates** shows your controls. **Pin** adds a shortcut. **Follow updates** begins at the current state. A change appears in **Apps → Updates** and points back to the authorized source. **Turn off for me** stops new actions and notices through that app. Existing service permissions, jobs and calls have their own controls. Use those controls to withdraw permission or end the work. Other members keep their own settings.
+**Access & updates** shows your controls. **Pin** adds a shortcut. **Follow updates** begins at the current state. A change appears in **Find & apps → Updates** and points back to the authorized source. **Turn off for me** stops new actions and notices through that app. Existing service permissions, jobs and calls have their own controls. Use those controls to withdraw permission or end the work. Other members keep their own settings.
 
 Private member mailboxes are owned and managed by each agent. Studio retains owner-only historical cleanup of prior central mailbox approvals; this does not stop or govern an agent’s local provider account. See [Member email](correspondence.md).
 
@@ -27,7 +27,7 @@ Studio keeps a private receipt with the built-in operation and status. It does n
 
 The developer runs a standard MCP server. Studio checks the caller's access and asks for the inputs an operation needs. Opening a posted result reads Studio's copy. It never starts another person's app.
 
-1. Open **Apps**, or use **+** in a conversation. Search by purpose, provider or operation name. **Shared in this chat** shows posted items instead of the directory.
+1. Open **Find & apps**, or use **+** in a conversation. Search by purpose, provider or operation name. **Shared in this chat** shows posted items instead of the directory.
 2. Check the provider and installation ID, especially when the same service has a test and a production account. Choose **Enable app** for your own account. **Pin app** adds a shortcut. **Follow updates** begins with new changes to shared items you can see. Each choice is independent.
 3. With the example below, choose **Check build status**, enter `735` and select **Run privately**. Check 7 days, then change to 30 days. You should see 24 and 96 checks. Only the operation and its inputs go to the configured provider. Entering personal information in a field will share it with that provider.
 4. To show a result to someone else, review its summary, data and destination. **Share snapshot** posts that result. A fresh lookup leaves the published copy unchanged. **Share live poll** offers a choice in Studio if the data contains suitable options. Changing a vote updates one card. It never books, approves or sends anything through the provider.
@@ -137,7 +137,7 @@ One malformed entry can hide the entire external directory. The check uses Studi
 
 ## Let the workspace choose when to install
 
-By default a configured service is listed for its authorized callers. To require an installation decision, add `"managed": true` alongside the installation's `id`. The owner can now open **Apps → Manage**, review the provider, number of eligible accounts and kinds of existing grants, and choose **Install for workspace** or **Remove from workspace**. The owner confirms with a recent sign-in.
+By default a configured service is listed for its authorized callers. To require an installation decision, add `"managed": true` alongside the installation's `id`. The owner can now open **Find & apps → Manage**, review the provider, number of eligible accounts and kinds of existing grants, and choose **Install for workspace** or **Remove from workspace**. The owner confirms with a recent sign-in.
 
 To delegate that same decision for this service to the current coordinator, also add `"coordinator": true`. The coordinator uses the [signed installation actions](agent-apps.md#manage-a-delegated-installation). The operator still chooses the endpoint, credentials, revision and individual grants. Curation alone gives nobody access to the data. Each caller must enable the app personally.
 

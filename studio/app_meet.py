@@ -6,7 +6,7 @@ from .agent_store import digest
 from .app_native import Action, App, Reply, Tool
 
 
-_MEMBER = {"title": "Member name or ID", "type": "string", "minLength": 1, "maxLength": 100}
+_MEMBER = {"title": "Member name or ID", "type": "string", "minLength": 1, "maxLength": 100, "x-studio-picker": "member"}
 _REFERENCE = {"type": "string", "title": "Visit reference", "minLength": 20, "maxLength": 20}
 _PAGE = 16
 
@@ -282,7 +282,8 @@ def offer(ctx):
                        "description": "For the next page, copy the name shown under Next. Leave Member blank."}})
         yield Tool("attend", "Change attendance", "Request a change for one current visit. Joining may use paid voice.",
                    _attend, write=True, required=("member", "reference", "intent"), inputs={
-                       "member": {"type": "string", "title": "Member ID", "minLength": 1, "maxLength": 100},
+                       "member": {"type": "string", "title": "Member ID", "minLength": 1, "maxLength": 100,
+                                  "x-studio-picker": "member"},
                        "reference": _REFERENCE,
                        "intent": {"type": "string", "title": "Action", "enum": ["join", "rejoin", "leave"]}})
     elif ctx.placed:

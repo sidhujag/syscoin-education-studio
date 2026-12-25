@@ -1,7 +1,7 @@
 """Signed, direct use of a shared service. Dispatch and settlement belong to cloud_requests."""
 import json
 
-from . import org_peer_access as access, org_peer_resources as uses, org_requests, org_store as store
+from . import org_coord_events, org_peer_access as access, org_peer_resources as uses, org_requests, org_store as store
 from .agent_store import digest, encode, identifier
 
 
@@ -19,14 +19,15 @@ def approval(db, now, deployment):
     """Invalidate a stale owner form when the proposed outside recipients change."""
     if deployment and access.sharing(db):
         view = access.Scope(db, now, "owner", owner=True)
-        return [deployment, [(member, uses._token(db, view, "services", actor=member)) for member, in db.execute(
-            "SELECT member FROM org_arrivals WHERE state='placed' AND sponsor='' ORDER BY id")]]
+        # Keep current reader/blocked members as null in the preview so
+        # a change in their eligibility invalidates a previous form.
+        return [deployment, [(member, uses._token(db, view, "services", actor=member))
+            for member in org_coord_events.current_placements(db, view._members)]]
 
 
 def bind(db, now, grant_id, actor, deployment):
     """Only the owner route may extend a new direct approval to this exact outside seat."""
-    if (not deployment or not access.sharing(db) or not db.execute("""SELECT 1 FROM org_arrivals
-            WHERE member=? AND state='placed' AND sponsor=''""", (actor,)).fetchone()):
+    if (not deployment or not access.sharing(db) or not org_coord_events.current_placements(db, [actor])):
         return
     access.install(db)
     grant = uses.token(db, now, actor, "services")

@@ -130,6 +130,7 @@ async function mount(t,width,options={}){
     }catch(error){errors.push(error.message);return route.abort();}
   });
   await p.goto(origin+"/#activity");
+  await p.click("#work-history");await p.waitForSelector("#chat-history[open]");
   if(options.create){await p.click("#new-group");return f;}
   await p.click("#conversations button");
   await p.waitForSelector("#manage-group");
@@ -242,7 +243,9 @@ test("Switching back preserves an agent selection and clears unsubmitted email",
   await p.click("#group-save");
   await p.waitForSelector("#group-picker",{state:"hidden"});
   assert.deepEqual(posts.map(r=>[r.op,r.body.action,r.body.members]),[["group","remove_group",["dev"]]]);
-  await p.click("#close");await p.click("#new-group");
+  await p.click("#close");
+  if(!await p.isVisible("#chat-history[open]"))await p.click("#work-history");
+  await p.click("#new-group");
   assert.ok(await p.isHidden("#group-humans"));
   assert.ok(await p.isHidden("#people-form"));
 });

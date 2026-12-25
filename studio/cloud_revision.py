@@ -1,10 +1,10 @@
-"""One reviewed fast-forward on a failed draft. No retroactive or implicit authority."""
+"""Verify retained historical correction authority. No draft writer."""
 from hashlib import sha256
 import json
 import os
 import re
 
-from . import cloud_github, org_ci_followup, org_grants, org_patch
+from . import cloud_github, org_ci_followup, org_grants
 from .org_engineering import Refused
 from .org_store import compact
 
@@ -29,22 +29,6 @@ def mandate(name,base,registration):
 
 def installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_draft_revisions'").fetchone()
-
-
-def arm(db,now,job):
-    if not org_ci_followup.installed(db) or not db.execute(
-            "SELECT 1 FROM org_ci_followups WHERE job=?",(job["id"],)).fetchone():
-        return
-    scope=mandate(job["repo"],job["base"],job["registration"])
-    grant=scope and org_grants.find(db,now,job["engineer_id"],"draft_pr",scope["target"])
-    if not grant:
-        return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_draft_revisions(
-        original INTEGER PRIMARY KEY REFERENCES org_ci_followups(job),
-        permission INTEGER NOT NULL REFERENCES org_grants(id), version INTEGER NOT NULL,
-        raw TEXT NOT NULL DEFAULT '', runs TEXT NOT NULL DEFAULT '', child INTEGER UNIQUE REFERENCES org_drafts(job))""")
-    db.execute("INSERT INTO org_draft_revisions(original,permission,version) VALUES(?,?,?)",
-               (job["id"],grant["id"],grant["revision"]))
 
 
 def _source(db,now,job,*,parked=False):
@@ -87,47 +71,6 @@ def _source(db,now,job,*,parked=False):
     return source,dict(scope,original=source["job"],number=source["number"],branch=source["branch"],
                        parent=source["head"],failed=proof["failed"],runs=json.loads(source["runs"]),
                        grant_id=grant["id"],grant_revision=grant["revision"])
-
-
-def prepare(db,now,job):
-    if pair:=_source(db,now,job):
-        row,change=pair
-        return row["raw"],row["patch"],change
-
-
-def parent(work,base,head,plan):
-    """Reproduce the first Git object and make it the parent BEFORE all five isolated checks."""
-    from . import cloud_pull
-    raw,patch,change=plan
-    old=change["parent"]
-    commit=cloud_pull._commit(raw,base,old)
-    index=work/".git"/"prior-index"
-    git=org_patch._git
-    git(work,"read-tree",base,index=index)
-    git(work,"apply","--cached","--whitespace=nowarn","-",data=patch.encode(),index=index)
-    if (git(work,"write-tree",index=index).decode().strip()!=commit["tree"]
-            or git(work,"hash-object","-t","commit","-w","--stdin",data=raw.encode()).decode().strip()!=old):
-        raise Refused("The failed draft no longer matches its tested commit.")
-    candidate=git(work,"cat-file","commit",head).decode()
-    cloud_pull._commit(candidate,base,head)
-    candidate=candidate.replace("\nparent "+base,"\nparent "+old,1)
-    new=git(work,"hash-object","-t","commit","-w","--stdin",data=candidate.encode()).decode().strip()
-    cloud_pull._commit(candidate,old,new)
-    git(work,"update-ref","--no-deref","HEAD",new,head)
-    return new
-
-
-def record(db,now,job,head,raw,change):
-    """Queue the tested child on its own receipt. It can never enter the new-PR path."""
-    from . import cloud_pull
-    if not raw or not (pair:=_source(db,now,job)) or pair[1]!=change:
-        return
-    cloud_pull._commit(raw,change["parent"],head)
-    db.execute("""INSERT INTO org_drafts(job,grant_id,grant_revision,scope,binding,state,head,raw,number,due,updated)
-        VALUES(?,?,?,?,?,'queued',?,?,?,?,?)""",
-        (job["id"],change["grant_id"],change["grant_revision"],cloud_github.fingerprint(job["repo"]),
-         cloud_pull._binding(job),head,raw,change["number"],now,now))
-    db.execute("UPDATE org_draft_revisions SET child=? WHERE original=?",(job["id"],change["original"]))
 
 
 def permitted(db,now,task):

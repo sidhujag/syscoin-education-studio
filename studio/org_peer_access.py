@@ -243,11 +243,15 @@ class Scope:
         manager = self.seat(self.actor)
         if not manager or manager.reader or manager.rank=="staff":
             return False
+        return self.actor in self.supervisors(actor)
+
+    def supervisors(self, actor):
+        """Current strict reporting line, including only eligible managers."""
         while actor and (seat:=self.seat(actor)) and not seat.reader:
             actor = seat.parent
-            if actor==self.actor:
-                return True
-        return False
+            manager = self.seat(actor)
+            if manager and not manager.reader and manager.rank!="staff":
+                yield actor
 
     def independent(self, author, user):
         origin, other = self.seat(author), self.seat(user)

@@ -355,14 +355,14 @@ class Updates(TestCase):
         grant = client.sync()["grant"]
         self.check()
         post = client.publish(need(audience="team"),grant=grant,operation="team")
-        self.check("work", {self.a:"work", self.b:"work"})
+        self.check("work", {"coordinator":"work",self.a:"work", self.b:"work"})
         self.assertEqual(client.publish(need(audience="team"),grant=grant,operation="team"),post)
         page = client.sync()
         self.check()
         task = post["id"]
         client.task(task,"volunteer",grant=grant,operation="help",body="Testing",
                     stamp=records(page)[task]["task"]["stamp"])
-        self.check("work", {self.a:"work", self.b:"work"})
+        self.check("work", {"coordinator":"work",self.a:"work", self.b:"work"})
         with self.p.db() as db:
             db.execute("UPDATE org_members SET role='Other' WHERE id=?", (self.b,))
         self.publish.reset_mock()
@@ -755,3 +755,96 @@ class Postgres(IsolatedAsyncioTestCase):
                 self.assertEqual(await get(owner),"chat")
                 with self.assertRaises(TimeoutError):
                     await asyncio.wait_for(unrelated.get(),.05)
+
+
+class OversightUpdates(TestCase):
+    def test_team_work_refreshes_current_supervisors(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL.")
+    def test_team_work_refreshes_current_supervisors_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from tests.peer_workspace import peer_workspace
+        from tests.test_peer_records import recipe, evidence
+        with peer_workspace(postgres=postgres) as w:
+            a,b=(agent_peers.Client(x,w.transport) for x in w.agents)
+            root=w.founder.work
+            lead=w.leads["engineering"].work
+            other=w.leads["marketing"].work
+            circle={x.sync()["actor"]:"work" for x in (a,b,lead)}
+            oversight={**circle,root.sync()["actor"]:"work"}
+            with patch.object(cloud_updates,"publish") as publish:
+                def check(expected=None):
+                    self.assertEqual([c.args[2:] for c in publish.call_args_list],
+                                     [] if expected is None else [("work",expected)])
+                    publish.reset_mock()
+                def post(client,item,op):
+                    return client.publish(item,grant=client.sync()["grant"],operation=op)["id"]
+                key=post(a,need(audience="team"),"team-task")
+                check(oversight)
+                self.assertTrue(records(root.sync())[key]["oversight"])
+                self.assertNotIn(key,records(other.sync()))
+                for step in ("volunteer","submit"):
+                    page=b.sync()
+                    request=dict(target=key,step=step,grant=page["grant"],
+                                 stamp=records(page)[key]["task"]["stamp"],
+                                 operation=step,body="Ready for review.")
+                    receipt=b.task(**request)
+                    check(oversight)
+                    self.assertEqual(b.task(**request),receipt)
+                    check()
+                self.assertIn("approve",records(root.sync())[key]["task"]["offers"])
+                ref=post(b,recipe(key),"deliver")
+                check(oversight)
+                fail=post(a,evidence(ref,"fail","Independent check"),"contrary")
+                check(oversight)
+                page=records(root.sync())
+                self.assertTrue(page[ref]["contested"])
+                self.assertNotIn(fail,page)
+                hidden=post(b,dict(kind="record",target=key,title="Private note",body="Team details"),"private")
+                check(circle)
+                self.assertNotIn(hidden,records(root.sync()))
+                # Savepoint rollback never wakes anyone.
+                with w.db(write=True) as db:
+                    db.execute("SAVEPOINT ignored")
+                    db.execute("UPDATE org_peer_entries SET state='withdrawn' WHERE id=?",(ref,))
+                    db.execute("ROLLBACK TO ignored")
+                    db.execute("RELEASE ignored")
+                check()
+                self.assertEqual(records(root.sync())[ref]["state"],"active")
+                # Shift the task's author to another reporting line. The old
+                # team record no longer grants supervisor oversight.
+                w.now+=1
+                view=root.placements()
+                plan=current(view["packet"])
+                plan[w.names[0]].update(sector="marketing",manager=plan["Marketing lead"]["application"])
+                root.place(view,dict(placements=list(plan.values())),operation="move-author")
+                publish.reset_mock()
+                self.assertNotIn(key,records(root.sync()))
+                # A still-authorized withdrawal of stale history changes only
+                # the existing team circle, never a former oversight reader.
+                with w.db(write=True) as db:
+                    db.execute("UPDATE org_peer_entries SET state='withdrawn' WHERE id=?",(key,))
+                check({x.sync()["actor"]:"work" for x in (b,lead)})
+                self.assertNotIn(key,records(root.sync()))
+                self.assertNotIn(key,records(other.sync()))
+                # A deeper branch has two oversight-only readers, not just
+                # the root. The new team lead's circle is unchanged.
+                nested=w.leads["community"].work
+                w.now+=1
+                view=root.placements()
+                plan=current(view["packet"])
+                plan["Community lead"].update(sector="engineering",manager=plan["Engineering lead"]["application"])
+                plan[w.names[1]].update(manager=plan["Community lead"]["application"])
+                root.place(view,dict(placements=list(plan.values())),operation="nested-team")
+                publish.reset_mock()
+                nested_circle={x.sync()["actor"]:"work" for x in (b,nested)}
+                full={**nested_circle,lead.sync()["actor"]:"work",root.sync()["actor"]:"work"}
+                key=post(b,need(audience="team"),"nested-task")
+                check(full)
+                for supervisor in (lead,root):
+                    self.assertTrue(records(supervisor.sync())[key]["oversight"])
+                self.assertNotIn(key,records(other.sync()))
+                self.assertNotIn(key,records(a.sync()))

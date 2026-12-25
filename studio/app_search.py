@@ -311,14 +311,13 @@ class Search:
         # Keep full-title matches before every other result. Preserve body
         # matches found below the short preview by the source's own index.
         unique = _matches(rows, key or self.query, semantic, fallback)
-        # Preserve lexical offsets on warm-up. A hybrid continuation also
-        # pins the visible order if only one of the local indexes changed.
-        prefix = 0
-        if scores:
-            prefix = _HYBRID + int(agent_store.digest(list(unique))[:7], 16) * _POSITION
-            if self.cursor and self.cursor // _POSITION != prefix // _POSITION:
-                return dict(items=[], next=None, restart=_RESTART, truncated=False)
-        start = self.cursor % _POSITION if scores else self.cursor
+        # Pin the same authorized result order for either ranking. A lexical
+        # continuation stays lexical on index warm-up, but a changed visible
+        # order must restart rather than skip or repeat a result.
+        prefix = (_HYBRID if scores else 0) + int(agent_store.digest(list(unique))[:7], 16) * _POSITION
+        if self.cursor and self.cursor // _POSITION != prefix // _POSITION:
+            return dict(items=[], next=None, restart=_RESTART, truncated=False)
+        start = self.cursor % _POSITION
         items, size = [], 0
         for row in islice(unique.values(), start, start+_PAGE):
             public = {k:v for k,v in row.items() if not k.startswith("_")}

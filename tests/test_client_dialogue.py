@@ -6,7 +6,7 @@ from unittest import TestCase
 
 from studio import client_dialogue as client, org_arrival_context, org_arrival_mail
 from studio import org_chat, org_conversation, org_delivery, org_meet_history, org_meet_memory
-from studio import org_peer_dialogue, org_personal, org_public_support, org_store, org_worklog
+from studio import org_peer_dialogue, org_personal, org_store, org_worklog
 
 
 class Dialogue(TestCase):
@@ -33,7 +33,6 @@ assert client.mail_text("See Project #7; ask name@example.test.", 1200)
         for server, shared in (
                 (org_store.clean, client.clean), (org_store.integer, client.integer),
                 (org_store.TextLengthError, client.TextLengthError),
-                (org_public_support._PHONE, client._PHONE),
                 (org_chat.ID, client.MEMBER_ID), (org_delivery.REFERENCE, client.REFERENCE),
                 (org_meet_memory._PRIVATE, client._TAKEAWAY_PRIVATE),
                 (org_meet_memory._DOMAIN, client._DOMAIN), (org_meet_memory._SOURCE_FILE, client._SOURCE_FILE),

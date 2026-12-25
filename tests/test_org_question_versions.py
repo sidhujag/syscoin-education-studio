@@ -3,7 +3,6 @@ import unittest
 
 from studio import cloud_public
 from tests import test_org_public_support as support, test_org_support_history as history
-from tests.test_org_social import X_ME, mentions, post
 
 
 class QuestionVersions(unittest.TestCase):
@@ -12,14 +11,13 @@ class QuestionVersions(unittest.TestCase):
         self.addCleanup(h.doCleanups)
         h.setUp()
         self.p,self.f,self.page=h.p,h.f,h.page
-        self.p.intake()
+        self.p.seed_questions()
         self.p.human("draft_answer",draft=support.ANSWER,evidence=support.SOURCE)
         self.p.human("verify_answer",approved=True,observed=support.ANSWER,reply_url=support.LINK)
 
     def batch(self,start,count):
         self.f.now+=21605
-        items=[post(start+i,at=self.f.now-i,text=support.QUESTION) for i in range(count)]
-        self.assertTrue(self.p.record_mentions(mentions(*items)))
+        self.p.historical_batch(start,count)
         self.p.restart()
 
     def test_new_arrival_shifts_a_confirmed_question_even_with_three_pages(self):

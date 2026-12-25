@@ -1,9 +1,9 @@
 """Local assigned mailbox: real sealed-slot fixture, synthetic provider transport."""
 import os
 from unittest import TestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from studio import agent_mailbox as local, agent_cloud, client_agentmail as org_mail, agent_local
+from studio import agent_mailbox as local, agent_cloud, client_agentmail as org_mail, client_mail, agent_local
 from tests import test_agent_live as fixture
 
 
@@ -12,6 +12,8 @@ INBOX="worker@agentmail.to"
 KEY_ID="key-1"
 PURPOSE="Respond to approved build correspondence"
 CONTACT="maintainer@example.org"
+_REQUEST_HTTP=org_mail._request
+_CLIENT_HTTP=client_mail._request
 
 
 class Mailbox(TestCase):
@@ -34,9 +36,11 @@ class Mailbox(TestCase):
         self.enterContext(patch.object(org_mail,"_request",side_effect=self.provider))
         self.enterContext(patch.object(agent_local,"now",side_effect=lambda:self.f.now))
 
-    def provider(self,host,key,path,*,params=None,body=None,before_send=None):
+    def provider(self,host,key,path,*,params=None,body=None,before_send=None,before_read=None):
         self.assertEqual(host,org_mail.HOST)
         self.assertEqual(key,KEY)
+        if before_read is not None:
+            before_read()
         self.requests.append(path)
         if path=="/v0/inboxes":
             return dict(inboxes=self.listed)
@@ -590,6 +594,88 @@ class Mailbox(TestCase):
                 self.send("later")
             self.assertEqual(len(self.sent),1)
         self.candidate["labels"]=["sent"]
+        self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
+        self.assertEqual(len(self.sent),1)
+
+    def _tls_stop(self, target, invoke, *, revoke=None, expected=None):
+        """Actual HTTPS adapter, inert transport: stop during handshake, before HTTP."""
+        import json
+        from urllib.parse import urlsplit, parse_qs
+        attempts, sent = [], []
+        def connection(host, timeout):
+            attempts.append(len(attempts)+1)
+            number=attempts[-1]
+            connected=False
+            client=MagicMock()
+            def connect():
+                nonlocal connected
+                if not connected and number==target:
+                    (revoke or self.agent.mailbox.stop)()
+                connected=True
+            def request(method,path,*,body,headers):
+                if not connected:  # http.client's implicit connection on old paths.
+                    connect()
+                sent.append(number)
+                self.assertEqual(method,"GET")
+                self.assertEqual(headers["Authorization"],"Bearer "+KEY)
+                parsed=urlsplit(path)
+                data=self.provider(host,KEY,parsed.path,params=parse_qs(parsed.query) or None)
+                reply=client.getresponse.return_value.__enter__.return_value
+                reply.status=200
+                reply.read.return_value=json.dumps(data).encode()
+            client.connect.side_effect=connect
+            client.request.side_effect=request
+            return client
+        with patch.object(client_mail,"_request",side_effect=_CLIENT_HTTP), patch.object(org_mail,"_request",side_effect=_REQUEST_HTTP), patch.object(org_mail,"HTTPSConnection",side_effect=connection):
+            if expected is None:
+                with self.assertRaises(ValueError):
+                    invoke()
+            else:
+                self.assertEqual(invoke(),expected)
+        self.assertIn(target,attempts)
+        self.assertNotIn(target,sent,"Revoked credential was still transmitted after TLS")
+        self.assertEqual(attempts[-1],target)
+
+    def test_mailbox_read_stop_during_every_tls_boundary(self):
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+            labels=["received"],to=[INBOX],subject="Build note",text="Private mailbox observation.",
+            authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        # /auth/me, verify identity, read identity, list, exact message detail.
+        for target in range(1,6):
+            with self.subTest(target=target):
+                self.configure(recipients=[],daily=0,replace=True)
+                self._tls_stop(target,lambda:self.agent.mailbox.read(purpose=PURPOSE))
+
+    def test_self_owned_verify_rotation_during_tls_cannot_reanimate_old_generation(self):
+        self.meta["personal"]=True
+        self.configure(self_owned=True,key_id=None,recipients=[],daily=0)
+        def replace():
+            # Even reinstating the exact original bytes cannot revive the
+            # old verified policy after an intermediate key replacement.
+            agent_cloud.put_secret(self.agent,"mail","agentmail",KEY+"-replacement",replace=True)
+            agent_cloud.put_secret(self.agent,"mail","agentmail",KEY,replace=True)
+        self._tls_stop(2,lambda:self.agent.mailbox.read(purpose=PURPOSE),revoke=replace)
+        self.configure(self_owned=True,key_id=None,recipients=[],daily=0,replace=True)
+        self.assertEqual(self.agent.mailbox.read(purpose=PURPOSE)["items"],[])
+
+    def test_send_preflight_stop_during_tls_is_definitively_unsent(self):
+        self.configure()
+        # Initial two key checks + four suppression reads precede the
+        # original inbox verification for send, after local reservation.
+        self._tls_stop(7,self.send,expected=dict(state="refused",remote=None))
+        self.assertEqual(self.agent.mailbox.receipt("first"),dict(state="refused",remote=None))
+        self.assertFalse(self.sent)
+
+    def test_recovery_stop_during_exact_receipt_tls_without_resend(self):
+        self.configure()
+        self.lost=True
+        self.assertEqual(self.send()["state"],"unknown")
+        self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=["sent"],to=[CONTACT],subject="Build",
+            text="The build passed.",timestamp=self.f.now,**{"from":INBOX})
+        fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text="The build passed.",candidate="sent-lost",confirmed=True)
+        self._tls_stop(3,lambda:self.agent.mailbox.recover("first",**fields))
+        self.assertEqual(self.agent.mailbox.receipt("first"),dict(state="unknown",remote=None))
+        self.configure()
         self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
         self.assertEqual(len(self.sent),1)
 
@@ -1172,3 +1258,9 @@ class PostgresSent(TestCase):
     test_exact_recovery_captures_accepted_own_mail_once=Mailbox.test_exact_recovery_captures_accepted_own_mail_once
     test_accepted_worker_reply_retains_own_mail_before_draft_compaction=Mailbox.test_accepted_worker_reply_retains_own_mail_before_draft_compaction
     test_receipt_after_rotation_does_not_rebind_original_outgoing_memory=Mailbox.test_receipt_after_rotation_does_not_rebind_original_outgoing_memory
+
+    _tls_stop=Mailbox._tls_stop
+    test_mailbox_read_stop_during_every_tls_boundary=Mailbox.test_mailbox_read_stop_during_every_tls_boundary
+    test_recovery_stop_during_exact_receipt_tls_without_resend=Mailbox.test_recovery_stop_during_exact_receipt_tls_without_resend
+    test_self_owned_verify_rotation_during_tls_cannot_reanimate_old_generation=Mailbox.test_self_owned_verify_rotation_during_tls_cannot_reanimate_old_generation
+    test_send_preflight_stop_during_tls_is_definitively_unsent=Mailbox.test_send_preflight_stop_during_tls_is_definitively_unsent

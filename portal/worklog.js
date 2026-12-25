@@ -132,7 +132,8 @@ function browser({root,api,name,openChat,current,changed}){
       box.append(bar);
     }
     if(selection)box.append(node("p","task-caption","Link message #"+selection.id+". Links keep existing chat access."));
-    if(!data.items.length)box.append(node("p","task-empty",filter?"No assignments or submissions recorded yet.":"No tasks on this page."));
+    if(!data.items.length)box.append(node("p","task-empty",filter&&!page.path.length&&!data.before?
+      "No assignments or submissions recorded yet.":"No tasks on this page."));
     const grid=node("div","task-cards");
     for(const card of data.items){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item)):

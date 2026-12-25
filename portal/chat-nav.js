@@ -8,7 +8,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
   const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
-  let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map(),failed=false;
+  let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map(),failed=null;
   let hidden=false,showList=false,restore,expanded=false;
   const sections=rail.querySelectorAll(".rail-label h3 button"),more=$("rail-expand"),retry=$("rail-retry");
   const rowKeys=new WeakMap();
@@ -215,7 +215,10 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(!visible())return;
     clearTimeout(timer);
     request?.abort();
-    const op=request=new AbortController();
+    const op=request=new AbortController(),moving=next!==stack;
+    // Keep an explicit failed destination through ordinary refreshes of
+    // the last good page. A different paging action supersedes that intent.
+    if(moving&&failed&&failed!==next){failed=null;draw();}
     const params=new URLSearchParams(),term=query.value.trim();
     if(term)params.set("search",term);
     if(next.length)params.set("before",next.at(-1));
@@ -224,11 +227,13 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     try{
       const result=await api("conversations",null,params.size?"&"+params:"",false,op.signal);
       if(!current()||op!==request)return;
-      if(next!==stack){scroller.scrollTop=0;expanded=true;}
-      stack=next;page=result;loaded=Date.now();failed=false;draw();
+      if(moving){scroller.scrollTop=0;expanded=true;}
+      if(moving||failed===next)failed=null;
+      stack=next;page=result;loaded=Date.now();draw();
     }catch(e){
       if(op!==request||!current())return;
-      failed=true;draw();
+      if(moving||!failed)failed=next;
+      draw();
     }finally{
       if(request===op){
         request=null;
@@ -237,11 +242,14 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       }
     }
   }
-  function resetSearch(){
+  function cancelRead(){
     clearTimeout(timer);
     request?.abort();request=null;
     $("rail-channels").removeAttribute("aria-busy");retry.removeAttribute("aria-disabled");
-    stack=[];page=null;limit=40;signature="";loaded=0;expanded=false;failed=false;
+  }
+  function resetSearch(){
+    cancelRead();
+    stack=[];page=null;limit=40;signature="";loaded=0;expanded=false;failed=null;
     for(const button of sections)expand(button,true);
     scroller.scrollTop=0;
   }
@@ -252,7 +260,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   $("rail-more").onclick=()=>{if(page?.before)load([...stack,page.before]);};
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));
   $("rail-contacts").onclick=()=>{limit+=40;draw();};
-  retry.onclick=()=>{if(!request)load();};
+  retry.onclick=()=>{if(!request&&failed)load(failed);};
   $("rail-home").onclick=()=>{if(current()&&!blocked(switchReason))team();};
   const shortcut=$("rail-shortcut"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
   shortcut.firstElementChild.textContent=key;
@@ -306,7 +314,8 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       library.chatChanged();
       showList=false;restore=null;
       tools.clearBoard();blocked(null);
-      if(fresh||(!page&&!request))resetSearch();
+      if(fresh||!page)resetSearch();
+      else {cancelRead();failed=null;}
       if(fresh)query.value="";
       layout();draw();
     },

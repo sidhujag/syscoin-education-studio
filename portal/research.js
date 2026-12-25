@@ -320,12 +320,21 @@ export function researchPanel({api,refresh,ready,version,memberName}){
   let dialog,receiptDialog,shown,benchmarks=[],registry,rendered,renderedContext;
   const outdated=new Map();
   const panel=$("research-scopes"),rowKeys=new WeakMap();
-  let boardReader;
+  let boardReader,boardMotion;
   const focusedBoardAction=()=>{
     const active=document.activeElement;
     return !panel.hidden&&panel.contains(active)&&active.matches('button[data-action]:not([data-action^="decline-"])')?active:null;
   };
-  function closeBoardReader(){boardReader?.close();boardReader=null;}
+  function closeBoardReader(){boardReader?.close();boardReader=boardMotion=null;}
+  const boardMoved=control=>boardMotion===control||boardReader?.snapshot()===control;
+  function boardIdentity(control){
+    const key=control&&rowKeys.get(control.closest("article"));
+    if(!key||[...panel.querySelectorAll("button[data-action]")].filter(b=>b.dataset.action===control.dataset.action).length!==1)return;
+    const [item]=JSON.parse(key);
+    // The scope's revision and display label may change. A different
+    // selected historical job, author or action is not the same control.
+    return JSON.stringify([control.dataset.action,item.author,item.job]);
+  }
   panel.addEventListener("focusin",()=>{
     closeBoardReader();
     const control=focusedBoardAction();
@@ -550,7 +559,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         const legacy=focused===summary||panel.contains(focused)&&focused.matches('button[data-action^="decline-"]');
         const action=document.hasFocus()&&focusedBoardAction(),owned=legacy||action;
         const rect=owned&&focused.getBoundingClientRect(),reveal=owned&&rect.top>=0&&rect.bottom<=innerHeight&&
-          (!action||boardReader?.focused()!==action);
+          (!action||!boardMoved(action));
         const y=scrollY;
         clear();
         if(owned){
@@ -586,6 +595,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     if(rendered===projection&&!panel.hidden&&panel.childElementCount)return;
     rendered=null;
     const active=document.activeElement,focused=panel.contains(active)?active.dataset.action||"":"";
+    const moved=focusedBoardAction()===active&&boardMoved(active)?boardIdentity(active):null;
     const prior=[...panel.children].filter(row=>rowKeys.has(row)),selection=document.getSelection();
     // An unrelated assignment can change while a reader selects this exact
     // card. Leave only that owned, unambiguous card physically connected.
@@ -644,7 +654,14 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     }else{
       panel.replaceChildren();for(const row of desired)panel.append(row);
     }
-    if(focused&&document.activeElement!==active)restore(focused);
+    if(focused&&document.activeElement!==active){
+      const retired=document.activeElement===document.body;
+      restore(focused);
+      const next=focusedBoardAction();
+      // Only our own restoration of the same unique current action can
+      // inherit motion. Genuine focus changes already close its reader.
+      if(retired&&moved&&boardIdentity(next)===moved)boardMotion=next;
+    }
     rendered=projection;renderedContext=context;
   }
   return {draw,clear};

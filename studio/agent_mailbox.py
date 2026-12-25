@@ -240,10 +240,11 @@ def approve_reply(db,agent,goal,request_id,pin):
                         (pin["operation"],)).rowcount==1)
 
 
-def _verify(p,key):
+def _verify(p,key,*,check=None):
     """Confirm the effective permissions of this exact authenticated key."""
     try:
-        identity=org_mail._request(org_mail.HOST,key,"/v0/auth/me")
+        guard={"before_read":check} if check is not None else {}
+        identity=org_mail._request(org_mail.HOST,key,"/v0/auth/me",**guard)
         perms=identity.get("permissions")
         required={"inbox_read","message_read"} | ({"message_send"} if p["recipients"] or p["reply_inbound"] else set())
         _require(isinstance(perms,list) and all(type(v) is str for v in perms)
@@ -253,7 +254,7 @@ def _verify(p,key):
             # admitted. Never supply a shared organization administrator key.
             _require(identity.get("scope_type")=="organization" and identity.get("api_key_id")
                      and identity.get("scope_id")==identity.get("organization_id"))
-            listing=org_mail._request(org_mail.HOST,key,"/v0/inboxes",params={"limit":2})
+            listing=org_mail._request(org_mail.HOST,key,"/v0/inboxes",params={"limit":2},**guard)
             rows=listing.get("inboxes")
             _require(isinstance(rows,list) and len(rows)==1 and listing.get("count",1)==1
                      and not listing.get("next_page_token") and not listing.get("has_more")
@@ -262,7 +263,7 @@ def _verify(p,key):
             _require(identity.get("scope_type")=="inbox" and identity.get("scope_id")==p["inbox"]
                      and identity.get("inbox_id")==p["inbox"] and identity.get("api_key_id")==p["key_id"]
                      and set(perms)<={*_BASE,"message_send"})
-        _require(org_mail.identity(key,p["inbox"])["handle"].casefold()==p["address"])
+        _require(org_mail.identity(key,p["inbox"],**({"check":check} if check is not None else {}))["handle"].casefold()==p["address"])
     except (ValueError,KeyError,TypeError,AttributeError,OSError):
         raise ValueError(_ERROR) from None
 
@@ -353,19 +354,19 @@ class Tools:
         with self.agent.store() as db:
             p,key,epoch=_current(db,self.agent)
             _require(p["purpose"]==purpose)
-        _verify(p,key)
+        _verify(p,key,check=lambda:self._check(p,key,epoch))
         return p,key,epoch
 
     def _guard(self,db,p,key,epoch):
         current,value,now_epoch=_current(db,self.agent,p)
         _require(value==key and now_epoch==epoch)
 
+    def _check(self,p,key,epoch):
+        with self.agent.store() as db:
+            self._guard(db,p,key,epoch)
+
     def _read(self,p,key,epoch,since):
-        def check():
-            with self.agent.store() as db:
-                self._guard(db,p,key,epoch)
-        check()
-        response=org_mail.read(key,p["inbox"],since=since,expected=p["address"],check=check,actor_local=True)
+        response=org_mail.read(key,p["inbox"],since=since,expected=p["address"],check=lambda:self._check(p,key,epoch),actor_local=True)
         _require(response["account_id"]==p["inbox"] and response["handle"].lower()==p["address"])
         return response["items"]
 
@@ -427,7 +428,7 @@ class Tools:
                     return "idle"
         except ValueError:
             return "idle"
-        _verify(p,key)
+        _verify(p,key,check=lambda:self._check(p,key,epoch))
         items=self._read(p,key,epoch,prior["observed"])
         with self.agent.store(write=True) as db:
             self._guard(db,p,key,epoch)
@@ -547,7 +548,7 @@ class Tools:
         try:
             options=dict(message_id=reply_plan[0],binding=reply_plan[2]) if reply_plan else {}
             remote=org_outbound.send(key,p["inbox"],expected=p["address"],to=to,subject=subject,text=text,
-                                     before_send=dispatch,**options)
+                                     before_send=dispatch,check=lambda:self._check(p,key,epoch),**options)
             state="accepted"
         except org_mail.Refused:
             state,remote="refused",None
@@ -669,7 +670,7 @@ class Tools:
         # A positive provider receipt can prove a matching send. A missing
         # candidate is never permission to retry. No recipient/body is logged.
         data=org_mail._request(org_mail.HOST,key,"/v0/inboxes/"+quote(p["inbox"],safe="")+
-                               "/messages/"+quote(candidate,safe=""))
+                               "/messages/"+quote(candidate,safe=""),before_read=lambda:self._check(p,key,epoch))
         _require(isinstance(data,dict))
         labels=data.get("labels")
         _require(data.get("inbox_id")==p["inbox"] and data.get("message_id")==candidate

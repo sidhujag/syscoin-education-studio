@@ -36,6 +36,24 @@ MAX_FRAME = 2 * 1024 * 1024
 _UNAVAILABLE = "The operator's Live connection is unavailable."
 
 
+def provider(media):
+    """A missing provider denotes an existing Anam identity, not a fallback."""
+    return media.get("provider", "anam")
+
+
+def rendered(model):
+    """The existing Anam wire marker and the provider-neutral rendered mode."""
+    return model in ("anam", "rendered")
+
+
+def render_model(media):
+    return "anam" if provider(media)=="anam" else "rendered"
+
+
+def rendered_id(identity):
+    return isinstance(identity,str) and bool(re.fullmatch(r"(?:anam|rendered)-[a-f0-9]{64}",identity))
+
+
 def profiles(raw):
     """Only immutable rendering options belong in the public identity map."""
     def unique(items):
@@ -49,7 +67,9 @@ def profiles(raw):
         if isinstance(values, dict) and all(
                 name and isinstance(media, dict)
                 and {"avatar_id", "voice_id"} <= media.keys()
-                <= {"avatar_id", "voice_id", "avatar_model", "language_code", "appearance_digest", "appearance_revision"}
+                <= {"avatar_id", "voice_id", "avatar_model", "language_code", "appearance_digest", "appearance_revision", "provider"}
+                and isinstance(provider(media),str) and re.fullmatch(r"[a-z][a-z0-9-]{0,31}",provider(media))
+                and provider(media)!="unavailable"
                 and (("appearance_digest" in media)==("appearance_revision" in media))
                 and ("appearance_digest" not in media or (
                     isinstance(media["appearance_digest"],str) and re.fullmatch("[a-f0-9]{64}",media["appearance_digest"])
@@ -57,7 +77,7 @@ def profiles(raw):
                 and all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", v)
                         for v in media.values())
                 for name, media in values.items()):
-            if all(len({row[key] for row in values.values()}) == len(values)
+            if all(len({(provider(row),row[key]) for row in values.values()}) == len(values)
                    for key in ("avatar_id", "voice_id")):
                 return values
     except (RecursionError, ValueError, TypeError):
@@ -67,13 +87,19 @@ def profiles(raw):
 
 def renderer(media):
     """Only provider rendering fields cross into the Anam SDK."""
-    return {key:value for key,value in media.items() if key not in ("appearance_digest","appearance_revision")}
+    if provider(media)!="anam":
+        raise ValueError("This worker has no approved adapter for this renderer.")
+    return {key:value for key,value in media.items() if key not in ("appearance_digest","appearance_revision","provider")}
 
 
 def media_id(media):
     """The signed invitation binds a provider and face/voice pair, never either credential."""
     from hashlib import sha256
-    return "anam-" + sha256(json.dumps(media, sort_keys=True).encode()).hexdigest()
+    # Preserve the existing approved Anam identity (including Aster) exactly.
+    # Its optional explicit provider is equivalent to the original default.
+    mode=render_model(media)
+    identity={k:v for k,v in media.items() if k!="provider"} if mode=="anam" else media
+    return mode + "-" + sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
 def _decode(raw):

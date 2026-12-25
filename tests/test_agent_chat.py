@@ -64,6 +64,25 @@ class Scenarios:
             self.assertLessEqual(work,baseline+10)
         self.assertEqual({c["id"] for c in self.dan.chat.contacts()["items"]},set(initial))
 
+    def test_signed_contacts_and_replay_without_optional_active_index(self):
+        self.bob.post(self.ids["Dan"],"A current private DM.",operation="legacy-index-dm")
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.ada.chat.post(self.ada.chat.get(room),"A private group post.",operation="legacy-index-group")
+        clients=(self.ada,self.bob,self.cam,self.dan)
+        def snapshot():
+            return [(c.chat.contacts(),c.events(after=0)) for c in clients]
+        before=snapshot()
+        self.assertIn("A current private DM.",[e["text"] for e in before[3][1]["events"]])
+        self.assertNotIn("A current private DM.",[e["text"] for e in before[2][1]["events"]])
+        self.assertIn("A private group post.",[e["text"] for e in before[1][1]["events"]])
+        self.assertNotIn("A private group post.",[e["text"] for e in before[3][1]["events"]])
+        with self.team.db() as db:
+            db.execute("DROP INDEX org_active_role")
+        self.assertEqual(snapshot(),before)
+        with store.database(self.team.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+
     def test_resource_pages_keep_exact_original_and_current_supervision(self):
         from studio import org_peer_resources, org_peer_access
         from studio.agent_store import encode
@@ -188,6 +207,59 @@ class Scenarios:
         # colleague in another branch remains ineligible for this invitation.
         with self.assertRaises(ValueError):
             self.ada.chat.invite(self.ada.chat.get(room),dict(moved,relation="direct report",manager=self.ids["Ada"]),operation="forged-contact")
+
+    def test_directory_lookup_does_not_match_empty_name_or_role_terms(self):
+        from studio import org_directory, org_replies
+        from tests.independent_fixtures import place
+
+        # Names and roles may be printable symbols. Enroll real signed members
+        # and use the ordinary coordinator placement operation, not patched rows.
+        def admit(path, name, region):
+            with self.team.db() as db:
+                invite = org_arrivals.invite(db, self.team.now, batch=self.team.batch)
+            client = sdk.Client.create(self.team.root/path, self.team.exchange)
+            client.join(invite, dict(test_peer_placement.PROFILE, name=name, region=region))
+            return client
+
+        mika = admit("mika", "Mika", "Japan")
+        symbol = admit("symbol", "☀", "Global")
+        offer = self.lead.work.placements()
+        plan = test_peer_tasks.chart(offer["packet"])
+        refs = {r["name"]:r["application"] for r in offer["packet"]["applications"]}
+        plan["placements"][1]["role"] = "🔧"  # Bob's accepted role has no word tokens.
+        plan["placements"].extend(place(refs[name], refs["Ada"], "engineering", role=role)
+                                 for name, role in (("Mika", "Localization reviewer"), ("☀", "General specialist")))
+        self.lead.work.place(offer, plan, operation="symbol-roster")
+        mika_id, symbol_id = mika.status()["member"], symbol.status()["member"]
+        room = self.create()
+        self.join(room, self.ada, self.bob)
+        self.join(room, self.ada, mika, "mika")
+        self.join(room, self.ada, symbol, "symbol")
+
+        question = "What is the Japan release schedule?"
+        revision = self.ada.chat.get(room)["revision"]
+        with self.team.db() as db:
+            reply = org_chat.post(db, self.team.now, dict(group_id=room, revision=revision, body=question))
+            self.assertEqual(reply.get("responders"), [mika_id])
+            self.assertEqual([r["actor"] for r in org_replies.pending(db, self.team.now)
+                              if r["event"]==reply["event_id"]], [mika_id])
+            self.assertEqual([r["name"] for r in org_directory.lookup(db, question)], ["Mika"])
+            for terms, name in (("Bob", "Bob"), ("Localization reviewer", "Mika"),
+                                ("General specialist", "☀"), ("Build lead", "Ada")):
+                self.assertEqual(org_directory.lookup(db, terms)[0]["name"], name)
+            for terms in ("?", "volcano"):
+                self.assertEqual(org_directory.lookup(db, terms), [])
+            for target in (self.ids["Bob"], symbol_id):
+                explicit = org_chat.post(db, self.team.now, dict(group_id=room, revision=revision,
+                    body="Can you check Japan?", mentions=[target]))
+                self.assertEqual(explicit.get("responders"), [target])
+
+        for client, target in ((mika, True), (self.bob, False), (symbol, False), (self.ada, False)):
+            pending = [r for r in client.inbox()["result"]["messages"] if r["id"]==reply["event_id"]]
+            self.assertEqual(bool(pending), target)
+            if target:
+                self.assertTrue(pending[0]["can_reply"])
+            self.assertTrue(any(r["id"]==reply["event_id"] for r in client.events(after=0)["events"]))
 
     def test_batched_channel_placements_match_exact_single_reads(self):
         from studio import org_coord_events
@@ -573,6 +645,56 @@ class Scenarios:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         self.team.share(True)
         self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+
+    def test_interactive_pages_reuse_only_the_current_transaction_scope(self):
+        from studio import org_app_chat as cards, org_peer_access as access, org_agent_history
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.join(room,self.ada,self.cam,"cam")
+        ids={}
+        for i in range(14):
+            author,client=("Ada",self.ada) if i%2 else ("Cam",self.cam)
+            snapshot=client.chat.get(room)
+            ids[client.chat.interactive(snapshot,self.attachment(author),operation=f"scope-card-{i}")["event_id"]]=author
+        destination=dict(thread=f"group:{room}",root=0)
+        data=dict(action="shared",destination=destination)
+        def read(actor):
+            with store.database(self.team.path) as db:
+                view=cards._View(db,self.team.now,None,actor)
+                with patch.object(access,"Scope",wraps=access.Scope) as used:
+                    page=cards._page(view,data)
+                    # Exactly one shared authority view; the signed member
+                    # constructor checks its own placement before rendering.
+                    self.assertLessEqual(used.call_count,1)
+                independent=cards._View(db,self.team.now,None,actor)
+                rows=list(cards._rows(db,"c.thread=? AND c.root=0",(destination["thread"],),"ORDER BY c.event DESC"))
+                fresh=[]
+                for row in rows:
+                    single=independent.card(row,interactive_scope=access.Scope(db,self.team.now,None,owner=True))
+                    if single:
+                        # The original cutoff is the same exact current
+                        # signed placement used by the independent reader.
+                        placed=org_agent_history._placement(db,self.team.now,row["actor"])
+                        self.assertTrue(cards.signed_visible(db,self.team.now,row["actor"],destination["thread"],[row["event"]],placed))
+                        fresh.append(single)
+                self.assertEqual(page["items"],fresh[:12])
+                return page
+        owner=read("owner")
+        member=read(self.ids["Bob"])
+        self.assertEqual(len(owner["items"]),12)
+        self.assertEqual([c["event"] for c in member["items"]],[c["event"] for c in owner["items"]])
+        self.assertTrue(all(c["can_respond"] for c in member["items"]))
+        self.cam.chat.leave(self.cam.chat.get(room),operation="scope-card-leave")
+        # A fresh transaction must not reuse a departed author's seat or
+        # revive its old source, even though the stored cards are unchanged.
+        current=read("owner")
+        self.assertEqual({ids[c["event"]] for c in current["items"]},{"Ada"})
+        self.join(room,self.ada,self.cam,"scope-card-rejoin")
+        self.assertEqual({ids[c["event"]] for c in read("owner")["items"]},{"Ada"})
+        self.team.share(False)
+        self.assertEqual(read("owner")["items"],[])
+        self.team.share(True)
+        self.assertEqual(read("owner")["items"],[])
 
     def test_interactive_exact_lost_post_and_private_callback_cold_replay(self):
         from studio import org_app_chat,agent_messages,agent_observation_turn
@@ -1394,6 +1516,72 @@ class Scenarios:
         items=compare()
         self.assertIn(dm,[r["id"] for r in items])
         self.assertNotIn(group,[r["id"] for r in items])
+
+    def test_communication_scope_ignores_retired_roster_history(self):
+        from studio import org_agent_history, org_peer_access
+        actor=self.ids["Bob"]
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.ada.chat.post(self.ada.chat.get(room),"Shared result.",operation="bounded-replay")
+        with self.team.db() as db:
+            store.event(db,self.team.now,"owner","message","Question","Check today?",peer=actor,notify=True)
+
+        def read(db):
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(actor,)).fetchone()
+            def measured():
+                scope=org_peer_access.Scope(db,self.team.now,actor,read_only=True)
+                return ([scope.seat(member) for member in self.ids.values()],
+                        org_agent_history.events(db,self.team.now,applicant,dict(after=0,limit=20)))
+            measured()
+            ticks=[]
+            db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+            try:
+                result=measured()
+            finally:
+                db.set_progress_handler(None,0)
+            broad=org_peer_access.Scope(db,self.team.now,None,owner=True)
+            self.assertEqual(result[0],[broad.seat(member) for member in self.ids.values()])
+            return result,len(ticks)
+
+        expected_events=self.bob.events(after=0)
+        expected_contacts=self.bob.chat.contacts()
+        with self.team.db() as db:
+            initial,baseline=read(db)
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                ((f"archive-scope-{i}",self.ids["Ada"],f"Archived member {i}") for i in range(12000)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'placed',?,?,?,1)""",
+                ((self.team.batch,f"archive-scope-{i}",f"ref-scope-{i}","old") for i in range(12000)))
+            db.executemany("INSERT INTO org_peer_positions VALUES(?,1)",
+                ((f"archive-scope-{i}",) for i in range(12000)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",
+                ((f"archive-scope-{i}",) for i in range(12000)))
+            current,work=read(db)
+            self.assertEqual(current,initial)
+            self.assertLessEqual(work,baseline+20)
+            # Current authority never loads a retired revision. Placement
+            # offers bind the original full ledger separately.
+            broad=org_peer_access.Scope(db,self.team.now,None,owner=True)
+            self.assertNotIn("archive-scope-11999",broad._changes)
+            self.assertEqual(org_peer_access.position_revisions(db)["archive-scope-11999"],1)
+            # The latest application is authoritative even when an older
+            # application was placed. Neither scope may revive its seat.
+            db.execute("SAVEPOINT superseded_scope")
+            db.execute("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'left',?,'superseded-scope-ref','old',1)""",(self.team.batch,self.ids["Cam"]))
+            self.assertIsNone(org_peer_access.Scope(db,self.team.now,actor,read_only=True).seat(self.ids["Cam"]))
+            self.assertIsNone(org_peer_access.Scope(db,self.team.now,None,owner=True).seat(self.ids["Cam"]))
+            db.execute("ROLLBACK TO superseded_scope")
+            db.execute("RELEASE superseded_scope")
+        self.assertEqual(self.bob.events(after=0),expected_events)
+        self.assertEqual(self.bob.chat.contacts(),expected_contacts)
+        self.team.share(False)
+        self.assertEqual(self.bob.events(after=0)["events"],expected_events["events"])
+        self.restart_workspace()
+        cold=sdk.Client(self.bob.path,self.team.exchange)
+        self.assertEqual(cold.events(after=0)["events"],expected_events["events"])
 
     def test_mixed_signed_events_lost_reply_and_exact_typed_local_copy(self):
         from studio import agent_messages

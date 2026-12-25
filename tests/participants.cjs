@@ -14,9 +14,9 @@ before(async()=>{
 // explicitly instead of letting a stuck Chromium shutdown block the gate.
 after(async()=>{if(server)await server.kill();});
 
-async function mount(t,width){
+async function mount(t,width,timezoneId){
   const page=await browser.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
-    offline:true,serviceWorkers:"block"});
+    offline:true,serviceWorkers:"block",timezoneId});
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
   page.setDefaultTimeout(3200);
@@ -72,6 +72,7 @@ async function mount(t,width){
       if(op==="channel-list"){
         const result=structuredClone(info),cursor=new URLSearchParams(query).get("before");
         if(f.pages)Object.assign(result,f.pages[cursor||"first"]);
+        if(f.holdDirectory){f.holdDirectory=false;await new Promise(resolve=>{f.releaseDirectory=resolve;});}
         return result;
       }
       if(op==="channel-read"){
@@ -620,6 +621,66 @@ for(const width of [320,1180])test("Independent participant public Tasks removal
  assert.ok(await outside.evaluate(e=>e===document.activeElement));assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
 });
 
+
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
+  [320,240,2],[568,220,2]])test("Public member detail · enlarged identity leaves a readable public task pane at "+width+"x"+height+" text="+scale,async t=>{
+  const p=await mount(t,width);await p.setViewportSize({width,height});
+  const name="Alexandra María Rivera Fernández de la Educación",role="Scientific documentation and educational reference reviewer";
+  await p.evaluate(async({name,role})=>{
+    Object.assign(fixture.info.members.find(m=>m.id==="ana"),{name,role});
+    fixture.info.tasks=[{key:"peer:3",title:"Read the public educational notes",state:"working",workers:["ana"],links:[]}];
+    await home.refresh();
+  },{name,role});
+  await menu(p,width);await p.locator('[data-anchor="member:ana"]').press("Enter");
+  const pane=p.locator(".ph-side"),title=pane.locator(".ph-heading h2"),body=pane.locator(".ph-content"),
+    task=body.getByText("Read the public educational notes",{exact:true}),back=pane.getByRole("button",{name:"Back",exact:true});
+  await task.waitFor({state:"attached"});
+  if(scale===2)await pane.evaluate(box=>{
+    const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
+  });
+  assert.equal(await title.textContent(),name);assert.equal(await pane.locator(".ph-heading small").textContent(),"Agent · "+role);
+  const taskButton=body.locator(".ph-task");await taskButton.focus();
+  const actual=await task.evaluate(el=>{
+    const body=el.closest(".ph-content"),panel=body.closest(".ph-panel"),space=panel.closest(".ph-space"),
+      button=el.closest(".ph-task"),text=el.firstChild;
+    const bounds=container=>{const r=container.getBoundingClientRect(),top=r.top+container.clientTop;
+      return {top,bottom:top+container.clientHeight};};
+    const visible=()=>{const b=bounds(body),p=bounds(panel),s=space.getBoundingClientRect();
+      return {top:Math.max(0,b.top,p.top,s.top),bottom:Math.min(innerHeight,b.bottom,p.bottom,s.bottom)};};
+    const unreadable=[];
+    for(const m of text.data.matchAll(/\S+/g)){
+      const range=document.createRange();range.setStart(text,m.index);range.setEnd(text,m.index+m[0].length);
+      const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height);
+      for(let i=0;i<pieces().length;i++){
+        for(const container of [body,panel]){
+          const r=pieces()[i],b=bounds(container),delta=r.top<b.top?Math.floor(r.top-b.top):r.bottom>b.bottom?Math.ceil(r.bottom-b.bottom):0;
+          if(delta)container.scrollBy({top:delta,behavior:"instant"});
+        }
+        // The participant workspace may itself be taller than a very short
+        // viewport. Reveal that viewport edge through the ordinary page scroll.
+        const r=pieces()[i],delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+        if(delta)scrollBy({top:delta,behavior:"instant"});
+        const after=pieces()[i],b=visible();
+        if(after.top<b.top-.5||after.bottom>b.bottom+.5)unreadable.push({word:m[0],glyphHeight:after.height,visibleHeight:b.bottom-b.top,top:after.top,bottom:after.bottom,clip:b});
+      }
+    }
+    const r=button.getBoundingClientRect(),b=visible(),top=Math.max(r.top,b.top),bottom=Math.min(r.bottom,b.bottom);
+    return {focused:button===document.activeElement,hit:bottom>top&&button.contains(document.elementFromPoint((r.left+r.right)/2,(top+bottom)/2)),
+      unreadable,bodyClient:body.clientHeight,bodyScroll:body.scrollHeight,bodyWidth:body.clientWidth,bodyX:body.scrollWidth,doc:document.documentElement.scrollWidth};
+  });
+  assert.ok(actual.focused&&actual.hit&&actual.unreadable.length===0&&actual.bodyX<=actual.bodyWidth&&actual.doc<=width,JSON.stringify(actual));
+  // Return from the public record without activating any task, link or write.
+  await back.focus();
+  const backHit=await back.evaluate(el=>{
+    const r=el.getBoundingClientRect(),panel=el.closest(".ph-panel").getBoundingClientRect();
+    return el===document.activeElement&&r.top>=Math.max(0,panel.top)-.5&&r.bottom<=Math.min(innerHeight,panel.bottom)+.5&&
+      el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  });
+  assert.ok(backHit);
+  assert.ok(await p.evaluate(()=>fixture.calls.every(r=>["channel-list","channel-read"].includes(r.op))));
+});
+
 test("Mobile viewer navigation, channel people and explicit zero states",async t=>{
   const p=await mount(t,320);
   await p.evaluate(()=>{
@@ -769,6 +830,239 @@ for(const width of [320,390,1280]){
     assert.equal(calls.at(-1),"");
   });
 }
+
+
+// Passive directory and public task metadata only. Never activate a channel,
+// member, task card, send, download or preview operation under test.
+async function passiveDirectory(t,width,long=false){
+  const p=await mount(t,width);
+  if(long){
+    await p.setViewportSize({width,height:480});
+    await p.evaluate(async()=>{
+      for(let id=3;id<=45;id++)fixture.info.channels.push({id,title:"Lesson "+id,revision:1,latest:0,updated_at:0});
+      await home.refresh();
+    });
+  }
+  await menu(p,width);
+  // Opening the compact directory restores the masthead. Its ResizeObserver
+  // updates --ph-top on a later frame; do not position a reader against a
+  // transient pane while the header is still settling.
+  await p.waitForFunction(()=>{
+    const root=document.querySelector("#participant-home"),pane=document.querySelector(".ph-list");
+    const header=document.querySelector("body > header"),r=pane.getBoundingClientRect();
+    const top=Math.ceil(root.getBoundingClientRect().top+scrollY);
+    const fitted=root.style.getPropertyValue("--ph-top")===top+"px";
+    const mark=JSON.stringify([top,r.top,r.bottom,pane.clientHeight,header.getBoundingClientRect().height]);
+    const previous=window.directoryLayout;
+    window.directoryLayout={mark,frames:previous?.mark===mark?previous.frames+1:1};
+    return fitted&&r.height>0&&header.getClientRects().length&&window.directoryLayout.frames>=3;
+  });
+  return p;
+}
+async function directoryGeometry(p,selector){return p.locator(selector).evaluate(el=>{
+  const list=document.querySelector(".ph-list"),r=el.getBoundingClientRect(),b=list.getBoundingClientRect();
+  return {focused:document.activeElement===el,scroll:list.scrollTop,top:r.top,bottom:r.bottom,
+    paneTop:b.top+list.clientTop,paneBottom:b.top+list.clientTop+list.clientHeight,height:innerHeight};
+});}
+async function noParticipantWrites(p){assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>!['channel-list','channel-read'].includes(c.op))),[]);}
+for(const width of [320,1180])test("Participant workspace · removed focused directory entry returns to visible safe search at "+width,async t=>{
+  const p=await passiveDirectory(t,width),row=p.locator('[data-anchor="channel:2"]');await row.focus();
+  const before=await directoryGeometry(p,'[data-anchor="channel:2"]');assert.ok(before.focused&&before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));
+  await p.evaluate(async()=>{fixture.info.channels.splice(1,1);await home.refresh();});
+  await row.waitFor({state:"detached"});const search=p.getByRole("searchbox");
+  assert.ok(await search.isVisible());await noParticipantWrites(p);
+  const after=await search.evaluate(el=>({focus:el===document.activeElement,tag:document.activeElement.tagName,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,height:innerHeight}));
+  assert.ok(after.focus&&after.top>=0&&after.bottom<=after.height,JSON.stringify({before,after}));
+});
+for(const width of [320,1180])test("Participant workspace · still-current formerly visible directory row remains visible after reorder at "+width,async t=>{
+  const p=await passiveDirectory(t,width,true),selector='[data-anchor="channel:20"]',row=p.locator(selector);
+  await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await directoryGeometry(p,selector);assert.ok(before.focused&&before.top>=before.paneTop&&before.bottom<=before.paneBottom&&before.scroll>0,JSON.stringify(before));
+  await p.evaluate(async()=>{const at=fixture.info.channels.findIndex(c=>c.id===20);fixture.info.channels.push(fixture.info.channels.splice(at,1)[0]);await home.refresh();});
+  const after=await directoryGeometry(p,selector);await noParticipantWrites(p);
+  assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({before,after}));
+});
+for(const width of [320,1180])test("Participant workspace · deliberate offscreen directory focus and scroll survives a passive update at "+width,async t=>{
+  const p=await passiveDirectory(t,width,true),selector='[data-anchor="channel:20"]',row=p.locator(selector);
+  await row.focus();await p.locator(".ph-list").evaluate(el=>el.scrollTop=0);
+  const before=await directoryGeometry(p,selector);assert.ok(before.focused&&before.top>before.paneBottom&&before.scroll===0,JSON.stringify(before));
+  await p.evaluate(async()=>{fixture.info.channels.find(c=>c.id===21).title="Changed lesson caption";await home.refresh();});
+  const after=await directoryGeometry(p,selector);await noParticipantWrites(p);
+  assert.ok(after.focused&&after.scroll===before.scroll&&after.top>after.paneBottom,JSON.stringify({before,after}));
+});
+for(const width of [320,1180])for(const mode of ["same","removed"])test("Participant workspace · public task focus "+mode+" during ordinary read at "+width,async t=>{
+  const p=await passiveDirectory(t,width);await p.locator('[data-anchor="tasks"]').press("Enter");
+  const row=p.locator('.ph-main [data-anchor="task:peer:3"]');await row.waitFor();await row.focus();
+  const before=await row.evaluate(el=>({focus:el===document.activeElement,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,h:innerHeight}));
+  assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
+  await p.evaluate(async mode=>{if(mode==="same")fixture.info.tasks[1].title="Updated title for unrelated task";else fixture.info.tasks.shift();await home.refresh();},mode);
+  if(mode==="same")await p.getByText("Updated title for unrelated task",{exact:true}).waitFor();else await row.waitFor({state:"detached"});
+  const after=await p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {tag:a.tagName,cls:a.className,id:a.id,anchor:a.dataset.anchor||"",top:r.top,bottom:r.bottom,h:innerHeight};});
+  await noParticipantWrites(p);
+  assert.ok((mode==="same"?after.anchor==="task:peer:3":after.id==="ph-current")&&after.top>=0&&after.bottom<=after.h,JSON.stringify({before,after}));
+});
+for(const width of [320,1180])test("Participant workspace · newer deliberate search focus survives a changed directory read at "+width,async t=>{
+  const p=await passiveDirectory(t,width),row=p.locator('[data-anchor="channel:2"]');await row.focus();
+  await p.evaluate(async()=>{fixture.info.channels.splice(1,1);const reading=home.refresh();document.querySelector('.ph-search input').focus();await reading;});
+  await row.waitFor({state:"detached"});assert.ok(await p.getByRole("searchbox").evaluate(el=>el===document.activeElement));await noParticipantWrites(p);
+});
+for(const width of [320,1180])test("Participant workspace · removed deliberately clipped directory row preserves scroll at "+width,async t=>{
+  const p=await passiveDirectory(t,width,true),selector='[data-anchor="channel:20"]',row=p.locator(selector);
+  await row.focus();await row.evaluate(el=>{
+    const list=document.querySelector(".ph-list"),r=el.getBoundingClientRect(),b=list.getBoundingClientRect();
+    list.scrollTop+=r.top-(b.bottom-8);
+  });
+  const before=await directoryGeometry(p,selector);assert.ok(before.focused&&before.scroll>50&&before.top<before.paneBottom&&before.bottom>before.paneBottom,JSON.stringify(before));
+  await p.evaluate(async()=>{fixture.info.channels.splice(fixture.info.channels.findIndex(c=>c.id===20),1);await home.refresh();});
+  await row.waitFor({state:"detached"});const search=p.getByRole("searchbox");assert.ok(await search.evaluate(el=>el===document.activeElement));
+  const after=await p.locator(".ph-list").evaluate(el=>el.scrollTop);assert.equal(after,before.scroll,JSON.stringify({before,after}));await noParticipantWrites(p);
+});
+async function passiveTaskDirectory(t,width){
+  const p=await mount(t,width);await p.setViewportSize({width,height:480});
+  await p.evaluate(async()=>{
+    fixture.info.tasks=Array.from({length:20},(_,i)=>({key:"peer:"+(i+1),title:"Lesson "+(i+1)+" reading notes",state:"open",workers:[],links:[]}));
+    await home.refresh();
+  });
+  await menu(p,width);await p.locator('[data-anchor="tasks"]').press("Enter");return p;
+}
+async function taskGeometry(p,selector){return p.locator(selector).evaluate(el=>{
+  const pane=document.querySelector(".ph-main .ph-content"),r=el.getBoundingClientRect(),b=pane.getBoundingClientRect();
+  return {focused:document.activeElement===el,scroll:pane.scrollTop,top:r.top,bottom:r.bottom,
+    paneTop:b.top+pane.clientTop,paneBottom:b.top+pane.clientTop+pane.clientHeight,height:innerHeight};
+});}
+for(const width of [320,1180])test("Participant workspace · moved visible same task remains keyboard visible after read at "+width,async t=>{
+  const p=await passiveTaskDirectory(t,width),selector='.ph-main [data-anchor="task:peer:10"]',row=p.locator(selector);
+  await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await taskGeometry(p,selector);assert.ok(before.focused&&before.scroll>50&&before.top>=before.paneTop&&before.bottom<=Math.min(before.paneBottom,before.height),JSON.stringify(before));
+  await p.evaluate(async()=>{fixture.info.tasks.push(fixture.info.tasks.splice(9,1)[0]);await home.refresh();});
+  const after=await taskGeometry(p,selector);assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=Math.min(after.paneBottom,after.height),JSON.stringify({before,after}));await noParticipantWrites(p);
+});
+for(const width of [320,1180])for(const mode of ["same","removed"])test("Participant workspace · "+mode+" deliberately clipped task preserves pane scroll at "+width,async t=>{
+  const p=await passiveTaskDirectory(t,width),selector='.ph-main [data-anchor="task:peer:10"]',row=p.locator(selector);
+  await row.focus();await row.evaluate(el=>{
+    const pane=document.querySelector(".ph-main .ph-content"),r=el.getBoundingClientRect(),b=pane.getBoundingClientRect();
+    pane.scrollTop+=r.top-b.top+r.height/2;
+  });
+  const before=await taskGeometry(p,selector);assert.ok(before.focused&&before.scroll>50&&before.top<before.paneTop&&before.bottom>before.paneTop,JSON.stringify(before));
+  await p.evaluate(async mode=>{if(mode==="same")fixture.info.tasks[15].title="Changed unrelated lesson";else fixture.info.tasks.splice(9,1);await home.refresh();},mode);
+  if(mode==="same")await p.getByText("Changed unrelated lesson",{exact:true}).waitFor();else await row.waitFor({state:"detached"});
+  const after=await taskGeometry(p,mode==="same"?selector:"#ph-current");
+  assert.ok(after.focused&&after.scroll===before.scroll&&(mode!=="same"||after.top<after.paneTop&&after.bottom>after.paneTop),JSON.stringify({before,after}));
+  await noParticipantWrites(p);
+});
+for(const width of [320,1180])test("Participant workspace · delayed stale directory read cannot repaint newer focus at "+width,async t=>{
+  const p=await passiveDirectory(t,width),row=p.locator('[data-anchor="channel:2"]');await row.focus();
+  await p.evaluate(()=>{fixture.oldRow=fixture.info.channels.splice(1,1)[0];fixture.holdDirectory=true;fixture.oldRead=home.refresh();});
+  await p.waitForFunction(()=>fixture.releaseDirectory);
+  await p.evaluate(async()=>{fixture.info.channels.splice(1,0,fixture.oldRow);await home.refresh();});
+  assert.ok(await row.evaluate(el=>el===document.activeElement));const search=p.getByRole("searchbox");await search.focus();
+  await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.oldRead;});
+  assert.ok(await row.isVisible());assert.ok(await search.evaluate(el=>el===document.activeElement));await noParticipantWrites(p);
+});
+for(const width of [320,1180])test("Participant workspace · deliberate outside focus during delayed metadata read remains current at "+width,async t=>{
+  const p=await passiveTaskDirectory(t,width),row=p.locator('.ph-main [data-anchor="task:peer:10"]');await row.focus();
+  await p.evaluate(()=>{fixture.info.tasks[15].title="Current changed lesson";fixture.holdDirectory=true;fixture.oldRead=home.refresh();});
+  await p.waitForFunction(()=>fixture.releaseDirectory);const outside=p.locator(".ph-main");await outside.focus();
+  assert.ok(await outside.isVisible()&&await outside.evaluate(el=>el===document.activeElement));
+  await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.oldRead;});
+  await p.getByText("Current changed lesson",{exact:true}).waitFor({state:"attached"});assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])for(const mode of ["tasks","person"])test("Pass116 diagnostic · Older passive paging retains keyboard context in "+mode+" at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{fixture.pages={
+  first:{tasks:[{key:"peer:3",title:"Current public note",workers:["ana"],state:"open"}],before:"10"},
+  "10":{tasks:[{key:"peer:8",title:"Earlier public note",workers:["ana"],state:"open"}],before:""}
+ };await home.refresh();});
+ await menu(p,width);
+ if(mode==="tasks")await p.locator('[data-anchor="tasks"]').press("Enter");
+ else await p.locator('[data-anchor="member:ana"]').press("Enter");
+ const pane=p.locator(mode==="tasks"?".ph-main":".ph-side"),older=pane.getByRole("button",{name:"Older tasks",exact:true});
+ await older.focus();assert.ok(await older.evaluate(el=>el===document.activeElement));
+ await older.press("Enter");await pane.getByText("Earlier public note",{exact:true}).waitFor();
+ const after=await pane.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect();return {owned:el.contains(a),tag:a.tagName,text:a.textContent,visible:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth};});
+ assert.ok(after.owned&&after.visible,JSON.stringify(after));
+ assert.ok(await p.evaluate(()=>fixture.calls.every(r=>["channel-list","channel-read"].includes(r.op))));
+});
+for(const width of [320,1180])test("Pass116 diagnostic · successive passive public Tasks refreshes retain exact row and fallback heading at "+width,async t=>{
+ const p=await mount(t,width);await menu(p,width);await p.locator('[data-anchor="tasks"]').press("Enter");
+ const target=p.locator('.ph-main [data-anchor="task:peer:3"]');await target.focus();const original=await target.elementHandle();
+ await p.evaluate(async()=>{fixture.info.tasks[1].title="Updated unrelated record";await home.refresh();});
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ await p.evaluate(async()=>{fixture.info.tasks[1].state="working";await home.refresh();});
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ await p.evaluate(async()=>{fixture.info.tasks.shift();await home.refresh();});
+ const heading=p.locator("#ph-current");assert.ok(await heading.evaluate(el=>el===document.activeElement));const first=await heading.elementHandle();
+ await p.evaluate(async()=>{fixture.info.tasks[0].title="Another changed record";await home.refresh();});
+ assert.ok(await first.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.ok(await p.evaluate(()=>fixture.calls.every(r=>["channel-list","channel-read"].includes(r.op))));
+});
+
+for(const width of [320,1180])for(const mode of ["tasks","person"])test("Pass116 diagnostic · delayed Older read respects newer deliberate outside focus in "+mode+" at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{fixture.pages={
+  first:{tasks:[{key:"peer:3",title:"Current public note",workers:["ana"],state:"open"}],before:"10"},
+  "10":{tasks:[{key:"peer:8",title:"Earlier public note",workers:["ana"],state:"open"}],before:""}
+ };await home.refresh();});
+ await menu(p,width);if(mode==="tasks")await p.locator('[data-anchor="tasks"]').press("Enter");else await p.locator('[data-anchor="member:ana"]').press("Enter");
+ const pane=p.locator(mode==="tasks"?".ph-main":".ph-side"),older=pane.getByRole("button",{name:"Older tasks",exact:true});
+ await p.evaluate(()=>{fixture.holdDirectory=true;});await older.focus();await older.press("Enter");
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ const outside=width<500?pane.getByRole("button",{name:mode==="tasks"?"Workspace":"Back",exact:true}):p.getByRole("searchbox");await outside.focus();
+ assert.ok(await outside.evaluate(el=>el===document.activeElement));
+ await p.evaluate(()=>fixture.releaseDirectory());await pane.getByText("Earlier public note",{exact:true}).waitFor();
+ assert.ok(await outside.evaluate(el=>el===document.activeElement));
+ assert.ok(await p.evaluate(()=>fixture.calls.every(r=>["channel-list","channel-read"].includes(r.op))));
+});
+
+for(const [width,zone,offset,hours] of [[320,"UTC",0,[12,13]],[1280,"UTC",0,[12,13]],
+  [320,"America/Los_Angeles",-8,[12,23]],[1280,"Asia/Tokyo",9,[1,13]]])test(
+  "Pass34 passive participant history separates same weekday and date in different years at "+width+" "+zone,async t=>{
+  const p=await mount(t,width,zone),at=(year,day,hour)=>Date.UTC(year,0,day,hour-offset)/1000;
+  const samples=[
+    {id:101,member_id:"ana",created_at:at(2018,1,hours[0]),body:"Earlier educational note."},
+    {id:102,member_id:"kai",created_at:at(2018,1,hours[1]),body:"Same earlier date."},
+    {id:103,member_id:"ana",created_at:at(2024,1,hours[0]),body:"A separate later learning note."},
+    {id:104,member_id:"kai",created_at:at(2024,1,hours[1]),body:"Same later date."},
+    {id:105,member_id:"ana",created_at:at(2024,2,hours[0]),body:"The following day."}
+  ];
+  if(offset)assert.notEqual(new Date(samples[0].created_at*1000).getUTCDate(),new Date(samples[1].created_at*1000).getUTCDate());
+  await p.evaluate(async rows=>{
+    fixture.messages[1]=rows.map(row=>({...row,kind:"group"}));
+    const group=fixture.info.channels.find(c=>c.id===1);
+    group.latest=rows.at(-1).id;group.updated_at=rows.at(-1).created_at;
+    fixture.calls.length=0;await home.refresh("chat");
+  },samples);
+  const feed=p.locator(".ph-main .ph-feed");
+  await feed.getByText(samples.at(-1).body,{exact:true}).waitFor();
+  const reading=()=>feed.evaluate(el=>[...el.children].map(row=>row.matches(".ph-day")?
+    {day:row.textContent}:{id:Number(row.dataset.message),time:row.querySelector("time").dateTime}));
+  const report=await reading();
+  const labels=await p.evaluate(rows=>{
+    const format=new Intl.DateTimeFormat([],{weekday:"short",month:"short",day:"numeric",year:"numeric"});
+    return [0,2,4].map(index=>format.format(rows[index].created_at*1000));
+  },samples);
+  const times=samples.map(row=>({id:row.id,time:new Date(row.created_at*1000).toISOString()}));
+  assert.deepEqual(report.filter(row=>row.id),times);
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(r=>r.op)),["channel-list","channel-read"]);
+  await fits(p);
+  const author=feed.locator('[data-message="101"] .ph-author');
+  await author.focus();const retained=await author.elementHandle();
+  assert.ok(await retained.evaluate(el=>el===document.activeElement));
+  await p.evaluate(async()=>{
+    fixture.messages[1].at(-1).body="An updated following-day note.";
+    fixture.info.channels.find(c=>c.id===1).updated_at++;
+    await home.refresh("chat");
+  });
+  await feed.getByText("An updated following-day note.",{exact:true}).waitFor();
+  assert.ok(await retained.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.deepEqual(await reading(),report);
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(r=>r.op)),["channel-list","channel-read","channel-list","channel-read"]);
+  // Same local calendar dates share a heading even across a UTC date boundary.
+  // Equal weekday/month/day strings in different years must stay distinct.
+  assert.deepEqual(report,[{day:labels[0]},times[0],times[1],{day:labels[1]},times[2],times[3],{day:labels[2]},times[4]]);
+});
 
 test("Refreshing a 200-post feed retains unchanged rows and refreshes the changed discussion",async t=>{
   const p=await mount(t,1280);
@@ -1063,4 +1357,66 @@ test("A slow guest preview clears on dismissal without losing the draft",async t
   await toggle.click();await p.evaluate(()=>fixture.finishPreview());await fits(p);
   assert.equal(await p.locator(".ph-frame .still-loading,.ph-frame img").count(),0);
   assert.equal(await urls(p),0);assert.equal(await draft.inputValue(),"An unsent idea");
+});
+
+for(const width of [320,1180])test("Public task detail never renders private commitment attribution at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   fixture.info.tasks[0].commitments=[{member:"ana",state:"changes",reviewer:"kai",at:1800000040,
+     body:"Nonpublic reviewer note"}];
+   await home.refresh();
+ });
+ await menu(p,width);await p.locator(".ph-list .ph-nav").filter({hasText:"Tasks"}).click();
+ await p.locator(".ph-main .ph-task").first().click();
+ const detail=p.locator(".ph-side");
+ await detail.getByText("Working on this",{exact:true}).waitFor();
+ assert.match(await detail.innerText(),/Ana Cruz/);
+ assert.doesNotMatch(await detail.innerText(),/Reviewed by|Handoff from|Nonpublic reviewer note|Participation/);
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"||c.op==="channel-read")));
+ await fits(p);
+});
+
+for(const width of [320,1180])test("Participant workspace · filtered directory Older read retains keyboard context at "+width,async t=>{
+ const p=await passiveDirectory(t,width);
+ await p.evaluate(async()=>{fixture.pages={
+  first:{tasks:[{key:"peer:3",title:"Current public note",workers:["ana"],state:"open"}],before:"10"},
+  "10":{tasks:[{key:"peer:8",title:"Earlier public note",workers:["ana"],state:"open"}],before:""}
+ };await home.refresh();});
+ const search=p.getByRole("searchbox");await search.fill("public note");
+ const list=p.locator(".ph-list"),older=list.getByRole("button",{name:"Older tasks",exact:true});await older.focus();
+ const before=await older.evaluate(el=>{const r=el.getBoundingClientRect(),pane=el.closest(".ph-list"),b=pane.getBoundingClientRect();return {focus:el===document.activeElement,visible:r.top>=Math.max(0,b.top+pane.clientTop)&&r.bottom<=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight)};});
+ assert.ok(before.focus&&before.visible,JSON.stringify(before));
+ await p.evaluate(()=>fixture.calls.length=0);await older.press("Enter");await list.getByText("Earlier public note",{exact:true}).waitFor();
+ const after=await search.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,tag:document.activeElement.tagName,visible:r.top>=0&&r.bottom<=innerHeight};});
+ assert.ok(after.focus&&after.visible,JSON.stringify({before,after}));assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-list").length),1);await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])for(const mode of ["visible","offscreen"])test("Participant workspace · filtered directory retained pager preserves "+mode+" reader intent at "+width,async t=>{
+ const p=await passiveDirectory(t,width);await p.setViewportSize({width,height:460});
+ await p.evaluate(async()=>{fixture.pages={first:{tasks:Array.from({length:30},(_,i)=>({key:"peer:"+(i+10),title:"Public note "+i,state:"open",workers:["ana"]})),before:"10"}};await home.refresh();});
+ const search=p.getByRole("searchbox");await search.fill("public note");
+ const list=p.locator(".ph-list"),older=list.getByRole("button",{name:"Older tasks",exact:true});
+ await older.focus();
+ if(mode==="offscreen")await list.evaluate(el=>el.scrollTop=0);
+ const geometry=el=>{const r=el.getBoundingClientRect(),pane=el.closest(".ph-list"),b=pane.getBoundingClientRect();return {focus:el===document.activeElement,y:pane.scrollTop,top:r.top,bottom:r.bottom,paneTop:b.top+pane.clientTop,paneBottom:b.top+pane.clientTop+pane.clientHeight};};
+ const before=await older.evaluate(geometry);
+ assert.ok(before.focus&&(mode==="offscreen"?before.top>=before.paneBottom:before.top>=before.paneTop&&before.bottom<=before.paneBottom),JSON.stringify(before));
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.pages.first.tasks[29].title="Public note updated";await home.refresh();});
+ const after=await older.evaluate(geometry);
+ assert.ok(after.focus&&(mode==="offscreen"?after.y===before.y&&after.top>=after.paneBottom:after.top>=after.paneTop&&after.bottom<=after.paneBottom),JSON.stringify({before,after}));
+ assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-list").length),1);await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])test("Participant workspace · delayed filtered directory Older read respects newer search focus at "+width,async t=>{
+ const p=await passiveDirectory(t,width);
+ await p.evaluate(async()=>{fixture.pages={
+  first:{tasks:[{key:"peer:3",title:"Current public note",workers:["ana"],state:"open"}],before:"10"},
+  "10":{tasks:[{key:"peer:8",title:"Earlier public note",workers:["ana"],state:"open"}],before:""}
+ };await home.refresh();});
+ const search=p.getByRole("searchbox");await search.fill("public note");const older=p.locator(".ph-list").getByRole("button",{name:"Older tasks",exact:true});
+ await p.evaluate(()=>{fixture.calls.length=0;fixture.holdDirectory=true;});await older.focus();await older.press("Enter");await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ await search.focus();await search.evaluate(el=>el.setSelectionRange(1,4,"backward"));assert.ok(await search.evaluate(el=>el===document.activeElement));
+ await p.evaluate(()=>fixture.releaseDirectory());await p.locator(".ph-list").getByText("Earlier public note",{exact:true}).waitFor();
+ assert.deepEqual(await search.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]),["public note",1,4,"backward",true]);
+ assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-list").length),1);await noParticipantWrites(p);
 });

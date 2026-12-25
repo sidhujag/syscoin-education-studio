@@ -235,11 +235,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   const revision=item=>item.revision?"Revision "+item.revision:item.version;
   const reference=item=>item.citation||line(item.key,item.title,revision(item)).replaceAll("@","＠");
-  function source(item){
+  function source(item,showChecked=true){
     const box=node("div","kb-source");
     if(item.source)box.append(item.scope==="Field report"?node("span","","Topic · "+item.source):
       citation(item.source,"Open source")||node("span","","Source · "+item.source));
-    if(item.checked)box.append(node("span","kb-meta","Checked "+item.checked));
+    if(showChecked&&item.checked)box.append(node("span","kb-meta","Checked "+item.checked));
     return box;
   }
   function jump(item,feedback,from){
@@ -277,7 +277,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     act("Copy reference",copy);
     detail.replaceChildren(intro,actions,feedback,node("p","kb-text",item.body||item.summary));
     if(item.example)detail.append(node("pre","kb-example",item.example));
-    if(item.source||item.checked)detail.append(source(item));
+    // For a public guide the introductory UTC date is the source check date.
+    const showSourceDate=item.scope!=="Public guide";
+    if(item.source||(showSourceDate&&item.checked))detail.append(source(item,showSourceDate));
     if(item.status!=="reference")detail.append(evidence(item));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
@@ -402,7 +404,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       more.hidden=!before;
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
       const handoff=ownsFocus();
-      status.textContent=list.childElementCount?"":term?"No matches. Try a shorter search.":kind==="contested"?"No disputed methods or tools.":"Nothing shared here yet.";
+      const empty=({method:"No methods found.",tool:"No tools found.",note:"No notes found.",
+        guide:"No guides found.",contested:"No disputed methods or tools."})[kind]||"Nothing shared here yet.";
+      status.textContent=list.childElementCount?"":data.total>0&&(initial||before)?"No results on this page.":
+        term?"No matches. Try a shorter search.":empty;
       if(handoff)(cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search).focus();
       if(saved){
         scroll.scrollTop=saved.offset;

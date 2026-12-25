@@ -344,11 +344,14 @@ def _linked_answer(db,now,event,member,answer):
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,origin["member_id"]))
 
 
-def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None):
+def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None):
     """Use the same visible receipts for scheduling, pagination and delivery."""
     if not _installed(db):
         return []
-    rows=db.execute("""SELECT r.*,m.id AS actor,e.member_id AS sender,e.created_at AS asked_at,
+    # An event cursor excludes older routes before their ancestry and holds
+    # are resolved. Ordinary pending reads still include all open work.
+    cursor=" AND r.event>:after" if after is not None else ""
+    rows=db.execute(f"""SELECT r.*,m.id AS actor,e.member_id AS sender,e.created_at AS asked_at,
                 parent.room AS return_room,
                 CASE WHEN r.answer IS NOT NULL THEN (
                     SELECT max(h.created_at)+1800 FROM org_chat_routes child JOIN org_events h ON h.id=child.event
@@ -376,7 +379,8 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
           AND ((r.answer IS NULL AND (r.room IS NOT NULL OR
                (:visibility AND parent.room IS NOT NULL AND e.created_at>:since)))
                OR (r.answer IS NOT NULL AND NOT reader))
-        ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,
+          {cursor}
+        ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,"after":after,
                 "since":now-1800,"visibility":group_status,
                 "rooms":store.compact(list(rooms)) if rooms is not None else None}).fetchall()
     if not include_waiting:

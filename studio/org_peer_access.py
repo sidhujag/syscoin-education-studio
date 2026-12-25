@@ -39,7 +39,7 @@ def register(db, applicant, tag):
         raise store.Conflict("Check the original operator binding.")
 
 
-def _placements(db, actors=None):
+def _placements(db, actors):
     """Current roster bindings and custody hints from the same arrival row.
 
     A hint can disqualify independence, never authorize it. Keep every state
@@ -48,21 +48,25 @@ def _placements(db, actors=None):
     """
     query = ("LEFT JOIN org_peer_operators o ON o.identity=a.identity"
              if installed(db, "org_peer_operators") else "LEFT JOIN (SELECT NULL operator) o ON 1")
-    # A narrow read needs only each supplied actor's latest application,
-    # including non-placed states. The normal board keeps its full cohort.
-    where, params = "a.member!=''", ()
-    if actors is not None:
-        where = """a.id IN (SELECT max(id) FROM org_arrivals
-            WHERE member IN (SELECT value FROM json_each(?)) GROUP BY member)"""
-        params = (store.compact(list(actors)),)
     arrivals, operators = {}, {}
     for member, identity, ref, state, sponsor, tag in db.execute(
             f"""SELECT a.member,a.identity,a.reference,a.state,a.sponsor,o.operator
                 FROM org_arrivals a JOIN org_members m ON m.id=a.member AND m.active
-                {query} WHERE {where} ORDER BY a.id""", params):
+                {query} WHERE a.id IN (SELECT max(id) FROM org_arrivals
+                    WHERE member IN (SELECT value FROM json_each(?)) GROUP BY member)
+                ORDER BY a.id""", (store.compact(list(actors)),)):
         arrivals[member] = identity,ref,state
         operators[member] = "hosted" if sponsor else tag if tag and tag!="0"*64 else "unattributed"
     return arrivals, operators
+
+
+def position_revisions(db, actors=None):
+    """Seat pins need only their active lineage; a placement stamp binds all revisions."""
+    if not installed(db, "org_peer_positions"):
+        return {}
+    where, params = ("", ()) if actors is None else (
+        " WHERE actor IN (SELECT value FROM json_each(?))", (store.compact(list(actors)),))
+    return dict(db.execute("SELECT actor,revision FROM org_peer_positions"+where,params))
 
 
 def active(db):
@@ -109,17 +113,17 @@ class Scope:
         self._retired_roots = (set(map(tuple,db.execute("""SELECT a.member,s.previous_key
             FROM org_founder_successions s JOIN org_arrivals a ON a.id=s.previous
             WHERE s.state='placed'"""))) if not narrow and installed(db,"org_founder_successions") else set())
+        # Every seat and executable grant uses only the current active
+        # roster. Historical attribution is explicit above; placement stamps
+        # bind their full revision ledger separately in the placement caller.
         self._members = ({r["id"]:r for r in _lineage} if narrow else
                          {r["id"]:r for r in db.execute(
-                             "SELECT id,name,rank,role,parent_id,sector,created_at FROM org_members WHERE active")})
-        self._arrivals, self._ops = _placements(db, self._members if narrow else None)
-        where, params = "", ()
-        if narrow:
-            where = " WHERE {} IN (SELECT value FROM json_each(?))"
-            params = (store.compact(list(self._members)),)
-        self._changes = (dict(db.execute("SELECT actor,revision FROM org_peer_positions"+where.format("actor"), params))
-                         if installed(db, "org_peer_positions") else {})
-        self._readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading"+where.format("member_id"), params)}
+                             f"""SELECT id,name,rank,role,parent_id,sector,created_at
+                                 FROM {org_roster.active_source(db)} WHERE active=1 ORDER BY rowid""")})
+        self._arrivals, self._ops = _placements(db, self._members)
+        self._changes = position_revisions(db,self._members)
+        self._readers = {r[0] for r in db.execute("""SELECT member_id FROM org_reading
+            WHERE member_id IN (SELECT value FROM json_each(?))""",(store.compact(list(self._members)),))}
         if not owner:
             # A paused collaboration grant stops work and chat mutations, not
             # passive replay of authored conversations for a current member.

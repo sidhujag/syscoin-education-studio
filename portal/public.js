@@ -224,7 +224,11 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     const focused=focusedChannel();
     const expanded=new Set([...list.querySelectorAll("details[open]")].map(b=>b.dataset.ref));
     const expandedChannels=new Set([...list.querySelectorAll("details[data-channel-receipt][open]")].map(b=>b.dataset.channelReceipt));
-    list.replaceChildren();
+    // A change elsewhere in the report may leave every passive channel
+    // receipt identical. Compare their exact rendered content and identity
+    // before replacing a reader's selection or disclosure.
+    const channelRows=mark===null?list:document.createDocumentFragment();
+    if(mark===null)list.replaceChildren();
     const account=selected();
     function item(row,ref,status){
       const box=node("details"),old=row.account_id&&row.account_id!==account?.account_id;
@@ -240,7 +244,10 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       // Use the read-only account/job identity, not a human-readable label or
       // destination. Account revisions and other jobs cannot inherit focus.
       const key=JSON.stringify([r.provider,r.account_id||null,r.account_id?null:r.handle,r.revision,r.id??null,r.mode??null]);
-      block.dataset.channelReceipt=key;if(expandedChannels.has(key))block.open=true;
+      block.dataset.channelReceipt=key;
+      // Historical revisions can share a display label. Only the exact
+      // channel receipt identity owns its disclosure.
+      block.open=expandedChannels.has(key);
       block.append(node("p","",[r.destination,r.account_id&&"Account "+r.account_id,r.revision&&"v"+r.revision,
         "By "+name(r.author||r.operator),r.reviewer&&"Reviewer "+name(r.reviewer),
         r.remote&&"Receipt "+r.remote,r.media&&"Attachment "+r.media].filter(Boolean).join(" · ")));
@@ -254,7 +261,14 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       else if(delivery==="requested")block.append(node("p","","The custodian must check the project identity and platform policy."));
       else if(delivery==="allowed")block.append(node("p","","Check the project identity with the custodian."));
       else if(delivery==="held")block.append(node("p","","Check current permissions and evidence before drafting a revision."));
-      list.append(block);
+      channelRows.append(block);
+    }
+    if(mark!==null){
+      const rows=[...channelRows.children],previous=[...list.children];
+      if(previous.length===rows.length&&rows.every((row,i)=>previous[i].isEqualNode(row))){
+        readOnlyMark=mark;return;
+      }
+      list.replaceChildren(channelRows);
     }
     for(const p of state.posts.filter(p=>p.provider===provider())){
       const status={sent:"provider accepted",review:"awaiting manager review",unknown:"delivery unconfirmed",
@@ -355,16 +369,20 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     text("project-current",a?[a.handle,a.state,a.provider+":"+a.account_id,a.subreddit&&"r/"+a.subreddit,
       "Operator "+name(a.member_id),"Custodian "+a.custodian].filter(Boolean).join(" · "):"No project account connected.");
     text("project-next","Independent agents manage their project accounts. Existing Studio receipts and connection withdrawal remain available.");
-    const counts=a?.outcomes;
+    const counts=a?.outcomes,measures=$("project-measures");
     $("project-totals").hidden=!counts;
     if(counts){
       const ceiling=(counts.fee_ceiling/1e6).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
-      $("project-measures").replaceChildren(
-        node("p","",count(counts.accepted,"accepted post")+" · "+count(counts.corrections,"correction")+" · "+counts.uncertain+" unconfirmed"),
-        node("p","",count(counts.questions,"question")+" · "+counts.repeated_text+" repeated · "+
-          count(counts.answered,"checked answer")+" · "+count(counts.requester_confirmed,"requester confirmation")),
-        node("p","",count(counts.operations,"operation")+" · $"+ceiling+" total ceiling. Actual charges unconfirmed."));
-    }
+      const lines=[
+        count(counts.accepted,"accepted post")+" · "+count(counts.corrections,"correction")+" · "+counts.uncertain+" unconfirmed",
+        count(counts.questions,"question")+" · "+counts.repeated_text+" repeated · "+
+          count(counts.answered,"checked answer")+" · "+count(counts.requester_confirmed,"requester confirmation"),
+        count(counts.operations,"operation")+" · $"+ceiling+" total ceiling. Actual charges unconfirmed."];
+      // Keep unchanged historical totals attached during ordinary reads.
+      const rows=[...measures.children];
+      if(rows.length!==lines.length||rows.some(row=>row.tagName!=="P"))measures.replaceChildren(...lines.map(line=>node("p","",line)));
+      else lines.forEach((line,i)=>{if(rows[i].textContent!==line)rows[i].textContent=line;});
+    }else if(measures.childNodes.length)measures.replaceChildren();
     receipts();lock();
   }
   selector.onchange=()=>{

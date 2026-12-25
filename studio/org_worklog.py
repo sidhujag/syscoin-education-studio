@@ -128,7 +128,7 @@ class View:
             if not current["active"]:
                 raise store.Conflict(_STALE)
         if access.active(db) and access.installed(db):
-            self._scope = scope or access.Scope(db, now, actor, owner=self.owner)
+            self._scope = scope or access.Scope(db, now, actor, owner=self.owner, read_only=self.owner)
             if not self.owner:
                 self._board = org_peers.Board(self._scope)
         self.projects = None

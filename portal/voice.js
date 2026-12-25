@@ -450,7 +450,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
       if(focused&&document.activeElement===document.body)focus($("close"));
       if(person){
         caller.setAttribute("aria-label","Call "+person.name);
-        caller.title="Private call with "+(person.avatar?"Anam":"OpenAI Live")+
+        caller.title="Private call with "+(person.avatar?(person.voiceProvider==="anam"?"Anam":"the agent’s own renderer"):"OpenAI Live")+
           " · Studio does not save call transcripts. The agent or provider may retain call media.";
       }
     }

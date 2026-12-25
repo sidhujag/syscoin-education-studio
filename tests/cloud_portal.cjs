@@ -1858,6 +1858,23 @@ async function resourcesPage(t,options={}){
   return {...scope,inventory,token,code};
 }
 
+
+for(const width of [320,1180])test("Resources · read without response identifies read-only retry at "+width,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  const before=reads.filter(x=>x==="resources").length;
+  handlers.resources=()=>"drop";
+  await p.locator("#resource-refresh").press("Enter");
+  await p.waitForSelector("#resource-body",{state:"hidden"});
+  await p.waitForSelector("#resource-refresh:enabled");
+  assert.equal(await p.textContent("#resource-status"),"Could not load Resources. Refresh to try again.");
+  assert.equal(reads.filter(x=>x==="resources").length,before+1);
+  handlers.resources=()=>inventory;
+  await p.locator("#resource-refresh").press("Enter");await p.waitForSelector("#resource-body");
+  assert.equal(await p.textContent("#resource-status"),"");
+  assert.equal(reads.filter(x=>x==="resources").length,before+2);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
@@ -16528,21 +16545,5 @@ for(const width of [320,1180])test("Workspace history · Back and Forward retain
   assert.ok(await p.locator("#workspace-work").evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
   await p.goForward();await p.waitForSelector("#activity:visible");
   assert.ok(await p.locator("#work-back").evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
-  assert.deepEqual(posts,[]);
-});
-
-for(const width of [320,1180])test("Resources · read without response identifies read-only retry at "+width,async t=>{
-  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
-  const before=reads.filter(x=>x==="resources").length;
-  handlers.resources=()=>"drop";
-  await p.locator("#resource-refresh").press("Enter");
-  await p.waitForSelector("#resource-body",{state:"hidden"});
-  await p.waitForSelector("#resource-refresh:enabled");
-  assert.equal(await p.textContent("#resource-status"),"Could not load Resources. Refresh to try again.");
-  assert.equal(reads.filter(x=>x==="resources").length,before+1);
-  handlers.resources=()=>inventory;
-  await p.locator("#resource-refresh").press("Enter");await p.waitForSelector("#resource-body");
-  assert.equal(await p.textContent("#resource-status"),"");
-  assert.equal(reads.filter(x=>x==="resources").length,before+2);
   assert.deepEqual(posts,[]);
 });

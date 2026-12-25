@@ -1286,6 +1286,195 @@ for(const width of [320,1180])test("Departments · filters and profiles use the 
   assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
 });
 
+
+for(const width of [320,1180])test("Team directory · filtered passive rows survive unrelated roster update at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width});
+  const roster=handlers.snapshot().members;
+  for(let i=0;i<25;i++)roster.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"coordinator",role:"Reviewer"});
+  await open();await p.fill("#find","Reader QA");
+  const rows=p.locator("#people > button");assert.equal(await rows.count(),25);
+  const focused=p.locator("#people [data-member=reader-12]");await focused.focus();
+  const old=await focused.elementHandle();
+  await p.evaluate(()=>{
+    window.directoryRemoved=0;
+    new MutationObserver(rs=>window.directoryRemoved+=rs.reduce((n,r)=>n+[...r.removedNodes].filter(e=>e.nodeName==="BUTTON").length,0))
+      .observe(document.querySelector("#people"),{childList:true});
+  });
+  const before=reads.length,stamp=await p.textContent("#sync");
+  roster.find(m=>m.id==="dev-1").name="Updated unrelated member";
+  await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById("sync").textContent!==s,stamp);
+  assert.equal(await p.evaluate(()=>directoryRemoved),0);
+  assert.ok(await old.evaluate(el=>el.isConnected&&document.activeElement===el));
+  assert.equal(await rows.count(),25);assert.equal(await p.textContent("#directory-count"),"25 of 28 members");
+  assert.deepEqual(reads.slice(before),["session","snapshot"]);
+  const member=roster.find(m=>m.id==="reader-12");
+  member.name="Reader QA revised";
+  await p.clock.fastForward(5200);await focused.getByText("Reader QA revised",{exact:true}).waitFor();
+  assert.ok(!await old.evaluate(el=>el.isConnected));
+  assert.ok(await focused.evaluate(el=>el===document.activeElement));
+  member.name="Different name";
+  await p.clock.fastForward(5200);await p.waitForSelector("#directory-count:text-is('24 of 28 members')");
+  assert.equal(await focused.count(),0);assert.ok(await p.locator("#find").evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team directory passive focus · clearing the last department after a read at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const members=handlers.snapshot().members;
+  members.push({id:"temporary",manager_id:"coordinator",sector:"temporary",name:"Temporary member",role:"Contributor"});
+  await open();
+  const filter=p.locator('#filters [data-group="temporary"]'),clear=p.locator("#directory-clear"),search=p.locator("#find");
+  await filter.click();
+  assert.ok(await clear.isVisible());
+  await clear.focus();
+  assert.ok(await clear.evaluate(el=>el===document.activeElement));
+  members.splice(members.findIndex(x=>x.id==="temporary"),1);
+  await p.clock.fastForward(5100);
+  await clear.waitFor({state:"hidden"});
+  assert.equal(await p.locator('#filters [aria-pressed=true]').getAttribute("data-group"),"");
+  assert.ok(await search.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight),"The removed reset control must return focus to the visible search");
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Team directory passive focus · removed directory card returns visible search at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const members=handlers.snapshot().members;
+  for(let i=0;i<48;i++)members.push({id:"person-"+i,manager_id:"eng",sector:"engineering",name:"Contributor "+i,role:"Contributor "+i});
+  await open();await p.click("#team-people");
+  const last=p.locator('#people [data-member="person-47"]'),search=p.locator("#find");
+  await last.focus();
+  assert.ok(await last.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+  assert.ok(await search.evaluate(el=>el.getBoundingClientRect().bottom<0));
+  members.splice(members.findIndex(x=>x.id==="person-47"),1);
+  await p.clock.fastForward(5100);
+  await last.waitFor({state:"detached"});
+  assert.ok(await search.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight),"The removed directory row must return focus to the visible search");
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Team directory passive focus · removed department filter returns visible Everyone at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const members=handlers.snapshot().members;
+  for(let i=0;i<64;i++)members.push({id:"person-"+i,manager_id:"eng",sector:"Department number "+i+(i===62?"":" with a long public department label"),name:"Contributor "+i,role:"Contributor "+i});
+  await open();
+  const last=p.locator('#filters [data-group="Department number 62"]'),everyone=p.locator('#filters [data-group=""]');
+  await last.focus();
+  await p.keyboard.press("Enter");
+  await p.setViewportSize({width,height:460});
+  await last.evaluate(el=>el.scrollIntoView({block:"center",inline:"center",behavior:"instant"}));
+  const geometry=el=>{const r=el.getBoundingClientRect(),box=el.closest("#filters").getBoundingClientRect();
+    return {focused:el===document.activeElement,visible:r.top>=0&&r.bottom<=innerHeight&&r.left>=Math.max(0,box.left)&&r.right<=Math.min(innerWidth,box.right),top:r.top,bottom:r.bottom,left:r.left,right:r.right};};
+  const previous=await last.evaluate(geometry),before=await everyone.evaluate(geometry);
+  assert.ok(previous.focused&&previous.visible&&!before.visible,JSON.stringify({previous,before}));
+  members.splice(members.findIndex(x=>x.id==="person-62"),1);
+  await p.clock.fastForward(5100);
+  await last.waitFor({state:"detached"});
+  const after=await everyone.evaluate(geometry);
+  assert.ok(after.focused&&after.visible,JSON.stringify({before,after}));
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Team directory passive focus · quiet roster update respects surviving search at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const members=handlers.snapshot().members;
+  members.push({id:"temporary",manager_id:"coordinator",sector:"temporary",name:"Temp member",role:"Contributor"});
+  await open();
+  const filter=p.locator('#filters [data-group="temporary"]'),search=p.locator("#find");
+  await filter.click();
+  await search.focus();await search.fill("Temp");
+  await search.evaluate(el=>el.setSelectionRange(1,3));
+  members.splice(members.findIndex(x=>x.id==="temporary"),1);
+  await p.clock.fastForward(5100);
+  await filter.waitFor({state:"detached"});
+  assert.ok(await search.evaluate(el=>el===document.activeElement&&el.value==="Temp"&&el.selectionStart===1&&el.selectionEnd===3));
+  assert.ok(await p.locator("#directory-clear").isVisible());
+  assert.match(await p.textContent("#people"),/No matching members/);
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+test("Team directory passive focus · a retained reset control stays focused on quiet read",async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width:320});
+  const members=handlers.snapshot().members;
+  await open();
+  await p.locator('#filters [data-group="engineering"]').click();
+  const clear=p.locator("#directory-clear");
+  await clear.focus();
+  members[2].name="Alex Rivera";
+  await p.clock.fastForward(5100);
+  await p.getByText("Alex Rivera",{exact:true}).waitFor();
+  assert.ok(await clear.evaluate(el=>el===document.activeElement&&!el.hidden));
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team directory passive focus · filtered focus stays visible when unrelated matching rows are inserted above at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});const members=handlers.snapshot().members;
+ for(let i=0;i<30;i++)members.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+ await p.setViewportSize({width,height:460});await open();await p.fill("#find","Reader QA");
+ const target=p.locator('#people [data-member="reader-12"]');await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await target.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom}));assert.ok(before.top>=0&&before.bottom<=460,JSON.stringify(before));
+ members.splice(3,0,...Array.from({length:15},(_,i)=>({id:"added-"+i,name:"Reader QA added "+i,sector:"testing",manager_id:"eng",role:"Reviewer"})));
+ await p.clock.fastForward(5200);await p.locator('#people [data-member="added-14"]').waitFor();
+ const after=await target.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:document.activeElement===el}));
+ assert.deepEqual(posts,[]);assert.ok(after.focus&&after.top>=0&&after.bottom<=460,JSON.stringify({before,after}));
+});
+for(const width of [320,1180])test("Team directory passive focus · clipped same card survives substantive quiet read without deliberate scroll loss at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});const members=handlers.snapshot().members;
+ for(let i=0;i<30;i++)members.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+ await p.setViewportSize({width,height:460});await open();await p.fill("#find","Reader QA");
+ const target=p.locator('#people [data-member="reader-12"]');await target.focus();const before=await target.evaluate(el=>{window.scrollBy(0,el.getBoundingClientRect().bottom-10);const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,bottom:r.bottom};});
+ assert.ok(before.top<0&&before.bottom>0,JSON.stringify(before));members.find(m=>m.id==="reader-13").name="Reader QA revised";
+ await p.clock.fastForward(5200);await p.locator('#people [data-member="reader-13"]').getByText("Reader QA revised",{exact:true}).waitFor();
+ const after=await target.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:document.activeElement===el}));
+ assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Team directory passive focus · delayed removal does not steal newer search and selection at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});const base=handlers.snapshot,members=base().members;
+ await open();await p.click("#team-people");await p.locator('#people [data-member="eng"]').focus();
+ const pending=Promise.withResolvers(),begun=Promise.withResolvers();handlers.snapshot=()=>{begun.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(5200);await begun.promise;const search=p.locator("#find");await search.fill("Alex");await search.focus();await search.evaluate(el=>el.setSelectionRange(1,3,"backward"));
+ members.splice(members.findIndex(m=>m.id==="eng"),1);handlers.snapshot=base;pending.resolve(base());await tick;
+ await p.waitForSelector('#members:text-is("2")');assert.deepEqual(await search.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]),["Alex",1,3,"backward",true]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Independent short Team passive · retained reset must not drift out of view at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});const members=handlers.snapshot().members;
+ await p.setViewportSize({width,height:340});await open();await p.fill("#find","Alex");
+ const clear=p.locator("#directory-clear");await clear.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await clear.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,y:scrollY}));assert.ok(before.top>=0&&before.bottom<=340,JSON.stringify(before));
+ const filtered=p.locator('#people [data-member="dev-1"]'),node=await filtered.elementHandle();
+ for(let i=0;i<50;i++)members.push({id:"extra-"+i,name:"Reader "+i,sector:"Department label "+i+" with a long name for the department",manager_id:"eng",role:"Reviewer"});
+ await p.clock.fastForward(5200);await p.locator('#filters [data-group="Department label 49 with a long name for the department"]').waitFor();
+ assert.ok(await node.evaluate(el=>el.isConnected));
+ const after=await clear.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,y:scrollY,focus:el===document.activeElement}));
+ assert.ok(after.focus&&after.top>=0&&after.bottom<=340,JSON.stringify({before,after}));
+ assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Independent short Team passive · clipped reset preserves deliberate scroll at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});const members=handlers.snapshot().members;
+ for(let i=0;i<24;i++)members.push({id:"extra-"+i,name:"Reader "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+ await p.setViewportSize({width,height:340});await open();await p.fill("#find","Reader");
+ const clear=p.locator("#directory-clear");await clear.focus();
+ const before=await clear.evaluate(el=>{window.scrollBy(0,el.getBoundingClientRect().bottom-10);const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,y:scrollY};});
+ assert.ok(before.top<0&&before.bottom>0,JSON.stringify(before));
+ members.find(m=>m.id==="extra-12").name="Reader revised";
+ await p.clock.fastForward(5200);await p.getByText("Reader revised",{exact:true}).waitFor();
+ const after=await clear.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,y:scrollY,focus:el===document.activeElement}));
+ assert.ok(after.focus&&Math.abs(after.y-before.y)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const direction of ["insert","remove"])test("Team directory passive focus · fractional viewport edge is fully revealed after "+direction+" at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});const members=handlers.snapshot().members;
+  const adding=direction==="insert";
+  for(let i=0;i<(adding?30:32);i++)members.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"eng",role:"Reviewer"});
+  await p.setViewportSize({width,height:460});await open();await p.fill("#find","Reader QA");
+  const target=p.locator('#people [data-member="reader-'+(adding?12:20)+'"]');
+  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const bounds=()=>target.evaluate(el=>({y:scrollY,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,focus:el===document.activeElement}));
+  const before=await bounds();assert.ok(before.focus&&before.top>=0&&before.bottom<=460,JSON.stringify(before));
+  if(adding)members.splice(3,0,...Array.from({length:9},(_,i)=>({id:"added-"+i,name:"Reader QA added "+i,sector:"testing",manager_id:"eng",role:"Reviewer"})));
+  else members.splice(3,7);
+  await p.clock.fastForward(5200);
+  if(adding)await p.locator('#people [data-member="added-8"]').waitFor();
+  else await p.locator('#people [data-member="reader-0"]').waitFor({state:"detached"});
+  const after=await bounds();assert.ok(after.focus&&after.top>=0&&after.bottom<=460,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Team hierarchy · wide and deep reporting without losing activity or focus at "+width,async t=>{
   const {p,open,handlers,posts,reads}=await portal(t,{width});
   const roster=handlers.snapshot().members;
@@ -9426,6 +9615,115 @@ function inspectionReceipt(member,route="lab:local-one"){
       {kind:"helper",attempts:1,unknown:1,outcomes:0,reported_micros:null},
       {kind:"ordinary",attempts:2,unknown:1,unallocated_attempts:1,outcomes:0,reported_micros:50000}]};
 }
+
+
+for(const width of [320,1180])test("Member inspection · keyboard refresh recovery at "+width,async t=>{
+  const {p,handlers,posts,reads}=await inspectionChat(t,width);
+  handlers["member-inspection"]=member=>inspectionReceipt(member);
+  await p.fill("#draft","Keep this draft.");await p.click("#member-inspection > summary");
+  const report=p.locator("#inspection-report");
+  await report.getByText("Agent-managed model",{exact:true}).waitFor();
+  const retry=p.locator("#inspection-refresh"),status=p.locator("#inspection-status");
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers["member-inspection"]=()=>{started.resolve();return pending.promise;};
+  await retry.focus();await p.keyboard.press("Enter");await started.promise;
+  pending.resolve({status:503,error:"Unavailable"});
+  await status.getByText(/Refresh to retry/).waitFor();
+  assert.ok(await retry.evaluate(el=>document.activeElement===el),await p.evaluate(()=>document.activeElement.tagName));
+  handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:recovered");
+  await p.keyboard.press("Enter");await report.getByText(/#7 · lab:recovered/).waitFor({state:"attached"});
+  assert.ok(await retry.evaluate(el=>document.activeElement===el));
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Member inspection · delayed refresh does not move newer focus at "+width,async t=>{
+  const {p,handlers,posts,reads}=await inspectionChat(t,width);
+  handlers["member-inspection"]=member=>inspectionReceipt(member);
+  await p.fill("#draft","Keep this draft.");await p.click("#member-inspection > summary");
+  const report=p.locator("#inspection-report");
+  await report.getByText("Agent-managed model",{exact:true}).waitFor();
+  const refresh=p.locator("#inspection-refresh");
+  const summary=p.locator("#member-inspection > summary");
+  for(const failure of [true,false]){
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    let person;
+    handlers["member-inspection"]=member=>{person=member;started.resolve();return pending.promise;};
+    await refresh.focus();await p.keyboard.press("Enter");await started.promise;
+    await summary.focus();assert.ok(await summary.evaluate(el=>el===document.activeElement));
+    pending.resolve(failure?{status:503,error:"Unavailable"}:inspectionReceipt(person,"lab:recovered"));
+    await p.waitForSelector("#inspection-refresh:enabled");
+    assert.ok(await summary.evaluate(el=>el===document.activeElement));
+  }
+  assert.equal(reads.filter(op=>op==="member-inspection").length,3);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Member inspection · short viewport rejects wrong benign receipt and returns visible retry at "+width,async t=>{
+ const {p,handlers,posts}=await inspectionChat(t,width);await p.setViewportSize({width,height:340});
+ handlers["member-inspection"]=member=>inspectionReceipt(member);await p.click("#member-inspection > summary");
+ const refresh=p.locator("#inspection-refresh"),report=p.locator("#inspection-report"),status=p.locator("#inspection-status");
+ await report.getByText("Agent-managed model",{exact:true}).waitFor();
+ await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await refresh.boundingBox();assert.ok(before.y>=0&&before.y+before.height<=340,JSON.stringify(before));
+ handlers["member-inspection"]=()=>inspectionReceipt("dev-1","lab:wrong benign receipt");
+ await p.keyboard.press("Enter");await status.getByText(/Refresh to retry/).waitFor();
+ assert.equal(await report.textContent(),"");assert.ok(await refresh.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+ handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:recovered");await p.keyboard.press("Enter");await report.getByText(/#7 · lab:recovered/).waitFor({state:"attached"});
+ assert.ok(await refresh.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));assert.deepEqual(posts,[]);
+});
+
+async function inspectionScrollFixture(t,width,height){
+ const page=await inspectionChat(t,width),{p,handlers}=page;await p.setViewportSize({width,height});
+ handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:initial");await p.click("#member-inspection > summary");
+ const pane=p.locator("#person-more"),refresh=p.locator("#inspection-refresh"),status=p.locator("#inspection-status"),report=p.locator("#inspection-report");
+ await report.getByText(/#7 · lab:initial/).waitFor({state:"attached"});
+ await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const position=()=>refresh.evaluate(el=>{const pane=document.querySelector("#person-more"),r=el.getBoundingClientRect(),p=pane.getBoundingClientRect();return {scroll:pane.scrollTop,top:r.top,bottom:r.bottom,clipTop:p.top+pane.clientTop,clipBottom:p.top+pane.clientTop+pane.clientHeight,focus:document.activeElement===el};});
+ const before=await position();assert.ok(before.focus&&before.top>=before.clipTop-1&&before.bottom<=before.clipBottom+1,JSON.stringify(before));
+ return {...page,pane,refresh,status,report,position};
+}
+// Keep the desktop out-of-view case short enough to establish the strict geometry precondition.
+for(const [width,height,mode] of [[320,340,"out of view"],[320,340,"partly clipped"],[1180,260,"out of view"],[1180,280,"partly clipped"]])test("Member inspection · deliberate "+mode+" scroll while refresh pending stays in place at "+width+"x"+height,async t=>{
+ const {p,pane,refresh,status,report,handlers,posts,position}=await inspectionScrollFixture(t,width,height);
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+ if(mode==="out of view"){
+   const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-3000);await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);
+ }else{
+   await refresh.evaluate(el=>{const pane=document.querySelector("#person-more"),p=pane.getBoundingClientRect(),r=el.getBoundingClientRect();pane.scrollTop+=r.bottom-(p.top+pane.clientTop+pane.clientHeight)-8;});
+ }
+ const before=await position();if(mode==="out of view")assert.ok(before.scroll===0&&before.top>=before.clipBottom,JSON.stringify(before));
+ else assert.ok(before.top<before.clipBottom&&before.bottom>before.clipBottom,JSON.stringify(before));
+ assert.ok(await status.evaluate(el=>el===document.activeElement));pending.resolve(inspectionReceipt(actor,"lab:updated benign receipt"));await report.getByText(/#7 · lab:updated benign receipt/).waitFor({state:"attached"});
+ const after=await position();assert.ok(after.focus&&Math.abs(after.scroll-before.scroll)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Member inspection · ordinary visible keyboard recovery retains visible refresh at "+width+"x"+height,async t=>{
+ const {p,refresh,status,report,handlers,posts,position}=await inspectionScrollFixture(t,width,height);
+ for(const failure of [true,false]){
+   const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
+   await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+   pending.resolve(failure?{status:503,error:"Unavailable"}:inspectionReceipt(actor,"lab:recovered benign receipt"));
+   if(failure)await status.getByText(/Refresh to retry/).waitFor();else await report.getByText(/#7 · lab:recovered benign receipt/).waitFor({state:"attached"});
+   const after=await position();assert.ok(after.focus&&after.top>=after.clipTop-1&&after.bottom<=after.clipBottom+1,JSON.stringify(after));
+ }
+ assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,340],[1180,280]])for(const mode of ["initially clipped","pending failure"])test("Member inspection · "+mode+" preserves deliberately chosen profile position at "+width+"x"+height,async t=>{
+ const {p,pane,refresh,status,report,handlers,posts,position}=await inspectionScrollFixture(t,width,height);
+ if(mode==="initially clipped"){
+   await refresh.evaluate(el=>{const pane=document.querySelector("#person-more"),p=pane.getBoundingClientRect(),r=el.getBoundingClientRect();pane.scrollTop+=r.bottom-(p.top+pane.clientTop+pane.clientHeight)-8;});
+   const clipped=await position();assert.ok(clipped.focus&&clipped.top<clipped.clipBottom&&clipped.bottom>clipped.clipBottom,JSON.stringify(clipped));
+ }
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+ if(mode==="pending failure"){
+   const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-3000);await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);
+ }
+ const before=await position();pending.resolve(mode==="pending failure"?{status:503,error:"Unavailable"}:inspectionReceipt(actor,"lab:updated benign receipt"));
+ if(mode==="pending failure")await status.getByText(/Refresh to retry/).waitFor();else await report.getByText(/#7 · lab:updated benign receipt/).waitFor({state:"attached"});
+ const after=await position();assert.ok(after.focus&&Math.abs(after.scroll-before.scroll)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,1180])test("Member inspection · owner only, explicit reads preserve chat at "+width,async t=>{
   const {p,handlers,reads,posts}=await inspectionChat(t,width);

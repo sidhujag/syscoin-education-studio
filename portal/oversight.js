@@ -264,8 +264,13 @@ function report(data){
 // the request even if the owner returns to the same member before it resolves.
 export function memberInspection(api,member){
   const panel=$("member-inspection"),status=$("inspection-status");
-  const body=$("inspection-report"),refresh=$("inspection-refresh");
+  const body=$("inspection-report"),refresh=$("inspection-refresh"),pane=$("person-more");
   let generation=0;
+  function fullyVisible(control){
+    const r=control.getBoundingClientRect(),box=pane.getBoundingClientRect();
+    const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
+    return r.height>0&&r.top>=Math.max(0,top)-1&&r.bottom<=Math.min(innerHeight,bottom)+1;
+  }
   function clear(){
     generation++;panel.open=false;status.textContent="";body.replaceChildren();refresh.disabled=false;
   }
@@ -279,17 +284,36 @@ export function memberInspection(api,member){
     if(!actor||!panel.open||panel.hidden||refresh.disabled)return;
     const key=++generation;
     const current=()=>generation===key&&actor===member()&&panel.open&&!panel.hidden;
-    refresh.disabled=true;status.textContent="Checking…";body.replaceChildren();
+    const restore=document.activeElement===refresh,wasVisible=restore&&fullyVisible(refresh);
+    status.textContent="Checking…";
+    // Disable duplicate reads without discarding the keyboard's return
+    // point. A deliberate move elsewhere takes precedence over recovery.
+    if(restore){status.tabIndex=-1;status.focus({preventScroll:true});}
+    refresh.disabled=true;body.replaceChildren();
+    const parkedScroll=wasVisible?pane.scrollTop:0;
+    let reveal=false;
+    // Read the return point before changing the result. If the reader moved
+    // the pane so the owned status or Refresh is clipped, keep that position
+    // rather than scrolling back merely because keyboard focus is restored.
+    const ownsVisiblePosition=()=>wasVisible&&document.activeElement===status&&
+      (Math.abs(pane.scrollTop-parkedScroll)<1||fullyVisible(status)&&fullyVisible(refresh));
     try{
       const data=await api("member-inspection",null,"&member="+encodeURIComponent(actor));
       if(!current())return;
       if(data.member!==actor)throw Error();
+      reveal=ownsVisiblePosition();
       body.replaceChildren(...report(data));
       status.textContent="As of "+stamp(data.as_of);
     }catch{
-      if(current())status.textContent="Couldn’t verify this profile. Refresh to retry.";
+      if(current()){reveal=ownsVisiblePosition();status.textContent="Couldn’t verify this profile. Refresh to retry.";}
     }finally{
-      if(current())refresh.disabled=false;
+      if(current()){
+        refresh.disabled=false;
+        if(restore&&document.activeElement===status){
+          refresh.focus({preventScroll:true});
+          if(reveal&&!fullyVisible(refresh))refresh.scrollIntoView({block:"nearest",behavior:"instant"});
+        }
+      }
     }
   }
   panel.ontoggle=()=>panel.open?read():clear();

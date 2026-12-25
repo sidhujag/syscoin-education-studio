@@ -697,3 +697,31 @@ for(const [width,height,scale] of [
   await check(p,"pass30-saved-graph-"+width+"-"+height+"-"+scale);
   assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
 });
+
+for(const width of [320,1180])for(const mode of ["siblings","exact keys"])test("Independent P62 passive nested table labels · "+mode+" at "+width,async t=>{
+  const table=v=>({columns:["Observation","Count"],rows:[[v,1],[v+" follow-up",2]]});
+  const data=mode==="siblings"?{report:{baseline_comparison:table("Baseline"),current_comparison:table("Current")}}:
+    {report:{"café":table("Baseline"),"cafe\u0301":table("Current")}};
+  const expected=mode==="siblings"?["Baseline comparison","Current comparison"]:
+    ['"caf\\u00e9"','"cafe\\u0301"'];
+  const p=await mount(t,width,{summary:"Saved educational comparisons",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");const tables=p.locator(".ap-result table");await tables.first().waitFor();
+  assert.equal(await tables.count(),2);
+  const observed=await tables.evaluateAll(els=>els.map(el=>({name:el.ariaLabel,region:el.parentElement.ariaLabel,cells:[...el.querySelectorAll("td")].map(td=>td.textContent)})));
+  console.log("NESTED_TABLE_ACCESSIBLE_LABELS",JSON.stringify({width,mode,observed,genericAX:await p.getByRole("table",{name:"Data table",exact:true}).count()}));
+  assert.deepEqual(observed.map(t=>t.cells),[["Baseline","1","Baseline follow-up","2"],["Current","1","Current follow-up","2"]]);
+  assert.deepEqual(observed.map(t=>t.name),expected);
+  const ax=await p.context().newCDPSession(p);const tree=await ax.send("Accessibility.getFullAXTree");await ax.detach();
+  const names=role=>tree.nodes.filter(n=>!n.ignored&&n.role?.value===role).map(n=>n.name?.value);
+  assert.deepEqual(names("table").sort(),[...expected].sort());
+  assert.deepEqual(names("region").filter(n=>n?.endsWith(" scroll area")).sort(),expected.map(n=>n+" scroll area").sort());
+  for(const [i,name] of expected.entries()){
+    assert.equal(await p.getByRole("table",{name,exact:true}).count(),1);
+    const region=p.getByRole("region",{name:name+" scroll area",exact:true});assert.equal(await region.count(),1);
+    await region.focus();await region.scrollIntoViewIfNeeded();assert.ok(await region.evaluate(e=>e===document.activeElement));
+    assert.equal(await region.getByRole("cell").first().textContent(),i?"Current":"Baseline");
+  }
+  await check(p,"p62-nested-table-visible-"+width+"-"+mode.replaceAll(" ","-"));
+  await p.locator(".ap-json summary").press("Enter");assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  await check(p,"p62-nested-table-"+width+"-"+mode.replaceAll(" ","-"));assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+});

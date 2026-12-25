@@ -349,7 +349,7 @@ function resultBody(result,choose){
       if(!depth&&choose&&key==="before"&&typeof item==="string"&&(!item||actions.some(a=>a.arguments.before===item)))continue;
       const detail=node("dd"),fact=names.get(key);
       const time=(!depth||depth===2&&inArray)&&times.has(key)&&timestamp(item);
-      detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null,undefined,depth===0?fact.name:null));
+      detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null,undefined,fact.name));
       const plain=key==="items"&&!fact.exact&&detail.firstElementChild?.classList.contains("ap-articles");
       values.append(node("dt",[plain?"ap-articles-label":"",fact.exact?"ap-exact-key":""].filter(Boolean).join(" "),fact.name),detail);
     }

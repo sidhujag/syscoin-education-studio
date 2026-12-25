@@ -8919,15 +8919,23 @@ for(const [width,height,scale,compact] of [
     };
     if(compact&&detail.work.story.subtitles){
       // Genuine Tab from an inert citation, then native keyboard selection.
-      // Typeahead is platform-dependent; exercise every adjacent native option.
+      // Chromium's macOS desktop select may route arrow keys to its native
+      // popup without committing an option. Native typeahead commits the same
+      // exact options there; Linux native adjacent arrows are reliable.
       await panel.locator("a").last().focus();await p.keyboard.press("Tab");
       await assertLegible(detail.work.media.languages[0],"Original caption");
+      const chooseTag=async(tag,key)=>{
+        if(process.platform==="darwin"){
+          await p.waitForTimeout(1100); // native typeahead's previous prefix expires
+          await p.keyboard.type(tag==="und"?"unspecified":tag);
+        }else await p.keyboard.press(key);
+      };
       for(const tag of detail.work.media.languages.slice(1)){
-        await p.keyboard.press("ArrowDown");await assertLegible(tag,"Translated caption");
+        await chooseTag(tag,"ArrowDown");await assertLegible(tag,"Translated caption");
         assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.subtitles[tag]);
         assert.deepEqual(await panel.locator("ol li small").allTextContents(),metadata);
       }
-      await p.keyboard.press("Home");await assertLegible(detail.work.media.languages[0],"Original caption");
+      await chooseTag(detail.work.media.languages[0],"Home");await assertLegible(detail.work.media.languages[0],"Original caption");
     }
     assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.frames.map(f=>f.caption));
     if(detail.work.story.subtitles?.es){
@@ -10174,9 +10182,15 @@ for(const [width,height,mode,scale=2] of [[320,240,"owned"],[568,300,"owned"],[1
   }else assert.ok(await refresh.evaluate(e=>e.disabled&&!e.hasAttribute("aria-disabled")));
   if(["wheel","return","key"].includes(mode)){
     await p.mouse.move(width/2,height/2);
-    if(mode==="key")await p.keyboard.press("ArrowDown");
-    else await p.mouse.wheel(0,-8);
-    await p.waitForFunction(({y,key})=>key?scrollY>y:scrollY<y,{y:before.scroll,key:mode==="key"});await p.waitForTimeout(120);
+    if(mode==="key"){
+      // A native ArrowDown may still be decelerating when its first motion
+      // is observed. Record the actual completed gesture before settlement.
+      await p.evaluate(()=>{window.pass48KeyEnd=null;window.addEventListener("scrollend",e=>{if(e.isTrusted)window.pass48KeyEnd=scrollY;},{passive:true});});
+      await p.keyboard.press("ArrowDown");
+    }else await p.mouse.wheel(0,-8);
+    await p.waitForFunction(({y,key})=>key?scrollY>y:scrollY<y,{y:before.scroll,key:mode==="key"});
+    if(mode==="key")await p.waitForFunction(y=>window.pass48KeyEnd>y&&scrollY===window.pass48KeyEnd,before.scroll);
+    else await p.waitForTimeout(120);
     const moved=await geometry();assert.ok(moved.focus&&moved.full&&moved.scroll!==before.scroll,JSON.stringify(moved));
     if(mode==="return"){
       await p.mouse.wheel(0,8);await p.waitForFunction(y=>scrollY===y,before.scroll);await p.waitForTimeout(120);
@@ -26889,6 +26903,42 @@ for(const width of [320,1180])for(const mode of ["outside focus","status refocus
  assert.deepEqual(posts,[]);assert.deepEqual(queries,[null,"13"]);
 });
 
+// The same parked viewport can be reached after actual reader motion. On
+// compact enlarged text the next safe launcher is a different physical row.
+for(const height of [240,340])for(const mode of ["stationary","wheel return"])test("Shared resource keyboard · enlarged edge reader "+mode+" at 320×"+height,async t=>{
+ const f=await sharedUsePage(t,{width:320}),{p,panel,cards,queries,posts,page,previous}=f;
+ await p.setViewportSize({width:320,height});
+ await panel.evaluate(el=>{const all=[el,...el.querySelectorAll("*")],sizes=all.map(x=>parseFloat(getComputedStyle(x).fontSize));all.forEach((x,i)=>x.style.fontSize=(2*sizes[i])+"px");});
+ await pauseAfterSetup(p);
+ const older=p.locator("#uses-older"),status=p.locator("#uses-status"),refresh=p.locator("#uses-refresh");
+ await focusReceipt(older);const centered=await receiptFocus(older),delta=Math.floor(height-12-centered.bottom);
+ assert.ok(delta>8,JSON.stringify(centered));
+ await p.evaluate(()=>{window.receiptWheels=[];document.addEventListener("wheel",e=>{if(e.isTrusted)receiptWheels.push(e.deltaY);},{capture:true,passive:true});});
+ async function wheel(amount,y,eventCount){
+  await p.mouse.wheel(0,amount);
+  await p.waitForFunction(({y,eventCount})=>scrollY===y&&receiptWheels.length===eventCount,{y,eventCount});
+  await p.clock.runFor(50);assert.equal(await p.evaluate(()=>scrollY),y);
+ }
+ const initial=await older.boundingBox();await p.mouse.move(initial.x+initial.width/2,initial.y+initial.height/2);
+ await wheel(-delta,centered.y-delta,1);
+ const before=await receiptFocus(older);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve(page));f.receipts=cursor=>{ready.resolve(cursor);return held.promise;};
+ await p.keyboard.press("Enter");assert.equal(await ready.promise,"13");
+ const parked=await receiptFocus(status),next=await receiptFocus(refresh);
+ assert.ok(parked.focus&&parked.full&&parked.hit&&!next.full,JSON.stringify({parked,next}));
+ if(mode==="wheel return"){
+  const r=await status.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
+  await wheel(-120,parked.y-120,2);assert.ok(await status.evaluate(el=>el===document.activeElement));
+  await wheel(120,parked.y,3);assert.deepEqual(await p.evaluate(()=>receiptWheels),[-delta,-120,120]);
+ }
+ const chosen=await receiptFocus(status);assert.ok(chosen.focus&&chosen.y===parked.y,JSON.stringify({parked,chosen}));
+ held.resolve(previous);await cards.getByText(/Ren · Shared services/).waitFor();await p.waitForSelector("#uses-refresh:enabled");
+ const after=await receiptFocus(refresh);assert.ok(after.focus&&!after.disabled,JSON.stringify({parked,chosen,after}));
+ if(mode==="stationary")assert.ok(after.full&&after.hit&&after.y>chosen.y,JSON.stringify({parked,chosen,after}));
+ else assert.equal(after.y,chosen.y,JSON.stringify({parked,chosen,after}));
+ assert.deepEqual(queries,[null,"13"]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Shared resource keyboard · expired authorization before decision at "+width,async t=>{
  const f=await sharedUsePage(t,{width}),{p,cards,user,handlers,posts,queries}=f;await p.setViewportSize({width,height:340});
  await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a");
@@ -28419,8 +28469,16 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cur
    t.after(()=>held.response.resolve(current));const count=queries.length;
    const poll=p.clock.fastForward(16000);await held.started.promise;
    assert.equal((await geometry()).focus,"shelf-panel");
-   await p.mouse.wheel(0,-3000);await p.waitForFunction(()=>document.querySelector("#side-shared").scrollTop===0);
-   const away=await geometry();assert.equal(away.y,0);
+   await p.mouse.wheel(0,-3000);
+   // Sample the real native boundary atomically: mobile Chromium can
+   // bounce a few pixels after reaching zero, before a second page read.
+   const away=await (await p.waitForFunction(()=>{
+     const el=document.querySelector("#side-shared"),y=el.scrollTop;
+     return y===0&&{y,max:el.scrollHeight-el.clientHeight,
+       focus:document.activeElement.className,category:document.activeElement.dataset.category||""};
+   })).jsonValue();assert.equal(away.y,0);
+   // A later native return must start at a genuinely different coordinate.
+   const returning=await geometry();assert.ok(returning.y<before.y,JSON.stringify({before,away,returning}));
    await p.mouse.wheel(0,3000);await boundary();await p.waitForTimeout(200);
    const returned=await geometry();assert.equal(returned.y,before.y);
    // Record real focus restoration and programmatic scroll operations after
@@ -28440,7 +28498,7 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cur
    state.held=null;held.response.resolve(change==="vanished cursor"?{...current,before:0}:{...current,items});
    await poll;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
    const after=await geometry(),reflow=await p.evaluate(()=>mediaReflow);
-   console.log("MEDIA_READER_REFLOW",JSON.stringify({width,change,before,away,returned,after,reflow}));
+   console.log("MEDIA_READER_REFLOW",JSON.stringify({width,change,before,away,returning,returned,after,reflow}));
    assert.deepEqual(queries.slice(count),[{thread:"dm:eng",before:0}]);
    assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
    assert.equal(reflow.focus.length,1);assert.deepEqual(reflow.reveals,[]);assert.deepEqual(reflow.writes,[]);
@@ -29497,14 +29555,18 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.equal(pending.rail,width===1180);
   assert.deepEqual({value:pending.value,range:pending.range},{value:draft,range:[4,17]});
   if(mode==="newer focus"){
-    await p.locator("#draft").focus();await p.keyboard.press("End");await p.keyboard.type("!");
+    await p.locator("#draft").focus();
+    // Native End may scroll without moving a textarea selection on macOS.
+    // ArrowRight collapses the exact selection without replacing any text.
+    await p.keyboard.press("ArrowRight");assert.deepEqual((await inspect()).range,[17,17]);
+    await p.keyboard.type("!");
   }
   const chosen=await inspect();
   if(mode==="newer focus"){
     assert.equal(chosen.active,"draft");
-    assert.equal(chosen.value.replace("!",""),draft);
+    assert.equal(chosen.value,draft.slice(0,17)+"!"+draft.slice(17));
     assert.equal(chosen.value.length,draft.length+1);
-    assert.equal(chosen.range[0],chosen.range[1]);
+    assert.deepEqual(chosen.range,[18,18]);
   }
   const ack=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="seen");
   release.resolve();await p.waitForSelector('#messages article[data-message="'+id+'"]');

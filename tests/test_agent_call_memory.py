@@ -7,6 +7,7 @@ from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_anam_account, agent_call_memory, agent_live, agent_live_sdk, client_live
+from studio import agent_observation_turn as attention, agent_recall
 from studio.agent_store import digest
 from tests.test_agent_live import Live, fixture, ROUTE, TERMS
 from tests.test_agent_anam_account import profile
@@ -394,11 +395,19 @@ class CallMemory(IsolatedAsyncioTestCase):
         grant.remember_captions("direct",[line])
         grant.remember_captions("direct",[line])
         with self.agent.store() as db:
-            self.assertIn(line["delta"],agent_call_memory.context(db,dict(grant._record,ticket="next-call"),keys=()))
+            item,=attention.observations(db,self.agent,["studio_calls"])
+            self.assertEqual((item["body"]["text"],item["body"]["audience"],item["body"]["speech"]),
+                             (line["delta"],"private_call","fragment"))
+            ident=item["id"]
+            pin=agent_recall.record_pin(db,ident,self.agent)
+            self.assertTrue(pin)
         grant.settle({"seconds":1},final=True)
         grant.end_observer("direct",closed=True)
         with self.agent.store() as db:
-            self.assertIn(line["delta"],agent_call_memory.context(db,dict(grant._record,ticket="next-call"),keys=()))
+            item,=attention.observations(db,self.agent,["studio_calls"])
+            self.assertEqual((item["body"]["text"],item["body"]["audience"],item["body"]["speech"]),
+                             (line["delta"],"private_call","fragment"))
+            self.assertEqual(agent_recall.record_pin(db,ident,self.agent),pin)
             self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions").fetchone()[0],1)
         lost=self.f.reserve()
         lost.dispatch()
@@ -408,9 +417,10 @@ class CallMemory(IsolatedAsyncioTestCase):
              dict(line,type=client_live.OUTPUT_DRAFT,event_id="draft",delta="withhold unconfirmed draft")])
         lost.end_observer("lost",closed=False)
         with self.agent.store() as db:
-            context=agent_call_memory.context(db,dict(lost._record,ticket="next-call"),keys=())
-            self.assertNotIn("withhold",context)
-            self.assertIn("Received before uncertain cutoff",context)
+            received=attention.observations(db,self.agent,["studio_calls"])
+            self.assertEqual({item["body"]["text"] for item in received},
+                             {line["delta"],"Received before uncertain cutoff"})
+            self.assertEqual(agent_recall.record_pin(db,ident,self.agent),pin)
             self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions").fetchone()[0],2)
 
     async def test_anam_browser_close_cannot_qualify_memory_or_override_terminal_usage(self):
@@ -487,10 +497,16 @@ class CallMemory(IsolatedAsyncioTestCase):
         with self.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions").fetchone()[0],1)
         # A new placement/signature would not inherit the old local captions.
-        from studio import agent_call_memory
-        with self.agent.store() as db:
-            other=dict(grant._record,reference="new-placement",ticket="new-ticket")
-            self.assertEqual(agent_call_memory.context(db,other,keys=()),"")
+        with self.agent.store(write=True) as db:
+            item,=attention.observations(db,self.agent,["studio_calls"])
+            pin=agent_recall.record_pin(db,item["id"],self.agent)
+            self.assertTrue(pin)
+            old=db.execute("SELECT reference FROM arrival_link").fetchone()[0]
+            db.execute("UPDATE arrival_link SET reference='new-placement'")
+            self.assertEqual(attention.observations(db,self.agent,["studio_calls"]),[])
+            self.assertIsNone(agent_recall.record_pin(db,item["id"],self.agent))
+            db.execute("UPDATE arrival_link SET reference=?",(old,))
+            self.assertEqual(agent_recall.record_pin(db,item["id"],self.agent),pin)
 
     async def test_provider_output_without_playback_proof_is_always_a_draft(self):
         grant=self.f.reserve("Meet")
@@ -519,10 +535,10 @@ class CallMemory(IsolatedAsyncioTestCase):
                          {("meet_calls","draft","playback_unconfirmed")})
         self.assertEqual([x["text"] for x in items],[output["delta"],earlier["delta"]])
         with self.agent.store() as db:
-            context=agent_call_memory.context(db,dict(grant._record,channel="Studio call",ticket="another-call"),
-                                                keys=(),source="Meet")
-            self.assertIn(earlier["delta"],context)
-            self.assertEqual(context.count('"speech":"playback_unconfirmed"'),2)
+            projected=attention.observations(db,self.agent,["meet_calls"])
+            self.assertEqual({item["body"]["text"] for item in projected},{earlier["delta"],output["delta"]})
+            self.assertEqual([(i["body"]["speech"],i["body"]["direction"],i["body"]["audience"]) for i in projected],
+                             [("playback_unconfirmed","outgoing","meeting")]*2)
             self.assertEqual(db.execute("SELECT role FROM agent_private_captions WHERE event=?",
                                         (earlier["event_id"],)).fetchone()[0],"assistant")
         self.agent.consume_observations([items[-1]["id"]],retain=False)
@@ -588,23 +604,60 @@ class CallMemory(IsolatedAsyncioTestCase):
                 with self.agent.store() as db:
                     self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions WHERE ticket=?",
                         (grant.ticket,)).fetchone()[0],5)
+        self.agent.memory(enabled=True)
         private=self.open()
         self.assertNotIn("actual speech",private.instructions)
-        with self.agent.store() as db:
-            chosen=agent_call_memory.context(db,private._record,keys=(),source="Meet")
-            self.assertIn("Recent local Meet observations",chosen)
+        with self.agent.store(write=True) as db:
+            items=attention.observations(db,self.agent,["meet_calls"])
+            self.assertEqual(len(items),10)
+            texts=[item["body"]["text"] for item in items]
             for sid in ("meet-video","meet-audio"):
-                self.assertEqual(chosen.count(sid+" actual speech"),1)
-                self.assertIn(sid+" draft only",chosen)
-                self.assertEqual(chosen.count(sid+" direct colleague text"),1)
-                self.assertEqual(chosen.count(sid+" repeated room text"),2)
-            self.assertNotIn("floor invitation",chosen)
-            self.assertEqual(agent_call_memory.context(db,private._record,keys=()),"")
-            for field in ("workspace","reference","identity","public_key","member"):
-                self.assertEqual(agent_call_memory.context(db,dict(private._record,**{field:"other"}),
-                    keys=(),source="Meet"),"")
+                self.assertEqual(texts.count(sid+" actual speech"),1)
+                self.assertEqual(texts.count(sid+" draft only"),1)
+                self.assertEqual(texts.count(sid+" direct colleague text"),1)
+                self.assertEqual(texts.count(sid+" repeated room text"),2)
+            self.assertNotIn("floor invitation",str(texts))
+            self.assertTrue(all(i["body"]["audience"]=="meeting" for i in items))
+            self.assertEqual(attention.observations(db,self.agent,["studio_calls"]),[])
+            ids=[item["id"] for item in items]
+            pins={key:agent_recall.record_pin(db,key,self.agent) for key in ids}
+            self.assertTrue(all(pins.values()))
+            # The generic source resolver is the real placement fence, not
+            # the old formatter's caller-supplied record.
+            for field in ("workspace","reference","member","signer"):
+                saved=db.execute(f"SELECT {field} FROM arrival_link").fetchone()[0]
+                replacement=(agent_live.wire.Ed25519PrivateKey.generate().private_bytes_raw()
+                             if field=="signer" else "other")
+                db.execute(f"UPDATE arrival_link SET {field}=?",(replacement,))
+                self.assertEqual(attention.open_ids(db,self.agent,ids),[])
+                self.assertEqual(attention.observations(db,self.agent,["meet_calls"]),[])
+                db.execute(f"UPDATE arrival_link SET {field}=?",(saved,))
+            other=SimpleNamespace(identity="other",actor=self.agent.actor,path=self.agent.path)
+            self.assertEqual(attention.open_ids(db,other,ids),[])
+            self.assertEqual(attention.observations(db,other,["meet_calls"]),[])
+            self.assertEqual({key:agent_recall.record_pin(db,key,self.agent) for key in ids},pins)
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],2)
-        private.unstarted()
+        private.dispatch()
+        private.settle({"session_id":"selected-meeting-context"},final=False)
+        private.begin_observer("selected-meeting-context")
+        from studio.agent_store import encode
+        with patch.object(agent_live.Grant,"observer_current",return_value=True), \
+             patch("studio.agent_arrival.https",return_value=self.f.f.send):
+            ambient=private.live_context("",{})
+            self.assertIn("actual speech",ambient)
+            self.assertIn('"source":"meet_calls"',ambient)
+            self.assertIn('"audience":"meeting"',ambient)
+            self.assertNotIn("floor invitation",ambient)
+            selected=[]
+            for offset in range(0,len(ids),4):
+                offer=private.local_recall(encode(dict(query="",cursor="",open=ids[offset:offset+4])))
+                page=private.current_recall(offer["result"],offer["pins"],offer["shared"])
+                self.assertEqual(offer["pins"],{key:pins[key] for key in ids[offset:offset+4]})
+                selected.extend(page["items"])
+            self.assertEqual([i["id"] for i in selected],ids)
+            self.assertTrue(all(i["source"]=="meet_calls" for i in selected))
+        private.settle({"seconds":1},final=True)
+        private.end_observer("selected-meeting-context",closed=True)
         future_meet=self.open(channel="Meet")
         self.assertEqual(future_meet.instructions,"")
         future_meet.unstarted()
@@ -777,6 +830,10 @@ class PostgresDrain(IsolatedAsyncioTestCase):
     open=CallMemory.open
     test_late_caption_writer_failure_is_observed_after_valid_terminal=CallMemory.test_late_caption_writer_failure_is_observed_after_valid_terminal
     test_optional_context_drain_does_not_masquerade_as_revoked_voice=CallMemory.test_optional_context_drain_does_not_masquerade_as_revoked_voice
+    test_direct_auth_receipt_and_unknown_keeps_received_disposes_draft=CallMemory.test_direct_auth_receipt_and_unknown_keeps_received_disposes_draft
+    test_bound_caption_receipt_and_scope=CallMemory.test_bound_caption_receipt_and_scope
+    test_provider_output_without_playback_proof_is_always_a_draft=CallMemory.test_provider_output_without_playback_proof_is_always_a_draft
+    test_meet_rendered_and_audio_relays_keep_only_own_observations=CallMemory.test_meet_rendered_and_audio_relays_keep_only_own_observations
 
     async def asyncSetUp(self):
         from tests.pg_fixture import pg_pool

@@ -42,6 +42,19 @@ def voice_note(db,call,who,now,request,body,feeling="",*,work=False):
     return note
 
 
+def seed_influence(db, actor, turn, at, origin, step, lesson=None, work=None):
+    """Archived explicit attribution, not a runnable hosted decision."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_influences(
+        turn_id INTEGER PRIMARY KEY REFERENCES org_turns(id),
+        member_id TEXT NOT NULL REFERENCES org_members(id), at INTEGER NOT NULL,
+        origin INTEGER NOT NULL REFERENCES org_notes(id), step TEXT NOT NULL,
+        lesson INTEGER REFERENCES org_notes(id), work INTEGER REFERENCES org_work(id))""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_influence_origin ON org_influences(origin,turn_id DESC)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_influence_member ON org_influences(member_id,turn_id DESC)")
+    db.execute("INSERT INTO org_influences VALUES(?,?,?,?,?,?,?)",
+               (turn,actor,at,origin,step,lesson,work))
+
+
 def seed_trait(db, member, turn, at, habit, why, outlook):
     """Explicit historical private trait/outlook records, never a hosted decision."""
     db.execute("INSERT INTO org_traits(id,member_id,kind,text,why,at) VALUES(?,?,'habit',?,?,?)",

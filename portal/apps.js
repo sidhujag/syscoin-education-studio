@@ -183,11 +183,13 @@ function resultBody(result,choose){
       }
       delete fields[key];
     }
-    if(times.has("timestamp")&&Number.isSafeInteger(fields.timestamp)){
-      // Public starter guide dates are UTC-midnight sort keys, not an
-      // observation instant. Keep the recorded calendar day in both views.
-      details.timestamp=item.scope==="Public guide"&&timestamp(fields.timestamp)?
-        calendarDate(fields.timestamp,true):fields.timestamp;
+    // Public starter guide dates are UTC-midnight sort keys, not an
+    // observation instant. Zero means no recorded review date.
+    if(item.scope==="Public guide"&&(fields.timestamp===0||times.has("timestamp")&&timestamp(fields.timestamp))){
+      details.check_date=fields.timestamp===0?"Unknown":calendarDate(fields.timestamp,true);
+      delete fields.timestamp;
+    }else if(times.has("timestamp")&&Number.isSafeInteger(fields.timestamp)){
+      details.timestamp=fields.timestamp;
       delete fields.timestamp;
     }
     // render() accounts for the remaining fields and the disclosure.

@@ -1037,10 +1037,12 @@ function drawSettings(next){
   $("remote-chat").hidden=!!next.founder_pending||!coordinatorId();
   drawConnections(next);
   const offline=next.worker_online===false;
-  text("heartbeat",(offline?"Studio service offline":"Studio service online")+" · "+
-    (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet"));
+  const heartbeat=(offline?"Studio service offline":"Studio service online")+" · "+
+    (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet");
+  if($("heartbeat").textContent!==heartbeat)text("heartbeat",heartbeat);
   $("worker-warning").hidden=!offline;
-  if(offline)text("worker-warning","Check the Studio service and its database connection. Independent agents can continue working locally.");
+  const warning="Check the Studio service and its database connection. Independent agents can continue working locally.";
+  if(offline&&$("worker-warning").textContent!==warning)text("worker-warning",warning);
   $("media-usage").hidden=!next.media?.bytes;
   if(next.media)text("media-usage","Chat attachments · "+(next.media.bytes/1048576).toFixed(1)+" of "+next.media.limit/1048576+" MiB");
   hosting.update();

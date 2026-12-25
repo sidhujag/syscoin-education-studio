@@ -2058,6 +2058,41 @@ for(const width of [320,1180])test("Independent Settings never offers central in
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
+
+for(const width of [320,1180])test("Pass22 diagnostic · unchanged Studio status preserves selected static warning at "+width,async t=>{
+ const {p,open,handlers,config,reads,posts}=await portal(t,{width});
+ config.worker_online=false;config.last_seen=null;
+ await open("/#settings");const warning=p.locator("#worker-warning"),heartbeat=p.locator("#heartbeat");
+ await warning.waitFor();assert.match(await heartbeat.textContent(),/Studio service offline.*No heartbeat yet/);
+ const original=await warning.evaluateHandle(el=>el.firstChild);
+ await p.evaluate(()=>{window.statusRemoved=0;const observer=new MutationObserver(records=>{for(const r of records)statusRemoved+=r.removedNodes.length;});for(const id of ["heartbeat","worker-warning"])observer.observe(document.getElementById(id),{childList:true});});
+ const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.settings=()=>{started.resolve();return held.promise;};
+ const beforeReads=reads.filter(op=>op==="settings").length;
+ await p.clock.fastForward(5200);await started.promise;
+ const before=await warning.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});
+ assert.match(before,/Check the Studio service/);
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="settings");held.resolve(config);await (await response).finished();await p.waitForTimeout(50);
+ const after=await p.evaluate(()=>({removed:statusRemoved,selection:getSelection().toString()}));
+ const retained=await original.evaluate(el=>el.isConnected);
+ console.log(JSON.stringify({width,before,...after,retained,reads:reads.filter(op=>op==="settings").length-beforeReads}));
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="settings").length,beforeReads+1);
+ assert.equal(after.removed,0);assert.ok(retained);assert.equal(after.selection,before);
+});
+
+for(const width of [320,1180])test("Pass22 diagnostic · changed Studio status reflects recovery without replacing unchanged warning at "+width,async t=>{
+ const {p,open,handlers,config,posts,reads}=await portal(t,{width});
+ config.worker_online=false;config.last_seen=null;
+ await open("/#settings");const warning=p.locator("#worker-warning"),heartbeat=p.locator("#heartbeat");await warning.waitFor();
+ assert.match(await heartbeat.textContent(),/Studio service offline.*No heartbeat yet/);
+ const originalWarning=await warning.evaluateHandle(el=>el.firstChild),originalHeartbeat=await heartbeat.evaluateHandle(el=>el.firstChild);
+ const refresh=async()=>{const count=reads.filter(op=>op==="settings").length,response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="settings");await p.clock.fastForward(5200);await (await response).finished();await p.waitForTimeout(50);assert.equal(reads.filter(op=>op==="settings").length,count+1);};
+ config.worker_online=true;config.last_seen=now-10;await refresh();await warning.waitFor({state:"hidden"});
+ assert.match(await heartbeat.textContent(),/Studio service online.*Last heartbeat/);assert.ok(!await originalHeartbeat.evaluate(el=>el.isConnected));
+ config.worker_online=false;config.last_seen=null;await refresh();await warning.waitFor();
+ assert.match(await heartbeat.textContent(),/Studio service offline.*No heartbeat yet/);
+ assert.ok(await originalWarning.evaluate(el=>el.isConnected));assert.match(await warning.textContent(),/Check the Studio service/);
+ assert.deepEqual(posts,[]);
+});
 test("Coordination service heartbeat loss and recovery cannot start agent work",async t=>{
   const {p,open,config,posts}=await portal(t);
   await open("/#settings");

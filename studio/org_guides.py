@@ -112,20 +112,12 @@ def trial_pin(db,now,actor,artifact,*,new=False):
 
 
 def _methods(db,now,*,adopters=False,key=None):
-    """Project current verdicts, newest first per artifact. No study, vote or preference is created on read."""
+    """Project current verdicts, newest first. No study, vote or preference is created on read."""
     from . import org_learning as studies
     results={}
     retired=set()
-    installed={r[0] for r in db.execute("""SELECT name FROM sqlite_master
-        WHERE name='org_studies' OR (type='index' AND name='org_guide_trials_artifact')""")}
-    if "org_studies" not in installed:
+    if not studies.installed(db):
         return results
-    source,order="org_studies","end DESC,id DESC"
-    if "org_guide_trials_artifact" in installed:
-        # Verdicts only compete within one artifact. Preserve their exact
-        # order without sorting all current revisions together after a seek.
-        source += " INDEXED BY org_guide_trials_artifact"
-        order = "artifact,end DESC,id DESC"
     evidence=None
     # Only a current head or its retained fallback can be recommended.
     # Their reports still reopen all exact earlier evidence and ancestors.
@@ -141,8 +133,8 @@ def _methods(db,now,*,adopters=False,key=None):
         heads += " AND id=?"
         bases += " AND g.id=?"
     where += " AND json_extract(design,'$.artifact') IN ("+heads+(" UNION ALL "+bases if has_bases else "")+")"
-    for row in db.execute(f"""SELECT *,json_extract(design,'$.artifact') AS artifact FROM {source}
-            WHERE {where} ORDER BY {order}""",args):
+    for row in db.execute(f"""SELECT *,json_extract(design,'$.artifact') AS artifact FROM org_studies
+            WHERE {where} ORDER BY end DESC,id DESC""",args):
         artifact=row["artifact"]
         if artifact in retired or (not adopters and results.get(artifact)):
             continue

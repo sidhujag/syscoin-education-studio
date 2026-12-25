@@ -259,11 +259,8 @@ def _proposal(db, now, actor, data, evidence):
         from . import org_exposure
         org_exposure.register(db,design,metric)
     if design.get("guide_author"):
-        # Current guide reads seek exact head/base artifacts, not retired revisions.
-        db.execute("""CREATE INDEX IF NOT EXISTS org_guide_trials_artifact
-                      ON org_studies(json_extract(design,'$.artifact'),end DESC,id DESC)
+        db.execute("""CREATE INDEX IF NOT EXISTS org_guide_trials ON org_studies(end DESC,id DESC)
                       WHERE json_extract(design,'$.guide_author') IS NOT NULL""")
-        db.execute("DROP INDEX IF EXISTS org_guide_trials")
         if db.execute("""SELECT 1 FROM org_studies WHERE status IN ('proposed','running','review')
                 AND json_extract(design,'$.artifact')=? AND json_extract(design,'$.guide_author') IS NOT NULL""",
                 (design["artifact"],)).fetchone():

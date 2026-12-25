@@ -98,6 +98,107 @@ class Pages(TestCase):
         t.dan.withdraw(output, grant=t.dan.sync()["grant"], operation="withdraw")
         proof("open", NOW+30)
 
+    def test_public_task_links_skip_prejoin_archive(self):
+        self._public_task_links(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
+    def test_public_task_links_skip_prejoin_archive_postgres(self):
+        self._public_task_links(postgres=True)
+
+    def _public_task_links(self, *, postgres):
+        from studio import org_task_threads as threads
+        f,p=self.f,self.t.p
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
+                p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+
+        def read(actor):
+            with org_store.database(p.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                work=[]
+                db.set_progress_handler(lambda:work.append(1) or 0,100)
+                try:
+                    data=org_people_view.overview(db,NOW,actor)
+                finally:
+                    db.set_progress_handler(None,0)
+                return data,len(work),db.execute("PRAGMA schema_version").fetchone()[0]
+
+        def links(data):
+            card,=data["tasks"]
+            self.assertEqual(card["key"],f.key)
+            return card["links"]
+
+        def link(db,event,thread=f.thread):
+            threads.bind(db,NOW,"owner",f.key,thread,event)
+
+        with p.db() as db:
+            other=people.create(db,"Earlier stay",["coordinator",f.worker])
+            mixed=people.add(db,other,"Mixed Person")
+            other_event=people.post(db,other,"Current other room reference.")
+            other_thread=f"group:{other}"
+            link(db,other_event,other_thread)
+        initial,small,_=read(mixed)
+        self.assertEqual(links(initial),[dict(thread=other_thread,id=other_event)])
+        with p.db() as db:
+            count=12000
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            sample=dict(db.execute("SELECT * FROM org_events WHERE id=?",(f.item,)).fetchone())
+            source=dict(db.execute("SELECT * FROM org_task_threads WHERE task=? AND event=?",(f.key,f.item)).fetchone())
+            keys=range(base+1,base+count+1)
+            db.executemany("INSERT INTO org_events("+",".join(sample)+") VALUES("+",".join(":"+k for k in sample)+")",
+                           (dict(sample,id=key) for key in keys))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(?,?,0)",((key,f.thread) for key in keys))
+            db.executemany("INSERT INTO org_task_threads("+",".join(source)+") VALUES("+",".join(":"+k for k in source)+")",
+                           (dict(source,event=key) for key in keys))
+            fresh=people.add(db,f.g,"Fresh Person")
+            self.assertEqual(people.add(db,f.g,"Mixed Person"),mixed)
+        for analyze in (False,True):
+            if analyze:
+                with p.db() as db:
+                    db.execute("ANALYZE")
+            empty,work,_=read(fresh)
+            self.assertEqual(links(empty),[])
+            self.assertLessEqual(work,small+300)
+            current,mixed_work,_=read(mixed)
+            self.assertEqual(links(current),links(initial))
+            self.assertLessEqual(mixed_work,small+2200)
+            self.assertEqual([row["id"] for row in links(read(f.sam)[0])],list(range(base+count,base+count-3,-1)))
+        with p.db() as db:
+            child=people.post(db,f.g,"New child of prejoin root.",parent=f.item)
+            link(db,child)
+            visible=people.post(db,f.g,"Current independent root.")
+            link(db,visible)
+            hidden=people.post(db,f.g,"Held current post.")
+            link(db,hidden)
+            db.execute("INSERT INTO org_held_events VALUES(?,?)",(hidden,NOW+10))
+            held_child=people.post(db,f.g,"New child of held root.",parent=hidden)
+            link(db,held_child)
+        self.assertEqual(links(read(fresh)[0]),[dict(thread=f.thread,id=visible)])
+        self.assertEqual(links(read(mixed)[0]),[dict(thread=f.thread,id=visible),dict(thread=other_thread,id=other_event)])
+        with p.db() as db:
+            people.remove(db,f.g,mixed)
+            self.assertEqual(people.add(db,f.g,"Mixed Person"),mixed)
+            threads.unbind(db,NOW,"owner",f.key,f.thread,visible)
+        self.assertEqual(links(read(fresh)[0]),[])
+        self.assertEqual(links(read(mixed)[0]),links(initial))
+        # Old read-only snapshots without the optional discussion index
+        # keep the same current floor and original parent/hold checks.
+        expected=[read(actor)[0] for actor in (fresh,mixed)]
+        with p.db() as db:
+            for name, in db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'org_discussion_*'").fetchall():
+                db.execute("DROP TRIGGER "+name)
+            db.execute("DROP TABLE org_discussion_posts")
+            db.execute("DROP TABLE org_discussion_rooms")
+        with org_store.database(p.path) as db:
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+        for actor,data in zip((fresh,mixed),expected):
+            actual,_,after=read(actor)
+            self.assertEqual(actual,data)
+            self.assertEqual(after,schema)
+
     def test_older_work_cursor_skips_younger_outputs(self):
         self._cursor_archive(postgres=False)
 

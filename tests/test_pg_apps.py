@@ -65,9 +65,18 @@ class Apps(TestCase):
         self.assertEqual(self.owner(action="cancel_pending", **ref)["item"]["state"], "cancelled")
         self.assertEqual(client.receipt(meet, key)["state"], "succeeded")
 
+        # Transactional email identity and empty retired tables are not mail history.
+        self.assertFalse(any(a["id"]=="studio.mail" for a in self.owner(action="catalog")["items"]))
+        from studio import org_correspondence
+        with f.workspace.org_database(write=True) as db:
+            org_correspondence.install(db)
+            db.execute("""CREATE TABLE org_worker_inboxes(id INTEGER PRIMARY KEY,actor TEXT,closed INTEGER)""")
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                VALUES('coordinator','email','invitation','identity','address@example.invalid','',1)""")
+        self.assertFalse(any(a["id"]=="studio.mail" for a in self.owner(action="catalog")["items"]))
+        self.assertFalse(any(a["kind"]=="app" and a["id"]=="studio.mail" for a in self.owner(action="discover",query="Mail history")["items"]))
         # Seed one retained historical approval, not a provider connection.
         with f.workspace.org_database(write=True) as db:
-            db.execute("""CREATE TABLE org_worker_inboxes(id INTEGER PRIMARY KEY,actor TEXT,closed INTEGER)""")
             db.execute("INSERT INTO org_worker_inboxes VALUES(1,'coordinator',NULL)")
         mail = next(a for a in self.owner(action="catalog")["items"] if a["id"] == "studio.mail")
         app = dict(app=mail["id"], revision=mail["revision"])

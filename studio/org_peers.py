@@ -61,7 +61,7 @@ def _current(db, actor, now):
 
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
-    def __init__(self, scope, *, opportunities=None, references=False, reference=None):
+    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None):
         self.scope = scope
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
@@ -90,6 +90,9 @@ class Board:
             if reference is not None:
                 params["reference"] = _id(reference)
                 restrict = "AND id=:reference"
+            if author is not None:
+                params["author"]=author
+                restrict += " AND actor=:author"
             branch = f"""AND e.id IN (
                 WITH outputs(id,parent) AS (
                     SELECT id,target FROM org_peer_entries WHERE goal=:goal AND kind='contribution'

@@ -383,12 +383,26 @@ class PublishedExpertise(TestCase):
                 status="proven", checks=1, uses=1, version="1")])
             reopened = next(r for r in search(a["actor"], kinds=["person"])["items"] if r["id"] == a["actor"])
             self.assertEqual(reopened["evidence"], person["evidence"])
-            cards = search("", author=a["actor"], kinds=["method", "note", "tool"])["items"]
+            # A profile listing has no query to embed. Do not build another
+            # full reference directory simply to discard its semantic metadata.
+            with patch.object(app_search,"_metadata",side_effect=AssertionError("No empty-query scoring")):
+                cards = search("", author=a["actor"], kinds=["method", "note", "tool"])["items"]
             self.assertEqual({i["reference"] for i in cards}, {method, f"method:{untested}"})
             self.assertTrue(all(i["author"]==a["actor"] for i in cards))
             self.assertFalse(search("", author="nonexistent")["items"])
             self.assertFalse(search(method, author="nonexistent")["items"])
             self.assertFalse(search("Obsidian", kinds=["person"])["items"])
+        from studio import org_agent_library as library
+        with f.w.db() as db:
+            scope,grants=library._access(db,f.w.now,b["actor"])
+            expected=library._board(scope,grants,"")
+            def empty_terms(value,**options):
+                if value:
+                    raise AssertionError("Empty query has no terms to match against the body")
+                return ()
+            with patch.object(library.knowledge,"_terms",empty_terms):
+                self.assertEqual(library._board(scope,grants,""),expected)
+
         f.b.publish(evidence(ref, "fail", "regression"), grant=b["grant"], operation="challenge")
         for search in (owner_search, client.discover):
             self.assertFalse(search("Compiler restoration", kinds=["person"])["items"])
@@ -399,6 +413,26 @@ class PublishedExpertise(TestCase):
         f.a.withdraw(ref, grant=a["grant"], operation="retire-method")
         for search in (owner_search, client.discover):
             self.assertFalse(search(method, author=a["actor"])["items"])
+
+        # Another author's output shares the first author's opportunity
+        # and independent evidence. Narrowing outputs must retain both.
+        other = f.b.publish(dict(recipe(target),title="Other compiler method"),
+                            grant=b["grant"],operation="other-method")["id"]
+        other_check=evidence(other,"pass","independent sample")
+        f.a.publish(other_check,grant=a["grant"],operation="other-check")
+        from studio import org_peers
+        original_board=org_peers.Board
+        def broad_board(*args,**kwargs):
+            kwargs.pop("author",None)
+            return original_board(*args,**kwargs)
+        for search in (owner_search,client.discover):
+            for query in ("","Other compiler"):
+                options=dict(author=b["actor"],kinds=["method","note","tool"])
+                current=search(query,**options)
+                with patch.object(org_peers,"Board",broad_board):
+                    self.assertEqual(search(query,**options),current)
+                item,=current["items"]
+                self.assertEqual((item["reference"],item["checks"]),(f"method:{other}",1))
 
 
 class Guest(TestCase):

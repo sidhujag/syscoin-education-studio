@@ -175,7 +175,7 @@ def _notes(db, actor, query, vector, limit):
         yield entry[-1]
 
 
-def _board(scope, grants, query, *, reference=None):
+def _board(scope, grants, query, *, reference=None, author=None):
     terms = set(islice(dict.fromkeys(knowledge._terms(query)), knowledge.MAX_TERMS))
     topic = title_key(query)
     found = {"tools": [], "contributions": []}
@@ -183,7 +183,7 @@ def _board(scope, grants, query, *, reference=None):
         return found
     # Project today's audience, parent, author, version and validation history.
     # fetch() would read the executable artifact.
-    board = org_peers.Board(scope, references=True, reference=reference)
+    board = org_peers.Board(scope, references=True, reference=reference, author=author)
     for row in board.records.values():
         if (row["kind"] != "contribution" or row["state"] != "active"
                 or row["audience"] != "studio" or row.get("oversight")):
@@ -201,7 +201,7 @@ def _board(scope, grants, query, *, reference=None):
         item = _item(row, fields)
         if item:
             text = " ".join(item[k] for k in ("title", "body", "source", "name"))
-            score = len(terms.intersection(knowledge._terms(text, index=True, subphrases=True)))
+            score = len(terms.intersection(knowledge._terms(text, index=True, subphrases=True))) if terms else 0
             exact = bool(topic and title_key(item["title"]) == topic)
             if exact or score or not query:
                 found[category].append((exact, exact and not item["contested"], score,

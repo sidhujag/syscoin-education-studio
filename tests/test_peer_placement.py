@@ -569,6 +569,114 @@ class Placement(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='declined'").fetchone()[0],98)
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],0)
 
+    def test_wide_deep_contact_directory_has_complete_snapshot_pinned_pages(self):
+        from studio import sdk
+        self._large_chart_backend()
+        from studio import agent_studio_turn, agent_chat
+        clients={}
+        def wire(request):
+            return self.exchange(request)
+        wire.studio_origin="https://studio.example"
+        names=[f"L{i:02d}" for i in range(16)]+["Boss"]+[f"Peer{i:02d}" for i in range(15)]+[f"Staff{i:02d}" for i in range(16)]
+        role="役割"*50
+        for name in names:
+            with self.db() as db:
+                token=org_arrivals.invite(db,self.now,batch=self.batch)
+            profile=dict(PROFILE,name=(name+"界"*60)[:59],role=role)
+            if name=="Boss":
+                boss_agent=Agent.create(self.root/name,name)
+                self.assertEqual(agent_arrival.join(boss_agent,token,profile,wire)["state"],"submitted")
+            else:
+                candidate=sdk.Client.create(self.root/name,wire)
+                self.assertEqual(candidate.join(token,profile)["state"],"submitted")
+                clients[name]=candidate
+        founder=agent_peers.Client(self.agent,self.exchange)
+        def chart():
+            view=founder.placements()
+            refs={r["name"].split("界")[0]:r["application"] for r in view["packet"]["applications"]}
+            self.assertEqual(set(refs),set(names))
+            return view,refs
+        def sector(i):
+            return "部"*58+f"{i:02d}"
+        def apply(view,records,operation):
+            return founder.place(view,dict(partial=True,placements=records),operation=operation)
+        view,refs=chart()
+        self.assertEqual(apply(view,[place(refs[f"L{i:02d}"],rank="manager",sector=sector(i),role=role)
+                                     for i in range(16)],"manager-seats")["placed"],16)
+        view,refs=chart()
+        self.assertEqual(apply(view,[place(refs["Boss"],refs["L00"],rank="manager",sector=sector(0),role=role)]+
+                              [place(refs[f"Peer{i:02d}"],refs["L00"],sector=sector(0),role=role)
+                               for i in range(15)],"peer-seats")["placed"],16)
+        view,refs=chart()
+        self.assertEqual(apply(view,[place(refs[f"Staff{i:02d}"],refs["Boss"],sector=sector(0),role=role)
+                                     for i in range(16)],"report-seats")["placed"],16)
+        agent_arrival.call(boss_agent,"status",{},wire)
+        boss=agent_chat.Client(boss_agent,wire)
+        known=boss.contacts()["items"]
+        self.assertEqual(len(known),48)
+        self.assertGreater(len(placement.encode(known).encode()),24000)
+        first=boss.contacts(after="")
+        self.assertTrue(first["after"])
+        page=first
+        items=[]
+        while True:
+            self.assertLess(len(placement.encode(page).encode()),17000)
+            self.assertEqual(page["grant"],first["grant"])
+            items.extend(page["items"])
+            if not page["after"]:
+                break
+            page=boss.contacts(after=page["after"],grant=page["grant"])
+        self.assertEqual(items,known)
+        self.assertEqual(len({item["id"] for item in items}),48)
+        with self.assertRaises(ValueError):
+            boss.contacts(after=first["after"],grant="f"*64)
+        other=clients["Peer00"]
+        other.status()
+        with self.assertRaises(ValueError):
+            other.chat.contacts(after=first["after"],grant=first["grant"])
+        # Ordinary actor-local cognition may select every bounded page without
+        # lossy names, roles, hierarchy or new authority. No provider call.
+        route="llama:contact-discovery"
+        with boss_agent.store(write=True) as db:
+            ai.grant(db,boss_agent.actor,route=route,private=True,calls=20,payer="own")
+        boss_agent.prefer(route)
+        boss_agent.continuation(dict(route=route,effort="low",steps=12,budget_micros=0,studio_actions=["channels"]))
+        goal=boss_agent.goal("Discover my current reporting line.")
+        seen={}
+        sends_before=len(self.sent)
+        def select(route,prompt,**kwargs):
+            self.assertLessEqual(len(prompt.encode()),64000)
+            packet=json.loads(prompt)
+            for observation in packet.get("studio_observations",[]):
+                if observation["kind"]=="contacts":
+                    for item in observation["result"]["items"]:
+                        seen[item["id"]]=item
+            methods={v["name"]:k for k,v in packet["methods"].items()}
+            action=methods.get("contacts") or methods.get("more_contacts") or "answer"
+            return json.dumps(dict(action=action,text="Complete." if action=="answer" else "",next="keep")),(20,30)
+        with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",side_effect=select):
+            for _ in range(12):
+                outcome=Agent(boss_agent.path).run(goal=goal,steps=1)
+                if outcome["state"]!="ready":
+                    break
+        self.assertEqual(outcome["text"],"Complete.")
+        self.assertCountEqual(list(seen.values()),known)
+        requests=[p["data"] for p in self.sent[sends_before:] if p["action"]=="chat"]
+        self.assertTrue(any(r.get("after")==first["after"] and r.get("grant")==first["grant"] for r in requests))
+        stale_goal=boss_agent.goal("Review a current contact page.")
+        with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",side_effect=select):
+            for _ in range(2):
+                self.assertEqual(Agent(boss_agent.path).run(goal=stale_goal,steps=1)["state"],"ready")
+        view,refs=chart()
+        self.assertEqual(apply(view,[place(refs["Staff00"],refs["Boss"],sector=sector(0),
+                                      role="Changed role")],"change-contact")["changed"],1)
+        with self.assertRaises(ValueError):
+            boss.contacts(after=first["after"],grant=first["grant"])
+        self.assertNotEqual(boss.contacts(after=""),first)
+        with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",side_effect=AssertionError("Stale source")) as model:
+            self.assertEqual(Agent(boss_agent.path).run(goal=stale_goal,steps=1)["state"],"held")
+            model.assert_not_called()
+
     def test_explicit_partial_window_keeps_exact_full_chart_and_unreviewed_applicants(self):
         from studio import sdk
         self._large_chart_backend()

@@ -416,6 +416,21 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
   function hasDraft(){
     return !!(input.value||target||media.list().length||unsent.size);
   }
+  // Only uncomplicated root text can be parked across conversations.
+  // Quotes, attachments, selected mentions, citations and Meet targets keep
+  // their existing explicit discard/recovery behavior.
+  function plainDraft(){
+    if(!active?.owner||!input.value||input.readOnly||target||media.list().length||unsent.size||sending||
+       cited.size||draftVisit||mentions.snapshot().length||
+       (active.group&&/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/u.test(input.value)))return null;
+    return {body:input.value,start:input.selectionStart,end:input.selectionEnd};
+  }
+  function restorePlain(draft){
+    if(!active?.owner||input.readOnly||hasDraft()||!draft)return false;
+    input.value=draft.body;draftVisit=null;
+    mentions.clear();input.setSelectionRange(draft.start,draft.end);
+    resize();return true;
+  }
   function previewPost(){
     if(active?.independent)
       $("post").disabled=busy()||input.readOnly||(!media.available()&&media.list().length>0);
@@ -839,6 +854,6 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
         (focused.length===1?" is ":" are ")+action:"";
     if(activity.textContent!==line)activity.textContent=line;
   }
-  return {reset,begin,draw,renderPost,validTags,capture,addCitation,hasDraft,resize,presence,page,showDelivery,previews,previewPost,focusComposer,
+  return {reset,begin,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,
           speaker:id=>{speaking=id;}};
 }

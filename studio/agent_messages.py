@@ -39,12 +39,12 @@ def _remember(db, reference, messages):
         ((reference, item["id"], item["source"]) for item in messages))
 
 
-def deliver(agent, event, body, transport, *, source=None, supersedes=None, delivery=None):
+def deliver(agent, event, body, transport, *, source=None, supersedes=None, delivery=None, attachment=None, reply_card=None):
     """Reply to one event or acknowledge an eligible delivery without posting."""
     with agent.store() as db:
         row = None
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_incoming'").fetchone():
-            row = db.execute("""SELECT arrival_incoming.*,workspace FROM arrival_incoming
+            row = db.execute("""SELECT arrival_incoming.*,workspace,member FROM arrival_incoming
                 JOIN arrival_link USING(reference) WHERE event=?""", (event,)).fetchone()
         if not row:
             raise ValueError("Check current messages before replying.")
@@ -61,6 +61,13 @@ def deliver(agent, event, body, transport, *, source=None, supersedes=None, deli
         data["supersedes"]=supersedes
     if delivery is not None:
         data["delivery"]=delivery
+    if attachment is not None or reply_card is not None:
+        from . import client_cards
+        if (attachment is None or not agent_arrival._hex(reply_card,64) or body!=client_cards.BODY
+                or supersedes is not None or delivery is not None):
+            raise ValueError("Choose a read-only card and its exact offered reply audience.")
+        client_cards.read_only(attachment,row["member"],0)
+        data.update(attachment=attachment,reply_card=reply_card)
     return agent_arrival.call(agent, "deliver", data, agent_arrival._bound(transport, row))
 
 
@@ -206,7 +213,9 @@ def events(agent, transport, *, after=None, cursor=None, limit=20, before_dispat
         coordination(item)
         if "attachment" in item:
             ref=item["attachment"]
-            if (item.get("kind")!="group" or not isinstance(ref,dict)
+            own_dm=(item.get("kind")=="progress" and item.get("sender")==scope[2]
+                    and item.get("thread")=="dm:"+scope[2])
+            if (item.get("kind")!="group" and not own_dm or not isinstance(ref,dict)
                     or set(ref)!={"type","event","revision"} or ref["type"]!="interactive"
                     or type(ref["event"]) is not int or ref["event"]!=item["id"] or not agent_arrival._hex(ref["revision"],64)):
                 raise ValueError("Check the signed attachment reference.")
@@ -418,20 +427,40 @@ def _reply_receipt(db,scope,reply):
             AND member=? AND event=? AND json_extract(payload,'$.sender')=?""",(*scope,reply,scope[2]))
 
 
-def observe_reply(db,reference,event,reply,item,*,body=None):
+def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None):
     """The signed current receipt itself supplies the author's exact local event."""
     scope=_scope(db)
     fields={"id","at","kind","thread","sender","name","title","text","reply_to"}
     optional={"subject","supersedes","superseded_by","superseded"}
+    is_group=isinstance(item,dict) and item.get("kind")=="group"
+    is_card=isinstance(item,dict) and ("attachment" in item or "card_content" in item or is_group)
+    if is_card:
+        optional|={"attachment","card_content","superseded_sources"}
     if (not scope or scope[1]!=reference or not isinstance(item,dict)
             or not fields<=item.keys() or set(item)-fields-optional
             or type(item.get("id")) is not int or item["id"]!=reply
             or type(item.get("reply_to")) is not int or item["reply_to"]!=event
-            or item.get("kind")!="progress" or item.get("sender")!=scope[2]
-            or item.get("thread")!="dm:"+scope[2] or type(item.get("at")) is not int
+            or item.get("kind") not in ("progress","group") or item.get("sender")!=scope[2]
+            or (not is_group and item.get("thread")!="dm:"+scope[2])
+            or type(item.get("at")) is not int
             or item["at"]<=0 or any(type(item.get(k)) is not str for k in ("name","title","text"))
-            or item["title"]!=item["name"] or "subject" in item and type(item["subject"]) is not str
+            or not is_group and item["title"]!=item["name"]
+            or "subject" in item and type(item["subject"]) is not str
             or "superseded" in item and item["superseded"] is not True):
+        raise ValueError("Check the original authored reply receipt.")
+    if is_card:
+        from . import client_cards
+        ref=item.get("attachment")
+        card=item.get("card_content")
+        if (is_group and (not isinstance(item.get("thread"),str) or not item["thread"].startswith("group:")
+                or not item["thread"][6:].isdecimal()) or item["text"]!=client_cards.BODY
+                or not isinstance(ref,dict) or set(ref)!={"type","event","revision"}
+                or ref["type"]!="interactive" or ref["event"]!=reply
+                or not agent_arrival._hex(ref["revision"],64)
+                or body is not None and (body!=client_cards.BODY or attachment!=card)):
+            raise ValueError("Check the original authored card receipt.")
+        client_cards.read_only(card,scope[2],0)
+    elif attachment is not None:
         raise ValueError("Check the original authored reply receipt.")
     from .client_dialogue import mail_text
     if (mail_text(item["text"],1200)!=item["text"]

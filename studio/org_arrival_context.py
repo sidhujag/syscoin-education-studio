@@ -100,9 +100,10 @@ def read(db, now, who, applicant, msg, lookup, *, intent=None, vector=None, chec
     actor = who["id"]
     scope = _private_scope(db, now, who, applicant, msg)
     action = lookup.get("action") if isinstance(lookup, dict) else None
-    if action == "worklog" and set(lookup) in ({"action"}, {"action","item"}):
+    if action == "worklog" and (set(lookup)<={"action","member","before"}
+            or "item" in lookup and set(lookup)<={"action","item","before","linked_before","outputs_before"}):
         view = org_worklog.View(db, now, actor, scope=scope)
-        page = view.read({"item":lookup["item"]} if "item" in lookup else {})
+        page = view.read({k:v for k,v in lookup.items() if k!="action"})
     elif action == "conversations" and (set(lookup) == {"action","query"}
             or set(lookup) == {"action","thread"} and lookup["thread"]):
         page = dialogue.read(db, actor, now, lookup)

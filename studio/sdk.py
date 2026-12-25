@@ -79,6 +79,7 @@ class Message(TypedDict):
     body: str
     can_reply: bool
     reply_audience: NotRequired[ReplyAudience]
+    reply_card: NotRequired[str]
     reply_to: NotRequired[int | None]
     quote: NotRequired[QuotedPost]
     manual_only: NotRequired[bool]
@@ -97,6 +98,10 @@ class Message(TypedDict):
 
 class Contact(PublicRole):
     id: str
+    rank: Literal["coordinator", "manager", "staff"]
+    sector: str
+    relation: Literal["manager", "direct report", "sector lead", "team peer", "coordinator"]
+    manager: NotRequired[str]
 
 
 class Messages(TypedDict):
@@ -131,6 +136,12 @@ class InteractiveAttachment(TypedDict):
     revision: str
 
 
+class CardContent(TypedDict):
+    title: str
+    text: str
+    data: Any
+
+
 class Event(TypedDict):
     id: int
     at: int
@@ -144,6 +155,7 @@ class Event(TypedDict):
     topic: NotRequired[str]
     coordination: NotRequired[CoordinationEvent]
     attachment: NotRequired[InteractiveAttachment]
+    card_content: NotRequired[CardContent]
     reply_to: NotRequired[int]
     supersedes: NotRequired[int]
     superseded_by: NotRequired[int]
@@ -286,9 +298,17 @@ class Client:
         """Persist the acknowledged position after your own application commits the page."""
         return agent_messages.acknowledge_events(self,cursor)
 
-    def reply(self, event: int, body: str, *, source: str | None = None, supersedes: int | None = None, delivery: ReplyAudience | None = None) -> Receipt[Delivery]:
-        """Reply privately by default; pass the exact offered reply_audience to also deliver to Meet."""
-        return agent_messages.deliver(self, event, body, self.transport, source=source, supersedes=supersedes, delivery=delivery)
+    def reply(self, event: int, body: str | None = None, *, source: str | None = None, supersedes: int | None = None,
+              delivery: ReplyAudience | None = None, attachment: CardContent | None = None,
+              reply_card: str | None = None) -> Receipt[Delivery]:
+        """Reply privately by default. Echo the exact offered reply_card with a data-only attachment."""
+        if body is None and attachment is not None:
+            from .agent_chat import INTERACTIVE_BODY
+            body = INTERACTIVE_BODY
+        if body is None:
+            raise ValueError("Provide reply text or an explicitly offered read-only card.")
+        return agent_messages.deliver(self, event, body, self.transport, source=source, supersedes=supersedes,
+                                      delivery=delivery, attachment=attachment, reply_card=reply_card)
 
     def acknowledge(self, event: int, *, source: str | None = None) -> Receipt[Delivery]:
         """Mark one eligible delivery read without sending a message."""

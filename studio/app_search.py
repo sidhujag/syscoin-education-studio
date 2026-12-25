@@ -116,13 +116,13 @@ def _worker_card(group, row, scope):
                                owner.method_status(row)), row)
 
 
-def _published(ctx, query, kinds, vector, *, board_only=False):
+def _published(ctx, query, kinds, vector, *, board_only=False, author=None):
     """Use current library projections. Do not open history, speech or a tool artifact."""
     db, now, actor = ctx.db, ctx.now, ctx.actor
     key = library.citation(query)
     if ctx.owner:
         scope = owner._scope(db, now)
-        entries = (owner._contributions(scope, "", "", None) if scope else ()) if board_only else owner._entries(db, now, scope, "", key)
+        entries = (owner._contributions(scope, "", "", None, author=author) if scope else ()) if board_only else owner._entries(db, now, scope, "", key)
         for row in entries:
             if not key or row["key"] == key:
                 card = _card(row["key"], row["title"], row["summary"], row["source"], row["byline"], row["status"])
@@ -137,7 +137,7 @@ def _published(ctx, query, kinds, vector, *, board_only=False):
             # titles without loading a conversation or sending full bodies.
             groups = {}
             if kinds.intersection(("method", "note", "tool")):
-                groups = library._board(scope, grants, "")
+                groups = library._board(scope, grants, "", author=author)
             if not board_only and grants["knowledge"] and "note" in kinds:
                 groups["notes"] = library._notes(db, actor, query, vector, 100)
             if not board_only and grants["knowledge"] and "solution" in kinds:
@@ -163,7 +163,7 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
     refs = kinds & (_BOARD if author else _REFERENCES)
     if refs or find_people:
         for card, group, raw in _published(ctx, query, refs | (_BOARD if find_people else set()),
-                                          vector, board_only=not refs or bool(author)):
+                                          vector, board_only=not refs or bool(author), author=author):
             if author and card.get("author") != author:
                 continue
             if group:
@@ -207,7 +207,7 @@ def _metadata(ctx, listings, kinds, query, author):
         yield from _directory(ctx, listings, kinds)
     refs = kinds & (_BOARD if author else _REFERENCES)
     if refs:
-        for card, _, _ in _published(ctx, query, refs, None, board_only=bool(author)):
+        for card, _, _ in _published(ctx, query, refs, None, board_only=bool(author), author=author):
             if not author or card.get("author") == author:
                 yield card
 
@@ -333,7 +333,7 @@ def prepare(ctx, data, listings, intent=None, *, owner_dm=None):
     if ctx.agent and binding[-1] is None:
         kinds &= {"app", "operation"}
     metadata = None
-    if not 0 < cursor < _HYBRID and not library.citation(query):
+    if query and not 0 < cursor < _HYBRID and not library.citation(query):
         metadata, operations = [], []
         title = library.title_key(query)
         for row in _metadata(ctx, listings, kinds, query, author):

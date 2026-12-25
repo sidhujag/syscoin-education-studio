@@ -1,11 +1,12 @@
 """Scoped owner responses and addressed, answer-only channel previews."""
 from dataclasses import dataclass
+import json
 import re
 
 from . import agent_arrival, agent_history, agent_inference as ai, agent_local, agent_store
 from .agent_decisions import Choices
 from .agent_store import digest, encode
-from .client_dialogue import _TASK, _THREAD, mail_text as _text, task_key
+from .client_dialogue import _TASK, _THREAD, mail_text as _text, task_key, reply_evidence, reply_current
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class _Mail(Choices):
     history_parent: str = ""
     event: int = 0  # Already supplied exact signed message, not another recent observation.
     destination: str = ""  # Current explicit owner-selected external visit, if offered.
+    card: str = ""  # Exact current signed card offer, independent of ordinary source.
 
     def contract(self):
         if self.channel and self.methods:
@@ -39,6 +41,9 @@ class _Mail(Choices):
         field = dict(type="string")
         if "worklog" in self.methods:
             guide += (" For worklog set text to a known task key, or empty for current tasks. "
+                      "To select a member, use an object with member (known ID or empty) and before "
+                      "(returned task-page cursor or empty). To inspect a known item with a previous "
+                      "timeline cursor, use item, before, linked_before and outputs_before (numbers, 0 for latest). "
                       "For task use the actual linked discussion key.")
             if "history" in self.methods:
                 guide += (" History searches your chats, shared knowledge, contributions and tools. "
@@ -52,6 +57,12 @@ class _Mail(Choices):
                     before=dict(type="integer"))
                 field = dict(anyOf=[field, dict(type="object", properties=fields, required=list(fields),
                                                additionalProperties=False)])
+            task_list = dict(member={"type":"string"},before={"type":"string"})
+            task_detail = dict(item={"type":"string"},**{k:{"type":"integer"} for k in
+                                       ("before","linked_before","outputs_before")})
+            field = dict(anyOf=[*field.get("anyOf",[field]), *[
+                dict(type="object",properties=fields,required=list(fields),additionalProperties=False)
+                for fields in (task_list,task_detail)]])
             if "search" in self.methods:
                 guide += (" For search put up to 200 characters of search terms in text or leave it "
                           "empty for recent member conversations. For thread put one group or member "
@@ -76,6 +87,18 @@ class _Mail(Choices):
                      "Do not claim to have taken actions or seen originals. Explain limitations if relevant. "
                      "Use answer with at most 1200 characters of plain text in the sender's language.")
         actions = ["answer", *self.methods]
+        if self.card:
+            guide += (" For a useful read-only visual instead of a text reply, choose answer_card. "
+                      "Put one JSON object in text with exactly title (up to 120 bytes), text (up to 1200 bytes), "
+                      "and data (bounded plain scalar values, lists and objects; no scripts, external embeds or actions). "
+                      'For a table use {"columns":["Item","Status"],"rows":[["Build","Ready"]]}; '
+                      "an ordered list of 4–24 integers is a small chart, and lists of objects with title "
+                      "and summary are readable entries. Combine those in nested data when useful; "
+                      "ordinary key-value data remains valid. Studio renders these native shapes without code. ")
+            guide += ("This card is deliberately shared with this channel's current audience, not sent privately."
+                      " Only include facts you choose to share with everyone here." if self.channel else
+                      "This card is a private reply to the owner in Studio chat, not spoken or shared in a meeting.")
+            actions.append("answer_card")
         if self.destination:
             guide += (" The owner explicitly routed this request to a current Meet visit. Answer remains private Studio text. "
                       "Choose answer_meet only if you intend the reply to also be delivered to participants in that visit. "
@@ -100,10 +123,18 @@ class _Mail(Choices):
             # This first read is argument-free. A redundant history selector
             # must neither become operation input nor discard the owner's turn.
             return "Private Studio read requested.", dict(lookup=dict(action=action))
-        if action != "history" and not isinstance(text, str):
+        if action not in ("history","worklog") and not isinstance(text, str):
             raise ValueError("Use a text reply or a Studio read.")
         if action == "read" and self.channel and self.can_acknowledge and text == "":
             return "No reply.", dict(action="read")
+        if action == "answer_card" and self.card:
+            from . import client_cards
+            from .client_provider import _unique
+            if len(text.encode())>8192:
+                raise ValueError("Choose a smaller read-only card.")
+            body=json.loads(text,object_pairs_hook=_unique)
+            client_cards.read_only(body,"self",0)
+            return client_cards.BODY,dict(action="answer",attachment=body,reply_card=self.card)
         if action == "answer":
             return _text(text,1200), dict(action="answer")
         if action == "answer_meet" and self.destination:
@@ -127,10 +158,24 @@ class _Mail(Choices):
                 agent_history.filters(lookup)
         elif action == "worklog":
             lookup = dict(action="worklog")
-            if text:
-                if task_key(text)[0] not in ("peer","project"):
-                    raise ValueError("Choose a shared task.")
-                lookup["item"] = text
+            if isinstance(text,str):
+                if text:
+                    if task_key(text)[0] not in ("peer","project"):
+                        raise ValueError("Choose a shared task.")
+                    lookup["item"] = text
+            elif isinstance(text,dict) and set(text)=={"member","before"}:
+                if (type(text["member"]) is not str or type(text["before"]) is not str):
+                    raise ValueError("Choose a known member and task-page cursor.")
+                if text["member"]:
+                    agent_store.identifier(text["member"])
+                lookup.update(text)
+            elif isinstance(text,dict) and set(text)=={"item","before","linked_before","outputs_before"}:
+                if (task_key(text["item"])[0] not in ("peer","project") or any(type(text[k]) is not int
+                        for k in ("before","linked_before","outputs_before"))):
+                    raise ValueError("Choose a shared task and current timeline cursors.")
+                lookup.update(text)
+            else:
+                raise ValueError("Choose a shared task or member page.")
         elif action == "search":
             lookup = dict(action="conversations",query=_text(text,200,optional=True))
         else:
@@ -146,7 +191,7 @@ class _Mail(Choices):
 
 
 def _stamp(link, msg, epoch, choice, generation):
-    return digest([link["workspace"], link["reference"], link["member"], msg, epoch,
+    return digest([link["workspace"], link["reference"], link["member"], reply_evidence(msg), epoch,
                    choice["route"], choice["effort"], generation])
 
 
@@ -207,7 +252,7 @@ def price(db, actor, msg, seat, options, frame, *, resources, private_text, apps
     from . import agent_memory
     offer = _Mail(methods, {}, {}, 0, 0, "", channel=msg["kind"]=="group",
                   can_acknowledge=bool(msg.get("can_acknowledge")),local_memory=bool(agent_memory.settings(db)),event=msg["id"],
-                  destination=msg.get("reply_audience",{}).get("reference",""))
+                  destination=msg.get("reply_audience",{}).get("reference",""),card=msg.get("reply_card",""))
     prompt = encode(_question(msg))
     now = agent_local.now()
     bound = ai.message_bound(db, actor, now, prompt, offer, frame)
@@ -407,7 +452,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
                       can_acknowledge=bool(msg.get("can_acknowledge")),
                       message=msg["body"] if "apps" in methods else "",
                       local_memory=local_memory,history_parent=check if local_check else "",event=event,
-                      destination=msg.get("reply_audience",{}).get("reference",""))
+                      destination=msg.get("reply_audience",{}).get("reference",""),card=msg.get("reply_card","") if not check else "")
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],
                                request_id=request,now=agent_local.now(),route=choice["route"],
@@ -474,6 +519,20 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         if delivery != msg.get("reply_audience") or not delivery or proposal.get("action")!="answer":
             return result("held",block=True)
         proposal={k:v for k,v in proposal.items() if k!="delivery"}
+    attachment=proposal.get("attachment")
+    card_offer=proposal.get("reply_card")
+    if attachment is not None or card_offer is not None:
+        from . import client_cards
+        if (attachment is None or not msg.get("reply_card") or card_offer!=msg["reply_card"]
+                or check or delivery is not None
+                or not channel and (msg["kind"]!="message" or msg["sender"]!="owner")
+                or proposal.get("action")!="answer" or receipt["text"]!=client_cards.BODY):
+            return result("held",block=True)
+        try:
+            client_cards.read_only(attachment,"self",0)
+        except (ValueError,TypeError):
+            return result("held",block=True)
+        proposal={k:v for k,v in proposal.items() if k not in ("attachment","reply_card")}
     silent = channel and msg.get("can_acknowledge") and proposal == {"action": "read"}
     body = "" if silent else receipt["text"]
     if lookup_local:=proposal.get("local_history"):
@@ -530,7 +589,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
             query["app_evidence"] = app_turn.evidence
         elif not direct and not channel:
             latest = agent_arrival.call(agent,"poll",{},transport)["result"]
-            if msg not in latest["messages"]:
+            if not reply_current(msg,latest["messages"]):
                 return result("held",block=True)
     except agent_arrival.Superseded:
         return result("busy")
@@ -539,6 +598,8 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
     data = dict(query,body=body,**anchors)
     if delivery is not None:
         data["delivery"] = delivery
+    if attachment is not None:
+        data.update(attachment=attachment,reply_card=card_offer)
     from . import agent_mail_outbox
     try:
         with agent.store(write=True) as db:

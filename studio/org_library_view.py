@@ -58,10 +58,10 @@ def method_status(row):
             "checked" if row["checks"] else "local" if row["local_checks"] else "untested")
 
 
-def _contributions(scope, kind, detail, ref):
+def _contributions(scope, kind, detail, ref, *, author=None):
     # This projection checks the actual author, parent and current objective.
     # It never fetches a tool or materializes unrelated tasks and invitations.
-    board = org_peers.Board(scope, references=True, reference=ref)
+    board = org_peers.Board(scope, references=True, reference=ref, author=author)
     for row in board.records.values():
         if row["kind"]!="contribution" or row["state"]!="active":
             continue

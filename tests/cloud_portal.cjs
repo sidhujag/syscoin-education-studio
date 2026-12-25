@@ -975,7 +975,13 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   const roster=handlers.snapshot().members;
   for(const person of roster)person.independent=true;
   roster[1].working=false;roster[1].activity_status={source:"reported",state:"working",at:now,expires:now+120};
+  roster[1].assignment={key:"peer:review",title:"Review native verifier rollout",active:true,at:now-120};
+  roster[2].activity_status={source:"reported",state:"waiting",at:now,expires:now+120};
+  roster[2].assignment={key:"peer:check",title:"Check independent proof benchmarks",active:true,at:now-180};
   for(let i=0;i<5;i++)roster.push({id:"lead-"+i,manager_id:"coordinator",sector:"engineering",name:"Lead "+i,role:"Lead",independent:true});
+  Object.assign(roster.find(p=>p.id==="lead-0"),{independent:false,assignment:{key:"peer:done",title:"Publish the reviewed result",active:false,at:now-3600}});
+  Object.assign(roster.find(p=>p.id==="lead-1"),{activity_status:{source:"reported",state:"paused",at:now,expires:now+120}});
+  await p.emulateMedia({reducedMotion:"reduce"});
   roster.push({id:"deep",manager_id:"dev-1",sector:"engineering",name:"Deep specialist",role:"Developer",independent:true},
     {id:"deeper",manager_id:"deep",sector:"engineering",name:"Senior individual contributor",role:"Research",independent:true});
   await open();await p.waitForSelector("#branches > .report-branch:last-child");
@@ -983,6 +989,17 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   assert.equal(await p.locator("#branches [data-member=deep]").count(),0);
   assert.match(await p.locator("#people [data-member=eng] .person-structure").textContent(),/Reports to Aster.*1 direct report/);
   assert.equal(await p.locator("#people [data-member=eng] .time").textContent(),"Working (reported)");
+  const member=id=>p.locator('#branches [data-member="'+id+'"]');
+  assert.equal(await member("eng").locator(".person-task").innerText(),"Assigned · 2m ago\nReview native verifier rollout");
+  assert.equal(await member("lead-0").locator(".person-task").innerText(),"Publish the reviewed result");
+  assert.equal(await member("lead-0").locator(".time").innerText(),"Last task · 1h ago");
+  assert.equal(await member("lead-1").locator(".time").getAttribute("data-state"),"paused");
+  assert.equal(await member("lead-2").locator(".time").getAttribute("data-state"),"unknown");
+  assert.ok(await member("eng").locator(".person-task").isVisible());
+  assert.ok(await member("eng").locator(".time").evaluate(el=>getComputedStyle(el,"::before").animationName==="none"));
+  const connected=()=>p.locator("#branches").evaluate(el=>parseFloat(getComputedStyle(el).borderInlineStartWidth)>0&&
+    [...el.children].every(branch=>parseFloat(getComputedStyle(branch,"::before").width)>0&&getComputedStyle(branch,"::before").display!=="none"));
+  assert.ok(await connected());
   const disclosure=id=>p.locator('#branches [data-report-branch="'+id+'"]');
   await disclosure("eng").press("Enter");
   await p.waitForSelector('#branches [data-member="dev-1"]');
@@ -990,6 +1007,12 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   await disclosure("deep").press("Enter");await p.waitForSelector('#branches [data-member="deeper"]');
   assert.equal(await p.locator('#branches [data-member="deeper"]').count(),1);
   assert.match(await p.locator('#branches [data-member="deeper"] .person-structure').textContent(),/Reports to Deep specialist/);
+  assert.equal(await member("dev-1").locator(".time").getAttribute("data-state"),"waiting");
+  assert.equal(await member("dev-1").locator(".person-task").innerText(),"Assigned · 3m ago\nCheck independent proof benchmarks");
+  assert.ok(await connected());
+  await disclosure("eng").press("Enter");await member("deeper").waitFor({state:"detached"});
+  await disclosure("eng").press("Enter");await member("deeper").waitFor();
+  await disclosure("deep").focus();
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
     [...document.querySelectorAll("#branches .person,#branches summary")].every(el=>el.scrollWidth<=el.clientWidth+1)));
   // Signed status and member changes redraw the current tree, preserving the disclosure and keyboard focus.
@@ -997,6 +1020,8 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   await p.clock.fastForward(5100);await p.waitForSelector('#branches [data-member=eng] .time:text-is("Idle (reported)")');
   assert.equal(await p.locator("#branches details[open]").count(),3);
   assert.ok(await disclosure("deep").evaluate(el=>document.activeElement===el));
+  assert.equal(await member("eng").locator(".time").getAttribute("data-state"),"idle");
+  assert.ok(await connected());
   await p.locator('#branches [data-member="deeper"]').click();await p.waitForSelector('#person:text-is("Senior individual contributor")');
   assert.match(await p.textContent("#description"),/Reports to Deep specialist/);
   await p.click("#close");await p.waitForSelector("#detail",{state:"hidden"});
@@ -8604,6 +8629,29 @@ for(const width of [320,1180])test("Coordinator · invite the first agent withou
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Team · returning owners reach recurring invitations and actual conversation history in one click at "+width,async t=>{
+  const {p,open,handlers,config,user,posts}=await portal(t,{width});
+  Object.assign(config,independentConfig,{founder_pending:false});
+  user.briefing=true;user.conversations=true;
+  handlers.snapshot().members.forEach(m=>m.independent=true);
+  hostingFixture(handlers);
+  handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+    access:{...accessView,explicit:true,enabled:true,goal:"Review the release."}});
+  handlers.briefing=()=>({retired:[],items:[],threads:[{thread:"dm:eng",preview:"Historical coordination",created_at:now-30}]});
+  await open();assert.equal(await p.innerText("#members"),"3");
+  await p.getByRole("button",{name:"Goal & invitations",exact:true}).click();
+  await p.waitForSelector("#shared-goal");
+  assert.equal(await p.inputValue("#shared-goal"),"Review the release.");
+  assert.ok(await p.isVisible("#invite-agent"));assert.equal(new URL(p.url()).hash,"#settings");
+  await p.click('[data-view="team"]');await p.waitForSelector("#team-sharing");
+  await p.getByRole("button",{name:"Conversation history",exact:true}).click();
+  await p.waitForSelector("#conversations button");
+  assert.equal(new URL(p.url()).hash,"#activity");
+  assert.match(await p.innerText("#conversations"),/Historical coordination/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Coordinator · a signed claim names the first member and keeps work paused at "+width,async t=>{
   const {p,open,config,handlers,posts,reads}=await portal(t,{width});
   const person={id:"coordinator",rank:"coordinator",sector:"studio",name:"Tala Sol",role:"Coordinator",independent:true};
@@ -10612,12 +10660,14 @@ for(const width of [320,1180]){
     await p.click(channel);await p.waitForSelector("#messages [data-message='44']");
     await deskActions(p,"#rail-toggle","#profile-toggle","#open-work","#open-shared","#manage-group","#close","#post");
     await p.fill("#draft","Keep this note for the channel");
-    await rail();p.once("dialog",dialog=>dialog.dismiss());await p.click(aster);
-    assert.equal(await p.textContent("#person"),"Wallet beta");
-    assert.equal(await p.inputValue("#draft"),"Keep this note for the channel");
-    await rail();p.once("dialog",dialog=>dialog.accept());await p.click(aster);
+    await rail();await p.click(aster);
     await p.waitForSelector("#messages:has-text('Hello from coordinator')");
     assert.equal(await p.inputValue("#draft"),"");
+    await p.fill("#draft","Keep this private note");
+    await rail();await p.click(channel);
+    await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this note for the channel");
+    await rail();await p.click(aster);
+    await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this private note");
     assert.deepEqual(posts,[]);
   });
 
@@ -10644,14 +10694,74 @@ for(const width of [320,1180])test("Unified work · Chats reaches the same Work 
   const {p,start,channel,rail,posts}=await chatDesk(t,width);
   await start();await p.click(channel);await p.waitForSelector("#messages article");
   await p.fill("#draft","Keep this draft");await rail();
-  p.once("dialog",d=>d.dismiss());await p.click("#rail-history");
-  assert.equal(await p.inputValue("#draft"),"Keep this draft");
-  await rail();p.once("dialog",d=>d.accept());await p.click("#rail-history");
+  await p.click("#rail-history");
   await p.waitForSelector("#activity:visible");
   assert.equal(new URL(p.url()).hash,"#activity");
   assert.ok(await p.isVisible("#workspace-work[aria-current=page]"));
   await p.waitForSelector("#conversations button");
   assert.match(await p.textContent("#conversations"),/Archived planning/);
+  await p.click("#show-chats");await p.click(channel);
+  await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this draft");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Plain draft · a new channel audience requires review at "+width,async t=>{
+  const {p,start,channel,aster,rail,handlers,posts}=await chatDesk(t,width);
+  await start();await p.click(channel);await p.waitForSelector("#messages article");
+  await p.fill("#draft","Original audience note");
+  await rail();await p.click(aster);await p.waitForSelector("#messages article");
+  const room=handlers.conversation("group:7").group;room.revision++;room.members.push("coordinator");
+  await rail();await p.click(channel);
+  await p.waitForSelector("#audience:visible");
+  assert.equal(await p.inputValue("#draft"),"Original audience note");
+  assert.ok(await p.isDisabled("#post"));
+  assert.match(await p.textContent("#receipt"),/Membership changed/);
+  assert.deepEqual(posts,[]);
+  p.once("dialog",d=>d.accept());await p.click("#audience");
+  assert.ok(await p.isEnabled("#post"));
+  handlers["group-message"]=()=>({event_id:91});
+  await p.click("#post");
+  await p.waitForSelector("#receipt:has-text('Message saved')");
+  assert.equal(posts[0].body.revision,room.revision);
+  assert.equal(posts[0].body.body,"Original audience note");
+});
+
+test("Plain draft · newer typing wins while the authorized roster is still loading",async t=>{
+  const {p,start,channel,aster,rail,handlers,posts}=await chatDesk(t,390);
+  await start();await p.click(aster);await p.waitForSelector("#messages article");
+  await p.fill("#draft","Older private draft");await rail();await p.click(channel);
+  await p.waitForSelector("#messages article");
+  const snapshot=handlers.snapshot,waiting=Promise.withResolvers(),seen=Promise.withResolvers();
+  handlers.snapshot=()=>{seen.resolve();return waiting.promise;};
+  await rail();await p.click(aster);await seen.promise;
+  await p.waitForSelector("#messages:has-text('Hello from coordinator')");
+  await p.fill("#draft","New private draft");
+  waiting.resolve(snapshot());handlers.snapshot=snapshot;
+  await p.clock.fastForward(5200);
+  assert.equal(await p.inputValue("#draft"),"New private draft");
+  handlers.message=()=>({event_id:93});await p.click("#post");
+  await p.waitForSelector("#receipt:has-text('Message saved')");
+  await p.clock.fastForward(5200);
+  assert.equal(await p.inputValue("#draft"),"");
+  assert.equal(posts.length,1);assert.equal(posts[0].body.body,"New private draft");
+  await rail();await p.click(channel);await p.waitForSelector("#messages article");
+  await rail();await p.click(aster);
+  await p.waitForFunction(()=>document.querySelector("#draft").value==="Older private draft");
+  assert.equal(posts.length,1);
+  assert.doesNotMatch(await p.evaluate(()=>JSON.stringify({...localStorage,...sessionStorage})),/Older private draft|New private draft/);
+});
+
+test("Plain draft · fresh roster removal prevents historical DM restoration",async t=>{
+  const {p,start,channel,aster,rail,handlers,posts}=await chatDesk(t,390);
+  await start();await p.click(aster);await p.waitForSelector("#messages article");
+  await p.fill("#draft","Private note to original coordinator");
+  await rail();await p.click(channel);await p.waitForSelector("#messages article");
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=()=>({...snapshot(),members:snapshot().members.filter(m=>m.id!=="coordinator")});
+  await rail();await p.click(aster);
+  await p.waitForSelector("#former-note:visible");
+  assert.equal(await p.inputValue("#draft"),"");
+  assert.ok(await p.isDisabled("#post"));
   assert.deepEqual(posts,[]);
 });
 
@@ -11149,9 +11259,10 @@ for(const width of [320,1180]){
     await start();await p.click(aster);await p.fill("#draft","Review this");await p.click("#post");
     await p.waitForSelector("#receipt:has-text('Check the fields')");
     assert.equal(await p.inputValue("#draft"),"Review this");
-    await rail();p.once("dialog",d=>d.dismiss());await p.click(sam);
-    assert.equal(await p.inputValue("#draft"),"Review this");
-    if(!await p.isVisible("#draft"))await p.click("#rail-close");
+    await rail();await p.click(sam);await p.waitForSelector("#person:has-text('Sam')");
+    assert.equal(await p.inputValue("#draft"),"");
+    await rail();await p.click(aster);
+    await p.waitForFunction(()=>document.querySelector("#draft").value==="Review this");
     await p.fill("#draft","");await rail();await p.click(sam);await p.waitForSelector("#person:has-text('Sam')");
     handlers.message=()=>"drop";
     await p.fill("#draft","Hold this");await p.click("#post");await p.waitForSelector("#receipt:has-text('No confirmation')");
@@ -11610,20 +11721,40 @@ for(const width of [390,1180])test("Owner delivery · only confirmation clears t
   await p.click(sam);await p.waitForSelector("#person:has-text('Sam')");
 });
 
-test("Owner delivery · a new draft still blocks creating a channel after a save",async t=>{
-  const {p,start,aster,handlers,posts}=await chatDesk(t,1180);
+test("Owner delivery · channel creation waits for a save and preserves the next plain draft",async t=>{
+  const {p,start,aster,rail,handlers,posts}=await chatDesk(t,1180);
   const gate=Promise.withResolvers();
   handlers.message=()=>gate.promise;
   await start();await p.click(aster);await p.fill("#draft","First question");await p.click("#rail-new");
-  await p.waitForSelector("#rail-notice:has-text('draft')");
+  await p.waitForSelector("#group-picker[open]");
+  await p.click("#group-close");
+  assert.equal(await p.inputValue("#draft"),"First question");
+  assert.deepEqual(posts,[]);
   await p.click("#post");await p.waitForSelector("#receipt:has-text('Sending')");
-  await p.fill("#draft","Different question");gate.resolve({event_id:79});
-  await p.waitForSelector("#post:enabled");await p.clock.fastForward(4100);
-  assert.match(await p.textContent("#rail-notice"),/draft/);
-  assert.equal(await p.inputValue("#draft"),"Different question");
-  await p.fill("#draft","");await p.clock.fastForward(4100);
-  await p.waitForSelector("#rail-notice",{state:"hidden"});
+  await p.fill("#draft","Different question");
+  await p.click("#rail-new");await p.waitForSelector("#rail-notice:has-text('operation')");
   assert.ok(await p.isHidden("#group-picker"));assert.equal(posts.length,1);
+  gate.resolve({event_id:79});
+  await p.waitForSelector("#post:enabled");await p.clock.fastForward(4100);
+  await p.waitForSelector("#rail-notice",{state:"hidden"});
+  assert.equal(await p.inputValue("#draft"),"Different question");
+  const read=handlers.conversation;
+  const group={id:9,title:"New review",revision:1,members:["eng"]};
+  handlers.group=()=>({group_id:9});
+  handlers.conversation=thread=>thread==="group:9"?{thread,group,items:[]}:read(thread);
+  await p.click("#rail-new");await p.waitForSelector("#group-picker[open]");
+  await p.fill("#group-name",group.title);await p.check('input[aria-label="Sam"]');
+  await p.click("#group-save");await p.waitForSelector("#person:has-text('New review')");
+  await p.waitForSelector("#post:enabled");
+  assert.equal(await p.inputValue("#draft"),"");
+  assert.deepEqual(posts.map(r=>r.op),["message","group"]);
+  assert.equal(posts[0].body.body,"First question");
+  assert.deepEqual(posts[1].body.members,["eng"]);
+  assert.doesNotMatch(JSON.stringify(posts),/Different question/);
+  await rail();await p.click(aster);
+  await p.waitForFunction(()=>document.querySelector("#draft").value==="Different question");
+  assert.equal(await p.textContent("#person"),"Aster");
+  assert.equal(posts.length,2);
 });
 
 test("Owner delivery · hanging up clears the call warning without changing chats",async t=>{

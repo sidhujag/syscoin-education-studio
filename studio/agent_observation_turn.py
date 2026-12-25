@@ -59,7 +59,23 @@ def _body(original,source="studio_chat"):
             body["coordination"]=event
         else:
             return dict(id=original["id"],withheld=True)
-    if (type(body["id"]) is not int or any(type(v) is not str for k,v in body.items() if k not in ("id","coordination"))
+    if original.get("attachment") and original.get("kind") in ("group","progress"):
+        # The signed replay placeholder is not the author's literal prose.
+        # The exact own delivery receipt can additionally include authored
+        # display data in this same canonical observation.
+        from . import client_cards
+        if body["text"]==client_cards.BODY:
+            body["text"]=""
+            body["attachment"]=original["attachment"]
+            if "card_content" in original:
+                try:
+                    card=original["card_content"]
+                    client_cards.read_only(card,"self",0)
+                    body.update(title=card["title"],text=card["text"],card_data=card["data"])
+                except (ValueError,TypeError,KeyError):
+                    return dict(id=original["id"],withheld=True)
+    if (type(body["id"]) is not int or any(type(v) is not str for k,v in body.items()
+                                            if k not in ("id","coordination","attachment","card_data"))
             or not _safe("observation",*(v for v in body.values() if isinstance(v,str)))
             or len(agent_store.encode(body).encode())>_MAX_BYTES-512):
         # Do not let unsafe or indivisible text pin the intake queue forever.

@@ -293,6 +293,17 @@ def mail_text(value, limit, *, optional=False):
     return text
 
 
+
+def reply_evidence(message):
+    """A card is an optional effect offer, not a revision of the ordinary reply."""
+    return {k:v for k,v in message.items() if k!="reply_card"}
+
+
+def reply_current(message, messages):
+    original=reply_evidence(message)
+    return any(isinstance(current,dict) and reply_evidence(current)==original for current in messages)
+
+
 def _direct_cursor(messages):
     """A second, group-only read is valid for this exact set of direct requests."""
     from .agent_store import digest

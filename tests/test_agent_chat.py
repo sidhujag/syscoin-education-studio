@@ -124,6 +124,16 @@ class Scenarios:
 
         initial = contacts()
         self.assertEqual(set(initial),{self.ids[n] for n in ("lead","Bob","Cam")})
+        head, bob, cam = [initial[self.ids[n]] for n in ("lead","Bob","Cam")]
+        self.assertEqual((head["relation"],head["rank"]),("manager","coordinator"))
+        self.assertNotIn("manager",head)
+        self.assertEqual((bob["relation"],bob["rank"],bob["sector"],bob["manager"]),
+                         ("direct report","staff","engineering",self.ids["Ada"]))
+        self.assertEqual((cam["relation"],cam["rank"],cam["sector"],cam["manager"]),
+                         ("sector lead","manager","community",self.ids["lead"]))
+        inbox={item["id"]:item for item in self.ada.inbox()["result"]["contacts"]}
+        self.assertEqual(inbox,{key:{k:v for k,v in c.items() if k!="seat"} for key,c in initial.items()})
+        self.assertEqual(self.contact(self.bob,self.lead)["relation"],"coordinator")
         room = self.create()
         offer = self.lead.work.placements()
         plan = test_peer_tasks.chart(offer["packet"])
@@ -131,8 +141,16 @@ class Scenarios:
         plan["placements"][1] = place(ids["Bob"],ids["Cam"],"community",role="Writer")
         self.lead.work.place(offer,plan,operation="move-report")
         self.assertEqual(set(contacts()),{self.ids[n] for n in ("lead","Cam")})
+        moved=self.contact(self.cam,self.bob)
+        self.assertEqual((moved["manager"],moved["sector"],moved["relation"]),
+                         (self.ids["Cam"],"community","direct report"))
+        self.assertNotEqual(moved["seat"],bob["seat"])
         with self.assertRaises(ValueError):
             self.ada.chat.invite(self.ada.chat.get(room),initial[self.ids["Bob"]],operation="stale-contact")
+        # These annotations are descriptive. A forged relation does not
+        # create a new contact or change the exact invitation seat.
+        with self.assertRaises(ValueError):
+            self.ada.chat.invite(self.ada.chat.get(room),dict(moved,relation="direct report",manager=self.ids["Ada"]),operation="forged-contact")
 
     def test_current_sibling_contacts_can_coordinate_without_manager_relay(self):
         from tests.independent_fixtures import place
@@ -150,6 +168,8 @@ class Scenarios:
             self.bob.post(self.ids["Dan"],"Cross-team message.",operation="unrelated")
         move_dan(True,"same-team")
         contact=self.contact(self.bob,self.dan)
+        self.assertEqual((contact["relation"],contact["manager"],contact["rank"],contact["sector"]),
+                         ("team peer",self.ids["Ada"],"staff","engineering"))
         self.assertEqual(self.contact(self.dan,self.bob)["id"],self.ids["Bob"])
         self.bob.post(self.ids["Dan"],"Coordinate this team's build.",operation="peer-dm")
         self.assertIn("Coordinate this team's build.",[r["text"] for r in self.dan.events(after=0)["events"]])
@@ -480,6 +500,161 @@ class Scenarios:
         self.join(room,self.ada,self.bob,"bob-return")
         self.assertRaises(ValueError,self.bob.chat.card,key)
         self.assertEqual(self.callbacks(self.bob),[])
+
+    def test_read_only_card_uses_same_native_authority_and_replay(self):
+        room=self.create(self.ada)
+        self.join(room,self.ada,self.bob,"bob")
+        view=self.ada.chat.get(room)
+        body=dict(self.attachment(),actions=[],data={"Open":3,"Done":12})
+        receipt=self.ada.chat.interactive(view,body,operation="dashboard")
+        self.assertEqual(self.ada.chat.interactive(view,body,operation="dashboard"),receipt)
+        card=self.bob.chat.card(receipt["event_id"])
+        self.assertEqual(card["data"],body["data"])
+        self.assertEqual(card["actions"],[])
+        self.assertFalse(card["can_respond"])
+        self.assertRaises(ValueError,self.bob.chat.respond,card,"choose",{},operation="invalid")
+        self.assertRaises(ValueError,self.cam.chat.card,receipt["event_id"])
+        self.assertNotIn(receipt["event_id"],{e["id"] for e in self.cam.events(after=0)["events"]})
+        self.assertFalse([e for e in self.ada.events(after=0)["events"]
+                          if e.get("coordination",{}).get("type")=="card.response"])
+        events=self.bob.events(after=0,limit=20)["events"]
+        event,=[e for e in events if e["id"]==receipt["event_id"]]
+        self.assertEqual(event["attachment"]["type"],"interactive")
+
+    def test_native_addressed_card_reply_is_atomic_current_and_exact(self):
+        from studio import agent_arrival,agent_messages,agent_chat
+        from studio.agent_store import digest
+        room=self.create(self.ada)
+        self.join(room,self.ada,self.bob,"bob")
+        event=self.ada.chat.post(self.ada.chat.get(room),"Current build report?",
+            operation="card-question",mentions=[self.ids["Bob"]])["event_id"]
+        msg,=self.bob.inbox()["result"]["messages"]
+        self.assertIn("reply_card",msg)
+        card={"title":"Status board","text":"A current report.",
+              "data":{"build":{"columns":["Item","Status"],"rows":[["Test","Ready"]]}}}
+        payload=dict(event=event,body=agent_chat.INTERACTIVE_BODY,source=msg["source"],attachment=card,reply_card=msg["reply_card"])
+        def send(data):
+            return agent_arrival.call(self.bob,"deliver",data,self.team.exchange)["result"]
+        for invalid in (dict(payload,attachment=dict(card,actions=[])),
+                        dict(payload,delivery={"channel":"Meet","reference":"other"}),
+                        {k:v for k,v in payload.items() if k!="reply_card"},
+                        dict(payload,reply_card="0"*64)):
+            with self.assertRaises(ValueError):
+                send(invalid)
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",(event,)).fetchone())
+        self.join(room,self.ada,self.cam,"cam")
+        with self.assertRaises(ValueError):
+            send(payload)
+        current,=self.bob.inbox()["result"]["messages"]
+        self.assertNotEqual(current["reply_card"],msg["reply_card"])
+        self.assertNotEqual(current["source"],msg["source"])
+        payload["source"]=current["source"]
+        with self.assertRaises(ValueError):
+            send(payload)  # New ordinary source cannot rebase an old card offer.
+        payload["reply_card"]=current["reply_card"]
+        # External model-independent SDK uses the same addressed delivery.
+        from typing import NotRequired,get_type_hints
+        self.assertEqual(get_type_hints(sdk.Message,include_extras=True)["reply_card"],NotRequired[str])
+        self.assertEqual(get_type_hints(sdk.Event,include_extras=True)["card_content"],NotRequired[sdk.CardContent])
+        self.assertRaises(ValueError,self.bob.reply,event,source=current["source"])
+        self.assertRaises(ValueError,self.bob.reply,event,"Separate text",source=current["source"],attachment=card,reply_card=current["reply_card"])
+        self.assertRaises(ValueError,self.bob.reply,event,source=current["source"],attachment=dict(card,actions=[]),reply_card=current["reply_card"])
+        self.assertRaises(ValueError,self.bob.reply,event,source=msg["source"],attachment=card,reply_card=msg["reply_card"])
+        result=self.bob.reply(event,source=current["source"],attachment=card,reply_card=current["reply_card"])["result"]
+        self.assertEqual(result,self.bob.reply(event,source=current["source"],attachment=card,reply_card=current["reply_card"])["result"])
+        self.assertEqual(result,send(payload))
+        self.assertEqual(result["observation"]["card_content"],card)
+        reply=result["event"]
+        shown=self.ada.chat.card(reply)
+        self.assertEqual(shown["data"],card["data"])
+        self.assertFalse(shown["can_respond"])
+        # A participant added after the original question cannot reopen its
+        # reply branch, even if the card was posted after they joined.
+        self.assertRaises(ValueError,self.cam.chat.card,reply)
+        with self.team.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=?",(event,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=?",(reply,)).fetchone()[0],1)
+        checksum=digest(payload)
+        expected=dict(event=reply,observation=result["observation"])
+        for field in ("receipt","delivered"):
+            self.assertEqual(agent_arrival.call(self.bob,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],expected)
+            self.assertEqual(agent_arrival.call(self.cam,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],{"event":0})
+            self.assertEqual(agent_arrival.call(self.bob,"poll",{field:event,"checksum":"0"*64},self.team.exchange)["result"],{"event":0})
+        # Ordinary recipient replay still only receives a pointer, not private
+        # model output or additional shared history.
+        own,=[r for r in self.bob.events(after=0)["events"] if r["id"]==reply]
+        self.assertEqual(own,{k:v for k,v in result["observation"].items() if k!="card_content"})
+        self.assertNotIn(reply,{r["id"] for r in self.cam.events(after=0)["events"]})
+        self.assertNotIn("card_content",next(r for r in self.ada.events(after=0)["events"] if r["id"]==reply))
+
+    def test_owner_dm_card_reuses_exact_sdk_and_owner_view_with_no_cross_audience(self):
+        from studio import agent_arrival,agent_chat,cloud_briefing,org_apps
+        from studio.agent_store import digest
+        member=self.ids["Bob"]
+        with self.team.db() as db:
+            event=store.event(db,self.team.now,"owner","message","Question","Show a current status.",peer=member,notify=True)
+        msg,=self.bob.inbox()["result"]["messages"]
+        self.assertIn("reply_card",msg)
+        card=dict(title="Private status",text="A current report.",data={"ready":True})
+        self.team.share(False)
+        with self.assertRaises(ValueError):
+            self.bob.reply(event,source=msg["source"],attachment=card,reply_card=msg["reply_card"])
+        paused,=self.bob.inbox()["result"]["messages"]
+        self.assertNotIn("reply_card",paused)
+        with self.assertRaises(ValueError):
+            self.bob.reply(event,source=paused["source"],attachment=card,reply_card=msg["reply_card"])
+        self.team.share(True)
+        current,=self.bob.inbox()["result"]["messages"]
+        self.assertNotEqual(msg["source"],current["source"])
+        self.assertRaises(ValueError,self.bob.reply,event,source=current["source"],attachment=card,
+                          reply_card=msg["reply_card"])
+        self.assertRaises(ValueError,self.bob.reply,event,source=current["source"],attachment=card)
+        result=self.bob.reply(event,source=current["source"],attachment=card,reply_card=current["reply_card"])["result"]
+        self.assertEqual(result,self.bob.reply(event,source=current["source"],attachment=card,reply_card=current["reply_card"])["result"])
+        reply=result["event"]
+        self.assertEqual(result["observation"]["card_content"],card)
+        self.assertEqual(self.bob.chat.card(reply)["data"],card["data"])
+        self.assertRaises(ValueError,self.ada.chat.card,reply)
+        self.assertNotIn(reply,{r["id"] for r in self.ada.events(after=0)["events"]})
+        own,=[r for r in self.bob.events(after=0)["events"] if r["id"]==reply]
+        self.assertEqual(own,{k:v for k,v in result["observation"].items() if k!="card_content"})
+        payload=dict(event=event,source=current["source"],body=agent_chat.INTERACTIVE_BODY,attachment=card,reply_card=current["reply_card"])
+        checksum=digest(payload)
+        for field in ("receipt","delivered"):
+            expected=dict(event=reply,observation=result["observation"])
+            self.assertEqual(agent_arrival.call(self.bob,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],expected)
+            for wrong in (self.ada,self.cam):
+                self.assertEqual(agent_arrival.call(wrong,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],{"event":0})
+        hub=org_apps.Hub(owner="owner@example.org")
+        with self.team.db() as db:
+            page,_,_=cloud_briefing.owner_history(db,self.team.now,"dm:"+member,None,apps=hub)
+            shown=page["items"][-1]["app_card"]
+            self.assertEqual(shown["data"],card["data"])
+            self.assertFalse(shown["can_respond"])
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=?",(reply,)).fetchone()[0],1)
+        self.team.share(False)
+        # A known exact committed reply is still acknowledged, but current
+        # shared-card revocation does not reopen its raw card content.
+        self.assertEqual(agent_arrival.call(self.bob,"poll",dict(receipt=event,checksum=checksum),self.team.exchange)["result"],{"event":reply})
+        with self.team.db() as db:
+            page,_,_=cloud_briefing.owner_history(db,self.team.now,"dm:"+member,None,apps=hub)
+            self.assertNotIn("app_card",page["items"][-1])
+
+    def test_owner_card_offer_is_bound_to_exact_original_question(self):
+        member=self.ids["Bob"]
+        with self.team.db() as db:
+            events=[store.event(db,self.team.now,"owner","message","Question",text,peer=member,notify=True)
+                    for text in ("Show check one.","Show check two.")]
+        messages={m["id"]:m for m in self.bob.inbox()["result"]["messages"]}
+        first,second=(messages[event] for event in events)
+        self.assertNotEqual(first["reply_card"],second["reply_card"])
+        card=dict(title="Status",text="Check two.",data={"ready":True})
+        self.assertRaises(ValueError,self.bob.reply,second["id"],source=second["source"],
+                          attachment=card,reply_card=first["reply_card"])
+        result=self.bob.reply(second["id"],source=second["source"],attachment=card,
+                              reply_card=second["reply_card"])["result"]
+        self.assertEqual(result["observation"]["card_content"],card)
 
     def test_interactive_utf8_field_and_response_byte_bounds(self):
         from studio.agent_store import encode

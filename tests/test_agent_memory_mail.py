@@ -105,6 +105,30 @@ class OwnerMemory(TestCase):
         self.assertNotIn("Olivine", str(self.f.history()))
         return event
 
+    def test_owner_card_from_natural_recall_keeps_isolated_sources_private(self):
+        from studio import cloud_briefing,org_apps,agent_messages
+        first=self.teach()
+        question=self.ask("Compare the Magnolia compiler traces.")
+        card={"title":"Compiler summary","text":"Current owner summary.","data":{"check":"Review traces"}}
+        self.model.return_value=offer(json.dumps(card),action="answer_card")
+        self.wake()
+        payload=[p["data"] for p in self.p.sent if p["action"]=="deliver"][-1]
+        self.assertIn(first,payload["recall"])
+        self.assertEqual(payload["event"],question)
+        self.assertEqual(payload["attachment"],card)
+        with self.p.db() as db:
+            reply,=db.execute("SELECT report FROM org_chat_answers WHERE message=?",(question,)).fetchone()
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=?",(reply,)).fetchone())
+            page,_,_=cloud_briefing.owner_history(db,self.p.now,"dm:"+self.f.member,None,
+                                                  apps=org_apps.Hub(owner="owner@example.org"))
+            self.assertEqual(page["items"][-1]["app_card"]["data"],card["data"])
+        events=agent_messages.events(self.c.actor,self.p.exchange,after=0)["events"]
+        self.assertNotIn(reply,{r["id"] for r in events})
+        local,=[r for r in self.c.actor.history(card["title"])["personal"]["items"]
+                if card["title"] in r["text"] and r["source"]=="studio_chat"]
+        self.assertEqual((local["direction"],local["audience"]),("outgoing","direct"))
+        self.assertEqual(self.c.actor.open_observations([local["id"]])["items"][0]["card_data"],card["data"])
+
     def test_source_phrase_reopens_a_differently_worded_lesson_only_in_its_owner_chat(self):
         question = self.ask("The Violet layout uses the Willow sample.")
         self.model.return_value = offer(topic="printing", lesson="Ask Devon about sizing.")

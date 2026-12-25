@@ -98,6 +98,7 @@
 !studio/client_agents.py
 !studio/client_anthropic.py
 !studio/client_botsinbox.py
+!studio/client_cards.py
 !studio/client_connector.py
 !studio/client_dialogue.py
 !studio/client_expenses.py

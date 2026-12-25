@@ -60,6 +60,41 @@ class Context(TestCase):
             event = store.event(db, self.p.now, self.b, "handoff", "Build", "Packaging needs help.", peer=self.d)
         return org_chat.pair(self.b, self.d), event
 
+    def test_private_manager_worklog_can_select_existing_member_and_page_filters(self):
+        self.p._large_chart_backend()
+        target=self.t.post(self.t.bob,need(audience="team"))
+        key=f"peer:{target}"
+        for index in range(17):
+            self.p.now+=1
+            self.t.post(self.t.dan,dict(need(),title=f"Other public task {index}"))
+        first=self.ada.worklog()
+        self.assertNotIn(key,{item["key"] for item in first["items"]})
+        self.assertTrue(first["before"])
+        source=self.ask(self.ada,"What is your report currently working on?")
+        filtered=dict(WORK,member=self.b,before="")
+        older=dict(WORK,member="",before=first["before"])
+        detail=dict(WORK,item=key,before=0,linked_before=0,outputs_before=0)
+        for lookup in (filtered,older,detail):
+            page,reply=self.read(self.ada,source,lookup)
+            expected=self.ada.resource(lookup)
+            expected.pop("now",None)
+            self.assertEqual(page,expected)
+            if "items" in page:
+                self.assertIn(key,{item["key"] for item in page["items"]})
+            else:
+                self.assertEqual(page["card"]["key"],key)
+        outside=self.ask(self.dan)
+        page,_=self.read(self.dan,outside,filtered)
+        self.assertNotIn(key,{item["key"] for item in page["items"]})
+        self.assertRaises(ValueError,self.read,self.dan,outside,detail)
+        _,reply=self.read(self.ada,source,filtered)
+        self.assertRaises(ValueError,self.call,self.ada,"deliver",dict(reply,lookup=older))
+        self.bob.withdraw(target,grant=self.bob.sync()["grant"],operation="withdraw-report-task")
+        self.assertRaises(ValueError,self.call,self.ada,"deliver",reply)
+        fresh,reply=self.read(self.ada,source,filtered)
+        self.assertNotIn(key,{item["key"] for item in fresh["items"]})
+        self.call(self.ada,"deliver",reply)
+
     def test_worklog_delay_lost_delivery_and_restart_leave_one_private_answer(self):
         source = self.ask(self.bob)
         expected = self.bob.worklog()
@@ -193,7 +228,9 @@ class Context(TestCase):
                          dict(action="restrict"), dict(action="conversations"),
                          dict(action="conversations", thread="dm:"+self.b),
                          dict(INDEX, thread="group:4"), dict(INDEX, query="x"*201),
-                         dict(WORK, member=self.d), dict(WORK, item="work:1"), dict(WORK, before=0)):
+                         dict(WORK, member=1), dict(WORK, item="work:1"), dict(WORK, before="invalid"),
+                         dict(WORK, thread="dm:"+self.b,events=[source["event"]]),
+                         dict(WORK, item="peer:1", member=self.b), dict(WORK, linked_before=1)):
             with self.subTest(rejected=rejected):
                 self.assertRaises(ValueError, self.read, self.aster, source, rejected)
         self.assertRaises(ValueError, self.call, self.aster, "poll", dict(source, lookup=WORK, to=self.b))

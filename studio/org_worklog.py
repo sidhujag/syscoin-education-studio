@@ -90,9 +90,20 @@ def headlines(db, now):
     if not access.installed(db) or not access.active(db):
         return {}
     view = View(db,now,"owner")
+    # Without an output, claim or task event a root has no assignees to
+    # headline. Keep complete histories of the remaining exact branches.
+    assigned = """EXISTS (SELECT 1 FROM org_peer_claims c WHERE c.entry=e.id)
+        OR EXISTS (SELECT 1 FROM org_peer_entries r WHERE r.goal=e.goal AND r.kind='contribution' AND r.target=e.id)"""
+    if access.installed(db,"org_peer_task_events"):
+        assigned += " OR EXISTS (SELECT 1 FROM org_peer_task_events t WHERE t.target=e.id)"
+    roots = [r[0] for r in db.execute("SELECT id FROM org_peer_entries e WHERE goal=? AND kind='opportunity' AND ("+assigned+")",
+                                     (view._scope.goal,))]
+    if not roots:
+        return {}
+    board = org_peers.Board(view._scope, opportunities=roots)
     result = {}
-    for entry in view.board.records.values():
-        card = view._peer(entry)
+    for entry in board.records.values():
+        card = view._peer(entry,board)
         if not card:
             continue
         states = {c["member"]:c for c in entry["task"]["commitments"]}

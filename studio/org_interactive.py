@@ -1,115 +1,21 @@
 """A shared text/data card; a click delivers data, never runs an operation."""
 import json
-import re
 
 from . import org_agent_chat as channels, org_peer_access as seats, org_store as store
 from .agent_chat import INTERACTIVE_BODY as BODY
-from .agent_store import digest, encode, identifier, text
+from .agent_store import digest, encode
+from .client_cards import descriptor, read_only, display, _value
 
 _MAX = 2**63-1
-_SAFE_INT = 2**53-1
 _CHANGED = "Check the current card, recipients and action."
-_FIELD = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,31}")
-_SENSITIVE = re.compile(r"password|passphrase|secret|credential|api[ _-]?key|private[ _-]?key|access[ _-]?token", re.I)
-
-
-def _scalar(value):
-    if type(value) is str:
-        return text(value, 800, empty=True)
-    if type(value) is bool or value is None or type(value) is int and abs(value) <= _SAFE_INT:
-        return value
-    raise ValueError("Choose ordinary text, a whole number, yes/no or null.")
-
-
-def _display(value, depth=0):
-    if depth < 3 and isinstance(value, dict) and len(value) <= 24:
-        for key, v in value.items():
-            text(key, 80)
-            _display(v, depth+1)
-    elif depth < 3 and isinstance(value, list) and len(value) <= 24:
-        for v in value:
-            _display(v, depth+1)
-    else:
-        _scalar(value)
-
-
-def _field(schema):
-    if not isinstance(schema, dict) or schema.get("type") not in ("string","integer","boolean"):
-        raise ValueError("Use a simple text, whole-number or yes/no input.")
-    kind = schema["type"]
-    limits = {"string":{"maxLength","minLength"},"integer":{"minimum","maximum"},"boolean":set()}[kind]
-    if set(schema)-({"type","title","enum"}|limits):
-        raise ValueError("Use ordinary scalar fields, not executable, credential or remote inputs.")
-    if "title" in schema and _SENSITIVE.search(text(schema["title"],80)):
-        raise ValueError("Never request credentials in a chat form.")
-    for key in limits.intersection(schema):
-        v=schema[key]
-        if type(v) is not int or abs(v)>_SAFE_INT or kind=="string" and not 0<=v<=800:
-            raise ValueError("Check the field limit.")
-    low,high=("minLength","maxLength") if kind=="string" else ("minimum","maximum")
-    if limits and schema.get(low,-_SAFE_INT)>schema.get(high,_SAFE_INT):
-        raise ValueError("Check the field limits.")
-    if "enum" in schema:
-        values=schema["enum"]
-        if not isinstance(values,list) or not 1<=len(values)<=12:
-            raise ValueError("Choose up to twelve options.")
-        for v in values:
-            _value({k:x for k,x in schema.items() if k!="enum"},v)
-        if len({encode(v) for v in values})!=len(values):
-            raise ValueError("Options must be distinct.")
-
-
-def _value(schema, value):
-    kind=schema["type"]
-    if type(value) is not {"string":str,"integer":int,"boolean":bool}[kind]:
-        raise ValueError("Check the field type.")
-    _scalar(value)
-    if (kind=="string" and not schema.get("minLength",0)<=len(value)<=schema.get("maxLength",800)
-        or kind=="integer" and not schema.get("minimum",-_SAFE_INT)<=value<=schema.get("maximum",_SAFE_INT)
-        or "enum" in schema and value not in schema["enum"]):
-        raise ValueError("Check the field value.")
-
-
-def descriptor(body, actor, now):
-    if (not isinstance(body,dict) or set(body)!={"title","text","data","receiver","expires","actions"}
-            or body["receiver"]!=actor or type(body["expires"]) is not int
-            or not now<body["expires"]<=now+7*86400 or not isinstance(body["actions"],list)
-            or not 1<=len(body["actions"])<=8):
-        raise ValueError("Choose an expiring card with actions and yourself as the private receiver.")
-    text(body["title"],120); text(body["text"],1200,empty=True)
-    _display(body["data"])
-    seen=set()
-    for action in body["actions"]:
-        if not isinstance(action,dict) or set(action)!={"id","label","inputSchema"}:
-            raise ValueError("Choose a button and its input schema.")
-        key=identifier(action["id"])
-        if key in seen:
-            raise ValueError("Button IDs must be distinct.")
-        seen.add(key)
-        text(action["label"],80)
-        schema=action["inputSchema"]
-        if (not isinstance(schema,dict) or set(schema)!={"type","properties","required","additionalProperties"}
-                or schema["type"]!="object" or schema["additionalProperties"] is not False
-                or not isinstance(schema["properties"],dict) or len(schema["properties"])>4
-                or not isinstance(schema["required"],list)
-                or not all(type(k) is str and k in schema["properties"] for k in schema["required"])
-                or len(set(schema["required"]))!=len(schema["required"])):
-            raise ValueError("Choose at most four simple form fields.")
-        if schema["properties"] and any(_SENSITIVE.search(label) for label in (body["title"],body["text"],action["label"])):
-            raise ValueError("Never request credentials in a chat form.")
-        for key,spec in schema["properties"].items():
-            if not _FIELD.fullmatch(key) or _SENSITIVE.search(key):
-                raise ValueError("Choose non-sensitive field names.")
-            _field(spec)
-    if len(encode(body).encode())>8192:
-        raise ValueError("Choose a smaller card.")
-    return body
 
 
 def _pin(db, room, applicant, scope):
     actor=applicant["member"]
     current=channels._placed(db,actor,scope)
-    stay=channels._stay(db,room,actor)
+    # Private owner conversation has no group membership stay; its exact
+    # current independent placement and grant bind the two-person audience.
+    stay="owner:"+actor if room is None else channels._stay(db,room,actor)
     return digest([current["id"],stay,scope.seat(actor).grant]) if current and current["id"]==applicant["id"] and stay else ""
 
 
@@ -118,7 +24,7 @@ def available(db):
 
 
 def pointers(db,now,actor,items):
-    ids=[item["id"] for item in items if item.get("kind")=="group" and item.get("text")==BODY]
+    ids=[item["id"] for item in items if item.get("kind") in ("group","progress") and item.get("text")==BODY]
     if not ids or not available(db):
         return
     from . import org_app_chat
@@ -141,23 +47,32 @@ def _source(row):
 def add(db, now, applicant, scope, room, post, event, body):
     """Write the attachment in the native chat post's existing transaction."""
     from . import org_app_chat as cards, org_discussions
-    if not channels.native(db,room):
-        raise store.Conflict("Choose an agent-created channel.")
     owner=applicant["member"]
     body=descriptor(body,owner,now)
-    pin=_pin(db,room,applicant,scope)
-    if not pin:
-        raise store.Conflict(_CHANGED)
-    thread="group:"+str(room)
-    if not cards.signed_visible(db,now,owner,thread,[event]):
-        raise store.Conflict("The receiver cannot read responses from this message.")
     parent=post.get("reply_to")
     root=0
-    if parent:
-        discussion=org_discussions.Discussions(db,thread)
-        if parent not in discussion.resolve([parent]):
+    if room is None:
+        # Only an already committed independent reply to its own owner DM.
+        # No direct-channel form or callback authority is created here.
+        if (body["actions"] or not parent or not db.execute("""SELECT 1 FROM org_chat_answers a
+                JOIN org_events q ON q.id=a.message AND q.member_id='owner' AND q.peer_id=? AND q.kind='message'
+                JOIN org_events r ON r.id=a.report AND r.member_id=? AND r.kind='progress'
+                WHERE a.message=? AND a.report=? AND r.reply_to=q.id""",(owner,owner,parent,event)).fetchone()):
             raise store.Conflict(_CHANGED)
-        root=discussion.roots[parent]
+        thread="owner:"+owner
+        native="dm:"+owner
+    else:
+        if not channels.native(db,room):
+            raise store.Conflict("Choose an agent-created channel.")
+        thread=native="group:"+str(room)
+        if parent:
+            discussion=org_discussions.Discussions(db,thread)
+            if parent not in discussion.resolve([parent]):
+                raise store.Conflict(_CHANGED)
+            root=discussion.roots[parent]
+    pin=_pin(db,room,applicant,scope)
+    if not pin or not cards.signed_visible(db,now,owner,native,[event]):
+        raise store.Conflict("The receiver cannot read this message.")
     source=dict(body=body,applicant=applicant["id"],pin=pin)
     checksum=digest(source)
     cards._install(db)
@@ -167,31 +82,70 @@ def add(db, now, applicant, scope, room, post, event, body):
         (event,owner,thread,root,parent,checksum,encode(source),checksum,now))
 
 
-def project(view, row, audience):
+
+def _author_source(db,now,row):
     source=_source(row)
-    body,db,now,actor=source["body"],view.db,view.now,view.actor
     scope=seats.Scope(db,now,None,owner=True)
-    room=audience.room
-    author=channels._placed(db,row["actor"],scope)
-    from . import org_app_chat as cards
+    actor=row["actor"]
+    room=None if row["thread"]=="owner:"+actor else int(row["thread"][6:])
+    author=channels._placed(db,actor,scope)
     if (not author or author["id"]!=source["applicant"] or _pin(db,room,author,scope)!=source["pin"]
-            or not cards.signed_visible(db,now,row["actor"],row["thread"],[row["event"]])):
+            or room is None and (row["root"] or not row["parent"] or source["body"]["actions"])):
         return
-    group=channels._room(db,now,room)
-    current=channels._view(db,now,group,author,scope)
-    if actor=="owner":
-        sender="owner"
-    elif actor.startswith("human-"):
-        joined=channels._membership(db,room,actor,joined=True)
-        sender=digest([actor,audience.after[actor],joined["revision"] if joined else 0])
-    else:
-        submitter=channels._placed(db,actor,scope)
-        sender=_pin(db,room,submitter,scope) if submitter else ""
-        if not sender:
+    return source,author,scope
+
+
+def own_display(db,now,applicant,event,parent):
+    """Existing exact authored DM receipt may survive isolated ambient history."""
+    from . import org_app_chat as cards
+    row=next(cards._rows(db,"c.event=? AND c.mode='interactive' AND c.parent=?",
+                         (event,parent)),None)
+    if not row or row["thread"]!="owner:"+applicant["member"] or row["actor"]!=applicant["member"]:
+        return
+    current=_author_source(db,now,row)
+    if not current or current[1]["id"]!=applicant["id"]:
+        return
+    return dict(attachment=dict(type="interactive",event=event,revision=row["revision"]),
+                card_content=display(current[0]["body"]))
+
+
+def project(view, row, audience):
+    db,now,actor=view.db,view.now,view.actor
+    current=_author_source(db,now,row)
+    if not current:
+        return
+    source,author,scope=current
+    body=source["body"]
+    room=audience.room
+    if audience.dm:
+        # The portal already checked both exact owner-visible DM messages.
+        # An isolated private answer is not ambient actor history; the author
+        # can recover its own display through the exact signed reply receipt.
+        if row["thread"]!="owner:"+row["actor"] or actor not in ("owner",row["actor"]):
             return
-    stamp=digest([row["event"],row["checksum"],current["audience"],actor,sender])
-    can_respond=bool(sender and actor!=row["actor"] and not current["concluded"]
-                     and body["expires"]>now)
+        sender="owner" if actor=="owner" else source["pin"]
+        audience_pin=source["pin"]
+        can_respond=False
+    else:
+        from . import org_app_chat as cards
+        if not cards.signed_visible(db,now,row["actor"],row["thread"],[row["event"]]):
+            return
+        group=channels._room(db,now,room)
+        view=channels._view(db,now,group,author,scope)
+        if actor=="owner":
+            sender="owner"
+        elif actor.startswith("human-"):
+            joined=channels._membership(db,room,actor,joined=True)
+            sender=digest([actor,audience.after[actor],joined["revision"] if joined else 0])
+        else:
+            submitter=channels._placed(db,actor,scope)
+            sender=_pin(db,room,submitter,scope) if submitter else ""
+            if not sender:
+                return
+        audience_pin=view["audience"]
+        can_respond=bool(body["actions"] and sender and actor!=row["actor"] and not view["concluded"]
+                         and body["expires"]>now)
+    stamp=digest([row["event"],row["checksum"],audience_pin,actor,sender])
     card=dict(event=row["event"],app="",revision=row["revision"],mode="interactive",
                 name=body["title"],summary=body["text"],data=body["data"],author=audience.names[row["actor"]],
                 receiver=body["receiver"],destination=dict(thread=audience.thread,root=audience.root),

@@ -113,6 +113,36 @@ class Worklog(TestCase):
         self.assertEqual(snapshot["assignment"]["key"],self.key)
         self.assertFalse(snapshot["working"])
 
+    def test_headlines_select_only_possible_assignee_branches(self):
+        from studio import org_peers
+        t=self.t
+        # Three independent evidence paths: an accepted commitment, an
+        # output alone, and an exclusive reservation without a task log.
+        t.act(t.dan,"volunteer")
+        output_root=t.post(t.ada,need())
+        t.post(t.bob,recipe(output_root))
+        exclusive=t.post(t.cam,need(exclusive=True))
+        t.ada.claim(exclusive,grant=t.ada.sync()["grant"],operation="headline-claim")
+        empty=t.post(t.cam,need())
+        original=org_peers.Board
+        seen=[]
+        def narrowed(*args,**kwargs):
+            seen.extend(kwargs.get("opportunities",()))
+            return original(*args,**kwargs)
+        def broad(*args,**kwargs):
+            kwargs.pop("opportunities",None)
+            return original(*args,**kwargs)
+        with self.p.db() as db:
+            with patch.object(org_peers,"Board",narrowed):
+                actual=log.headlines(db,self.p.now)
+            with patch.object(org_peers,"Board",broad):
+                self.assertEqual(log.headlines(db,self.p.now),actual)
+        self.assertEqual(set(seen),{t.key,output_root,exclusive})
+        self.assertNotIn(empty,seen)
+        self.assertEqual(actual[self.other]["key"],self.key)
+        self.assertEqual(actual[self.person]["key"],f"peer:{output_root}")
+        self.assertEqual(actual[t.ada.sync()["actor"]]["key"],f"peer:{exclusive}")
+
     def test_long_multilingual_discussions_remain_pageable_on_signed_channel(self):
         # Simulate a full page of long messages on the storage boundary.
         # Exercise both the actual signed exchange and the next cursor.

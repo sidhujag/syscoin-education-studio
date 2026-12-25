@@ -195,6 +195,26 @@ test("External metadata stays local until explicit choice and exact schema",asyn
   assert.equal(calls.filter(d=>d.action==="call").length,0);
 });
 
+for(const width of [320,1180])test("Find · one-step Message checks the exact current person and keeps details available at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,calls,state}=await mount(t,width,856);
+  await directory();await find();await pick("Sam Ray").waitFor();
+  const direct=button("Message Sam Ray");
+  assert.ok(await direct.isVisible());
+  await panel.getByLabel("Find in Studio",{exact:true}).press("ArrowDown");
+  assert.ok(await pick("Sam Ray").evaluate(el=>el===document.activeElement));
+  await pick("Sam Ray").click();await panel.getByText("Verified shared work").waitFor();
+  await button("Back").click();await direct.waitFor();
+  state.hook=d=>d.action==="discover"&&d.query==="sam"?{items:[],next:null}:null;
+  await direct.click();await panel.getByText(/changed or is no longer available/).waitFor();
+  assert.ok(!await p.isVisible("#detail"));
+  state.hook=null;await direct.click();await p.waitForSelector("#messages article");
+  assert.equal(await p.innerText("#person"),"Sam Ray");
+  assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+  assert.ok(await p.isHidden("#person-more"));
+  assert.deepEqual(calls.filter(d=>d.action==="discover"&&d.query==="sam").at(-1),{action:"discover",query:"sam",kinds:["person"],cursor:0});
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
 test("A person opens the owner profile without sending, and respects a newer draft",async t=>{
   const {p,directory,find,pick,button,calls}=await mount(t,1320,856);
   await directory();await find();await pick("Sam Ray").click();
@@ -217,6 +237,7 @@ test("A channel member can review a role without a contact or owner access",asyn
   await panel.getByText("Engineering").waitFor();
   assert.equal(await button("Open profile").count(),0);
   await button("Back").click();await panel.getByLabel("Filter results").waitFor();
+  assert.equal(await button("Message Sam Ray").count(),0);
   assert.equal(await panel.locator("option[value=knowledge]").count(),0);
   assert.equal(calls.filter(d=>d.action==="knowledge").length,0);
   assert.equal(await p.locator(".apps-nav").count(),1);
@@ -331,8 +352,26 @@ test("No installed apps still offers Find. A revoked role cannot open a profile"
   assert.equal(await p.locator("#detail").isVisible(),false);
 });
 
-test("A late owner profile check cannot interrupt typing or discard the current chat",async t=>{
+test("A late direct Find Message check cannot interrupt typing in the current chat",async t=>{
   const {p,panel,rows,find,pick,button,state}=await mount(t,1320,856);
+  rows.push({kind:"person",id:"coordinator",title:"Aster",description:"Coordinator"});
+  await p.locator('#people [data-member="sam"]').click();
+  await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+  await find();await pick("Aster").waitFor();
+  let begin,resolve;
+  const held=new Promise(r=>begin=r);
+  state.hook=d=>d.action==="discover"&&d.query==="coordinator"?new Promise(r=>{resolve=r;begin();}):null;
+  await button("Message Aster").click();await held;
+  const draft=p.locator("#draft");await draft.fill("Limit to 15");
+  resolve({items:[rows.at(-1)],next:null,truncated:false});
+  await p.waitForFunction(()=>!document.querySelector('[aria-label="Message Aster"]')?.disabled);
+  await p.keyboard.type("00.");assert.equal(await draft.inputValue(),"Limit to 1500.");
+  assert.equal(await p.locator("#person").innerText(),"Sam Ray");
+  assert.ok(await panel.isVisible());
+});
+
+test("A late owner profile check cannot interrupt typing; an explicit revisit preserves the current draft",async t=>{
+  const {p,panel,rows,find,pick,button,state,calls}=await mount(t,1320,856);
   rows.push({kind:"person",id:"coordinator",title:"Aster",description:"Coordinator"});
   await p.locator('#people [data-member="sam"]').click();
   await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
@@ -346,11 +385,18 @@ test("A late owner profile check cannot interrupt typing or discard the current 
   resolve({items:[rows.at(-1)],next:null,truncated:false});
   await p.waitForFunction(()=>!document.querySelector(".ap-bar button")?.disabled);
   await p.keyboard.type("00.");assert.equal(await draft.inputValue(),"Limit to 1500.");
+  assert.equal(await p.locator("#person").innerText(),"Sam Ray");
+  assert.ok(await panel.isVisible());
   state.hook=null;
   await button("Open profile").click();
-  await panel.getByText(/Finish your draft/).waitFor();
-  assert.equal(await draft.inputValue(),"Limit to 1500.");
+  await p.locator("#person:has-text('Aster')").waitFor();
+  assert.equal(await draft.inputValue(),"");
+  await p.locator("#close").click();
+  await p.locator('#people [data-member="sam"]').click();
+  await p.waitForFunction(()=>document.querySelector("#draft").value==="Limit to 1500.");
   assert.equal(await p.locator("#person").innerText(),"Sam Ray");
+  assert.doesNotMatch(JSON.stringify(calls),/Limit to 1500/);
+  assert.ok(!calls.some(d=>["call","share","vote"].includes(d.action)));
 });
 
 test("Same provider and operation keep the installation visible before and after Open",async t=>{

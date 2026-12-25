@@ -202,6 +202,37 @@ function resultBody(result,choose){
     if(!entries.length)return node("span","ap-empty",array?"No items":"No fields");
     if(depth>=6||entries.length>remaining)return node("span","ap-empty","See JSON for details");
     remaining-=entries.length;
+    // A small explicit columns/rows data shape is a presentation block,
+    // never a control. Keep the ordinary renderer for every other shape
+    // and for native receipts that bind choices to particular rows.
+    if(!array&&!actions.length&&entries.length===2&&Array.isArray(value.columns)&&Array.isArray(value.rows)){
+      const {columns,rows}=value,cells=columns.length*(rows.length+1);
+      const scalar=v=>v===null||typeof v==="string"||typeof v==="boolean"||
+        typeof v==="number"&&Number.isFinite(v)||exact(v);
+      if(columns.length>=2&&columns.length<=6&&rows.length>=1&&rows.length<=24&&
+         cells+rows.length<=remaining&&columns.every(v=>typeof v==="string"&&v.trim()&&v.length<=80)&&
+         new Set(columns).size===columns.length&&rows.every(r=>Array.isArray(r)&&r.length===columns.length&&r.every(scalar))){
+        remaining-=cells+rows.length;
+        const headers=node("tr"),head=node("thead"),body=node("tbody"),table=node("table");
+        table.ariaLabel=group?label(group):"Data table";
+        for(const title of columns){
+          const cell=node("th","",title);cell.scope="col";headers.append(cell);
+        }
+        head.append(headers);
+        for(const row of rows){
+          const tr=node("tr");
+          for(const v of row){
+            const cell=node("td");cell.append(render(v,depth+1,true));tr.append(cell);
+          }
+          body.append(tr);
+        }
+        table.append(head,body);
+        const scroll=div("table",table);
+        scroll.tabIndex=0;scroll.role="region";scroll.ariaLabel=table.ariaLabel+" scroll area";
+        return div("table-wrap"+(columns.length>=4?" ap-table-wide":""),scroll,
+          node("small","ap-table-hint","Scroll sideways to see more columns."));
+      }
+    }
     if(array){
       const records=value.some(v=>v&&typeof v==="object");
       const ordered=!inArray&&value.length>=4&&value.length<=64&&entries.length===value.length&&value.every(Number.isFinite);
@@ -955,7 +986,7 @@ export function createApps(host){
     input.onkeydown=e=>{
       if(e.key==="ArrowDown"&&!e.isComposing){
         const first=out.querySelector(":scope > :not([hidden])");
-        if(first){e.preventDefault();first.focus();}
+        if(first){e.preventDefault();(first.querySelector("button")||first).focus();}
       }
     };
     search.onsubmit=e=>{e.preventDefault();if(!local&&!composing)reset();};
@@ -1009,7 +1040,7 @@ export function createApps(host){
         if(local)filterRows(true);
         if(move&&[more,document.body].includes(document.activeElement)){
           const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
-          (first||(more.hidden?input:more)).focus();
+          (first?.querySelector("button")||first||(more.hidden?input:more)).focus();
         }
       }catch(e){
         if(!live(token)||number!==seq)return;
@@ -1073,14 +1104,28 @@ export function createApps(host){
       if(!hit.kind)return row(hit.name,line(appSource(hit),hit.enabled?"Enabled":"",hit.description),
         ()=>openApp(hit),hit.name);
       const {kind,id,app,revision,operation,version}=hit;
+      const ref={kind,id,app,revision,operation,version};
       const result=row(hit.title,hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
-        ()=>push({kind:"match",title:findKind[kind],
-        ref:{kind,id,app,revision,operation,version}}));
+        ()=>push({kind:"match",title:findKind[kind],ref}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
       if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
         node("small","",line(hit.checks+" independent checks",hit.uses+" independent uses")));
-      return result;
+      if(kind!=="person"||!host.owner||!host.openPerson)return result;
+      const info=status(),direct=button("Message",async()=>{
+        if(!live(token)||!direct.isConnected||direct.disabled)return;
+        direct.disabled=true;progressInStatus(info,"Opening…","Still opening…");
+        const current=()=>live(token)&&direct.isConnected;
+        try{
+          await exactMatch(ref);
+          if(current()&&[direct,document.body].includes(document.activeElement))
+            info.textContent=host.openPerson(id,false)||"";
+          else if(current())info.textContent="";
+        }catch(e){if(current())info.textContent=message(e);}
+        finally{direct.disabled=false;if(current())recoverFocus(direct);}
+      },"ap-link");
+      direct.ariaLabel="Message "+hit.title;direct.dataset.returnKey="message:"+id;
+      return div("person-result",result,direct,info);
     }
     const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published methods or tools found.":"No apps available here."});
     if(v.searchOnOpen&&live(token)){
@@ -1123,15 +1168,17 @@ export function createApps(host){
 
   // Keep only typed identities on the stack. A search hit, a Back action
   // or a newly visible tab must never reopen the old description on trust.
+  const changedMatch=()=>Object.assign(Error("This result changed or is no longer available."),{status:409});
+  async function exactMatch(ref){
+    const {id,kind}=ref;
+    const page=await host.api({action:"discover",query:id,kinds:[kind],cursor:0});
+    const hit=page.items.find(h=>h.id===id&&h.kind===kind);
+    if(!hit||hit.app!==ref.app||hit.revision!==ref.revision||hit.operation!==ref.operation||
+      hit.version!==ref.version)throw changedMatch();
+    return hit;
+  }
   async function matchPage({ref},token){
-    const {kind,id}=ref,changed=()=>Object.assign(Error("This result changed or is no longer available."),{status:409});
-    async function exact(){
-      const page=await host.api({action:"discover",query:id,kinds:[kind],cursor:0});
-      const hit=page.items.find(h=>h.id===id&&h.kind===kind);
-      if(!hit||hit.app!==ref.app||hit.revision!==ref.revision||hit.operation!==ref.operation||
-        hit.version!==ref.version)throw changed();
-      return hit;
-    }
+    const {kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
     function action(title,go){
       const info=status(),open=button(title,async()=>{
         if(!live(token)||open.disabled)return;
@@ -2300,13 +2347,14 @@ export function createApps(host){
   // A generic attachment submits one answer to its signed author. No app
   // lookup, tool execution, provider view, or room-visible form result.
   function interactiveCard(slot,c,full,entry){
+    const interactive=!!c.actions?.length;
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),
-      node("small","",c.author)),node("span","ap-snapshot","Interactive"));
+      node("small","",c.author)),node("span","ap-snapshot",interactive?"Interactive":"Read-only"));
     const box=div("card",header,resultBody(c),hint(c.audience));
     box.setAttribute("role","group");box.ariaLabel=line(c.name,"Shared by "+c.author);
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
     let sent=c.sent===true;
-    box.append(actions,editor,notice);
+    if(interactive)box.append(actions,editor,notice);
     if(!full)box.append(button("Open",e=>openCard(c,false,e.currentTarget),"ap-open"));
     slot.replaceChildren(box);
     const bound=host.origin(slot);

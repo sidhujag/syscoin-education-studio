@@ -154,9 +154,11 @@ def _entries(db, now, scope, kind, detail):
         yield from _guides(db, now, scope if family!="starter" else None, ref)
 
 
-def _rank(entries, query):
-    terms = set(islice(dict.fromkeys(knowledge._terms(query)), knowledge.MAX_TERMS))
-    for item in entries:
+def _ranker(query):
+    """Prepare lexical terms once for the caller's current reference search."""
+    terms = set(islice(dict.fromkeys(knowledge._terms(query)), knowledge.MAX_TERMS)) if query else set()
+
+    def rank(item):
         exact = score = 0
         if query:
             title = library.title_key(item["title"])
@@ -164,10 +166,19 @@ def _rank(entries, query):
             for field, weight in (("title", 4), ("byline", 3), ("source", 2), ("body", 1), ("example", 1)):
                 text = item[field]
                 if text:
-                    score += weight * len(terms.intersection(knowledge._terms(text, index=True, subphrases=True)))
+                    score += weight * len(terms.intersection(knowledge._terms(text)))
             if not exact and not score and query not in title:
-                continue
-        yield (exact, score, item["timestamp"], item["key"]), item
+                return None
+        return exact, score, item["timestamp"], item["key"]
+
+    return rank
+
+
+def _rank(entries, query):
+    rank = _ranker(query)
+    for item in entries:
+        if match := rank(item):
+            yield match, item
 
 
 def _scope(db, now):

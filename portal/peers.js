@@ -1,4 +1,4 @@
-import { $, node, showProgress, evidenceLabels, button, operatorGroupEvidence, countLabel as count, localTimestamp as stamp } from "./ui.js";
+import { $, node, showProgress, evidenceLabels, button, operatorGroupEvidence, elementPlacement, countLabel as count, localTimestamp as stamp } from "./ui.js";
 import { dollars } from "./learning.js";
 
 const results={pass:"Check passed",fail:"Check failed",used:"Used",rejected:"Rejected",stopped:"Stopped using"};
@@ -71,10 +71,20 @@ function resourceReceipts({api,owner,same,visible,clear}){
   function hide(){
     reset();panel.open=false;panel.hidden=true;
   }
+  function focusFeedback(target,reveal,reading=null){
+    if(document.activeElement!==target)target.focus({preventScroll:true});
+    if(reveal&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
+    else if(reading!==null&&scrollY!==reading)scrollTo({top:reading,behavior:"instant"});
+  }
   function lock(){
     if(!active())return;
-    if(body.childElementCount)confirm.hidden=fresh();
-    for(const button of body.querySelectorAll("button"))button.disabled=!fresh()||!button.dataset.action;
+    const allowed=fresh(),prior=document.activeElement;
+    const losing=!allowed&&body.contains(prior)&&prior.matches("button:not(:disabled)");
+    const reveal=losing&&elementPlacement(prior)?.full;
+    if(body.childElementCount)confirm.hidden=allowed;
+    for(const button of body.querySelectorAll("button"))button.disabled=!allowed||!button.dataset.action;
+    if(losing&&prior.disabled&&[prior,document.body].includes(document.activeElement))
+      focusFeedback(confirm.querySelector("a"),reveal);
   }
   function receipt(row){
     const resource=resources[row.resource],entry=node("details","learn-item"),head=node("summary");
@@ -98,15 +108,24 @@ function resourceReceipts({api,owner,same,visible,clear}){
       if(!reason||[...reason].length>240){
         status.textContent="Nothing changed. Give a reason in 1–240 characters.";return;
       }
-      read(pages,{action:action.dataset.action,batch,id:row.id,reason,operation:crypto.randomUUID()});
+      read(pages,{action:action.dataset.action,batch,id:row.id,reason,operation:crypto.randomUUID()},action);
     };
     entry.append(action);
     return entry;
   }
-  async function read(path,decision=null){
+  async function read(path,decision=null,launcher=null){
     if(!active()||reload.disabled)return;
     const key=++serial,before=path.at(-1);
     const current=()=>serial===key&&active();
+    const source=document.activeElement===launcher?launcher:null;
+    const wasVisible=source&&elementPlacement(source)?.full;
+    let owned=!!source,parked,handoff,target=source;
+    const lost=()=>{owned=false;};
+    const settle=()=>{
+      // Capture the reader's scroll before a replacement can reflow the page.
+      if(!handoff&&owned&&document.activeElement===status)
+        handoff={reveal:wasVisible&&scrollY===parked,reading:scrollY};
+    };
     async function authorize(){
       const user=await api("session");
       if(!current())return false;
@@ -114,14 +133,23 @@ function resourceReceipts({api,owner,same,visible,clear}){
       until=user.fresh_until*1000;
       return true;
     }
-    clearTimeout(timer);body.replaceChildren();confirm.hidden=true;
-    reload.disabled=older.disabled=newer.disabled=true;
+    clearTimeout(timer);
     if(decision)showProgress(status,"Saving decision…","Still checking the decision…");
     else showProgress(status,"Loading receipts…","Still loading receipts…");
+    if(owned){status.tabIndex=-1;status.focus({preventScroll:true});owned=document.activeElement===status;}
+    body.replaceChildren();confirm.hidden=true;
+    reload.disabled=older.disabled=newer.disabled=true;
+    if(owned){
+      focusFeedback(status,wasVisible);parked=scrollY;
+      status.addEventListener("blur",lost,{once:true});
+    }
     try{
       if(decision){
         if(!await authorize())return;
-        if(!fresh()){reset();confirm.hidden=false;status.textContent="Confirm your account, then refresh.";return;}
+        if(!fresh()){
+          settle();target=confirm.querySelector("a");reset();confirm.hidden=false;
+          status.textContent="Confirm your account, then refresh.";return;
+        }
         const team=await api("assembly",decision);
         if(!current())return;
         if(team?.batch!==decision.batch)throw Error();
@@ -129,35 +157,41 @@ function resourceReceipts({api,owner,same,visible,clear}){
       const page=await api("peers",null,"&resource=uses"+(before?"&before="+before:""));
       if(!current()||!await authorize())return;
       if((before||decision)&&page.batch!==batch){
-        reset();status.textContent="The team changed. Refresh receipts.";return;
+        settle();target=reload;reset();status.textContent="The team changed. Refresh receipts.";return;
       }
       if(!Array.isArray(page.events)||!Number.isSafeInteger(page.before)||page.before<0||
          page.before&&(!page.events.length||page.before!==page.events.at(-1).id||before&&page.before>=before)||
          page.events.length&&(!page.batch||typeof page.batch!=="string")||
          page.events.some(r=>!Number.isSafeInteger(r.id)||r.id<1||!Object.hasOwn(resources,r.resource)))throw Error();
       const rows=page.events.map(receipt);
-      pages=path;next=page.before;batch=page.batch;
+      settle();pages=path;next=page.before;batch=page.batch;
       older.hidden=!next;newer.hidden=!pages.length;
       body.replaceChildren(...rows);
       status.textContent=(decision?"Decision recorded. ":"")+(rows.length?count(rows.length,"receipt"):"No receipts here yet.");
       if(decision){
         const chosen=rows[page.events.findIndex(r=>r.id===decision.id)];
-        if(chosen)chosen.open=true;
+        if(chosen){chosen.open=true;target=chosen.querySelector("summary");}
+        else target=reload;
       }
       lock();
       if(fresh())timer=setTimeout(lock,until-Date.now());
     }catch{
       if(!current())return;
-      reset();
+      settle();target=reload;reset();
       status.textContent=decision?"Refresh receipts to check the decision before trying again.":"Couldn’t load receipts. Refresh to try again.";
     }finally{
+      status.removeEventListener("blur",lost);
       if(current())reload.disabled=older.disabled=newer.disabled=false;
+      if(handoff&&owned&&active()&&document.activeElement===status){
+        if(!target||target.disabled||!target.getClientRects().length)target=reload;
+        focusFeedback(target,handoff.reveal,handoff.reveal?null:handoff.reading);
+      }
     }
   }
   panel.ontoggle=()=>panel.open?read([]):reset();
-  reload.onclick=()=>read([]);
-  older.onclick=()=>read([...pages,next]);
-  newer.onclick=()=>read(pages.slice(0,-1));
+  reload.onclick=()=>read([],null,reload);
+  older.onclick=()=>read([...pages,next],null,older);
+  newer.onclick=()=>read(pages.slice(0,-1),null,newer);
   return {hide,lock,show(){panel.hidden=false;}};
 }
 

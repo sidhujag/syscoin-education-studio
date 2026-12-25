@@ -46,7 +46,7 @@ class Agent:
         if action in ("deliver", "poll") and reply["state"] == "placed" and (
                 action == "deliver" or "checksum" in data):
             from . import agent_mail_outbox
-            agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"])
+            agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"],agent=self)
         if reply["state"]=="placed" and (action=="post" or action=="chat" and data.get("action") in ("post","receipt","preference","contacts")):
             from . import agent_messages
             if action=="post" or data.get("action") in ("post","receipt"):
@@ -70,7 +70,9 @@ class Agent:
                               (self.identity, self.actor)).fetchone():
                 raise ValueError("The file belongs to a different agent.")
             if write:
+                from . import agent_activity
                 agent_store.install_queue(db)
+                agent_activity.install(db)
             yield db
 
     async def screen_request(self):
@@ -181,7 +183,7 @@ class Agent:
             matches = []
             for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
                 # Expand the note only. A phrase in the query stays one concept.
-                indexed = _terms(row["text"], index=True, subphrases=True)
+                indexed = _terms(row["text"])
                 score = len(terms.intersection(indexed))
                 if score:
                     matches.append((score, dict(row)))

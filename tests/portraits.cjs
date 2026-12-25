@@ -355,3 +355,95 @@ for(const width of [320,1180])for(const role of ["owner","participant"])for(cons
   assert.equal(writes.length,1);
   assert.ok(reads.slice(priorReads).every(op=>role==="owner"?["session","snapshot","settings"].includes(op):["channel-list","channel-read","session"].includes(op)));
 });
+
+// Short native modal with real keyboard and wheel input. The owner and
+// participant use the same self-only picker and its exact synthetic receipt.
+async function heldSelfReader(t,width,role,{mode="before",height=300,scale=2}={}){
+  const f=await fixture(t,{role,width,height}),{p,state}=f;
+  if(role==="owner"){await p.click("#prefs");await p.click("#portraits summary");}
+  else{
+    await p.waitForSelector('.ph-main [data-message="2"]');
+    await p.fill(".ph-main textarea","My open draft");
+    if(width<500)await p.click(".ph-main button.ph-mobile");
+  }
+  await (role==="owner"?p.locator("#portraits button"):p.locator(".portrait-self")).click();
+  await p.evaluate(scale=>{
+    const elements=[...document.querySelectorAll(".portrait-picker h2,.portrait-picker small,.portrait-picker button,.portrait-picker label")];
+    const sizes=elements.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    elements.forEach((el,i)=>el.style.fontSize=(sizes[i]*scale)+"px");
+  },scale);
+  const modal=p.locator(".portrait-picker"),note=modal.locator(".portrait-note"),held=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  await p.keyboard.press("ArrowRight");assert.ok(await radio(p,"p01").isChecked());
+  await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+  assert.ok(await commit(p).evaluate(el=>el===document.activeElement));
+  state.failure=mode;state.wait=held.promise;
+  return {...f,modal,note,held};
+}
+
+const selfReader=async p=>p.evaluate(()=>{
+  const dialog=document.querySelector(".portrait-picker"),rect=dialog.getBoundingClientRect();
+  const top=Math.max(0,rect.top),bottom=Math.min(innerHeight,rect.bottom);
+  const bounds=el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,visible:r.top>=top-.5&&r.bottom<=bottom+.5};};
+  return {tag:document.activeElement.tagName,focused:document.hasFocus(),scroll:dialog.scrollTop,
+    clip:{top,bottom},note:bounds(dialog.querySelector(".portrait-note")),save:bounds(dialog.querySelector(".primary"))};
+});
+
+for(const width of [320,1180])for(const role of ["owner","participant"])for(const mode of ["before","conflict"])test("Portraits · self save respects native focus leaving the document "+role+" "+mode+" "+width,async t=>{
+  const {p,modal,note,held,writes}=await heldSelfReader(t,width,role,{mode});
+  await p.keyboard.press("Enter");await note.filter({hasText:"Saving"}).waitFor();
+  // A genuinely scrollable native dialog offers a separate tab stop.
+  for(let i=0;i<6&&!await modal.evaluate(el=>document.activeElement===el);i++)await p.keyboard.press("Tab");
+  assert.ok(await modal.evaluate(el=>document.activeElement===el&&el.scrollHeight>el.clientHeight));
+  await p.keyboard.press("Home");await p.waitForFunction(()=>document.querySelector(".portrait-picker").scrollTop===0);
+  await p.keyboard.press("Shift+Tab");
+  const away=await selfReader(p);
+  assert.equal(away.tag,"BODY");assert.equal(away.focused,false);assert.equal(away.scroll,0);
+  held.resolve();await note.filter({hasText:mode==="before"?"unconfirmed":"changed"}).waitFor();
+  const after=await selfReader(p);
+  assert.deepEqual([after.tag,after.focused,after.scroll],["BODY",false,0],JSON.stringify({away,after}));
+  assert.equal(writes.length,1);
+  if(role==="participant")assert.equal(await p.inputValue(".ph-main textarea"),"My open draft");
+});
+
+for(const width of [320,1180])for(const role of ["owner","participant"])test("Portraits · self save hands off visible focus to a visible status "+role+" "+width,async t=>{
+  const {p,modal,note,held,writes,state}=await heldSelfReader(t,width,role,{height:width===320?300:230,scale:width===320?2:3});
+  if(width===320)await p.setViewportSize({width,height:180});
+  const rect=await modal.boundingBox();
+  await p.mouse.move(rect.x+rect.width-20,rect.y+rect.height-20);await p.mouse.wheel(0,3000);
+  await p.waitForFunction(()=>{const d=document.querySelector(".portrait-picker");return d.scrollHeight-d.clientHeight-d.scrollTop<2;});
+  const before=await selfReader(p);assert.ok(before.save.visible&&!before.note.visible,JSON.stringify(before));
+  assert.equal(before.tag,"BUTTON");
+  await p.keyboard.press("Enter");await note.filter({hasText:"Saving"}).waitFor();
+  const pending=await selfReader(p);
+  assert.ok(await note.evaluate(el=>el===document.activeElement));
+  assert.ok(pending.note.visible,JSON.stringify({before,pending}));
+  const checking=Promise.withResolvers(),readStarted=Promise.withResolvers();
+  t.after(()=>checking.resolve());
+  if(role==="owner"){state.snapshot_wait=checking.promise;state.snapshot_started=readStarted.resolve;}
+  held.resolve();
+  if(role==="owner"){
+    await note.filter({hasText:"Checking saved portrait"}).waitFor();await readStarted.promise;
+    const readback=await selfReader(p);
+    assert.ok(await note.evaluate(el=>el===document.activeElement));
+    assert.ok(readback.note.visible,JSON.stringify({pending,readback}));
+    checking.resolve();
+  }
+  await note.filter({hasText:"unconfirmed"}).waitFor();
+  assert.equal(writes.length,1);
+});
+
+for(const width of [320,1180])for(const role of ["owner","participant"])test("Portraits · self save preserves a reader wheel move while status stays focused "+role+" "+width,async t=>{
+  const {p,modal,note,held,writes}=await heldSelfReader(t,width,role);
+  await p.keyboard.press("Enter");await note.filter({hasText:"Saving"}).waitFor();
+  const pending=await selfReader(p);assert.ok(pending.note.visible&&pending.scroll>0,JSON.stringify(pending));
+  const rect=await modal.boundingBox();
+  await p.mouse.move(rect.x+rect.width-20,rect.y+rect.height-20);await p.mouse.wheel(0,-3000);
+  await p.waitForFunction(()=>document.querySelector(".portrait-picker").scrollTop===0);
+  assert.ok(await note.evaluate(el=>el===document.activeElement));
+  held.resolve();await note.filter({hasText:"unconfirmed"}).waitFor();
+  const after=await selfReader(p);
+  assert.ok(await commit(p).evaluate(el=>el===document.activeElement));
+  assert.equal(after.scroll,0,JSON.stringify({pending,after}));
+  assert.equal(writes.length,1);
+});

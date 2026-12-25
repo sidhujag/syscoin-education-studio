@@ -163,6 +163,12 @@ class Access:
         # binding only to check a saved preference, grant or receipt.
         return digest(self.scope)
 
+    @cached_property
+    def preference_stamp(self):
+        # A personal choice belongs to this exact caller, installation and
+        # grant. Keep the shared installation revision independent of it.
+        return digest(["app-preferences-v1", self.binding])
+
     @property
     def enabled(self):
         return bool(self.prefs["enabled"])
@@ -178,7 +184,7 @@ class Access:
         tools = [(name, tool.revision, tool.scope) for name, tool in self.native.tools.items()]
         return digest([self.authority, tools])
 
-    def profile(self, tool=None):
+    def profile(self, tool=None, *, preference=True):
         item = dict(self.install.profile, enabled=self.enabled, pinned=bool(self.prefs["pinned"]),
                     subscribed=bool(self.prefs["subscribed"]),
                     permissions=dict(invoke=self.permits("invoke", tool),
@@ -186,6 +192,8 @@ class Access:
                                      subscribe=self.permits("subscribe")))
         if self.native and self.enabled and self.actor == "owner":
             item["view_stamp"] = self.view_stamp
+        if preference and not self.native and tool is None:
+            item["preference_stamp"] = self.preference_stamp
         return item
 
 
@@ -356,7 +364,9 @@ class Directory:
             access = self.access(db, now, actor, name)
             if not access:
                 continue
-            profile = access.profile()
+            # Ranking needs public text and flags, not every candidate's
+            # personal preference witness. Stamp only the returned page.
+            profile = access.profile(preference=False)
             if kind != "all" and not profile[kind]:
                 continue
             if describe and access.native and access.enabled:
@@ -372,9 +382,16 @@ class Directory:
                 if item and item.enabled and item.permits("subscribe") and item.prefs["subscribed"]:
                     yield item
 
+    def preference_stamps(self, db, now, actor, apps):
+        """Enrich only the exact current actor's selected app metadata."""
+        for profile in apps:
+            if not profile.get("native") and (access := self.access(db, now, actor, profile["id"])):
+                profile["preference_stamp"] = access.preference_stamp
+
     def catalog(self, db, now, actor, data, *, semantic=None):
         page = app_discovery.search(self.listings(db, now, actor, data), data.get("query", ""),
                                     data.get("cursor", 0), semantic=semantic)
+        self.preference_stamps(db, now, actor, page["items"])
         # The full list remains searchable and paginated via filter=pinned.
         identity, prefs = self.principal(db, now, actor)
         pins = [v for app, row in prefs.items() if row["pinned"]
@@ -389,11 +406,20 @@ class Directory:
         return dict(page, pins=pins[:12])
 
     def preferences(self, db, now, actor, data):
-        fields(data, "app revision", "enabled pinned subscribed from_event")
+        fields(data, "app revision", "enabled pinned subscribed from_event preference_stamp")
         item = self.target(db, now, actor, data)
         patch = {k: data[k] for k in ("enabled", "pinned", "subscribed") if k in data}
         if not patch or not all(type(v) is bool for v in patch.values()):
             raise ValueError("Choose which personal setting to change.")
+        if item.native:
+            require("preference_stamp" not in data)
+        elif any(patch.values()) or "preference_stamp" in data:
+            # Legacy callers may still turn an app off or remove a pin/follow.
+            # Positive choices must name the grant actually reviewed.
+            require(data.get("preference_stamp") == item.preference_stamp,
+                    "App access changed. Refresh Apps before changing this setting."
+                    if "preference_stamp" in data else
+                    "Refresh Apps or update your client before enabling, pinning or following.")
         if "from_event" in data:
             from . import org_app_chat
             require(patch == {"enabled": True})

@@ -160,7 +160,7 @@ class Routes(TestCase):
         actor = self.f.room.actor
         app, = self.f.api(dict(action="discover", query="availability", kinds=["app"]), "guest")["items"]
         target = dict(app=app["app"], revision=app["revision"])
-        self.f.api(dict(target, action="preferences", enabled=True), "guest")
+        self.f.api(dict(target, action="preferences", enabled=True, preference_stamp=app["preference_stamp"]), "guest")
         hit, = self.f.api(dict(action="discover", query="availability", kinds=["operation"]), "guest")["items"]
         req = dict(target, action="resolve", tool=hit["operation"], reference=hit["id"])
         for changes in (dict(reference="different:availability"), dict(tool="hidden", reference="resources:hidden"),

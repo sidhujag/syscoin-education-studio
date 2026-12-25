@@ -57,7 +57,8 @@ class SharedApps(TestCase):
     def open(self, app="resources", actor="owner"):
         item = next(row for row in self.api(_CATALOG, actor)["items"] if row["id"] == app)
         target = dict(app=app, revision=item["revision"])
-        self.api(dict(action="preferences", enabled=True, pinned=True, subscribed=True, **target), actor)
+        self.api(dict(action="preferences", enabled=True, pinned=True, subscribed=True,
+                      preference_stamp=item["preference_stamp"], **target), actor)
         return target
 
     def test_owner_review_no_implicit_grants_or_private_data(self):
@@ -408,6 +409,8 @@ class SharedApps(TestCase):
         assert_stamp(sequence)
         with self.p.db() as db:
             old = self.service.apps.read().policy(db,self.p.now,"guest")
+        previous_preferences = {who: self.api(_CATALOG,who)["items"][0]["preference_stamp"]
+                                for who in ("owner","guest")}
         self.cycle()
         self.reopen()
         assert_stamp(0)
@@ -418,7 +421,8 @@ class SharedApps(TestCase):
             page = self.api(_CATALOG,who)
             self.assertFalse(page["pins"])
             self.assertFalse(page["items"][0]["enabled"] or page["items"][0]["subscribed"])
-            self.assertRaises(_DENIED,self.api,dict(action="preferences",enabled=True,**prior),who)
+            self.assertRaises(_DENIED,self.api,dict(action="preferences",enabled=True,
+                preference_stamp=previous_preferences[who],**prior),who)
             self.assertFalse(self.api(updates,who)["items"])
             self.open(actor=who)
             self.assertFalse(self.api(dict(action="shared",destination=self.t.dest),who)["items"])

@@ -1334,3 +1334,43 @@ for(const mode of ["inline resize","inline reader after resize","full resize","f
   assert.deepEqual([responses[0].event,responses[0].stamp,responses[0].button,responses[0].values],[39,"signed-private-card","choose",{build:"B"}]);
   assert.equal(await draft.inputValue(),"Keep this separate draft.");assert.deepEqual(writes,[]);
 });
+
+for(const [width,missing] of [[320,false],[1180,false],[320,true]])test("A changed personal app grant requires a fresh deliberate enable at "+width+(missing?" without a witness":""),async t=>{
+  const {p,app,requests,writes}=await mount(t,{width,height:640});
+  app.enabled=false;if(!missing)app.preference_stamp="reviewed-grant-old";
+  await button(p,"Find & apps").click();
+  await p.locator(".apps-host .ap-row").first().click();
+  await button(p,"Enable app").waitFor();
+  const saves=[],refusal="App access changed. Refresh Apps before changing this setting.";
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);
+    if(saves.length===1){
+      app.preference_stamp="reviewed-grant-current";
+      return route.fulfill({status:409,json:{error:refusal}});
+    }
+    assert.equal(body.preference_stamp,app.preference_stamp);
+    app.enabled=body.enabled??app.enabled;
+    app.pinned=body.pinned??app.pinned;
+    app.subscribed=body.subscribed??app.subscribed;
+    return route.fulfill({json:{item:app}});
+  });
+  const readback=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().method()==="POST"&&
+    r.request().postDataJSON()?.action==="catalog"&&r.request().postDataJSON()?.query===app.id);
+  await button(p,"Enable app").click();
+  await readback;
+  await button(p,"Enable app").waitFor();
+  await p.waitForFunction(()=>[...document.querySelectorAll(".apps-host button")].some(b=>b.textContent==="Enable app"&&!b.disabled));
+  assert.equal(saves.length,1,"409 requires a fresh deliberate choice, not replay");
+  assert.equal(saves[0].preference_stamp,missing?undefined:"reviewed-grant-old");
+  assert.equal(app.enabled,false);
+  assert.ok(!requests.some(d=>["call","tools","describe","share"].includes(d.action)));
+  await button(p,"Enable app").click();
+  await p.getByText("Enabled for you",{exact:false}).waitFor();
+  assert.equal(saves.length,2);
+  assert.equal(saves[1].preference_stamp,"reviewed-grant-current");
+  assert.equal(app.enabled,true);
+  assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
+});

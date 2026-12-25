@@ -24,9 +24,13 @@ export function engineeringPanel({api,access,notice}){
       if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
     }
   }
-  function focusHeading(){
+  function inView(el){
+    const r=el.getBoundingClientRect();
+    return r.height>0&&r.top>=0&&r.bottom<=innerHeight;
+  }
+  function focusHeading(reveal=true){
     const heading=reviewHeading();
-    heading.focus({preventScroll:true});revealFocused(heading);
+    heading.focus({preventScroll:true});if(reveal)revealFocused(heading);
   }
   function closeJob(restore=false){
     const reading=opened;
@@ -45,12 +49,13 @@ export function engineeringPanel({api,access,notice}){
   function currentJob(){
     return opened&&opened.version===board?.version&&sameJob(opened.job,jobOnPage(opened.job.id));
   }
-  function updateEngineering(){
+  function updateEngineering(explicit=false){
     const active=document.activeElement,waiting=access.busy()||!board;
+    const park=waiting&&pagers.includes(active),reveal=park&&(explicit||inView(active));
     for(const pager of pagers)pager.disabled=waiting;
-    // A page action disables its launcher while reading. Park its actual
-    // focus at the section heading; a deliberate move during the read wins.
-    if(waiting&&pagers.includes(active))focusHeading();
+    // An explicit page action reveals its safe heading. A passive failure
+    // only reveals it when the previously focused pager was fully visible.
+    if(park)focusHeading(reveal);
     const current=currentJob(),locked=access.busy()||!current;
     if(opened){
       const message=!board?"Couldn’t check this job. Reconnecting…":!current?changed:opened.message;
@@ -65,11 +70,7 @@ export function engineeringPanel({api,access,notice}){
     const active=document.activeElement;
     const sectionFocus=[sectionHeading,emptyHeading,...pagers].includes(active);
     const focused=[...rows.values()].find(row=>row.button===active);
-    const inView=el=>{
-      const r=el.getBoundingClientRect();
-      return r.top>=0&&r.bottom<=innerHeight;
-    };
-    const focusVisible=focused&&inView(active);
+    const focusVisible=(focused||sectionFocus)&&inView(active);
     $("setup").hidden=!!next?.jobs?.length||!!beforeJob;
     if(!next)return;
     const redraw=JSON.stringify(board?.jobs)!==JSON.stringify(next.jobs);
@@ -106,7 +107,7 @@ export function engineeringPanel({api,access,notice}){
     $("older-jobs").hidden=!next.before;$("latest-jobs").hidden=!beforeJob;
     // A heading can itself disappear when the archive becomes empty or
     // records arrive. Follow it only if the reader was actually there.
-    if(sectionFocus&&!active.getClientRects().length)focusHeading();
+    if(sectionFocus&&!active.getClientRects().length)focusHeading(focusVisible);
     updateEngineering();
   }
   async function openJob(row){
@@ -186,7 +187,7 @@ export function engineeringPanel({api,access,notice}){
   $("job").oncancel=e=>{e.preventDefault();closeJob(true);};
   function pageJobs(cursor){
     if(access.busy())return;
-    beforeJob=cursor;board=null;updateEngineering();access.reload();
+    beforeJob=cursor;board=null;updateEngineering(true);access.reload();
   }
   $("older-jobs").onclick=()=>pageJobs(board?.before);
   $("latest-jobs").onclick=()=>pageJobs(null);

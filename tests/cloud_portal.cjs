@@ -1965,6 +1965,48 @@ for(const width of [320,1180])for(const mode of ["removed","changed"])test("Revi
  assert.ok(after.focus&&after.top>=0&&after.bottom<=after.height,JSON.stringify({before,after}));
 });
 
+for(const width of [320,1180])for(const [mode,position] of [["removed","offscreen"],["removed","clipped"],["failed","offscreen"]])test("Review keyboard · passive "+mode+" pager keeps deliberate "+position+" scroll at "+width,async t=>{
+  const {p,open,data,job,handlers,requests,posts}=await engineering(t,{width});
+  await p.setViewportSize({width,height:420});
+  const title="Historical tested engineering work. Review the exact patch, build checks and independent test evidence before deciding.";
+  data.jobs=Array.from({length:12},(_,i)=>({...job,id:100-i,case_id:100-i,title}));data.before=89;
+  await open("/#engineering");await pauseAfterSetup(p);
+  const pager=p.locator("#older-jobs");await pager.focus();
+  const before=await pager.evaluate((el,position)=>{
+    const r=el.getBoundingClientRect();window.scrollBy(0,r.top-innerHeight-(position==="offscreen"?80:-7));
+    const b=el.getBoundingClientRect();
+    const visible=[...document.querySelectorAll("#job-list button")].find(row=>{
+      const r=row.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;
+    });
+    const anchor=visible&&{id:visible.textContent,top:visible.getBoundingClientRect().top};
+    return {y:scrollY,top:b.top,bottom:b.bottom,height:innerHeight,focused:el===document.activeElement,anchor};
+  },position);
+  assert.ok(before.anchor&&before.focused&&before.y>0&&(position==="offscreen"?before.top>=before.height:before.top<before.height&&before.bottom>before.height),JSON.stringify(before));
+  await p.evaluate(()=>{
+    window.archiveReveals=[];const original=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){
+      if(this.matches("#engineering-board h2,#review-empty,#older-jobs,#latest-jobs"))window.archiveReveals.push(this.id||this.tagName);
+      return original.apply(this,args);
+    };
+  });
+  const count=requests.length,read=handlers.engineering;
+  if(mode==="removed")data.before=null;
+  else handlers.engineering=(...args)=>{read(...args);return {status:503,error:"Synthetic read failure"};};
+  await p.clock.fastForward(5100);
+  await pager.waitFor({state:mode==="removed"?"hidden":"visible"});
+  if(mode==="failed")await p.waitForSelector("#older-jobs:disabled");
+  assert.ok(await p.isVisible("#engineering-board h2:focus"));
+  const after=await p.evaluate(id=>{
+    const row=[...document.querySelectorAll("#job-list button")].find(el=>el.textContent===id);
+    return {y:scrollY,capacity:document.documentElement.scrollHeight-innerHeight,anchorTop:row?.getBoundingClientRect().top,reveals:window.archiveReveals};
+  },before.anchor.id);
+  assert.ok(after.capacity>=before.y&&Math.abs(after.anchorTop-before.anchor.top)<4,JSON.stringify({before,after}));
+  // The failed-read banner inserts content above the archive. Native scroll
+  // anchoring preserves the visible row, even when the absolute y changes.
+  if(mode==="removed")assert.ok(Math.abs(after.y-before.y)<4,JSON.stringify({before,after}));
+  assert.deepEqual(after.reveals,[]);assert.equal(requests.length,count+1);assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+});
+
 async function resourcesPage(t,options={}){
   const scope=await portal(t,options);
   const {handlers,p,open,reads}=scope;

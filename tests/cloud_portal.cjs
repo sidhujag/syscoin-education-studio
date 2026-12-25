@@ -11628,6 +11628,113 @@ async function libraryDesk(t,width,previews=false){
   const row=p.locator("#knowledge-list .kb-entry").filter({has:p.locator('[data-item="method:2"]')});
   return {...desk,row,item,terms,config};
 }
+for(const width of [320,1180])test("Knowledge · removed inline reference returns keyboard focus at "+width,async t=>{
+  const {p,row,config,posts,terms}=await libraryDesk(t,width);
+  await p.fill("#draft","Keep this draft.");
+  await p.click("#top-knowledge");await row.waitFor();
+  const cite=row.getByRole("button",{name:"Cite",exact:true});
+  config.missing=true;
+  await cite.focus();await cite.press("Enter");
+  await p.waitForSelector("#knowledge-results:has-text('This reference is no longer available.')");
+  assert.equal(await row.count(),0);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"knowledge-refresh");
+  const refresh=await p.locator("#knowledge-refresh").boundingBox();
+  assert.ok(refresh.y>=0&&refresh.y+refresh.height<=p.viewportSize().height,JSON.stringify(refresh));
+  assert.equal(terms.filter(q=>q.item).length,1);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.deepEqual(posts,[]);
+});
+
+test("Knowledge · a delayed withdrawn reference does not steal newer focus",async t=>{
+  const {p,row,handlers}=await libraryDesk(t,1180);
+  await p.click("#top-knowledge");await row.waitFor();
+  const original=handlers.knowledge;
+  const result=Promise.withResolvers();
+  handlers.knowledge=(...args)=>args[3].has("item")?result.promise:original(...args);
+  const cite=row.getByRole("button",{name:"Cite",exact:true});
+  await cite.focus();await cite.press("Enter");
+  await p.waitForSelector(".kb-inline:has-text('Opening')");
+  await p.locator("#knowledge-search").focus();
+  result.resolve({status:409,error:"No longer available."});
+  await p.waitForSelector("#knowledge-results:has-text('This reference is no longer available.')");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"knowledge-search");
+});
+
+
+for(const width of [320,1320])test("Knowledge · failed paging returns keyboard focus to retry and recovered card at "+width,async t=>{
+  const {p,posts,item,handlers}=await libraryDesk(t,width),pages=[];
+  let fail=true;
+  handlers.knowledge=(_member,before)=>{
+    pages.push(before||"first");
+    if(!before)return {items:[{...item,key:"tool:1",title:"First result"}],before:"next:tool:1",total:2,disputed:0};
+    if(fail)return {status:503,error:"Knowledge unavailable."};
+    return {items:[item],before:"",total:2,disputed:0};
+  };
+  await p.fill("#draft","Keep this.");
+  await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more"),retry=p.getByRole("button",{name:"Try again",exact:true});
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");
+  await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator('[data-item="tool:1"]').count(),1);
+  await p.clock.fastForward(6000);assert.deepEqual(pages,["first","next:tool:1"]);
+  await p.keyboard.press("Enter");await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(pages,["first","next:tool:1","next:tool:1"]);
+  fail=false;await p.keyboard.press("Enter");
+  const card=p.locator('[data-item="method:2"]');await card.waitFor();
+  assert.ok(await card.evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator("#knowledge-list .kb-entry").count(),2);
+  assert.deepEqual(pages,["first","next:tool:1","next:tool:1","next:tool:1"]);
+  await p.click("#knowledge-close");
+  assert.equal(await p.inputValue("#draft"),"Keep this.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1320])test("Knowledge · delayed paging never steals deliberately moved focus at "+width,async t=>{
+  const {p,posts,item,handlers}=await libraryDesk(t,width);
+  let release,started;
+  const pending=new Promise(resolve=>{release=resolve;}),request=new Promise(resolve=>{started=resolve;});
+  handlers.knowledge=(_member,before)=>{
+    if(!before)return {items:[{...item,key:"tool:1",title:"First result"}],before:"next:tool:1",total:2,disputed:0};
+    started();return pending;
+  };
+  await p.fill("#draft","Keep this.");
+  await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more"),search=p.locator("#knowledge-search");
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await request;
+  await search.focus();release({status:503,error:"Knowledge unavailable."});
+  const retry=p.getByRole("button",{name:"Try again",exact:true});
+  await retry.waitFor();
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator('[data-item="tool:1"]').count(),1);
+  let finish,began;
+  const recovery=new Promise(resolve=>{finish=resolve;}),again=new Promise(resolve=>{began=resolve;});
+  handlers.knowledge=()=>{began();return recovery;};
+  await retry.focus();await p.keyboard.press("Enter");await again;
+  await search.focus();finish({items:[item],before:"",total:2,disputed:0});
+  await p.locator('[data-item="method:2"]').waitFor();
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  await p.click("#knowledge-close");
+  assert.equal(await p.inputValue("#draft"),"Keep this.");assert.deepEqual(posts,[]);
+});
+
+test("Knowledge · invalidated page offers refresh without retrying the stale cursor",async t=>{
+  const {p,posts,item,handlers}=await libraryDesk(t,390),pages=[];
+  handlers.knowledge=(_member,before)=>{
+    pages.push(before||"first");
+    if(!before)return {items:[{...item,key:"tool:1"}],before:"next:tool:1",total:2,disputed:0};
+    return {status:409,error:"Changed library."};
+  };
+  await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more");await more.waitFor();await more.focus();
+  await p.keyboard.press("Enter");
+  await p.waitForSelector("#knowledge-status:has-text('The library changed')");
+  assert.ok(await p.locator("#knowledge-refresh").evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator("#knowledge-list .kb-entry").count(),0);
+  assert.deepEqual(pages,["first","next:tool:1"]);
+  assert.equal(await p.getByRole("button",{name:"Try again",exact:true}).count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 test("Chat controls · touch Send stays clear and the Knowledge label fits the available header",async t=>{
   const {p,posts}=await libraryDesk(t,390);
   await p.fill("#draft","Keep this in the draft");
@@ -14907,4 +15014,61 @@ for(const activation of ["tap","keyboard"])test("Chat launcher · mobile "+activ
   await p.keyboard.press("Escape");
   await p.waitForSelector("#show-chats:focus");
   assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Storyboard keyboard preview, retry and moved focus at "+width,async t=>{
+  const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+  let complete,ready;
+  handlers.storyboard=body=>{
+    assert.equal(body.action,"export");
+    return new Promise(resolve=>{complete=resolve;ready();});
+  };
+  const packet={language:"en",pin:media.pin,duration_ms:8000,svg:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"/>'};
+  await open("/#activity");await p.click(".initiative summary");
+  const preview=p.locator(".storyboard").getByRole("button",{name:"Preview",exact:true});
+  const activate=async result=>{
+    await preview.focus();
+    const request=new Promise(resolve=>{ready=resolve;});
+    await p.keyboard.press("Enter");await request;
+    complete(result);
+  };
+  await activate({status:503,error:"Temporarily unavailable"});
+  await p.getByText("Temporarily unavailable",{exact:true}).waitFor();
+  await p.waitForSelector(".storyboard button:enabled");
+  assert.ok(await preview.evaluate(el=>document.activeElement===el));
+  const retried=new Promise(resolve=>{ready=resolve;});
+  await p.keyboard.press("Enter");await retried;
+  complete(packet);
+  const stop=p.locator(".storyboard").getByRole("button",{name:"Stop preview",exact:true});
+  await stop.waitFor();await p.waitForSelector(".storyboard button:enabled");
+  assert.ok(await stop.evaluate(el=>document.activeElement===el));
+  await p.keyboard.press("Enter");await preview.waitFor();
+  assert.ok(await preview.evaluate(el=>document.activeElement===el));
+
+  // A new explicit preview request may finish after the reader moves on.
+  const request=new Promise(resolve=>{ready=resolve;});
+  await p.keyboard.press("Enter");await request;
+  await p.focus("#workspace-work");
+  complete({status:503,error:"Temporarily unavailable"});
+  await p.getByText("Temporarily unavailable",{exact:true}).waitFor();
+  await p.waitForSelector(".storyboard button:enabled");
+  assert.ok(await p.locator("#workspace-work").evaluate(el=>document.activeElement===el));
+  assert.deepEqual(posts.map(r=>r.body.action),["export","export","export"]);
+});
+
+for(const width of [320,1180])test("Storyboard keyboard review and expiry return to safe text at "+width,async t=>{
+  const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+  handlers.storyboard=body=>body.action==="approve"?{...media,review:"owner",review_id:1}:{status:409,error:"Expired"};
+  await open("/#activity");await p.click(".initiative summary");
+  const review=p.locator(".storyboard").getByRole("button",{name:"Review rights and claims",exact:true});
+  await review.focus();
+  p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
+  await p.getByText(/Owner reviewed/).waitFor();
+  assert.ok(await p.locator(".storyboard > strong").evaluate(el=>document.activeElement===el));
+  const preview=p.locator(".storyboard").getByRole("button",{name:"Preview",exact:true});
+  await preview.focus();await p.keyboard.press("Enter");
+  const expired=p.getByText("This preview expired. Refresh Work.",{exact:true});
+  await expired.waitFor();
+  assert.ok(await expired.evaluate(el=>document.activeElement===el));
+  assert.deepEqual(posts.map(r=>r.body.action),["approve","export"]);
 });

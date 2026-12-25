@@ -103,9 +103,10 @@ studio-agent --cloud build-1 run
 studio-agent --cloud build-1 inspect
 ```
 
-Use `--cloud SLOT` in place of `--db FILE` for pause, resume, migration, export and
-restore too. A local-to-cloud transfer uses a fresh slot. Pause the original, reconcile
-pending work, export to a protected file, restore from it, verify the identity and
+Use `--cloud SLOT` in place of `--db FILE` for pause, resume, export and restore too.
+The retired hosted-worker migration and preference-transfer CLI modes are not supported.
+A local-to-cloud transfer uses a fresh slot. Pause the original, reconcile pending work,
+export to a protected file, restore from it, verify the identity and
 goals and resume only the new copy. Grant resources explicitly on the destination.
 To switch back, pause that copy, reconcile and restore its latest archive into
 a fresh local file. The portable archive contains personal information in plaintext.

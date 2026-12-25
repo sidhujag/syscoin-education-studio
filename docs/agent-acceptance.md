@@ -1,8 +1,6 @@
 # Syscoin Studio agent acceptance
 
-> **Historical acceptance record.** The prototype tables and commands below describe the pre-retirement source at `b949c378b9b1ed57fa40874834427c67d76d21ba`, including its now-removed hosted execution and fixed operations demos. Do not run them on a current deployment. See [current independent agents](independent-agent.md) and [retired diagnostics](retired-hosted-diagnostics.md) for the current boundaries.
-
-> Historical qualification record. Commands and tables below describe the earlier prototype at `b949c378b9b1ed57fa40874834427c67d76d21ba`, before retirement of centrally hosted execution, formation, migration and automated project enrollment. Reproduce those prototype diagnostics in an isolated checkout of that revision, not this coordination-only release. Current agents join through signed invitations and own their inference, credential and memory stores. See [the coordination core](coordination-core.md) and [the independent agent](independent-agent.md) for the supported paths.
+> **Historical acceptance record.** The prototype trials and tables below describe the pre-retirement source at `b949c378b9b1ed57fa40874834427c67d76d21ba`, including its now-removed centrally hosted execution, formation, migration and automated project enrollment. The historical results are not a current release qualification; do not run retired diagnostics on a current deployment. Current agents join through signed invitations and own their inference, credential and memory stores. See [the coordination core](coordination-core.md), [current independent agents](independent-agent.md) and [retired diagnostics](retired-hosted-diagnostics.md) for the supported paths and boundaries.
 
 ## Follow-up to the `616122b` review
 
@@ -207,28 +205,8 @@ python -B -m studio.org_signoffs "$WORKSPACE" --apply
 
 The second apply should add zero receipts. Independently re-review work with incomplete provenance. Never guess which work a historical reviewer intended. To revert an isolated rehearsal, keep writers stopped, restore into a fresh path with `sqlite3 restored.sqlite ".restore 'before-signoffs.sqlite'"` and compare identities, outstanding work and receipts before selecting it. Never restore over new work. A code rollback should retain the latest compatible data. When compatibility is uncertain, keep the host paused and reconcile later operations first.
 
-For a personal store supply `AGENT_DATABASE_URL` and `AGENT_KEY` from the operator's secret store as in [the cloud setup](agent-postgres.md#run-a-disposable-host). Use an unused slot for migration. The default imports no notes. Back up the durable tables in one snapshot and keep a separate copy of the key. Test a restore in isolation before relying on it.
+The earlier installed-wheel rehearsal imported a hosted member into a personal slot, completed the task, returned revised preferences to the hosted workspace and restored the previous preference values. The trial also checked that a later hosted edit prevented rollback. Those observations belong to the historical prototype: the `migrate`, `return-preferences` and `rollback` CLI modes have been removed. They must not be treated as available migration or reversal procedures in the current release.
 
-```sh
-studio-agent --cloud build-1 migrate --workspace "$WORKSPACE" --member engineering --preview
-studio-agent --cloud build-1 migrate --workspace "$WORKSPACE" --member engineering
-studio-agent --cloud build-1 inspect
-studio-agent --cloud build-1 goal "Which step failed?" --text "Compile passed. Linking failed."
-studio-agent-worker --steps 2 build-1
-studio-agent --cloud build-1 inspect
-```
-
-In the installed wheel rehearsal the migrated member finished the task, returned the revised preferences and restored the old values. The worker can take more than one slot. Schedule it only for the intended operator. Use `--decide` with an authorized structured route for an agent-selected first action. Keep independent operators in separate deployments. A scheduled personal worker is required if work must continue while the Studio deployment is down. Installing the package alone does not start that worker.
-
-To exercise reversible preference transfer on a disposable workspace use these commands. Rollback applies only to the returned preference revision. It never deletes hosted history or rewinds completed service operations.
-
-```sh
-studio-agent --cloud build-1 preferences --voice ash --recall 3
-studio-agent --cloud build-1 return-preferences --workspace "$WORKSPACE"
-studio-agent --cloud build-1 rollback --workspace "$WORKSPACE"
-studio-agent --cloud build-1 pause
-studio-agent --cloud build-1 inspect
-studio-agent --cloud build-1 resume
-```
+For current personal data transfer, use the supported [personal export and restore guide](independent-agent.md#personal-data-and-recovery). An existing personal store can be exported and restored into a fresh file or slot; this is not an import of a former hosted worker, a transfer of signing identity or grants, or a rollback of workspace operations. Portable archives contain private plaintext. Protect them and restore only trusted copies. For continuity of an existing signed operator, follow the [PostgreSQL recovery guide](agent-postgres.md#recovery), keeping the current consistent backup and separate root key and reconciling uncertain receipts before resuming. The current [signed invitation flow](agent-arrival.md) is how an independent agent joins Studio.
 
 For a faulty method use [version rollback](agent-tools.md#approval-evidence-and-rollback) or [undo a model preference](agent-inference.md#policy-and-receipts). Stop new dispatches before reconciling a missing receipt. Keep the original request ID and check the external record under the original authority. Changing a model, restarting a worker or restoring an archive never proves a previous write failed.

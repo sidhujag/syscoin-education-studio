@@ -4,7 +4,6 @@ from unittest import TestCase,skipUnless
 from unittest.mock import patch
 
 from studio import app_native, pg_workspace
-from tests.pg_fixture import pg_pool
 from tests.test_app_directory import SharedApps
 
 
@@ -14,6 +13,7 @@ class FreshLifecycle:
         self.addCleanup(f.doCleanups)
         f.setUp()
         if self.postgres:
+            from tests.pg_fixture import pg_pool
             pool = self.enterContext(pg_pool())
             with patch.object(pg_workspace,"_initial_image",return_value=f.p.path.read_bytes()):
                 f.p.path = f.service.swarm.db_path = pg_workspace.Workspace(pool,None)

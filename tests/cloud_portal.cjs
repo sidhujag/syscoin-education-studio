@@ -15770,7 +15770,7 @@ test("Team assembly · fresh sign-in required for changes",async t=>{
   assert.deepEqual(posts,[]);
 });
 
-const accessView={enabled:false,explicit:false,goal:"",revision:1,preview:"shared-1",can_change:true,can_edit_goal:true};
+const accessView={enabled:false,explicit:true,goal:"",revision:1,preview:"shared-1",can_change:true,can_edit_goal:true};
 for(const width of [320,1180])test("Owner Settings · work, invitations, Meet and access have distinct homes at "+width,async t=>{
   const f=await assemblyPage(t,{width,configuration:{independent:true,founder_pending:false},status:{
     ...activeAssembly,independent:true,founder_pending:false,placed:3,access:{...accessView,goal:"Improve developer onboarding"},
@@ -15878,18 +15878,140 @@ for(const width of [320,1180])test("Shared work · preserve the current roster w
     {op:"assembly",body:{action:"access",preview:"shared-3",enabled:false,goal:"Test another guide"}}]);
 });
 
-test("Shared work · a saved read-only goal is kept independently, never through central Stop",async t=>{
-  const access={...accessView,goal:"Current direction",can_edit_goal:false,enabled:true};
-  const f=await assemblyPage(t,{status:{...activeAssembly,access},configuration:{enabled:true,authorized:true,goal:access.goal}});
-  const {p,posts,team}=f;
-  f.submit=body=>commitAccess(team,body);
+test("Shared work · missing collaboration state is unavailable, never opened through the host",async t=>{
+  const access={...accessView,goal:"Current direction",can_edit_goal:false,can_change:false,
+    enabled:false,explicit:false,revision:0,preview:""};
+  const {p,posts}=await assemblyPage(t,{status:{...activeAssembly,independent:true,founder_pending:false,placed:1,access},configuration:{independent:true,founder_pending:false,enabled:true,authorized:true,goal:access.goal,shared_work:access}});
   assert.equal(await p.locator("#go,#stop").count(),0);
   assert.ok(!(await p.isEditable("#shared-goal")));
-  await p.click('#shared-save:has-text("Keep open independently")');
+  assert.equal(await p.textContent("#shared-state"),"Unavailable");
+  assert.ok(await p.isHidden("#first-joined"));
+  assert.ok(await p.isDisabled("#shared-save"));
+  await p.evaluate(()=>document.getElementById("shared-work").dispatchEvent(new Event("submit",{cancelable:true})));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const enabled of [true,false])for(const via of ["settings","assembly"])
+test("Shared work · warm unavailable "+via+" after "+(enabled?"open":"paused")+" at "+width,async t=>{
+  const access={...accessView,enabled,revision:3,preview:"shared-3",goal:"Original direction"};
+  const absent={...access,enabled:false,explicit:false,revision:0,preview:"",can_change:false,can_edit_goal:false};
+  const next={...access,revision:4,preview:"shared-4",goal:"Restored direction"};
+  const f=await assemblyPage(t,{width,status:{...activeAssembly,independent:true,founder_pending:false,placed:1,access},
+    configuration:{independent:true,founder_pending:false,shared_work:access}});
+  const {p,team,config,posts,reads}=f;
+  f.submit=body=>commitAccess(team,body);
+  const state=p.locator("#shared-state"),goal=p.locator("#shared-goal"),save=p.locator("#shared-save"),pause=p.locator("#shared-pause");
+  assert.equal(await state.textContent(),enabled?"Open":"Paused");
+  assert.equal(await p.isHidden("#first-joined"),enabled);
+  await goal.fill("Keep this unsaved draft");
+  const checkUnavailable=async()=>{
+    await state.filter({hasText:"Unavailable"}).waitFor();
+    assert.ok(await p.isHidden("#first-joined"));
+    assert.ok(await save.isDisabled()&&await pause.isDisabled());
+    assert.ok(!(await goal.isEditable()));
+    assert.equal(await goal.inputValue(),"Keep this unsaved draft");
+    await p.evaluate(()=>{document.getElementById("shared-work").dispatchEvent(new Event("submit",{cancelable:true}));document.getElementById("shared-pause").onclick();});
+    assert.deepEqual(posts,[]);
+  };
+  const refresh=async()=>{
+    const count=reads.filter(x=>x==="assembly").length;
+    await p.click("#hosting-refresh");await p.waitForFunction(()=>!document.getElementById("hosting-refresh").disabled);
+    assert.equal(reads.filter(x=>x==="assembly").length,count+1);
+  };
+  if(via==="settings"){
+    config.shared_work=absent;
+    await p.clock.fastForward(5100);
+  }else{
+    team.access=absent;
+    await refresh();
+  }
+  await checkUnavailable();
+  config.shared_work=team.access=absent;await p.clock.fastForward(5100);await refresh();await checkUnavailable();
+  // A late settings/assembly snapshot with the previous revision cannot
+  // reopen the old preview. Keep the draft until a fresh current read.
+  config.shared_work=access;team.access=access;
+  await p.clock.fastForward(5100);await refresh();await checkUnavailable();
+  config.shared_work=next;
+  await p.clock.fastForward(5100);
+  assert.ok(await save.isDisabled()&&await pause.isDisabled());
+  team.access=next;await refresh();
+  await state.filter({hasText:enabled?"Open":"Paused"}).waitFor();
+  assert.equal(await goal.inputValue(),"Keep this unsaved draft");
+  assert.ok(await save.isDisabled());assert.deepEqual(posts,[]);
+  // A current deliberate reset and fresh review can use the new preview.
+  await p.click("#shared-reset");
+  assert.equal(await goal.inputValue(),next.goal);
+  if(enabled)assert.ok(await pause.isEnabled());
+  else {await goal.fill("New deliberate direction");assert.ok(await save.isEnabled());}
+  // A later lower revision is not a current authorization either.
+  team.access=access;await refresh();
+  assert.ok(await save.isDisabled()&&await pause.isDisabled());assert.deepEqual(posts,[]);
+  team.access=next;await refresh();if(await p.isVisible("#shared-reset"))await p.click("#shared-reset");
+  if(enabled)await pause.click();
+  else {await goal.fill("New deliberate direction");await save.click();}
+  assert.equal(posts.length,1);assert.equal(posts[0].body.preview,"shared-4");
+});
+
+test("Shared work · delayed unavailable across reads holds a valid preview until fresh reload",async t=>{
+  const access={...accessView,enabled:true,revision:3,preview:"shared-3",goal:"Original direction"};
+  const absent={...access,enabled:false,explicit:false,revision:0,preview:"",can_change:false,can_edit_goal:false};
+  const newer={...access,revision:4,preview:"shared-4",goal:"Current direction"};
+  const f=await assemblyPage(t,{status:{...activeAssembly,independent:true,founder_pending:false,placed:1,access},
+    configuration:{independent:true,founder_pending:false,shared_work:access}});
+  const {p,team,config,posts,handlers}=f;
+  const state=p.locator("#shared-state"),pause=p.locator("#shared-pause");
+  let release,entered;
+  const started=new Promise(resolve=>entered=resolve),held=new Promise(resolve=>release=resolve);
+  handlers.settings=()=>{entered();return held;};
+  await p.clock.fastForward(5100);await started;
+  // Independently completed assembly has a newer valid revision. Missing
+  // settings has no revision to compare, so its later response is ambiguous.
+  team.access=newer;await p.click("#hosting-refresh");
+  await p.locator("#shared-overview").filter({hasText:newer.goal}).waitFor();
   await p.waitForSelector("#shared-pause:enabled");
-  assert.equal(await p.textContent("#shared-state"),"Open");
-  assert.deepEqual(posts.map(x=>x.body.action),["access"]);
-  assert.equal(posts[0].body.goal,access.goal);
+  handlers.settings=()=>config;config.shared_work=newer;
+  release({...config,shared_work:absent});
+  await state.filter({hasText:"Unavailable"}).waitFor();
+  assert.ok(await pause.isDisabled());
+  await p.click("#hosting-refresh");
+  await p.waitForFunction(()=>!document.getElementById("hosting-refresh").disabled);
+  assert.equal(await state.textContent(),"Unavailable");assert.ok(await pause.isDisabled());
+  // No in-place resurrection of a same-revision preview. A deliberate page
+  // reload reads coherent current settings and assembly, with no stale scope.
+  await p.reload();await p.waitForSelector('#settings[data-ready="true"]');
+  if(!await p.locator("#hosting").evaluate(e=>e.open))await p.click("#hosting > summary");
+  await p.waitForSelector("#shared-pause:enabled");
+  assert.equal(await state.textContent(),"Open");assert.deepEqual(posts,[]);
+  f.submit=body=>commitAccess(team,body);
+  await pause.click();
+  assert.equal(posts.length,1);assert.equal(posts[0].body.preview,"shared-4");
+});
+
+test("Shared work · missing state cannot confirm a lost goal receipt",async t=>{
+  const access={...accessView,enabled:false,revision:3,preview:"shared-3",goal:"Original direction"};
+  const absent={...access,explicit:false,revision:0,preview:"",can_change:false,can_edit_goal:false};
+  const f=await assemblyPage(t,{status:{...activeAssembly,independent:true,founder_pending:false,placed:1,access},
+    configuration:{independent:true,founder_pending:false,shared_work:access}});
+  const {p,team,config,posts}=f;
+  const draft="Retain this proposed direction",goal=p.locator("#shared-goal"),save=p.locator("#shared-save");
+  f.submit=()=>{team.access=absent;return "drop";};
+  await goal.fill(draft);await save.click();
+  await p.locator("#shared-notice").filter({hasText:"Refresh"}).waitFor();
+  await p.click("#hosting-refresh");
+  await p.locator("#shared-state").filter({hasText:"Unavailable"}).waitFor();
+  await p.locator("#shared-notice").filter({hasText:"Change unconfirmed"}).waitFor();
+  assert.ok(await save.isDisabled());assert.equal(await goal.inputValue(),draft);
+  config.shared_work=absent;await p.clock.fastForward(5100);
+  assert.match(await p.textContent("#shared-notice"),/Change unconfirmed/);
+  // Newer settings alone cannot replace a still-unavailable assembly read.
+  config.shared_work={...access,enabled:true,revision:4,preview:"shared-4",goal:"A current direction"};
+  await p.clock.fastForward(5100);
+  assert.equal(await p.textContent("#shared-state"),"Unavailable");
+  assert.ok(await save.isDisabled());assert.equal(posts.length,1);
+  team.access=config.shared_work;await p.click("#hosting-refresh");
+  await p.locator("#shared-state").filter({hasText:"Open"}).waitFor();
+  assert.equal(await goal.inputValue(),draft);assert.ok(await save.isDisabled());
+  assert.equal(posts.length,1);
 });
 
 for(const width of [320,1180])test("Shared goal draft survives a declined navigation and is discarded only on confirmation at "+width,async t=>{

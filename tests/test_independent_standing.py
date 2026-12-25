@@ -182,6 +182,7 @@ class Standing(TestCase):
                 candidate=next(p for p in packet["applications"] if p["name"]=="Independent contributor")
                 org_formation.apply(conn,batch,now,dict(placements=[place(candidate["application"])]))
                 conn.execute("UPDATE org_control SET enabled=1")
+                org_shared_work.change(conn,now,org_store.settings(conn)["goal"],False,initial=True)
                 org_shared_work.change(conn,now,"Current evidence",True)
             self.assertNotIn("direction",hosted.status()["result"] or {})
             members={c.identity:c.status()["member"] for c in (hosted,remote)}

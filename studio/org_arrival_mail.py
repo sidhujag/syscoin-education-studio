@@ -354,7 +354,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
                               or replay_after is None and event is not None):
         raise ValueError("Check the current inbox scope.")
     # Explicit sharing follows the current seat, including changes to managers.
-    # Preserve existing Start-bound receipts for teams using implicit sharing.
+    # Missing collaboration state cannot supply an executable work epoch.
     from . import org_peer_access
     if ctl["explicit"]:
         scope=scope or org_peer_access.Scope(db,now,actor,read_only=replay_after is not None or not ctl["enabled"])

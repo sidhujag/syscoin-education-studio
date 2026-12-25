@@ -444,14 +444,16 @@ class Arrival(TestCase):
         self.assertEqual(client.join(self.agent, token, PROFILE, self.send)["state"], "submitted")
 
     def test_cli_signed_mail_round_trip_with_private_local_model(self):
-        from studio import org_store, org_arrival_mail
+        from studio import org_store, org_arrival_mail, org_shared_work
         seeded_roster.init(self.path, self.now)
         self.apply()
         with self.db() as db:
             member = org_store.hire(db, self.now, org_store.member(db, "engineering"), "staff",
                                     name=PROFILE["name"], role=PROFILE["role"], region=PROFILE["region"])
             db.execute("UPDATE org_arrivals SET state='placed',member=?", (member,))
-            db.execute("UPDATE org_control SET enabled=1")
+            goal=org_store.settings(db)["goal"]
+            org_shared_work.change(db,self.now,goal,False,initial=True)
+            org_shared_work.change(db,self.now,goal,True)
             event = org_store.event(db, self.now, "owner", "message", "Build check",
                                     "Which build failed?\nBuild 1 passed. Build 2 failed.", peer=member, notify=True)
         self.handle = org_arrival_mail.handle

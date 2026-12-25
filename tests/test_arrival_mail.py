@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, agent_inference, agent_models
-from studio import org_arrivals, org_arrival_mail as server, org_chat, org_formation, org_replies, org_store as store
+from studio import org_arrivals, org_arrival_mail as server, org_chat, org_formation, org_replies, org_shared_work, org_store as store
 from studio import organization
 from studio.agent import Agent
 from tests import seeded_roster
@@ -39,7 +39,9 @@ class Mail(TestCase):
                          rank="staff", role=profile["role"], sector=lead["sector"])
             decision = org_formation.apply(db, "", self.now, dict(placements=[place]))
             self.actor = decision["members"][0]["member"]
-            db.execute("UPDATE org_control SET enabled=1")
+            goal=store.settings(db)["goal"]
+            org_shared_work.change(db,self.now,goal,False,initial=True)
+            org_shared_work.change(db,self.now,goal,True)
             self.assertEqual(server.external(db), {self.actor})
 
     def exchange(self, request):
@@ -148,15 +150,18 @@ class Mail(TestCase):
         self.agent.pause()
         self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "paused")
         self.agent.resume()
-        self.assertEqual(self.messages()[0]["id"], event)
+        old, = self.messages()
+        self.assertEqual(old["id"],event)
         with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1")
-        self.assertEqual(self.messages(), [])
-        self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "paused")
-        self.assertRaises(ValueError, mail.deliver, self.agent, event, "Reply", self.exchange)
-        self.assertRaises(ValueError, mail.post, self.agent, "coordinator", "Question", self.exchange, operation="q")
+            org_shared_work.change(db,self.now,store.settings(db)["goal"],False)
+        paused, = self.messages()
+        self.assertTrue(paused["conversation_only"])
+        self.assertEqual(paused["id"],event)
+        self.assertNotEqual(paused["source"],old["source"])
+        self.assertRaises(ValueError, mail.deliver, self.agent, event, "Reply", self.exchange,source=old["source"])
+        mail.post(self.agent, "coordinator", "Question", self.exchange, operation="q")
         with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1,epoch=epoch+1")
+            org_shared_work.change(db,self.now,store.settings(db)["goal"],True)
         self.assertRaises(ValueError, mail.deliver, self.agent, event, "Old run", self.exchange)
         self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "delivered")
 
@@ -381,7 +386,9 @@ class Mail(TestCase):
         event = self.owner()
         def restart(*args, **kwargs):
             with store.database(self.path, write=True) as db:
-                db.execute("UPDATE org_control SET epoch=epoch+2")
+                goal=store.settings(db)["goal"]
+                org_shared_work.change(db,self.now,goal,False)
+                org_shared_work.change(db,self.now,goal,True)
             return "Early answer.", (4, 7)
         with patch.object(agent_models, "complete", side_effect=restart) as send:
             self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "held")
@@ -521,18 +528,20 @@ class Mail(TestCase):
     def test_group_stop_holds_and_membership_gap(self):
         room = self.room()
         old = self.ask(room)
-        self.messages()
-        # Historical placed signer in an old seeded workspace: assert the
-        # retired admission action is rejected, then explicitly seed the
-        # previous stop epoch. Independent pause/resume uses test_shared_work.
+        original, = self.messages()
+        # Retired hosted stop cannot edit explicit sharing; pause rotates
+        # the source while preserving the signed conversation-only offer.
         self.assertRaises(ValueError,self.action,"stop")
         with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1,stopped_at=?",(self.now,))
+            org_shared_work.change(db,self.now,store.settings(db)["goal"],False)
             store.interrupt(db,self.now)
-        self.assertEqual(self.messages(), [])
-        self.assertRaises(ValueError, mail.deliver, self.agent, old, "Stale", self.exchange)
+        paused, = self.messages()
+        self.assertTrue(paused["conversation_only"])
+        self.assertEqual(paused["id"],old)
+        self.assertNotEqual(paused["source"],original["source"])
+        self.assertRaises(ValueError, mail.deliver, self.agent, old, "Stale", self.exchange,source=original["source"])
         with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1,epoch=epoch+1")
+            org_shared_work.change(db,self.now,store.settings(db)["goal"],True)
         self.assertRaises(ValueError, mail.deliver, self.agent, old, "Stale", self.exchange)
         self.assertEqual(self.messages()[0]["id"], old)
         self.action("remove_group", group_id=room, revision=1, members=[self.actor])

@@ -348,7 +348,7 @@ class Updates(TestCase):
         with self.p.db() as db:
             db.execute("DELETE FROM org_shared_work")
             db.execute("UPDATE org_control SET enabled=1")
-        self.check("work", dict.fromkeys(("coordinator",self.a,self.b,self.c,self.d),"all"))
+        self.check("work")
 
     def test_team_board_creation_task_and_role_change_preserve_the_circle(self):
         client = agent_peers.Client(self.bob,self.p.exchange)

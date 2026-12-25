@@ -28,7 +28,7 @@ def _sharing(service,db,row):
     state=org_shared_work.summary(db,ctl)
     editable=not ctl["enabled"] and not db.execute(
         "SELECT 1 FROM org_turns WHERE status IN ('preparing','working')").fetchone()
-    available=bool(row and row["state"]=="active")
+    available=bool(row and row["state"]=="active" and state["explicit"])
     # No model account, replacement roster or paid call is needed for
     # owner-authorized exchange. Pending formation has its own consent.
     path=service.swarm.db_path

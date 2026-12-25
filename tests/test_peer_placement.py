@@ -120,8 +120,11 @@ class Placement(TestCase):
         self.assertRaises(ValueError, self.preview)
         with self.db() as db:
             db.execute("UPDATE org_control SET enabled=1")
+            original=tuple(db.execute("SELECT * FROM org_shared_work").fetchone())
             db.execute("DELETE FROM org_shared_work")
         self.assertRaises(ValueError, self.preview)
+        with self.db() as db:
+            db.execute("INSERT INTO org_shared_work VALUES(?,?,?)",original)
         self.share(True)
         with self.db() as db:
             db.execute("UPDATE org_control SET enabled=0,staffing=0")
@@ -187,6 +190,7 @@ class Placement(TestCase):
         with self.db() as db:
             org_formation.apply(db,self.batch,NOW,dict(placements=[]))
             db.execute("UPDATE org_control SET enabled=1")
+            org_shared_work.change(db,NOW,store.settings(db)["goal"],False,initial=True)
         self.share(True)
         self.assertEqual(agent_arrival.call(hosted, "status", {}, self.exchange)["member"], "coordinator")
         self.assertRaises(ValueError, self.call, dict(action="preview"), hosted)

@@ -259,7 +259,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   };
   window.addEventListener("scroll",sampleGoalViewport,{passive:true});
   window.addEventListener("resize",sampleGoalViewport,{passive:true});
-  let latest=null, edited=null, checking=null, suspended=null;
+  let latest=null, unavailableAt=null, settingsAccess=null, edited=null, checking=null, suspended=null;
   const goalInput=()=>{
     const raw=goal.value;
     // The server checks controls and lone surrogates before Python strip.
@@ -281,14 +281,22 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       suspended={batch:team.batch,value:goal.value,edited,
         checking:checking&&{enabled:checking.enabled,goal:checking.goal}};
   }
-  function overview(data){
+  function overview(data,received=true){
     text("meet-pause",pauseState());
-    if(data&&(!latest||data.revision>=latest.revision)){
-      if(latest&&!checking&&(data.revision!==latest.revision||data.enabled!==latest.enabled||data.goal!==latest.goal))
+    if(received&&data?.explicit===false){
+      // Missing state is not a new revision. Preserve the newest known
+      // revision and fence any older access snapshot until a newer one.
+      if(!checking&&unavailableAt===null)text("shared-notice","");
+      unavailableAt=Math.max(unavailableAt??0,latest?.revision??0);
+    }else if(received&&data?.explicit===true&&(!latest||data.revision>=latest.revision)){
+      if(latest&&!checking&&unavailableAt===null&&(data.revision!==latest.revision||data.enabled!==latest.enabled||data.goal!==latest.goal))
         text("shared-notice","");
       const {enabled,explicit,goal,revision}=data;
       latest={enabled,explicit,goal,revision};
+      if(unavailableAt!==null&&revision>unavailableAt&&team?.access?.explicit!==false)
+        unavailableAt=null;
     }
+    const unavailable=unavailableAt!==null;
     const pending=team?.independent?founder():settings()?.founder_pending;
     panel.classList.toggle("first-invite",!!pending);
     $("sharing-title").textContent=pending?"Invite your first agent":"Manage work & team";
@@ -296,10 +304,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     $("jump-goal").textContent=latest?.goal?"Edit goal":"Set goal";
     $("jump-invite").hidden=panel.hidden;
     $("jump-invite").textContent=pending?"Invite first agent":"Invite agent";
-    $("shared-state").hidden=!latest||!!pending;
-    $("first-joined").hidden=!(team?.independent&&team.founder_pending===false&&team.placed===1&&latest?.enabled===false);
-    if(!pending)text("shared-state",latest?(latest.enabled?"Open":"Paused"):"");
+    $("shared-state").hidden=(!latest&&!unavailable)||!!pending;
+    $("first-joined").hidden=!(team?.independent&&team.founder_pending===false&&team.placed===1&&!unavailable&&latest?.explicit===true&&latest.enabled===false);
+    if(!pending)text("shared-state",unavailable?"Unavailable":latest?(latest.enabled?"Open":"Paused"):"");
     const copy=pending?"Choose a trusted agent to coordinate your team. Shared work stays paused until you open it.":
+      unavailable?"Shared work is unavailable. Refresh to review the current settings.":
       latest?.goal||"Set a goal below and open shared work to begin.";
     if($("shared-overview").textContent!==copy)text("shared-overview",copy);
   }
@@ -315,7 +324,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       (!goalReader.focused()&&!(goalViewport?.target===active&&goalViewport.moved)));
     goal.disabled=false;
     const stale=latest?.revision>a.revision;
-    const writable=recent()&&settings()&&!checking&&!stale&&a.can_change===true&&typeof a.preview==="string"&&a.preview;
+    const writable=recent()&&settings()&&!checking&&!stale&&unavailableAt===null&&a.explicit===true&&a.can_change===true&&typeof a.preview==="string"&&a.preview;
     const {draft,invalid}=goalInput(), changed=draft!==a.goal;
     // Count the server's trimmed Unicode characters, not UTF-16 units.
     // Keep an oversized draft readable instead of truncating its direction.
@@ -324,23 +333,23 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     goal.setCustomValidity(draftHint);
     const conflict=changed&&edited!==null&&edited!==a.revision;
     goal.readOnly=!writable||!a.can_edit_goal||inFlight;
-    save.hidden=a.enabled&&a.explicit&&!a.can_edit_goal;
-    save.textContent=!a.enabled?"Open shared work":a.explicit?"Save goal":"Keep open independently";
+    save.hidden=a.enabled&&!a.can_edit_goal;
+    save.textContent=!a.enabled?"Open shared work":"Save goal";
     save.disabled=!writable||inFlight||conflict||!draft||invalid||tooLong||
-      (changed?!a.can_edit_goal:a.enabled&&a.explicit);
+      (changed?!a.can_edit_goal:a.enabled);
     pause.hidden=!a.enabled;
     pause.disabled=!writable||inFlight||!a.goal;
     useSaved.hidden=!changed;
     useSaved.disabled=inFlight;
     text("shared-hint","Invited agents receive the shared goal when placed. "+
-      (stale?"Shared work changed. Refresh to review it.":
+      (unavailableAt!==null?"Changes are currently unavailable.":
+       stale?"Shared work changed. Refresh to review it.":
        conflict?"Your draft is here. Check the saved goal above before editing again.":
        !a.can_change?"Changes are currently unavailable.":
        !a.can_edit_goal?"The saved goal is currently read-only.":
        draftHint?draftHint:
        !a.enabled?"Set a goal and select Open shared work when you’re ready.":
 
-       !a.explicit?"Opening or pausing here makes shared work independent of the host.":
        "This leaves your host settings unchanged."));
     // A local reset or a newer saved revision can retire the exact focused
     // action. The current goal remains readable, including an unsaved draft.
@@ -353,7 +362,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   function drawShared(previous){
     const a=team?.access;
     $("shared-work").hidden=!a||founder();
-    overview(a);
+    // Unrelated invitation updates can reuse the existing access object.
+    // Do not treat that cached redisplay as a fresh observation.
+    overview(a,a!==previous?.access);
     if(!a||founder())return;
     if(suspended){
       goal.value=suspended.value;
@@ -367,7 +378,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       goal.value=a.goal;
     }
     if(checking&&a!==previous?.access){
-      const matched=latest?.revision<=a.revision&&a.explicit&&a.enabled===checking.enabled&&a.goal===checking.goal;
+      const matched=unavailableAt===null&&latest?.revision<=a.revision&&a.explicit&&a.enabled===checking.enabled&&a.goal===checking.goal;
       text("shared-notice",matched?(a.enabled?"Shared work is open.":"Shared work is paused.")+
         (edited!==null?" Your draft is unsaved.":""):"Change unconfirmed. Review the current settings.");
       if(matched&&edited!==null)edited=a.revision;
@@ -714,7 +725,12 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       setupEntry="";preserveGoal();
       panel.open=false;reset();
     },
-    reset(){setupEntry="";latest=suspended=null;panel.open=false;reset();overview();},
-    update(){overview(settings()?.shared_work);if(panel.open)lock();}
+    reset(){setupEntry="";latest=suspended=unavailableAt=settingsAccess=null;panel.open=false;reset();overview();},
+    update(){
+      const data=settings()?.shared_work;
+      if(data&&data!==settingsAccess){settingsAccess=data;overview(data);}
+      else overview(null,false);
+      if(panel.open)lock();
+    }
   };
 }

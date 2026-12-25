@@ -80,7 +80,7 @@ def _modify(db, ctl, data, now, *, validate_previews=None,directory_text=None):
         if "direct" in data or "analyze" in data:
             raise ValueError("Send an ordinary message with supported previews to the agent.")
         from . import org_arrival_mail
-        independent = recipient in org_arrival_mail.external(db)
+        independent = recipient in org_arrival_mail.external(db,[recipient])
         if independent:
             if "media" in data:
                 from . import org_arrival_media

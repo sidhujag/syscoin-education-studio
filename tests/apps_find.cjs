@@ -220,7 +220,7 @@ for(const width of [320,1180])test("Find · Team and profile reuse the same auth
   assert.match(await pick("Release helper").innerText(),/Other operator groups: 2 checked · 1 used/);
   await pick("Release helper").click();
   await panel.getByText("Current text for tool:1").waitFor();
-  await button("Back").click();await button("Published methods & tools").click();
+  await button("Back").click();await button("Published references").click();
   await pick("Verify release files").waitFor();
   assert.equal(await panel.locator(".ap-row").count(),2);
   assert.ok(await pick("Release helper").isVisible());
@@ -785,7 +785,7 @@ for(const width of [320,1180])test("Find · contact a current contribution autho
   await pick("Former public contributor").press("Enter");
   await panel.getByText("This published contributor is not currently in the Team.",{exact:true}).waitFor();
   assert.equal(await button("Open profile").count(),0);
-  assert.ok(await button("Published methods & tools").isVisible());
+  assert.ok(await button("Published references").isVisible());
   await button("Back").click();
   for(const [title,key] of [["The first release","report:7"],["Starting a release","guide:5:2"]]){
     rows.find(row=>row.id===key).author="sam";
@@ -908,6 +908,85 @@ for(const width of [320,1180])for(const move of ["scroll","focus"])test("Find ·
   }finally{resolve?.({syntheticReadFailure:true});}
   assert.equal(calls.filter(d=>d.action==="discover"&&d.query==="sam").length,1);
   assert.ok(!await p.isVisible("#detail"));
+});
+
+for(const width of [320,1180])test("Find passive author references · note-only author and empty category labels at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,rows,calls}=await mount(t,width);
+  const person=rows.find(row=>row.kind==="person");
+  person.evidence=[];
+  for(const row of rows)if(row.kind==="method"||row.kind==="tool")row.author="lin";
+  rows.find(row=>row.kind==="note").author="sam";
+  await directory();await find();await pick("Sam Ray").click();
+  await panel.getByText("Sam Ray",{exact:true}).waitFor();
+  assert.equal(await button("Published references").count(),1);
+  assert.equal(await p.locator("#profile-methods").textContent(),"Published references");
+  await button("Published references").click();await pick("Release timing").waitFor();
+  assert.equal(await panel.getByLabel("Search published references",{exact:true}).count(),1);
+  assert.equal(await panel.locator(".ap-row").count(),1);
+  assert.match(await pick("Release timing").innerText(),/Note/);
+  const filter=panel.getByLabel("Filter results");
+  await filter.selectOption("knowledge");await pick("Release timing").waitFor();
+  await filter.selectOption("methods");
+  await panel.getByText("No published references found.",{exact:true}).waitFor();
+  assert.equal(await panel.locator(".ap-row").count(),0);
+  assert.deepEqual(calls.filter(d=>d.author).map(d=>d.kinds),[["method","tool","note"],["tool","note"],["method"]]);
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
+for(const height of [340,240])for(const mode of ["owned","offscreen","newer"])test("Independent passive roster status · enlarged short reader "+mode+" at 320x"+height,async t=>{
+  const width=320;
+  const {p,panel,directory,find,pick,button,calls,state}=await mount(t,width,height,false,true);
+  await p.addStyleTag({content:".ap-panel .ap-hint{font-size:26px!important}.ap-panel .ap-reading{font-size:30px!important}.ap-panel .ap-btn{font-size:28px!important}"});
+  // Supply ordinary reading paragraphs in the offscreen scenario. Its
+  // contact must actually be below the pane at scrollTop zero, even when
+  // the native browser fits the short default reference in one viewport.
+  if(mode==="offscreen")state.knowledgeDetails={"tool:1":{body:[
+    "Current text for tool:1",
+    "Read the release checklist and compare the written examples with the reference inventory.",
+    "Record the observed difference in your own notes. Keep the earlier reference beside the new explanation.",
+    "Review the examples in order, then use the summary to check your understanding."
+  ].join("\n\n")}};
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+  await contact.focus();await contact.evaluate(e=>{
+    const b=e.closest(".ap-scroll");
+    b.scrollTop+=e.getBoundingClientRect().bottom-b.getBoundingClientRect().bottom+2;
+  });
+  const placement=el=>el.evaluate(async e=>(await import("/ui.js")).elementPlacement(e));
+  const old=await placement(contact);
+  assert.ok(old.full&&await contact.evaluate(e=>e===document.activeElement),JSON.stringify(old));
+  if(mode==="offscreen"){
+    await pane.evaluate(e=>e.scrollTop=0);
+    const offscreen=await placement(contact);
+    assert.ok(!offscreen.full&&!offscreen.visible&&await contact.evaluate(e=>e===document.activeElement),JSON.stringify(offscreen));
+  }else if(mode==="newer"){
+    await button("Back").focus();
+    assert.ok(await button("Back").evaluate(e=>e===document.activeElement));
+  }
+  const scroll=await pane.evaluate(e=>e.scrollTop);
+  const prior=calls.filter(c=>c.action==="knowledge"||c.action==="discover").length;
+  state.members.splice(state.members.findIndex(m=>m.id==="sam"),1);
+  await p.clock.fastForward(16000);
+  const status=panel.getByText("This contact changed. Refresh results.",{exact:true});
+  await status.waitFor();
+  assert.ok(!await contact.isVisible());
+  const result=await status.evaluate(el=>{
+    const pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect(),r=el.getBoundingClientRect(),top=b.top+pane.clientTop,bottom=top+pane.clientHeight;
+    const range=document.createRange();const text=el.firstChild;range.setStart(text,text.length-1);range.setEnd(text,text.length);
+    const glyph=range.getBoundingClientRect();
+    return {focus:el===document.activeElement,scroll:pane.scrollTop,top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom,
+      lastGlyph:{top:glyph.top,bottom:glyph.bottom,hit:el.contains(document.elementFromPoint(glyph.x+glyph.width/2,glyph.y+glyph.height/2))}};
+  });
+  if(mode==="owned"){
+    assert.ok(result.focus&&result.bottom<=result.paneBottom&&result.lastGlyph.bottom<=result.paneBottom&&result.lastGlyph.hit,JSON.stringify({old,scroll,result}));
+  }else{
+    assert.ok(mode==="offscreen"?result.focus:await button("Back").evaluate(e=>e===document.activeElement));
+    assert.ok(Math.abs(result.scroll-scroll)<=1,JSON.stringify({old,scroll,result}));
+  }
+  assert.equal(calls.filter(c=>c.action==="knowledge"||c.action==="discover").length,prior);
+  assert.ok(!await p.isVisible("#detail"));
+  assert.ok(calls.every(c=>["catalog","knowledge","discover"].includes(c.action)),JSON.stringify(calls));
 });
 
 for(const [width,height] of [[320,340],[320,240],[1180,300]])for(const mode of ["owned","reader scroll","clipped","newer focus",...(width===320?["small wheel","refocus","untrusted","ctrl-end","ctrl-end boundary","meta-end"]:[])])test("Independent passive contact withdrawal at "+width+"x"+height+" "+mode,async t=>{

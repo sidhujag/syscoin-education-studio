@@ -20373,6 +20373,105 @@ for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220
  assert.equal(calls,2);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["wheel","raw","stationary","clipped","wheel return","raw return","retry wheel","key","touch","slow stationary","resize stationary","resize wheel","failure wheel","failure raw","invalidated motion","newer","refocus"])test("Knowledge paging reader context · "+width+" "+mode,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,width);await p.setViewportSize({width,height:340});
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),pages=[];t.after(()=>held.resolve({items:[],before:"",total:0,disputed:0}));
+ const previous=Array.from({length:12},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Retained result "+(i+1),summary:"Read this prior result and its exact evidence."}));
+ let attempt=0;
+ handlers.knowledge=(_member,before)=>{
+   pages.push(before||"first");if(!before)return {items:previous,before:"next:tool:12",total:13,disputed:0};
+   if(mode==="retry wheel"&&!attempt++)return {status:503,error:"Synthetic unavailable"};
+   started.resolve();return held.promise;
+ };
+ await p.fill("#draft","Keep this draft.");await p.click("#top-knowledge");
+ const more=p.locator("#knowledge-more"),status=p.locator("#knowledge-status"),results=p.locator("#knowledge-results"),retry=p.getByRole("button",{name:"Try again",exact:true});
+ await more.waitFor();await more.focus();if(mode==="retry wheel"){await p.keyboard.press("Enter");await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));}
+ const active=mode==="retry wheel"?retry:more;await active.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geo=()=>p.evaluate(()=>{const b=document.querySelector("#knowledge .kb-browser"),p=document.querySelector("#knowledge-results"),a=document.activeElement,r=a.getBoundingClientRect(),c=p.getBoundingClientRect();return {browser:b.scrollTop,results:p.scrollTop,max:p.scrollHeight-p.clientHeight,active:a.id||a.dataset.item||a.textContent,top:r.top,bottom:r.bottom,clipTop:Math.max(0,c.top+p.clientTop),clipBottom:Math.min(innerHeight,c.top+p.clientTop+p.clientHeight),full:r.top>=Math.max(0,c.top+p.clientTop)-.5&&r.bottom<=Math.min(innerHeight,c.top+p.clientTop+p.clientHeight)+.5};});
+ if(mode==="clipped")await results.evaluate(el=>el.scrollTop-=180);
+ const before=await geo();assert.ok(mode==="clipped"?!before.full:before.full,JSON.stringify(before));
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const parked=await geo();
+ if(mode.startsWith("resize")){await p.setViewportSize({width:width===320?568:1100,height:320});await p.waitForTimeout(180);}
+ const resized=await geo();
+ if(mode==="slow stationary"){await p.clock.fastForward(2200);await p.waitForTimeout(120);}
+ if(mode==="newer"||mode==="refocus"){
+   await p.locator("#knowledge-search").focus();assert.ok(await p.locator("#knowledge-search").evaluate(el=>el===document.activeElement));
+   if(mode==="refocus")await status.focus();
+ }
+ if(mode.includes("wheel")){
+  const b=await results.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-180);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,resized.results);await p.waitForTimeout(180);
+  if(mode.endsWith("return")){const chosen=await geo();await p.mouse.wheel(0,resized.results-chosen.results);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop===y,resized.results);await p.waitForTimeout(180);}
+ }
+ if(mode.includes("raw")){
+   await results.evaluate(el=>el.scrollTop-=180);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,resized.results);await p.waitForTimeout(180);
+   if(mode.endsWith("return")){await results.evaluate((el,y)=>el.scrollTop=y,resized.results);await p.waitForTimeout(180);}
+ }
+ if(mode==="invalidated motion"){await results.evaluate(el=>el.scrollTop-=180);await p.waitForTimeout(180);}
+ if(mode==="key"){await p.keyboard.press("PageUp");await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,resized.results);await p.waitForTimeout(180);}
+ if(mode==="touch"){
+   const cdp=await p.context().newCDPSession(p);if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+   const b=await results.boundingBox(),send=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:b.x+b.width/2,y}]});
+   await send("touchStart",b.y+25);for(const y of [45,65,85,105,125]){await send("touchMove",b.y+y);await p.waitForTimeout(60);}await send("touchEnd");await cdp.detach();
+   await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,resized.results);await p.waitForTimeout(300);
+ }
+ const chosen=await geo();
+ const failure=mode.startsWith("failure"),invalidated=mode==="invalidated motion";
+ held.resolve(invalidated?{status:409,error:"Library changed"}:failure?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:13,disputed:0});
+ const target=failure?retry:invalidated?p.locator("#knowledge-refresh"):p.locator('[data-item="method:2"]');
+ if(invalidated)await status.getByText(/The library changed/).waitFor();
+ else await target.waitFor({state:"attached"});const after=await geo();
+ console.log("KNOWLEDGE_PAGING_READER",JSON.stringify({width,mode,before,parked,chosen,after,pages}));
+ if(mode==="newer")assert.ok(await p.locator("#knowledge-search").evaluate(el=>el===document.activeElement));
+ else if(mode==="refocus")assert.ok(await status.evaluate(el=>el===document.activeElement));
+ else assert.ok(await target.evaluate(el=>el===document.activeElement));
+ if(["wheel","raw","clipped","retry wheel","wheel return","raw return","key","touch","resize wheel","failure wheel","failure raw"].includes(mode)){
+   assert.equal(after.results,Math.min(chosen.results,after.max),JSON.stringify({chosen,after}));
+   assert.equal(after.browser,chosen.browser);
+ }else if(["stationary","slow stationary","resize stationary"].includes(mode))assert.ok(after.full,JSON.stringify(after));
+ if(invalidated){assert.equal(await p.locator("#knowledge-list .kb-entry").count(),0);assert.equal(await retry.count(),0);}
+ assert.deepEqual(pages,mode==="retry wheel"?["first","next:tool:12","next:tool:12"]:["first","next:tool:12"]);assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});
+
+for(const mode of ["outer raw","outer wheel","inner wheel","inner raw","inner touch","stationary","slow stationary"])test("Knowledge paging reader context · nested "+mode,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width:390});await p.setViewportSize({width:568,height:220});
+ Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const item={key:"method:2",kind:"method",title:"Updated release reference",byline:"Alex Reed",timestamp:now-40,summary:"Compare public evidence.",scope:"Studio",status:"reference",revision:1,task_key:"",body:"Current exact evidence.",checks:0,uses:0,evidence:[]};
+ const previous=Array.from({length:8},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Retained result "+(i+1),summary:"Read the current exact evidence."}));
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),pages=[];t.after(()=>held.resolve({items:[],before:"",total:0,disputed:0}));
+ handlers.knowledge=(_m,before)=>{pages.push(before||"first");if(!before)return {items:previous,before:"next:tool:8",total:9,disputed:0};started.resolve();return held.promise;};
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
+ const box=p.locator("#knowledge"),more=box.locator("#knowledge-more"),status=box.locator("#knowledge-status"),results=box.locator("#knowledge-results"),browser=box.locator(".kb-browser");await more.waitFor();
+ await box.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await more.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
+ const position=()=>box.evaluate(el=>{const b=el.querySelector(".kb-browser"),p=el.querySelector("#knowledge-results"),a=document.activeElement,r=a.getBoundingClientRect();return {browser:b.scrollTop,results:p.scrollTop,bmax:b.scrollHeight-b.clientHeight,max:p.scrollHeight-p.clientHeight,active:a.id||a.dataset.item,top:r.top,bottom:r.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await position();assert.equal(before.active,"knowledge-more");
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const parked=await position();
+ if(mode==="outer raw"){assert.ok(parked.browser>0||parked.bmax>parked.browser,JSON.stringify(parked));const sign=parked.browser>15?-1:1;await browser.evaluate((el,d)=>el.scrollTop+=d,sign*70);await p.waitForFunction(y=>document.querySelector("#knowledge .kb-browser").scrollTop!==y,parked.browser);await p.waitForTimeout(180);}
+ if(mode==="outer wheel"){
+   const b=await browser.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+8);await p.mouse.wheel(0,-70);
+   await p.waitForFunction(y=>document.querySelector("#knowledge .kb-browser").scrollTop<y,parked.browser);await p.waitForTimeout(180);
+ }
+ if(mode==="inner touch"){
+   const cdp=await p.context().newCDPSession(p),b=await results.boundingBox();
+   const y=Math.max(2,b.y+8),end=Math.min(210,b.y+b.height-5);assert.ok(end-y>=35,JSON.stringify({b,y,end}));
+   const dispatch=(type,clientY)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:clientY===undefined?[]:[{x:b.x+b.width/2,y:clientY}]});
+   await dispatch("touchStart",y);for(let i=1;i<=5;i++){await dispatch("touchMove",Math.round(y+(end-y)*i/5));await p.waitForTimeout(60);}await dispatch("touchEnd");await cdp.detach();
+   await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,parked.results);await p.waitForTimeout(300);
+ }
+ if(mode==="inner raw"){await results.evaluate(el=>el.scrollTop-=180);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,parked.results);await p.waitForTimeout(180);}
+ if(mode==="inner wheel"){
+   const b=await results.boundingBox();await p.mouse.move(b.x+b.width/2,Math.min(200,b.y+b.height/2));await p.mouse.wheel(0,-180);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,parked.results);await p.waitForTimeout(180);
+ }
+ if(mode==="slow stationary"){await p.clock.fastForward(2200);await p.waitForTimeout(120);}
+ const chosen=await position();held.resolve({items:[item],before:"",total:9,disputed:0});const target=box.locator('[data-item="method:2"]');await target.waitFor({state:"attached"});const after=await position();
+ console.log("KNOWLEDGE_PAGING_NESTED",JSON.stringify({mode,before,parked,chosen,after}));assert.ok(await target.evaluate(el=>el===document.activeElement));
+ if(mode.includes("stationary"))assert.ok(after.hit,JSON.stringify(after));
+ else {assert.equal(after.browser,Math.min(chosen.browser,after.bmax));assert.equal(after.results,Math.min(chosen.results,after.max));}
+ assert.deepEqual(pages,["first","next:tool:8"]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1320])test("Knowledge · failed paging returns keyboard focus to retry and recovered card at "+width,async t=>{
   const {p,posts,item,handlers}=await libraryDesk(t,width),pages=[];
   let fail=true;

@@ -535,11 +535,15 @@ def describe_replies(db, agent, goals, checkpoints):
     if not agent._audience or agent._audience != audience(db):
         return
     space, actor, _, _ = agent._audience
-    for checkpoint in checkpoints:
+    # The latest ask owns the view even before it receives an answer. A
+    # manual replan without another ask still shows the last peer reply.
+    seen = set()
+    for checkpoint in reversed(checkpoints):
         if checkpoint["phase"] != "decision":
             continue
         decision = checkpoint["value"]
-        if decision.get("action") == "ask":
+        if decision.get("action") == "ask" and checkpoint["goal"] not in seen:
+            seen.add(checkpoint["goal"])
             goal = by_goal[checkpoint["goal"]]
             goal.setdefault("reply_policy", "manual")
             answer = _reply(db, space, actor, decision["operation"], decision["peer"])

@@ -370,8 +370,8 @@ test("A late direct Find Message check cannot interrupt typing in the current ch
   assert.ok(await panel.isVisible());
 });
 
-test("A late owner profile check cannot interrupt typing or discard the current chat",async t=>{
-  const {p,panel,rows,find,pick,button,state}=await mount(t,1320,856);
+test("A late owner profile check cannot interrupt typing; an explicit revisit preserves the current draft",async t=>{
+  const {p,panel,rows,find,pick,button,state,calls}=await mount(t,1320,856);
   rows.push({kind:"person",id:"coordinator",title:"Aster",description:"Coordinator"});
   await p.locator('#people [data-member="sam"]').click();
   await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
@@ -385,11 +385,18 @@ test("A late owner profile check cannot interrupt typing or discard the current 
   resolve({items:[rows.at(-1)],next:null,truncated:false});
   await p.waitForFunction(()=>!document.querySelector(".ap-bar button")?.disabled);
   await p.keyboard.type("00.");assert.equal(await draft.inputValue(),"Limit to 1500.");
+  assert.equal(await p.locator("#person").innerText(),"Sam Ray");
+  assert.ok(await panel.isVisible());
   state.hook=null;
   await button("Open profile").click();
-  await panel.getByText(/Finish your draft/).waitFor();
-  assert.equal(await draft.inputValue(),"Limit to 1500.");
+  await p.locator("#person:has-text('Aster')").waitFor();
+  assert.equal(await draft.inputValue(),"");
+  await p.locator("#close").click();
+  await p.locator('#people [data-member="sam"]').click();
+  await p.waitForFunction(()=>document.querySelector("#draft").value==="Limit to 1500.");
   assert.equal(await p.locator("#person").innerText(),"Sam Ray");
+  assert.doesNotMatch(JSON.stringify(calls),/Limit to 1500/);
+  assert.ok(!calls.some(d=>["call","share","vote"].includes(d.action)));
 });
 
 test("Same provider and operation keep the installation visible before and after Open",async t=>{

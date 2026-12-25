@@ -1652,6 +1652,138 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of [
   assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
 });
 
+
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of ["prepend while reading","remove offscreen while reading","unchanged geometry"])test("Pass24 passive Inbox visual reader · "+mode+" at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const latest=Array.from({length:32},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Educational reference "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,0),latest});
+  await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#open-inbox");
+  const dialog=p.locator("#chat-inbox"),list=p.locator("#inbox-items"),focused=list.locator('[data-thread="group:5"]'),marker=list.locator('[data-thread="group:20"]'),close=p.locator("#inbox-close");
+  const geometry=el=>{const d=document.getElementById("chat-inbox"),b=document.getElementById("inbox-items"),r=el.getBoundingClientRect(),br=b.getBoundingClientRect(),dr=d.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:Math.max(0,br.top+b.clientTop,dr.top+d.clientTop),clipBottom:Math.min(innerHeight,br.bottom-b.clientTop,dr.bottom-d.clientTop),scroll:b.scrollTop,outer:d.scrollTop};};
+  await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const initial=await focused.evaluate(geometry);assert.ok(initial.focus&&initial.top>=initial.clipTop&&initial.bottom<=initial.clipBottom,JSON.stringify(initial));
+  await marker.evaluate(el=>{const list=el.closest("#inbox-items"),r=el.getBoundingClientRect(),b=list.getBoundingClientRect(),d=document.getElementById("chat-inbox").getBoundingClientRect();const top=Math.max(0,b.top,d.top),bottom=Math.min(innerHeight,b.bottom,d.bottom);list.scrollTop+=(r.top+r.bottom-top-bottom)/2;});
+  const before=await focused.evaluate(geometry),prior=await marker.evaluate(geometry);
+  const point=await marker.evaluate(el=>{const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {x,y,hit:el.contains(document.elementFromPoint(x,y))};});
+  assert.ok(before.focus&&before.bottom<before.clipTop&&before.scroll>100&&prior.top>=prior.clipTop&&prior.bottom<=prior.clipBottom&&point.hit,JSON.stringify({initial,before,prior,point}));
+  const beforeReads=reads.filter(op=>op==="snapshot").length;
+  if(mode.startsWith("prepend"))latest.unshift(...Array.from({length:4},(_,i)=>({thread:"group:"+(60+i),id:250-i,title:"New educational reference "+i,sender:"eng",count:1,kind:"mention"})));
+  else if(mode.startsWith("remove"))latest.splice(4,1);
+  else latest[0].count=2;
+  await p.clock.fastForward(5500);
+  if(mode.startsWith("prepend"))await list.locator('[data-thread="group:60"]').waitFor();
+  else if(mode.startsWith("remove"))await focused.waitFor({state:"detached"});
+  else await list.locator('[data-thread="group:1"] .count:text-is("2")').waitFor();
+  const after=await (mode.startsWith("remove")?close:focused).evaluate(geometry),markAfter=await marker.evaluate(geometry);
+  const hit=await marker.evaluate((el,pt)=>el.contains(document.elementFromPoint(pt.x,pt.y)),point);
+  assert.ok(after.focus&&hit&&Math.abs(markAfter.top-prior.top)<=1,JSON.stringify({before,prior,after,markAfter,hit}));
+  assert.ok(await dialog.isVisible()&&await list.isVisible());assert.equal(reads.filter(op=>op==="snapshot").length,beforeReads+1);
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of ["top follows new heads","changed visible heads","duplicate visible threads","newer outside focus"])test("Pass24 passive Inbox anchor safety · "+mode+" at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const latest=Array.from({length:32},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Educational reference "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,0),latest});
+  await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#open-inbox");
+  const list=p.locator("#inbox-items"),focused=list.locator('[data-thread="group:5"]'),marker=list.locator('[data-thread="group:20"]'),close=p.locator("#inbox-close");
+  await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  if(mode.startsWith("top"))await list.evaluate(el=>{el.scrollTop=0;});
+  else await marker.evaluate(el=>{const list=el.closest("#inbox-items"),r=el.getBoundingClientRect(),b=list.getBoundingClientRect();list.scrollTop+=(r.top+r.bottom-b.top-b.bottom)/2;});
+  assert.ok(await focused.evaluate(el=>{const r=el.getBoundingClientRect(),b=el.closest("#inbox-items").getBoundingClientRect();return el===document.activeElement&&(r.bottom<=b.top||r.top>=b.bottom);}));
+  const prior=await marker.evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,x:r.left+r.width/2,y:r.top+r.height/2,hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
+  const scroll=await list.evaluate(el=>el.scrollTop),beforeReads=reads.filter(op=>op==="snapshot").length;
+  if(!mode.startsWith("top"))assert.ok(prior.hit&&scroll>100,JSON.stringify({prior,scroll}));
+  const keys=await list.evaluate(el=>{const b=el.getBoundingClientRect(),d=document.getElementById("chat-inbox").getBoundingClientRect();return [...el.querySelectorAll("button[data-thread]")].filter(row=>{const r=row.getBoundingClientRect(),top=Math.max(0,b.top,d.top,r.top),bottom=Math.min(innerHeight,b.bottom,d.bottom,r.bottom),left=Math.max(0,b.left,d.left,r.left),right=Math.min(innerWidth,b.right,d.right,r.right);return top<bottom&&left<right&&row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2));}).map(row=>row.dataset.thread);});
+  if(mode.startsWith("changed"))for(const row of latest)if(keys.includes(row.thread))row.count++;
+  const arrivals=Array.from({length:4},(_,i)=>({thread:"group:"+(60+i),id:250-i,title:"New educational reference "+i,sender:"eng",count:1,kind:"mention"}));
+  if(mode.startsWith("duplicate"))arrivals.unshift(...latest.filter(row=>keys.includes(row.thread)).map((row,i)=>({...row,id:300-i,title:"Alternate reference "+i})));
+  if(mode.startsWith("newer")){
+    const snapshot=handlers.snapshot,pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
+    const tick=p.clock.fastForward(5500);await started.promise;await close.evaluate(el=>el.focus({preventScroll:true}));
+    assert.ok(await close.evaluate(el=>el===document.activeElement));latest.unshift(...arrivals);pending.resolve(snapshot());await tick;
+  }else{latest.unshift(...arrivals);await p.clock.fastForward(5500);}
+  await list.locator('[data-thread="group:60"]').waitFor();
+  assert.ok(await (mode.startsWith("newer")?close:focused).evaluate(el=>el===document.activeElement));
+  if(mode.startsWith("newer")){
+    // The newer external focus still wins; reading position follows the
+    // actual unchanged visible metadata rather than an obsolete keyboard row.
+    assert.ok(await marker.evaluate((el,pt)=>Math.abs(el.getBoundingClientRect().top-pt.top)<=1&&el.contains(document.elementFromPoint(pt.x,pt.y)),prior));
+  }else{
+    assert.equal(await list.evaluate(el=>el.scrollTop),scroll);
+    if(mode.startsWith("top"))assert.ok(await list.locator('[data-thread="group:60"]').evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}));
+    else assert.ok(await marker.last().evaluate((el,pt)=>Math.abs(el.getBoundingClientRect().top-pt.top)>1,prior));
+  }
+  assert.equal(reads.filter(op=>op==="snapshot").length,beforeReads+1);assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+
+
+for(const [width,height] of [[320,340],[1180,340],[320,220],[320,240],[1180,220],[1180,240]])for(const mode of height===340?["prepend","changed","duplicate","changed first","duplicate first","top","newer viewport","count appears","count wraps","count removed","count unchanged","count at top","count newer viewport"]:["count removed"])test("Pass155 passive Inbox · outside focus wheel reader "+mode+" at "+(height===340?width:width+"x"+height),async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+ const latest=Array.from({length:48},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Public reference "+(i+1),sender:"eng",count:1,kind:"mention"}));
+ let extra=mode==="count removed"||mode==="count wraps"||mode==="count unchanged"?1:0;
+ handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,extra),latest});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#open-inbox");
+ const list=p.locator("#inbox-items"),close=p.locator("#inbox-close");assert.ok(await close.evaluate(el=>el===document.activeElement));
+ const wheel=async delta=>{
+   const before=await list.evaluate(el=>el.scrollTop);const box=await list.boundingBox();
+   await p.evaluate(()=>{window.realInboxWheel=null;window.addEventListener("wheel",e=>window.realInboxWheel={trusted:e.isTrusted,delta:e.deltaY},{once:true,capture:true,passive:true});});
+   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,delta);
+   await p.waitForFunction(y=>Math.abs(document.getElementById("inbox-items").scrollTop-y)<=1,before+delta);
+   assert.deepEqual(await p.evaluate(()=>realInboxWheel),{trusted:true,delta});
+ };
+ const countOnly=mode.startsWith("count"),atTop=mode==="top"||mode==="count at top",newer=mode.endsWith("newer viewport");
+ if(!atTop)await wheel(750);
+ let settle;
+ if(newer){
+   const snapshot=handlers.snapshot,pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
+   const tick=p.clock.fastForward(5500);await started.promise;await wheel(260);settle=async()=>{pending.resolve(snapshot());await tick;};
+ }
+ assert.ok(await close.evaluate(el=>el===document.activeElement));
+ const before=await list.evaluate(el=>{const b=el.getBoundingClientRect(),d=document.getElementById("chat-inbox").getBoundingClientRect();
+  const rows=[...el.querySelectorAll("button[data-thread]")].map(row=>{const r=row.getBoundingClientRect(),top=Math.max(0,b.top,d.top,r.top),bottom=Math.min(innerHeight,b.bottom,d.bottom,r.bottom),left=Math.max(0,b.left,d.left,r.left),right=Math.min(innerWidth,b.right,d.right,r.right);const x=(left+right)/2,y=(top+bottom)/2;return {thread:row.dataset.thread,top:r.top,x,y,hit:top<bottom&&left<right&&row.contains(document.elementFromPoint(x,y))};}).filter(row=>row.hit);
+  return {scroll:el.scrollTop,rows,clipTop:Math.max(0,b.top,d.top)};});
+ assert.ok(atTop?before.scroll===0:before.scroll>100&&before.rows.length>0,JSON.stringify(before));
+ const first=before.rows[0],mark=mode.endsWith("first")?before.rows[1]:(countOnly&&!atTop?before.rows[Math.floor(before.rows.length/2)]:first),beforeReads=reads.filter(op=>op==="snapshot").length-(newer?1:0);
+ if(mode.endsWith("first"))assert.ok(mark,JSON.stringify(before));
+ const arrivals=Array.from({length:4},(_,i)=>({thread:"group:"+(60+i),id:250-i,title:"New public reference "+i,sender:"eng",count:1,kind:"mention"}));
+ if(mode==="changed")for(const row of latest)if(before.rows.some(m=>m.thread===row.thread))row.count++;
+ if(mode==="changed first")latest.find(row=>row.thread===first.thread).count++;
+ if(mode==="duplicate")arrivals.unshift(...latest.filter(row=>before.rows.some(m=>m.thread===row.thread)).map((row,i)=>({...row,id:300-i,title:"Alternate public reference "+i})));
+ if(mode==="duplicate first")arrivals.unshift({...latest.find(row=>row.thread===first.thread),id:300,title:"Alternate first reference"});
+ const handles=countOnly?await list.locator("button[data-thread]").elementHandles():[];
+ if(countOnly)extra=mode==="count wraps"?900:mode==="count removed"?0:1;
+ else latest.unshift(...arrivals);
+ if(settle)await settle();else await p.clock.fastForward(5500);
+ if(countOnly){
+  const status=p.locator("#inbox-window");
+  if(extra)await p.waitForFunction(n=>document.getElementById("inbox-window").textContent.startsWith(n+" "),extra);
+  else await status.waitFor({state:"hidden"});
+  assert.ok((await Promise.all(handles.map(h=>h.evaluate(el=>el.isConnected)))).every(Boolean));
+ }else await list.locator('[data-thread="group:60"]').waitFor();assert.ok(await close.evaluate(el=>el===document.activeElement));
+ const after=await list.evaluate(el=>el.scrollTop);
+ if(mode==="prepend"||newer||mode.endsWith("first")||(countOnly&&!atTop)){
+  const current=await list.locator('[data-thread="'+mark.thread+'"]').evaluate((el,point)=>{
+   const r=el.getBoundingClientRect(),b=el.parentElement.getBoundingClientRect(),d=document.getElementById("chat-inbox").getBoundingClientRect();
+   const clipTop=Math.max(0,b.top,d.top),clipBottom=Math.min(innerHeight,b.bottom,d.bottom),
+     top=Math.max(clipTop,r.top),bottom=Math.min(clipBottom,r.bottom),
+     left=Math.max(0,b.left,d.left,r.left),right=Math.min(innerWidth,b.right,d.right,r.right);
+   return {top:r.top,hit:el.contains(document.elementFromPoint(point.x,point.y)),clipTop,clipBottom,
+     currentHit:top<bottom&&left<right&&el.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2))};
+  },mark);
+  // Keep the original exact coordinate if it remains inside the scrollport.
+  // When a count-only change moves the clip beyond that point, assert actual
+  // visibility and either the original row position or its exact clip offset.
+  const movedClip=countOnly&&(mark.y<current.clipTop||mark.y>=current.clipBottom);
+  if(movedClip)assert.ok(current.currentHit&&(Math.abs(current.top-mark.top)<=1||
+    Math.abs((current.top-current.clipTop)-(mark.top-before.clipTop))<=1),JSON.stringify({before,after,current}));
+  else assert.ok(current.hit&&Math.abs(current.top-mark.top)<=1,JSON.stringify({before,after,current}));
+ }else assert.equal(after,before.scroll);
+ if(mode==="count unchanged")assert.equal(after,before.scroll);
+ if(atTop)assert.ok(await list.locator('[data-thread="group:'+ (countOnly?1:60)+'"]').evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}));
+ assert.equal(reads.filter(op=>op==="snapshot").length,beforeReads+1);assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
 for(const width of [320,1180])test("Owner decision stays in Inbox and Work until answered at "+width,async t=>{
   const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
   handlers.decision=()=>{if(posts.length===1)return "drop";items.pop();return receipt;};
@@ -11647,6 +11779,46 @@ test("Member standing · stale results, a failed read and a withdrawn award stay
   assert.deepEqual(posts,[]);
 });
 
+
+for(const width of [320,1180])test("Pass24 diagnostic · unchanged public member description retains selected text at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const members=handlers.snapshot().members;
+ await open();await p.click("#team-people");await p.locator('#people [data-member="eng"]').click();
+ const description=p.locator("#description");await description.waitFor();await p.waitForSelector("#person-more");
+ const original=await description.evaluateHandle(el=>el.firstChild);
+ const before=await description.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});assert.ok(before.length>0);
+ await description.evaluate(el=>{window.descriptionRemoved=0;new MutationObserver(rs=>{for(const r of rs)descriptionRemoved+=r.removedNodes.length;}).observe(el,{childList:true});});
+ const count=reads.length,stamp=await p.textContent("#sync");members.find(m=>m.id==="dev-1").name="Unrelated member";
+ await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);
+ const after=await p.evaluate(()=>({removed:descriptionRemoved,selection:getSelection().toString()}));
+ const retained=await original.evaluate(el=>el.isConnected);
+ console.log(JSON.stringify({width,before,...after,retained,reads:reads.slice(count)}));
+ assert.deepEqual(reads.slice(count),["session","snapshot"]);assert.deepEqual(posts,[]);
+ assert.equal(after.removed,0);assert.ok(retained);assert.equal(after.selection,before);
+});
+
+for(const width of [320,1180])test("Pass24 diagnostic · changed public member role, report and activity update without moving newer focus at "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const snap=handlers.snapshot,members=snap().members;
+ await open();await p.click("#team-people");await p.locator('#people [data-member="eng"]').click();
+ const description=p.locator("#description"),close=p.locator("#close");await description.waitFor();await p.waitForSelector("#person-more");
+ const original=await description.evaluateHandle(el=>el.firstChild);
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
+ const count=reads.length,tick=p.clock.fastForward(5200);await started.promise;
+ await close.focus();assert.ok(await close.evaluate(el=>el===document.activeElement));
+ const member=members.find(m=>m.id==="eng");member.role="Reviewer";member.working=false;member.last_at=now-60;
+ members.find(m=>m.id==="coordinator").name="Updated manager";
+ handlers.snapshot=snap;pending.resolve(snap());await tick;
+ await description.getByText(/Reviewer.*Reports to Updated manager.*Shared/i).waitFor();
+ assert.doesNotMatch(await description.textContent(),/Working now/);assert.ok(!await original.evaluate(el=>el.isConnected));
+ assert.ok(await close.evaluate(el=>el===document.activeElement));assert.deepEqual(reads.slice(count),["session","snapshot"]);
+ const current=await description.evaluateHandle(el=>el.firstChild),selected=await description.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});
+ const stamp=await p.textContent("#sync"),nextCount=reads.length;members.find(m=>m.id==="dev-1").name="Other display name";
+ await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);
+ assert.ok(await current.evaluate(el=>el.isConnected));assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
+ assert.ok(await close.evaluate(el=>el===document.activeElement));assert.deepEqual(reads.slice(nextCount),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
 test("Member standing · viewer and older sessions make no profile read",async t=>{
   for(const role of ["viewer","owner"]){
     const {p,open,reads,user}=await portal(t,{role,width:320});
@@ -20741,6 +20913,67 @@ for(const [width,height] of [[320,240],[568,300],[320,760],[1180,760]])test("His
     await p.waitForSelector("#conversations:has-text('Page 1')");
   }
   assert.deepEqual(posts,[]);
+});
+
+
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
+  [320,240,2],[568,220,2]])for(const mode of ["empty","failed"])test("History modal · heading and read status reflow "+mode+" at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,handlers,user,reads,posts,scripts}=await portal(t,{width});await p.setViewportSize({width,height});
+  user.briefing=true;handlers.briefing=()=>mode==="failed"?{status:503,error:"Synthetic history unavailable"}:{retired:[],items:[],threads:[]};
+  await open();await enterHistory(p);
+  const dialog=p.locator("#chat-history"),heading=dialog.locator("#work-history-title"),close=dialog.locator("#history-close"),
+    status=dialog.getByText(mode==="empty"?"Team chats will appear here.":"Conversation history couldn’t be loaded.",{exact:true});
+  await status.waitFor();
+  if(scale===2)await dialog.evaluate(box=>{
+    const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
+  });
+  const layout=await heading.evaluate(el=>{
+    const dialog=el.closest("dialog"),r=el.getBoundingClientRect(),b=el.parentElement.getBoundingClientRect(),
+      range=document.createRange();range.selectNodeContents(el);
+    const rects=[...range.getClientRects()].filter(q=>q.width&&q.height);
+    return {title:el.textContent,titleWidth:r.width,rowWidth:b.width,inside:rects.every(q=>q.left>=b.left-.5&&q.right<=b.right+.5),
+      dialogWidth:dialog.clientWidth,scroll:dialog.scrollWidth,doc:document.documentElement.scrollWidth};
+  });
+  assert.equal(layout.title,"Conversation history");
+  assert.ok(layout.titleWidth<=layout.rowWidth+.5&&layout.inside&&layout.scroll<=layout.dialogWidth&&layout.doc===width,JSON.stringify(layout));
+  // On a short window the heading and status need not fit simultaneously.
+  // Every word must remain readable using the existing dialog scroller.
+  const readText=el=>{
+    const dialog=el.closest("dialog"),text=el.firstChild;
+    for(const m of text.data.matchAll(/\S+/g)){
+      const range=document.createRange();range.setStart(text,m.index);range.setEnd(text,m.index+m[0].length);
+      const pieces=()=>[...range.getClientRects()].filter(q=>q.width&&q.height);
+      for(let i=0;i<pieces().length;i++){
+        const part=pieces()[i],b=dialog.getBoundingClientRect(),top=b.top+dialog.clientTop,bottom=top+dialog.clientHeight;
+        const delta=part.top<top?Math.floor(part.top-top):part.bottom>bottom?Math.ceil(part.bottom-bottom):0;
+        if(delta)dialog.scrollBy({top:delta,behavior:"instant"});
+        const after=pieces()[i],d=dialog.getBoundingClientRect(),newTop=d.top+dialog.clientTop,newBottom=newTop+dialog.clientHeight;
+        if(after.top<newTop-.5||after.bottom>newBottom+.5)return {word:m[0],top:after.top,bottom:after.bottom,newTop,newBottom};
+      }
+    }
+    return null;
+  };
+  assert.equal(await heading.evaluate(readText),null);
+  // Read the actual status in its own visible scroll region.
+  await status.scrollIntoViewIfNeeded();
+  assert.equal(await status.evaluate(readText),null);
+  const visibleControl=el=>{
+    const r=el.getBoundingClientRect(),dialog=el.closest("dialog"),d=dialog.getBoundingClientRect();
+    return {focused:el===document.activeElement,visible:r.left>=Math.max(0,d.left)&&r.right<=Math.min(innerWidth,d.right)&&
+      r.top>=Math.max(0,d.top)-.5&&r.bottom<=Math.min(innerHeight,d.bottom)+.5,hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};
+  };
+  if(mode==="failed"){
+    const retry=dialog.locator("#history-retry");await retry.focus();
+    assert.deepEqual(await retry.evaluate(visibleControl),{focused:true,visible:true,hit:true});
+  }
+  // Start from the safe heading, then move keyboard focus to the existing
+  // Close control. Focusing an already-active button intentionally scrolled
+  // offscreen is not a new keyboard-navigation event.
+  await heading.focus();await p.keyboard.press("Tab");
+  assert.deepEqual(await close.evaluate(visibleControl),{focused:true,visible:true,hit:true});
+  await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+  assert.ok(reads.every(op=>["session","snapshot","briefing"].includes(op)),JSON.stringify(reads));assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });
 
 for(const width of [320,1180])test("History return · moving away and back releases the pending focus at "+width,async t=>{

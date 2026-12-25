@@ -283,13 +283,20 @@ def matches(db, family, select, args, vector, limit):
     return _best(db.execute(select, (vector[0], *args)), vector, limit)
 
 
-def _notes_select(active):
+def _notes_select(active, *, by_refs=False):
+    # A bounded set of note IDs can probe the vector primary key directly.
+    # ref has no affinity; equality with n.id would scan the entire family
+    # for each batch. Preserve both integer and canonical decimal text
+    # references, as in _pending(). Keep the ordinary vector-first plan
+    # available for unrestricted searches over a sparse derived cache.
+    join = "CROSS JOIN" if by_refs else "JOIN"
+    ref = "v.ref IN (n.id, CAST(n.id AS TEXT))" if by_refs else "v.ref=n.id"
     return f"""SELECT n.id,v.part,v.vector AS link FROM org_notes n
-            JOIN org_vectors v ON v.ref=n.id AND v.family='note' AND v.model=?
+            {join} org_vectors v ON {ref} AND v.family='note' AND v.model=?
             WHERE {active}"""
 
 
-def possible_notes(db, active, args, vector):
+def possible_notes(db, active, args, vector, *, by_refs=False):
     """Unordered threshold candidates, with no top-k or cross-document ranking.
 
     This is only a necessary condition for semantic relevance. The caller
@@ -300,7 +307,7 @@ def possible_notes(db, active, args, vector):
         return set()
     model, raw = vector
     threshold = _threshold(model)
-    select = _notes_select(active)
+    select = _notes_select(active, by_refs=by_refs)
     if native := getattr(db, "vectors", None):
         prefilter = getattr(native, "possible", None)
         return prefilter(db, "note", select, args, vector, threshold) if prefilter else None
@@ -316,8 +323,8 @@ def possible_notes(db, active, args, vector):
         return None
 
 
-def notes(db, active, args, vector, limit):
-    return matches(db, "note", _notes_select(active), args, vector, limit)
+def notes(db, active, args, vector, limit, *, by_refs=False):
+    return matches(db, "note", _notes_select(active, by_refs=by_refs), args, vector, limit)
 
 
 def _public_matches(db, family, vector, limit):

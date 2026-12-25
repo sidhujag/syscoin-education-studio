@@ -261,7 +261,7 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
             meaning_ids = [row["id"] for row, fields in projected
                            if fields[:2] == [row["title"], row["body"]]]
             if meaning_ids:
-                candidates = org_semantic.possible_notes(db, by_ids, (encode(meaning_ids),), vector)
+                candidates = org_semantic.possible_notes(db, by_ids, (encode(meaning_ids),), vector, by_refs=True)
                 possible = set(meaning_ids) if candidates is None else candidates
         eligible = []
         for row, fields in projected:
@@ -290,7 +290,7 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
             # per eligible note so dense high matches cannot displace another
             # eligible document before the global public rank is calculated.
             similar = org_semantic.notes(db, by_ids, (encode([item["id"] for item, _, _ in eligible]),),
-                                         vector, len(eligible) * 2)
+                                         vector, len(eligible) * 2, by_refs=True)
             hybrid |= bool(similar)
             for item, exact, score in eligible:
                 semantic = similar.get(item["id"])

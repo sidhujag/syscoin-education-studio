@@ -224,6 +224,84 @@ class Library(TestCase):
             self.assertEqual(list(library._notes(db, self.actor, "nothingmatches", None, 3)), [])
             self.assertEqual(screen.call_count, 0)
 
+    def test_signed_semantic_note_batches_do_not_rescan_the_vector_archive(self):
+        from struct import pack
+        vector = ("fixture-bounded-note-ref", pack("=ff", 1, 0))
+        with self.p.db() as db:
+            # Exercise fifty 100-note public batches, with thirteen windows
+            # per long note. Only two notes have visible semantic matches.
+            ids = [self.note(db, ("Public package check. " * 108) + str(i), title="Inspection",
+                             source="Build log") for i in range(5000)]
+            strong, weak = ids[0], ids[-1]
+            excluded = self.note(db, "A private package check.", title="Private review",
+                                  member_id=self.actor, shared=False)
+            hidden = self.note(db, "Confidential package check.", title="Inspection")
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
+                           ((str(ident) if ident == weak else ident, str(window), vector[0],
+                             vector[1] if ident in (strong, excluded, hidden) else
+                             pack("=ff", .6, .8) if ident == weak else pack("=ff", 0, 1))
+                            for ident in (*ids, excluded, hidden) for window in range(13)))
+
+        # Observe SQLite work on the real signed lookup's prefilter and
+        # exact ranking. Counting VM groups avoids machine timing noise.
+        work = []
+        def measured(call):
+            def run(db, *args, **kwargs):
+                steps = []
+                db.set_progress_handler(lambda: steps.append(1) or 0, 1000)
+                try:
+                    return call(db, *args, **kwargs)
+                finally:
+                    db.set_progress_handler(None, 0)
+                    work.append(len(steps))
+            return run
+
+        reader = self.f.bob
+        args = dict(grant=reader.catalog()["resources"]["knowledge"], purpose="Check the public package.")
+        with patch.object(self.p.service.swarm.org_index, "query", return_value=vector), \
+             patch.object(org_semantic, "possible_notes", measured(org_semantic.possible_notes)), \
+             patch.object(org_semantic, "notes", measured(org_semantic.notes)):
+            result = reader.knowledge(query="glacier", **args)["notes"]
+        self.assertEqual([row["id"] for row in result], [strong, weak])
+        self.assertGreaterEqual(len(work), 50)
+        self.assertLess(sum(work), 3000, f"SQLite semantic work: {sum(work)} thousand VM instructions")
+
+    def test_bounded_note_ref_lookup_keeps_integer_text_and_source_scope(self):
+        from struct import pack
+        from studio.pg_vectors import PREFIX
+        vector = ("fixture-id-encoding", pack("=ff", 1, 0))
+        with self.p.db() as db:
+            numeric = self.note(db, "Public numeric reference.", title="Check")
+            textual = self.note(db, "Public text reference.", title="Check")
+            private = self.note(db, "Personal reference.", title="Check",
+                                member_id=self.actor, shared=False)
+            withdrawn = self.note(db, "Retired reference.", title="Check")
+            knowledge.withdraw(db, withdrawn, now=self.p.now)
+            refs = (numeric, str(textual), private, str(withdrawn))
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,'0',?,?)",
+                           [(ref, *vector) for ref in refs])
+            # A native workspace stores opaque document links in the same
+            # SQLite selector. Keep exact source/document pairs, not just
+            # documents, and filter withdrawn/private sources before ranking.
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,'@windows:1',?,?)",
+                           [(ref, PREFIX + vector[0], doc) for doc, ref in enumerate(refs, 100)])
+        active = "n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND n.id IN (SELECT value FROM json_each(?))"
+        args = (encode([numeric, textual, private, withdrawn]),)
+        with store.database(self.p.path) as db:
+            for selector, params, expected, docs in (
+                (active + " AND n.shared=1", args, {numeric, textual}, {100, 101}),
+                (active + " AND n.member_id=?", (*args, self.actor), {private}, {102}),
+            ):
+                ranked = org_semantic.notes(db, selector, params, vector, 10)
+                self.assertEqual(org_semantic.notes(db, selector, params, vector, 10, by_refs=True), ranked)
+                self.assertEqual(set(ranked), expected)
+                self.assertEqual(org_semantic.possible_notes(db, selector, params, vector, by_refs=True), expected)
+                old = list(db.execute(org_semantic._notes_select(selector), (PREFIX + vector[0], *params)))
+                new = list(db.execute(org_semantic._notes_select(selector, by_refs=True), (PREFIX + vector[0], *params)))
+                self.assertEqual(sorted(map(tuple, old)), sorted(map(tuple, new)))
+                self.assertEqual({r[0] for r in new}, expected)
+                self.assertEqual({r[2] for r in new}, docs)
+
     def test_semantic_prefilter_failure_and_dense_windows_never_crowd_out_public_hits(self):
         from struct import pack
         vector = ("fixture-dense-projection", pack("=ff", 1, 0))

@@ -7575,6 +7575,31 @@ for(const width of [320,1170])test("Compact chat, scoped activity, links, emoji 
   assert.equal(await p.locator("#detail").evaluate(el=>el.scrollWidth<=el.clientWidth),true);
 });
 
+for(const [width,height] of [[320,340],[1180,760],[568,320]])for(const key of ["Enter","Space"])test("Pass54 Emoji disclosure native forward keyboard "+width+"x"+height+" "+key,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width});handlers.messages=member=>({member,items:[{id:3,member_id:"eng",body:"Synthetic message for a draft reply",created_at:now-20}]});
+ await p.setViewportSize({width,height});await open();await p.click("#branches button");await p.waitForSelector("#messages article");await p.locator("#messages .reply-action").click();
+ const draft=p.locator("#draft"),launcher=p.locator("#emoji"),tray=p.locator("#emoji-tray");await draft.fill("Keep replace text");await draft.evaluate(e=>e.setSelectionRange(5,12));
+ await pauseAfterSetup(p);const count=reads.length;await p.keyboard.press("Tab");assert.ok(await launcher.evaluate(e=>e===document.activeElement));await p.keyboard.press(key);await tray.waitFor();
+ const geo=()=>tray.evaluate(e=>{const a=document.activeElement,r=a.getBoundingClientRect(),b=e.getBoundingClientRect(),f=e.closest("#send").getBoundingClientRect();return {focus:a.id||a.tagName,text:a.textContent,inside:e.contains(a),tray:[b.left,b.top,b.right,b.bottom],form:[f.left,f.top,f.right,f.bottom],rect:[r.left,r.top,r.right,r.bottom],hit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),viewport:[innerWidth,innerHeight]};});
+ const opened=await geo();assert.equal(opened.focus,"emoji");await p.keyboard.press("Tab");const tab=await geo();console.log("EMOJI_NATIVE",JSON.stringify({width,height,key,opened,tab,postEnabled:await p.locator("#post").isEnabled()}));
+ assert.ok(tab.inside,JSON.stringify(tab));assert.equal(tab.text,"👍");assert.ok(tab.hit&&tab.rect[1]>=0&&tab.rect[3]<=height,JSON.stringify(tab));
+ await p.keyboard.press("Shift+Tab");assert.equal((await geo()).focus,"emoji");await p.keyboard.press("Tab");assert.equal((await geo()).text,"👍");
+ await p.keyboard.press("Tab");assert.equal((await geo()).text,"❤️");await p.keyboard.press("Shift+Tab");assert.equal((await geo()).text,"👍");await p.keyboard.press("Enter");
+ assert.equal(await draft.inputValue(),"Keep 👍 text");assert.ok(await draft.evaluate(e=>e===document.activeElement));assert.ok(await tray.isHidden());assert.ok(await p.locator("#quote").isVisible());
+ assert.equal(await launcher.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);assert.equal(reads.length,count);
+ await p.keyboard.press("Tab");assert.ok(await launcher.evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");await p.keyboard.press("Tab");assert.ok(await tray.evaluate(e=>e.contains(document.activeElement)));await p.keyboard.press("Escape");
+ assert.ok(await tray.isHidden());assert.ok(await draft.evaluate(e=>e===document.activeElement));assert.equal(await draft.inputValue(),"Keep 👍 text");assert.ok(await p.locator("#quote").isVisible());await p.keyboard.press("Tab");assert.ok(await launcher.evaluate(e=>e===document.activeElement));assert.equal(await launcher.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,340],[568,320]])test("Pass54 Emoji disclosure native touch selection "+width+"x"+height,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width:320});handlers.messages=member=>({member,items:[{id:3,member_id:"eng",body:"Synthetic message for a draft reply",created_at:now-20}]});
+ await p.setViewportSize({width,height});await open();await p.click("#branches button");await p.waitForSelector("#messages article");await p.locator("#messages .reply-action").click();
+ const draft=p.locator("#draft"),launcher=p.locator("#emoji"),tray=p.locator("#emoji-tray");await draft.fill("Keep replace text");await draft.evaluate(e=>e.setSelectionRange(5,12));await pauseAfterSetup(p);const count=reads.length;
+ const tap=async locator=>{const point=await locator.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {x,y,hit:e.contains(document.elementFromPoint(x,y))};});assert.ok(point.hit,JSON.stringify(point));await p.touchscreen.tap(point.x,point.y);};
+ await tap(launcher);await tray.waitFor();assert.equal(await launcher.getAttribute("aria-expanded"),"true");await tap(tray.locator("button").first());
+ assert.equal(await draft.inputValue(),"Keep 👍 text");assert.ok(await draft.evaluate(e=>e===document.activeElement));assert.ok(await tray.isHidden());assert.ok(await p.locator("#quote").isVisible());assert.equal(await launcher.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);assert.equal(reads.length,count);
+});
+
 test("Create with reports, edit membership, read an exchange and message either participant",async t=>{
   const {p,open,handlers,user,posts}=await portal(t,{width:390});
   user.briefing=true;

@@ -200,7 +200,8 @@ def _board(name, c, args):
                       sources=dict(before=args.get("before", 0), page=digest(page)))
     if command == "fetch":
         return _reply("Public tool retrieved. Check it locally before use.", result)
-    if command == "claim" and org_peers.Board(scope).claims.get(result["id"]) != result["lease"]:
+    if command == "claim" and (not result.get("lease") or
+                               org_peers.Board(scope).claims.get(result["id"]) != result["lease"]):
         return _reply("The original reservation ended.", dict(id=result["id"], state="ended"))
     if name == "publish_method" and result["state"] == "pending":
         return _reply(f"Tool #{result['id']} submitted. Each manager must sign before the coordinator can publish it.", result)

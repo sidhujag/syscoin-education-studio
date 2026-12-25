@@ -1040,3 +1040,48 @@ class HybridCoverage(TestCase):
         self.assertEqual([r["score"] for r in owner[:3]],[34,26,12])
         self.assertIn("delta (body +8)",owner[0]["reason"])
         self.assertNotIn(hidden,{r["id"] for r in owner+signed})
+
+
+class GenericGuides(TestCase):
+    def test_ordinary_member_topics(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Needs disposable PostgreSQL")
+    def test_ordinary_member_topics_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from studio import org_guides
+        from tests.independent_fixtures import CARD
+        fixture=context.Context()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        if postgres:
+            fixture.p._large_chart_backend()
+        db_source=fixture.p
+        # Avoid nesting a signed write under the owner's publishing transaction.
+        author=fixture.ada.sync()["actor"]
+        def publish(title,summary,action="share_studio"):
+            with db_source.db() as db:
+                card=dict(CARD,title=title,summary=summary,id=0,revision=0,source_note=0,
+                          action=action,example="Check the produce.")
+                result=org_guides.apply(db,store.member(db,author),{},dict(guide=card),db_source.now)
+                self.assertIsInstance(result,str)
+                return card,int(result.split("#")[1].split()[0])
+        card,key=publish("Gemini Orchard packaging","Sort fruit and label café packages.")
+        _,private=publish("Orchard private procedure","Fruit private team instructions.","share")
+        def read(query):
+            return fixture.dan.agent.history(query,transport=db_source.exchange)["studio"]["library"].get("guides",[])
+        for query in ("Orchard","packaging","fruit","cafe","Gemini Orchard packaging","@guides:Orchard"):
+            matches=read(query)
+            self.assertIn(key,{row.get("id") for row in matches},query)
+            self.assertNotIn(private,{row.get("id") for row in matches})
+        mixed=read("OpenAI Orchard")
+        self.assertIn(key,{row.get("id") for row in mixed})
+        self.assertTrue(any("OpenAI" in row["title"] for row in mixed))
+        self.assertNotIn(private,{row.get("id") for row in mixed})
+        with db_source.db() as db:
+            withdrawn=dict(card,action="withdraw",id=key,revision=1)
+            self.assertIn("Withdrew",org_guides.apply(db,store.member(db,author),{},dict(guide=withdrawn),db_source.now))
+        self.assertFalse(read("Orchard"))
+        self.assertFalse(read(f"guide:{key}:1"))

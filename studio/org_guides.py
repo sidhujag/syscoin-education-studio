@@ -365,10 +365,11 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     targeted=query.startswith("@guides:")
     topic=query.removeprefix("@guides:").strip()
     terms,names=_topics(topic)
+    from . import org_agent_library as library, org_knowledge
+    literal=set(islice(dict.fromkeys(org_knowledge._terms(topic)),org_knowledge.MAX_TERMS))
     wanted = ""
     if not hosted and not browse and not topic.isdecimal():
-        from .org_agent_library import title_key
-        wanted = title_key(topic)
+        wanted = library.title_key(topic)
     symbols=[re.compile(r"(?<!\w)"+re.escape(key)+r"\b",re.I)
              for key in set(_SYMBOL.findall(topic.casefold()))]
     matches=[]
@@ -379,8 +380,19 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
             if str(card.get("id"))==topic:
                 matches.append((1,card))
             continue
-        if wanted and title_key(card["title"]) == wanted:
+        if wanted and library.title_key(card["title"]) == wanted:
             matches.append((1,card))
+            continue
+        if not hosted and card["kind"]=="member note":
+            # A member can publish any subject, not just the starter catalog's
+            # named providers. Use the same whole-word public projection as
+            # signed knowledge; an omitted link adds no searchable words.
+            fields=[library._search_field(card["title"]),
+                    library._search_field(card["summary"]+"\0"+card["example"]),
+                    library._search_field(card["url"])]
+            score=library._visible_score(fields,literal)
+            if browse or score:
+                matches.append((score,card))
             continue
         heading=org_skills._tokens(card["title"])
         if _other_topic(heading,names):
@@ -399,13 +411,29 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
             matches.append((score,card))
     matches.sort(key=lambda pair:-pair[0])
     if wanted:
-        matches.sort(key=lambda pair: title_key(pair[1]["title"]) != wanted)
+        matches.sort(key=lambda pair: library.title_key(pair[1]["title"]) != wanted)
     # A restricted reader can exclude otherwise public examples. Screen in
     # rank order so those cards do not consume that reader's result slots.
     ranked=(card for _,card in matches)
     if project:
         ranked=iter(project(ranked))
     selected=list(islice(ranked,limit))
+    if (not hosted and not browse and len(literal)>1 and len(selected)>1
+            and any(card["kind"]=="member note" for _,card in matches)):
+        # Retain coverage of another queried topic even if the upper page is
+        # filled by multiple starter chapters about the same provider. Use
+        # only the eligible public cards; no fixed vocabulary or extra query.
+        def words(card):
+            return literal.intersection(term for field in ("title","summary","url","example")
+                                        for term in library._projected_terms(library._search_field(card[field]))
+                                        if field!="url" or card[field].startswith("https://"))
+        page=[(card,words(card)) for card in selected]
+        missing=literal-set().union(*(hits for _,hits in page))
+        if missing:
+            candidates=((card,words(card)) for card in ranked)
+            page=org_knowledge.covered_page(page,candidates,limit,
+                    exact=lambda card: bool(wanted and library.title_key(card["title"])==wanted))
+            selected=[card for card,_ in page]
     if query=="@guides" and not any(c.get("author") for c in selected):
         latest=next((c for c in ranked if c.get("author")),None)
         if latest:

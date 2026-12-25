@@ -102,6 +102,21 @@ class Following(TestCase):
                   "properties": {"sku": {"$ref": "#/definitions/id", "type": "string"}},
                   "definitions": {"id": {"type": "integer"}}, "required": ["sku"],
                   "additionalProperties": False}
+        self._guided_reference(schema)
+
+    def test_guided_draft3_root_required_true_accepts_object(self):
+        self._draft3_reference(True)
+
+    def test_guided_draft3_root_required_false_accepts_object(self):
+        self._draft3_reference(False)
+
+    def _draft3_reference(self, required):
+        self._guided_reference({"$schema": "http://json-schema.org/draft-03/schema#", "type": "object",
+                                "properties": {"sku": {"$ref": "#/definitions/id", "type": "string"}},
+                                "definitions": {"id": {"type": "integer"}}, "required": required,
+                                "additionalProperties": False})
+
+    def _guided_reference(self, schema):
         self.f.discovery.return_value = [dict(_TOOL, inputSchema=schema)]
         # Verify the real service-side contract before the mock dispatch.
         def invoke(server, name, version, args, *, before_call):
@@ -155,9 +170,27 @@ class Following(TestCase):
                         app_mcp._validate(dict(inputSchema=contract), args)
 
         draft3 = dict(schemas[1], **{"$schema": "http://json-schema.org/draft-03/schema#"})
-        del draft3["required"]
-        app_mcp._validate(dict(inputSchema=draft3), args)
-        self.assertEqual(arguments(json.dumps(args), draft3), args)
+        for required in (True, False):
+            with self.subTest(draft="03", required=required):
+                contract = dict(draft3, required=required)
+                app_mcp._validate(dict(inputSchema=contract), args)
+                self.assertEqual(arguments(json.dumps(args), contract), args)
+                # Root boolean semantics don't discard other local constraints.
+                for bad in ('{"sku":735,"count":"two"}', '{"sku":735,"unknown":true}'):
+                    with self.assertRaises(ValueError):
+                        arguments(bad, contract)
+                with self.assertRaises(app_mcp.Rejected):
+                    app_mcp._validate(dict(inputSchema=contract), {"sku": "legacy"})
+                # A boolean root required is invalid in modern/default drafts.
+                for modern in (None, "https://json-schema.org/draft/2020-12/schema"):
+                    other = dict(contract)
+                    other.pop("$schema")
+                    if modern:
+                        other["$schema"] = modern
+                    with self.assertRaises(ValueError):
+                        arguments(json.dumps(args), other)
+                    with self.assertRaises(app_mcp.Rejected):
+                        app_mcp._validate(dict(inputSchema=other), args)
 
     def test_decimal_record_id_is_exact_before_selection_and_on_the_wire(self):
         current = 939126185500000001

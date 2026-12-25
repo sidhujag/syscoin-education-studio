@@ -90,10 +90,14 @@ def arguments(text, schema):
         # Validate the common portable subset here. Studio checks the full
         # schema and current authority atomically at the service boundary.
         dialect = schema.get("$schema")
-        legacy_refs = isinstance(dialect, str) and urlsplit(dialect).geturl() in _LEGACY_REF_DRAFTS
+        dialect = urlsplit(dialect).geturl() if isinstance(dialect, str) else ""
+        legacy_refs = dialect in _LEGACY_REF_DRAFTS
         if legacy_refs and "$ref" in schema:
             return args  # Root siblings are ignored; Studio resolves the reference.
-        if not set(schema.get("required", ())) <= args.keys():
+        required = schema.get("required", ())
+        if dialect == "http://json-schema.org/draft-03/schema" and type(required) is bool:
+            required = ()  # Draft-03 uses a boolean, not a list of required keys.
+        if not set(required) <= args.keys():
             raise ValueError
         props = schema.get("properties", {})
         # Patterned keys are evaluated by Studio's full schema validator.

@@ -223,6 +223,60 @@ test("Four compact columns do not need a false scroll affordance",async t=>{
   assert.equal(await region.evaluate(el=>el.scrollWidth>el.clientWidth+1),false);
   assert.equal(await p.getByText("Scroll sideways to see more columns.").isVisible(),false);
 });
+
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const scale of [1,2])test("Saved receipt facts · readable scalar and nested labels at "+width+"x"+height+" text="+scale,async t=>{
+  const data={"Measurement":"Recorded reference","Publication":"Historical note","Review status":"Read-only example",
+    "Long reference identifier":"LongReferenceIdentifier".repeat(8),"Owner note":"Información pública · 教育資料",
+    "Nested details":{"Measurement":"Second recorded reference","Publication":"Archived note"},
+    "History":[{"Measurement":"Third recorded reference","Publication":"Another note"}],
+    "Comparison":{columns:["Reference","Count"],rows:[["A",0],["B",null]]}};
+  const p=await mount(t,width,{summary:"Saved evidence summary",data},{height,inline:true});
+  // Open only the existing shared receipt. No private run or form action.
+  const open=p.locator(".ap-open");await open.waitFor();await open.press("Enter");
+  const facts=p.locator(".ap-result>.ap-values");await facts.waitFor();
+  const names=facts.locator(":scope>dt"),values=facts.locator(":scope>dd");
+  assert.deepEqual(await names.allTextContents(),Object.keys(data));
+  assert.deepEqual((await values.allTextContents()).slice(0,5),Object.values(data).slice(0,5));
+  const nested=values.nth(5).locator(".ap-values");
+  assert.deepEqual(await nested.locator(":scope>dt").allTextContents(),Object.keys(data["Nested details"]));
+  assert.deepEqual(await nested.locator(":scope>dd").allTextContents(),Object.values(data["Nested details"]));
+  const history=values.nth(6).locator(".ap-records .ap-values");
+  assert.deepEqual(await history.locator(":scope>dt").allTextContents(),Object.keys(data.History[0]));
+  assert.deepEqual(await history.locator(":scope>dd").allTextContents(),Object.values(data.History[0]));
+  const table=p.getByRole("table",{name:"Comparison"});
+  assert.deepEqual(await table.getByRole("columnheader").allTextContents(),data.Comparison.columns);
+  assert.deepEqual(await table.getByRole("cell").allTextContents(),["A","0","B","Not provided"]);
+  const geometry=async list=>list.evaluate(el=>{
+    const label=el.querySelector(":scope>dt"),value=el.querySelector(":scope>dd"),range=document.createRange();
+    range.selectNodeContents(label);
+    const r=label.getBoundingClientRect(),v=value.getBoundingClientRect(),box=el.getBoundingClientRect();
+    return {width:box.width,labelWidth:r.width,labelLeft:r.left,labelRight:r.right,labelBottom:r.bottom,valueLeft:v.left,valueTop:v.top,
+      rects:Array.from(range.getClientRects()).filter(r=>r.width&&r.height).length};
+  });
+  const normal=await geometry(facts),nestedNormal=await geometry(nested),historyNormal=await geometry(history);
+  // A normal-size receipt keeps the familiar label/value columns. The
+  // label track is one third of the available width after the 12px gap.
+  assert.ok(Math.abs(normal.labelWidth-(normal.width-12)/3)<=1&&normal.valueLeft>=normal.labelRight,JSON.stringify(normal));
+  if(scale===2)await facts.evaluate(el=>{
+    const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]);
+    for(const [node,size] of sizes)node.style.setProperty("font-size",size*2+"px","important");
+  });
+  const actual=await geometry(facts),nestedActual=await geometry(nested),historyActual=await geometry(history);
+  assert.equal(actual.rects,1,JSON.stringify(actual));
+  if(scale===2){
+    for(const value of [actual,nestedActual,historyActual])assert.ok(value.rects===1&&Math.abs(value.valueLeft-value.labelLeft)<=1&&value.valueTop>=value.labelBottom,JSON.stringify(value));
+  }else{
+    assert.ok(actual.valueLeft>=actual.labelRight&&Math.abs(actual.labelWidth-normal.labelWidth)<=1,JSON.stringify(actual));
+    assert.deepEqual(nestedActual,nestedNormal);assert.deepEqual(historyActual,historyNormal);
+  }
+  assert.deepEqual(await nested.locator(":scope>dd").allTextContents(),Object.values(data["Nested details"]));
+  assert.deepEqual(await history.locator(":scope>dd").allTextContents(),Object.values(data.History[0]));
+  assert.deepEqual(await table.getByRole("cell").allTextContents(),["A","0","B","Not provided"]);
+  assert.ok(await table.evaluate(el=>{const wrap=el.closest(".ap-table");return wrap.clientWidth>0&&wrap.scrollWidth>=wrap.clientWidth;}));
+  await check(p,"receipt-facts-"+width+"-"+scale);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+});
+
 test("Unknown and mismatched table shapes stay ordinary exact data",async t=>{
   const data={wrongWidth:{columns:["A","B"],rows:[[1]]},
     duplicate:{columns:["A","A"],rows:[[1,2]]},

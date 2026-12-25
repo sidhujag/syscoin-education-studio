@@ -217,6 +217,13 @@
 .ap-values dd,.ap-items li{margin:0;white-space:pre-wrap;font-variant-numeric:tabular-nums}
 .ap-values dd:has(>.ap-values,>.ap-records,>.ap-series,>.ap-table-wrap){grid-column:1/-1;margin-bottom:5px}
 .ap-values dt:has(+dd>.ap-values,+dd>.ap-records,+dd>.ap-series,+dd>.ap-table-wrap){grid-column:1/-1;font-weight:600;color:var(--ap-ink)}
+/* The result's own available reading width and text size govern scalar
+   facts, independently of the outer window (a receipt can be docked). */
+.ap-result .ap-values:not(.ap-review){container:receipt-facts / inline-size}
+@container receipt-facts (max-width:18em){
+  .ap-result .ap-values:not(.ap-review)>:is(dt,dd){grid-column:1/-1}
+  .ap-result .ap-values:not(.ap-review)>dd:not(:has(>.ap-values,>.ap-records,>.ap-series,>.ap-table-wrap)){margin-bottom:4px}
+}
 .ap-table-wrap{min-width:0}
 .ap-table{min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:thin;scrollbar-color:#406757 transparent;border:1px solid var(--ap-line);border-radius:10px}
 .ap-table-hint{display:block;color:var(--ap-note);font-size:12px;padding-top:4px}

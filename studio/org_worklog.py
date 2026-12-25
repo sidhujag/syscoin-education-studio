@@ -36,12 +36,15 @@ def _order(card):
     return card["updated"], card["key"]
 
 
-def _candidates(scope, before, *, public, search=""):
+def _candidates(scope, before, *, public, search="", historical=False):
     """Bound each visible timestamp. A newer private output can only increase the estimate."""
     # Owner Work also merges projects and other work, so its tie is the
     # complete string key. Participant pages tie on the numeric peer ID.
     key = "e.id" if public else "'peer:'||e.id"
     audience = "AND e.audience='studio' AND e.state!='closed'" if public else ""
+    # Member-filtered owner history includes withdrawn roots retained by
+    # exact succession attribution. The complete Board still decides visibility.
+    states = "" if historical else "AND e.state IN ('open','claimed','closed')"
     history = "0"
     if access.installed(scope.db, "org_peer_task_events"):
         history = "coalesce((SELECT max(at) FROM org_peer_task_events WHERE target=e.id),0)"
@@ -72,11 +75,11 @@ def _candidates(scope, before, *, public, search=""):
     rows = scope.db.execute(f"""{prefix} SELECT e.id,e.actor,e.seat,e.state,
         max(e.created,e.changed,{history},{outputs}) AS updated,{key} AS sort_key
         FROM org_peer_entries e {join} WHERE e.goal=:goal AND e.kind='opportunity'
-        AND e.state IN ('open','claimed','closed') {audience} {cursor}
+        {states} {audience} {cursor}
         ORDER BY updated DESC,sort_key DESC""", params)
     for ref, actor, seat, state, stamp, sort_key in rows:
         # A transfer invalidates open work. Only owner pages retain history.
-        if (state == "closed" or scope.current(actor, seat) or not public and (
+        if (state == "closed" or state in ("open","claimed") and scope.current(actor, seat) or not public and (
                 scope.historical(actor, seat) or scope.retired_root_history(actor,seat))):
             yield ref, (stamp, sort_key)
 
@@ -322,7 +325,7 @@ class View:
         items = [self._stamp(c) for c in org_activity.cards(self.db,self.now,member,
                                                            before=cursor,limit=limit,search=query)]
         if self._scope:
-            rows = _candidates(self._scope,cursor,public=False,search=query)
+            rows = _candidates(self._scope,cursor,public=False,search=query,historical=bool(member))
             while batch := list(islice(rows,2*limit)):
                 board = org_peers.Board(self._scope,opportunities=[key for key,_ in batch])
                 for entry in board.records.values():

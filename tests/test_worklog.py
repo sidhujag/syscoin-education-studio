@@ -138,6 +138,47 @@ class Worklog(TestCase):
     def test_withheld_project_title_search_postgres(self):
         self._withheld_title_search(postgres=True)
 
+    def _historical_title_search(self, *, postgres):
+        from studio import cloud_assembly, sdk
+        from tests.peer_workspace import peer_workspace
+        with peer_workspace(postgres=postgres) as team:
+            author=Client(team.agents[1],team.transport)
+            current=author.sync()
+            member=current["actor"]
+            root=author.publish(dict(need(),title="Archived Café decision"),
+                                grant=current["grant"],operation="prior-root")["id"]
+            author.withdraw(root,grant=current["grant"],operation="withdraw-root")
+            team.now+=1
+            status=cloud_assembly.status(team.service)
+            token=cloud_assembly.change(team.service,dict(action="succession_invite",batch=status["batch"],
+                founder_revision=status["founder_revision"]),authorize=lambda:True)["invitation"]
+            successor=sdk.Client.create(team.root/"next-coordinator",team.transport)
+            self.assertEqual(successor.join(token,dict(name="Successor",role="Coordinator",region="Global",
+                qualifications="Synthetic checks",introduction="I coordinate checks."))["state"],"placed")
+            team.share(True)
+            key=f"peer:{root}"
+            with team.db() as db:
+                db.execute("PRAGMA query_only=ON")
+                view=log.View(db,team.now,"owner")
+                previous=next(c for c in view.page(member=member)["items"] if c["key"]==key)
+                self.assertTrue(previous["historical"])
+                self.assertEqual(view.page(member=member,search="Cafe\u0301")["items"],[previous])
+                self.assertEqual(view.page(member=member,search=key)["items"],[previous])
+                self.assertEqual(view.detail(key)["card"],previous)
+                self.assertFalse(log.View(db,team.now,"owner").page(search="Cafe\u0301")["items"])
+            with team.db(True) as db:
+                event=store.event(db,team.now,"owner","message","Question","Current message",peer=member)
+                with self.assertRaises(ValueError):
+                    log.View(db,team.now,"owner").change(dict(key=key,thread=f"dm:{member}",event=event,
+                        stamp=previous["stamp"],link=True,operation="historic-link"))
+
+    def test_historical_member_title_search_matches_existing_list(self):
+        self._historical_title_search(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_historical_member_title_search_matches_existing_list_postgres(self):
+        self._historical_title_search(postgres=True)
+
     def _title_search_http(self, *, postgres):
         from types import MethodType
         from unittest.mock import Mock

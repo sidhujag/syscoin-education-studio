@@ -112,12 +112,19 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // Keep an open dispute filter honest when the underlying review changes
     // between the list and the fresh read for an action.
     if(kind!=="contested"||item.status==="contested")return false;
+    // The result and its details may disappear, but an intentional move to
+    // a surviving control (such as Close) must still belong to the reader.
+    const focused=document.activeElement;
+    const losesFocus=b?.closest(".kb-entry")?.contains(focused)||
+      activeRow?.inline.contains(focused)||(key&&(focused===back||detail.contains(focused)));
     resetInline();
     if(key)resetDetail();
     present(b,null);target=null;
     status.textContent=total?"This entry is no longer disputed.":"No disputed methods or tools.";
     if(!b)load();
-    else issues.focus({preventScroll:true});
+    else if(losesFocus){
+      issues.focus({preventScroll:true});issues.scrollIntoView({block:"nearest"});
+    }
     return true;
   }
   function resetInline(){

@@ -15154,3 +15154,29 @@ for(const width of [320,1180])test("Storyboard keyboard review and expiry return
   assert.ok(await expired.evaluate(el=>document.activeElement===el));
   assert.deepEqual(posts.map(r=>r.body.action),["approve","export"]);
 });
+for(const width of [320,1320])for(const move of ["Close","Back"])test("Knowledge · resolved dispute delayed "+move+" at "+width,async t=>{
+  const {p,item,row,handlers,posts}=await libraryDesk(t,width);
+  item.status="contested";
+  const original=handlers.knowledge,pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.knowledge=(...args)=>{
+    if(args[3].has("item")){started.resolve();return pending.promise;}
+    return original(...args);
+  };
+  await p.fill("#draft","Wait for confirmation.");await p.click("#top-knowledge");
+  await p.click("#knowledge-issues");await row.waitFor();
+  const trigger=move==="Close"?row.getByRole("button",{name:"Evidence",exact:true}):row.locator(".kb-card");
+  await trigger.focus();await p.keyboard.press("Enter");await started.promise;
+  const focus=p.locator(move==="Close"?"#knowledge-close":"#knowledge-back");
+  await focus.focus();assert.ok(await focus.evaluate(el=>el===document.activeElement));
+  pending.resolve({item:{...item,status:"proven"}});
+  await p.waitForSelector("#knowledge-status:has-text('No disputed')");
+  assert.equal(await row.count(),0);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),move==="Close"?"knowledge-close":"knowledge-issues");
+  if(move==="Close"){await p.keyboard.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});}
+  else {
+    assert.equal(await p.locator("#knowledge-back").isVisible(),false);
+    const b=await p.locator("#knowledge-issues").boundingBox();
+    assert.ok(b.y>=0&&b.y+b.height<=p.viewportSize().height,JSON.stringify(b));
+  }
+  assert.equal(await p.inputValue("#draft"),"Wait for confirmation.");assert.deepEqual(posts,[]);
+});

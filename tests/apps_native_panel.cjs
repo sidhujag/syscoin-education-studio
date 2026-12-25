@@ -1385,6 +1385,141 @@ test("A late pin response cannot leave an inbox enabled after a lost disable res
   assert.equal((await calls(p,"preferences")).length,2);
 });
 
+for(const [width,height] of [[320,340],[1180,340]])for(const kind of ["first retry","more"])for(const mode of ["failure then recovery","newer focus"])test("Pass28 Updates keyboard "+kind+" "+mode+" at "+width,async t=>{
+ const p=await mount(t,width,height);await p.evaluate(kind=>{
+   fx.phase=kind==="first retry"?"initial failure":"initial";
+   const card=(event,summary)=>({event,summary,name:"Planning",mode:"snapshot",author:"Finn",audience:"Studio"});
+   const first={items:[card(1,"Earlier release"),card(2,"Unrelated notes")],following:false,more:true,after:2};
+   const last={items:[card(3,"Current release"),card(4,"Unrelated update")],following:false,more:false};
+   fx.hook=d=>{
+     if(d.action!=="updates")return;
+     if(fx.phase==="initial failure")throw Object.assign(Error("Synthetic unavailable"),{status:503});
+     if(fx.phase==="pending")return new Promise((resolve,reject)=>{fx.finish=success=>success?resolve(last):reject(Object.assign(Error("Synthetic unavailable"),{status:503}));});
+     if(fx.phase==="recovered")return last;
+     return first;
+   };
+   fx.panel.open();
+ },kind);
+ await click(p,"Updates");
+ const filter=p.getByLabel("Filter shared updates"),retry=button(p,"Try again"),more=button(p,"Show more"),control=kind==="first retry"?retry:more;
+ await control.waitFor();await filter.fill("release");await control.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
+ const geometry=target=>target.evaluate(el=>{const r=el.getBoundingClientRect(),pane=el.closest(".ap-scroll")?.getBoundingClientRect();return {focus:el===document.activeElement,active:document.activeElement.id||document.activeElement.className||document.activeElement.tagName,top:r.top,bottom:r.bottom,h:innerHeight,within:!pane||r.top>=pane.top-.5&&r.bottom<=pane.bottom+.5,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await geometry(control);assert.ok(before.focus&&before.hit&&before.within,JSON.stringify(before));
+ await p.evaluate(()=>fx.phase="pending");await p.keyboard.press("Enter");await p.waitForFunction(()=>typeof fx.finish==="function");
+ const status=p.locator(".ap-content > [role=status]").filter({hasText:/Loading|Still loading/});await status.waitFor();const pending=await geometry(status);
+ if(mode==="newer focus"){await filter.focus();await p.keyboard.type(" current");}
+ await p.evaluate(success=>{fx.phase="recovered";fx.finish(success);},mode==="newer focus");
+ if(mode==="newer focus")await p.getByText("No matching updates on this page.",{exact:true}).waitFor();else await retry.waitFor();
+ const failed=await geometry(mode==="newer focus"?filter:retry);console.log("UPDATES_KEYBOARD",JSON.stringify({width,kind,mode,before,pending,failed}));
+ assert.ok(pending.focus&&pending.hit&&pending.within,JSON.stringify(pending));assert.ok(failed.focus&&failed.hit&&failed.within,JSON.stringify(failed));
+ if(mode==="failure then recovery"){
+   await p.keyboard.press("Enter");const target=p.locator(".ap-list .ap-row").filter({hasText:"Current release"});await target.waitFor();
+   const recovered=await geometry(target);assert.ok(recovered.focus&&recovered.hit&&recovered.within,JSON.stringify(recovered));
+   assert.equal(await filter.inputValue(),"release");assert.ok(await p.getByText("Unrelated update",{exact:true}).isHidden());
+ }else assert.equal(await filter.inputValue(),"release current");
+ assert.deepEqual((await calls(p,"updates")).map(d=>d.after??0),[0,kind==="more"?2:0,...(mode==="failure then recovery"?[kind==="more"?2:0]:[])]);
+ assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"changes"),[]);assert.deepEqual(await calls(p,"acknowledge"),[]);
+});
+for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["clipped","wheel","native return keys","boundary wheel"])test("Pass28 Updates keyboard reader motion "+mode+" at "+width,async t=>{
+ const p=await mount(t,width,height);await p.evaluate(()=>{
+   const card=(event,summary)=>({event,summary,name:"Planning",mode:"snapshot",author:"Finn",audience:"Studio"});
+   fx.phase="failure";
+   fx.hook=d=>{if(d.action!=="updates")return;
+     if(!d.after)return {items:Array.from({length:12},(_,i)=>card(i+1,"Earlier release "+i)),following:false,more:true,after:12};
+     if(fx.phase==="failure")throw Object.assign(Error("Synthetic unavailable"),{status:503});
+     return new Promise(resolve=>fx.finish=()=>resolve({items:[card(20,"Current exact release "+("review the documentation and progress ".repeat(5))),card(21,"Another release"),card(22,"Later release")],following:false,more:false}));
+   };fx.panel.open();
+ });
+ await click(p,"Updates");
+ await p.evaluate(()=>{const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
+   for(const [q,size] of [[".ap-row .ap-copy strong",30],[".ap-row .ap-copy small",24]])sheet.insertRule(q+"{font-size:"+size+"px!important}",sheet.cssRules.length);
+ });
+ await button(p,"Show more").press("Enter");const retry=button(p,"Try again");await retry.waitFor();
+ const filter=p.getByLabel("Filter shared updates"),pane=p.locator(".ap-scroll");await filter.fill("release");await retry.focus();
+ await retry.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
+ const geometry=()=>pane.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),b=el.getBoundingClientRect();return {y:el.scrollTop,max:el.scrollHeight-el.clientHeight,active:a.className,role:a.getAttribute("role"),text:a.textContent.slice(0,80),top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ if(mode==="clipped")await pane.evaluate(el=>el.scrollTop=0);
+ const before=await geometry();assert.ok(before.active.includes("ap-btn")&&(mode==="clipped"?before.top>=before.paneBottom:before.hit&&before.y>50),JSON.stringify(before));
+ await p.evaluate(()=>fx.phase="pending");await p.keyboard.press("Enter");await p.waitForFunction(()=>typeof fx.finish==="function");
+ const pending=await geometry();assert.equal(pending.role,"status");
+ if(mode==="wheel"||mode==="boundary wheel"){
+   const box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,mode==="wheel"?-10000:10000);
+   if(mode==="wheel")await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop===0);
+ }else if(mode==="native return keys"){
+   await p.keyboard.press("Control+Home");await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop===0);
+   await p.keyboard.press("Control+End");await p.waitForFunction(()=>{const el=document.querySelector(".ap-scroll");return Math.abs(el.scrollTop-el.scrollHeight+el.clientHeight)<=1.5;});
+ }
+ await p.waitForTimeout(150);const chosen=await geometry();
+ if(mode==="clipped"||mode==="wheel")assert.equal(chosen.y,0);else assert.equal(chosen.y,pending.y,JSON.stringify({pending,chosen}));
+ await pane.evaluate(el=>{window.updateFocusScroll={reveals:[],writes:[]};const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this)&&this.matches(".ap-row,.ap-btn,.ap-search input"))updateFocusScroll.reveals.push(this.className);return native.apply(this,args);};const position=Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop");Object.defineProperty(el,"scrollTop",{configurable:true,get(){return position.get.call(this);},set(value){updateFocusScroll.writes.push(value);return position.set.call(this,value);}});});
+ await p.evaluate(()=>fx.finish());const current=p.locator(".ap-list .ap-row").filter({hasText:"Current exact release"});await current.waitFor();
+ const after=await geometry(),motion=await p.evaluate(()=>updateFocusScroll);console.log("UPDATES_MOTION",JSON.stringify({width,mode,before,pending,chosen,after,motion}));
+ assert.ok(await current.evaluate(el=>el===document.activeElement));
+ if(mode==="boundary wheel"){
+   assert.ok(after.hit&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify(after));
+   assert.equal(motion.reveals.length,1);
+ }else{
+   assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
+   assert.deepEqual(motion.reveals,[]);assert.deepEqual(motion.writes,[]);
+ }
+ assert.equal(await filter.inputValue(),"release");
+ assert.deepEqual((await calls(p,"updates")).map(d=>d.after??0),[0,12,12]);assert.deepEqual(await calls(p,"changes"),[]);assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"acknowledge"),[]);
+});
+
+
+for(const [width,height,nextWidth,nextHeight,mode="stationary"] of [[1180,340,1180,500],
+ ...[320,1180].flatMap(width=>["stationary","resize return","wheel before","wheel after","boundary after","raw before","raw after","newer focus"].map(mode=>[width,340,568,300,mode]))])
+test("Pass28 Updates keyboard rotation "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
+ const p=await mount(t,width,height);await p.evaluate(()=>{
+   const card=(event,summary)=>({event,summary,name:"Planning",mode:"snapshot",author:"Finn",audience:"Studio"});
+   fx.phase="failure";
+   fx.hook=d=>{if(d.action!=="updates")return;
+     if(!d.after)return {items:Array.from({length:12},(_,i)=>card(i+1,"Earlier release "+i)),following:false,more:true,after:12};
+     if(fx.phase==="failure")throw Object.assign(Error("Synthetic unavailable"),{status:503});
+     return new Promise(resolve=>fx.finish=()=>resolve({items:[card(20,"Current exact release "+("review the documentation and progress ".repeat(5))),card(21,"Another release"),card(22,"Later release")],following:false,more:false}));
+   };fx.panel.open();
+ });
+ await click(p,"Updates");
+ await p.evaluate(()=>{const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
+   for(const [q,size] of [[".ap-row .ap-copy strong",30],[".ap-row .ap-copy small",24]])sheet.insertRule(q+"{font-size:"+size+"px!important}",sheet.cssRules.length);
+ });
+ await button(p,"Show more").press("Enter");const retry=button(p,"Try again");await retry.waitFor();
+ const filter=p.getByLabel("Filter shared updates"),pane=p.locator(".ap-scroll");await filter.fill("release");await retry.focus();
+ await retry.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
+ const geometry=()=>pane.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),b=el.getBoundingClientRect();return {y:el.scrollTop,max:el.scrollHeight-el.clientHeight,active:a.className,role:a.getAttribute("role"),text:a.textContent.slice(0,80),top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await geometry();assert.ok(before.active.includes("ap-btn")&&before.hit&&before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));
+ await p.evaluate(()=>fx.phase="pending");await p.keyboard.press("Enter");await p.waitForFunction(()=>typeof fx.finish==="function");
+ const pending=await geometry();assert.equal(pending.role,"status");
+ const wheel=async(delta,move)=>{const from=await geometry(),box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+   await p.mouse.wheel(0,delta);if(move)await p.waitForFunction(y=>document.querySelector(".ap-scroll").scrollTop<y,from.y);await p.waitForTimeout(150);};
+ if(mode==="wheel before")await wheel(-120,true);
+ if(mode==="raw before"){await pane.evaluate(el=>el.scrollTop-=120);await p.waitForTimeout(150);assert.ok((await geometry()).y<pending.y);}
+ await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+ const rotated=await geometry();assert.equal(rotated.role,"status");
+ if(mode==="wheel after")await wheel(-120,true);
+ if(mode==="boundary after"){assert.equal(rotated.y,rotated.max);await wheel(10000,false);assert.equal((await geometry()).y,rotated.y);}
+ if(mode==="raw after")await pane.evaluate(el=>el.scrollTop-=120);
+ if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);}
+ if(mode==="newer focus"){await filter.focus();await p.keyboard.type(" current");}
+ const chosen=await geometry();
+ await pane.evaluate(el=>{window.updateRotationReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this)&&this.matches(".ap-row,.ap-btn,.ap-search input"))updateRotationReveals.push(this.className);return native.apply(this,args);};});
+ await p.evaluate(()=>fx.finish());const current=p.locator(".ap-list .ap-row").filter({hasText:"Current exact release"});
+ if(mode==="newer focus")await p.getByText("No matching updates on this page.",{exact:true}).waitFor();else await current.waitFor();
+ const after=await geometry(),reveals=await p.evaluate(()=>updateRotationReveals);console.log("UPDATES_RETRY_ROTATION",JSON.stringify({width,nextWidth,mode,before,pending,rotated,chosen,after,reveals}));
+ if(mode==="newer focus"){
+   assert.ok(await filter.evaluate(el=>el===document.activeElement));assert.deepEqual(reveals,[]);
+ }else{
+   assert.ok(await current.evaluate(el=>el===document.activeElement));
+   if(["stationary","resize return","boundary after"].includes(mode)){
+     assert.ok(after.hit&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify(after));
+   }else{
+     assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));assert.deepEqual(reveals,[]);
+   }
+ }
+ assert.equal(await filter.inputValue(),mode==="newer focus"?"release current":"release");
+ assert.deepEqual((await calls(p,"updates")).map(d=>d.after??0),[0,12,12]);assert.deepEqual(await calls(p,"changes"),[]);assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"acknowledge"),[]);
+});
+
 test("The updates filter applies to each refreshed page before a retry",async t=>{
   const p=await mount(t,320,568);
   await p.evaluate(()=>{

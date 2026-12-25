@@ -154,7 +154,7 @@ function brief(item,load,memberName,storyboard,ask,available){
           parts.push(node("small","needed",notice));
           if(actor&&draft&&available(actor)){
             const request=node("button","",stage==="submit"?"Draft resubmission request":"Draft review request");
-            identifyAction(request,"reconfirmation");
+            contactAction(request,actor,"reconfirmation",stage);
             request.onclick=()=>ask(actor,"project #"+item.id,item.title,draft);
             parts.push(request);
           }
@@ -168,8 +168,13 @@ function brief(item,load,memberName,storyboard,ask,available){
           const prompt=original?"Please revise Work #"+m.work_id+" and attach the correction to Project #"+item.id+". ":
             "Please create your own corrected storyboard from Work #"+m.work_id+
             " and attach it to Project #"+item.id+". Keep the original citations. ";
-          const revise=available(lead)&&(original||!data.unconfirmed_work)?
-            ()=>ask(lead,"work #"+m.work_id,item.title,prompt):null;
+          const revise=(original||!data.unconfirmed_work)?()=>{
+            if(!available(lead))return;
+            const request=node("button","","Ask for revision");
+            contactAction(request,lead,"revision",m.work_id);
+            request.onclick=()=>ask(lead,"work #"+m.work_id,item.title,prompt);
+            return request;
+          }:null;
           parts.push(storyboardPanel(data.work,storyboard,revise));
         }
         if(data.manager_id!==data.lead_id)parts.push(node("small","","Managed by "+memberName(data.manager_id)));
@@ -193,6 +198,10 @@ function brief(item,load,memberName,storyboard,ask,available){
 // or display label. The identity never activates an action.
 const initiativeActions=new WeakMap(),carriedActionMotion=new WeakSet();
 const identifyAction=(button,...parts)=>initiativeActions.set(button,JSON.stringify(parts));
+function contactAction(button,actor,...parts){
+  identifyAction(button,...parts,actor);
+  button.dataset.workContact=actor;
+}
 function focusedInitiativeAction(){
   const active=document.activeElement;
   return initiativeActions.has(active)&&active.closest("#initiatives")?active:null;
@@ -231,7 +240,7 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,d
     if(!available(actor))continue;
     const btn=node("button","",actor===coordinator?"Ask "+memberName(actor):"Ask lead");
     const ref=item.case_id?"case #"+item.case_id:item.category.toLowerCase()+" #"+item.id;
-    identifyAction(btn,"ask",actor,ref);
+    contactAction(btn,actor,"ask",ref);
     btn.onclick=()=>ask(actor,ref,item.title);
     buttons.append(btn);
   }
@@ -261,20 +270,45 @@ export function focusWorkRead(control,reveal){
   const r=control.getBoundingClientRect(),delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
   if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
 }
+// A retained detail is an authorized historical read, not a current
+// contact grant. Remove only the stale action, without refetching its text.
+export function reconcileWorkContacts(available,root=$("initiatives")){
+  const active=document.activeElement;
+  for(const button of root.querySelectorAll("[data-work-contact]")){
+    if(available(button.dataset.workContact))continue;
+    const owned=button===active,detail=button.closest("details");
+    const moved=owned&&(carriedActionMotion.has(button)||initiativeReader?.focused()===button);
+    const reveal=owned&&!moved&&visibleWorkRead(button);
+    button.remove();
+    if(!owned||document.activeElement!==document.body)continue;
+    const target=detail?.querySelector(":scope > summary")||$("initiatives-title");
+    if(!detail)target.tabIndex=-1;
+    focusWorkRead(target,reveal);
+    if(moved&&document.activeElement===target){
+      carriedActionMotion.add(target);
+      target.addEventListener("blur",()=>carriedActionMotion.delete(target),{once:true});
+    }
+  }
+}
 export function drawWork(items,actions,previous=expandedWork()){
   const root=$("initiatives"),active=document.activeElement,action=focusedInitiativeAction();
   initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,focused:focusedInitiativeAction,
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   const prior=root.contains(active)&&(action||active.matches(".initiative > details > summary"))&&active.closest("article.initiative");
   const uniqueAction=action&&prior&&[...root.children].filter(card=>card.dataset.key===prior.dataset.key).length===1;
-  const moved=action&&(carriedActionMotion.has(action)||initiativeReader.focused()===action);
+  const moved=carriedActionMotion.has(active)||action&&initiativeReader.focused()===action;
   const reveal=prior&&visibleWorkRead(active)&&!moved;
   const cards=items.map(item=>{
     const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
     if(detail){
       const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.media_revision,item.held_fields]);
       detail.dataset.version=key;
-      if(old&&old.dataset.version===key&&item.category!=="Task")detail.replaceWith(old);
+      if(old&&old.dataset.version===key&&item.category!=="Task"){
+        // Returning Work can retain the exact historical detail off-DOM.
+        // Recheck its current contacts before putting it back on the page.
+        if(!old.isConnected)reconcileWorkContacts(actions.available,old);
+        detail.replaceWith(old);
+      }
       else if(old)detail.open=true;
     }
     return card;

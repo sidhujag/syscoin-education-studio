@@ -641,10 +641,10 @@ def _form_keys(db, thread):
                 yield room, author, app
 
 
-def _visible_form(view, thread, author, app, after):
+def _visible_form(view, thread, author, app, revision, after):
     db = view.db
-    condition = "c.mode='form' AND c.thread=? AND c.actor=? AND c.app=? AND c.event>?"
-    args = (thread, author, app, after)
+    condition = "c.mode='form' AND c.thread=? AND c.actor=? AND c.app=? AND c.revision=? AND c.event>?"
+    args = (thread, author, app, revision, after)
     head = next(_rows(db, condition, args, "ORDER BY c.event DESC LIMIT 1", installed=True), None)
     if not head:
         return False
@@ -677,8 +677,8 @@ def _stamp(view, policy, revisions, thread=None, after=0, *, installed):
         key = author, app
         if key not in enabled:
             access = view.hub.access(db, view.now, *key)
-            enabled[key] = bool(access and access.enabled)
-        if enabled[key] and key not in visible and _visible_form(view, room, author, app, after):
+            enabled[key] = access.install.profile["revision"] if access and access.enabled else None
+        if enabled[key] and key not in visible and _visible_form(view, room, author, app, enabled[key], after):
             visible.add(key)
     return digest([policy, latest] + ([sorted(visible)] if visible else []))
 

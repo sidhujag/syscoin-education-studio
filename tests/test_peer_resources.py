@@ -209,6 +209,111 @@ class Resources(TestCase):
 
 
 class SignedReviewScope(TestCase):
+    def _held_reason_archive(self, postgres):
+        from tests.test_peer_records import SignedRecords
+        from tests.test_event_replay_scale import instruction_count
+        fixture=SignedRecords()
+        self.addCleanup(fixture.doCleanups)
+        fixture.start(postgres=postgres)
+        w=fixture.w
+        reader=Client(w.reopen(1),w.transport)
+        manager=w.leads["engineering"].work
+        other=w.leads["marketing"].work
+        grant=reader.catalog()["resources"]["knowledge"]
+        event=reader.knowledge(grant=grant,purpose="Check public reference",query="Orchard")["use"]
+        rule=dict(operation="hold-sample",reason="Recheck public reference")
+        manager.restrict(event,**rule)
+        with w.db() as db:
+            manager_id=db.execute("SELECT parent_id FROM org_members WHERE id=?",(w.members[1],)).fetchone()[0]
+        index="org_peer_ruling_event"
+
+        def installed(db):
+            return bool(db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+                AND name=? AND tbl_name='org_peer_rulings'""",(index,)).fetchone())
+
+        def inspect():
+            with w.db() as db:
+                db.execute("PRAGMA query_only=ON")
+                return instruction_count(db,lambda:org_peer_resources.inspect(db,w.now,None,event))
+
+        original,ticks=inspect()
+        self.assertTrue(original["blocked"])
+        self.assertEqual(original["reason"],rule["reason"])
+        self.assertEqual(manager.inspect(event),original)
+        fixture.reject(other.inspect,event)
+        count=12000 if postgres else 24000
+        # Synthetic retained terminal use/ruling pairs, distinct historical
+        # bindings and operations. No new authority or actual service work.
+        with w.db(write=True) as db:
+            self.assertTrue(installed(db))
+            db.execute("""WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?)
+                INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,reference,binding,
+                    supervisors,request,result_digest,operation)
+                SELECT at,actor,name,resource,purpose,summary,reference,'historic-'||i,
+                    supervisors,request,result_digest,'archive-'||i
+                FROM org_peer_use CROSS JOIN seq WHERE id=?""",(count,event))
+            db.execute("""INSERT INTO org_peer_rulings(at,actor,operation,event,reason,action)
+                SELECT at,'owner','archive-'||id,id,'Synthetic historical ruling','restrict'
+                FROM org_peer_use WHERE id>?""",(event,))
+        exact,work=inspect()
+        self.assertEqual(exact,original)
+        self.assertLessEqual(work,ticks+20,(ticks,work))
+
+        # Legacy reads still work without creating the index. A real exact
+        # replay through the current resource writer can upgrade the store;
+        # both the migration and the replay are covered by that transaction.
+        with w.db(write=True) as db:
+            db.execute("DROP INDEX org_peer_ruling_event")
+        legacy,legacy_work=inspect()
+        self.assertEqual(legacy,original)
+        self.assertGreater(legacy_work,work*2)
+        with w.db() as db:
+            self.assertFalse(installed(db))
+        with self.assertRaisesRegex(RuntimeError,"rollback"):
+            with w.db(write=True) as db:
+                _,cold_work=instruction_count(db,lambda:
+                    org_peer_resources.restrict(db,manager_id,w.now,event,**rule))
+                self.assertTrue(installed(db))
+                raise RuntimeError("rollback")
+        with w.db() as db:
+            self.assertFalse(installed(db))
+        self.assertEqual(inspect()[0],original)
+        manager.restrict(event,**rule)
+        with w.db(write=True) as db:
+            self.assertTrue(installed(db))
+            statements=[]
+            db.set_trace_callback(statements.append)
+            try:
+                _,steady_work=instruction_count(db,lambda:
+                    org_peer_resources.restrict(db,manager_id,w.now,event,**rule))
+            finally:
+                db.set_trace_callback(None)
+            self.assertFalse(any("CREATE INDEX" in sql and index in sql for sql in statements))
+        final,final_work=inspect()
+        self.assertEqual(final,original)
+        self.assertLessEqual(final_work,ticks+20,(ticks,final_work))
+        print(f"held reason exact work: {ticks} -> {legacy_work} legacy -> {final_work} indexed; "
+              f"writer migration {cold_work}, repeated replay {steady_work}")
+        fixture.reject(other.inspect,event)
+        with w.db(write=True) as db:
+            with self.assertRaises(org_store.Conflict):
+                org_peer_resources.restrict(db,manager_id,w.now,event,
+                    operation="invalid-release",reason="Reviewed",restore=True)
+            org_peer_resources.restrict(db,None,w.now,event,
+                operation="clear-hold",reason="Reviewed",restore=True)
+        restored=manager.inspect(event)
+        self.assertFalse(restored["blocked"])
+        self.assertFalse(restored["allowed"])
+        self.assertEqual(restored["reason"],"")
+        self.assertIn("knowledge",reader.catalog()["resources"])
+
+    def test_held_resource_reason_seeks_exact_ruling(self):
+        self._held_reason_archive(False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_held_resource_reason_seeks_exact_ruling_postgres(self):
+        self._held_reason_archive(True)
+
     def _review_history(self, *, postgres):
         from tests.independent_fixtures import current
         from tests.test_peer_records import SignedRecords

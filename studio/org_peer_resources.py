@@ -32,6 +32,12 @@ def _install(db):
         id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL,
         operation TEXT NOT NULL, event INTEGER NOT NULL, reason TEXT NOT NULL,
         action TEXT NOT NULL, UNIQUE(actor,operation))""")
+    # A current held receipt names its exact event. Install on the ordinary
+    # writer once; older read-only workspaces retain the original query.
+    if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+        AND name='org_peer_ruling_event' AND tbl_name='org_peer_rulings'""").fetchone():
+        db.execute("""CREATE INDEX IF NOT EXISTS org_peer_ruling_event
+            ON org_peer_rulings(event,id DESC)""")
 
 
 def _limit(db, actor, resource):

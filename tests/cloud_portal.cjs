@@ -1059,6 +1059,74 @@ for(const width of [320,1180])for(const mode of ["same visible","removed visible
   assert.equal(reads.filter(op=>op==="community").length,calls+1);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["touch","key","wheel","no motion","untrusted","stationary touch","touch then newer focus"])test("Community passive viewport · "+mode+" during held read at "+width,async t=>{
+  const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width);
+  const target=summary(5),marker=summary(4);
+  const cdp=mode.includes("touch")?await p.context().newCDPSession(p):null;
+  if(cdp&&width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  await p.keyboard.press("Enter");
+  const before=await passiveProjectGeometry(target),original=await target.elementHandle();
+  assert.ok(before.focus&&before.open&&before.top>=0&&before.bottom<=340,JSON.stringify(before));
+  const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return held.promise;};
+  const count=reads.filter(op=>op==="community").length,tick=p.clock.fastForward(23000);await started.promise;
+  if(cdp){
+    const send=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:145,y}]});
+    await send("touchStart",100);
+    if(mode==="stationary touch")await send("touchCancel");
+    else{
+      for(const y of [115,135,155,175]){await send("touchMove",y);await p.waitForTimeout(40);}
+      await send("touchEnd");
+    }
+    await cdp.detach();
+  }else if(mode==="key")await p.keyboard.press("ArrowUp");
+  else if(mode==="wheel"){await p.mouse.move(145,100);await p.mouse.wheel(0,-40);}
+  else if(mode==="untrusted")await p.evaluate(()=>{
+    window.dispatchEvent(new WheelEvent("wheel",{deltaY:-40,bubbles:true}));scrollBy({top:-40,behavior:"instant"});
+  });
+  if(mode!=="no motion"&&mode!=="stationary touch")await p.waitForFunction(y=>scrollY<y,before.y);
+  await p.waitForTimeout(300);
+  if(mode==="touch then newer focus"){
+    await marker.evaluate(el=>el.focus({preventScroll:true}));
+    await target.evaluate(el=>el.focus({preventScroll:true}));
+  }
+  const prior=await passiveProjectGeometry(target),neighbor=await passiveProjectGeometry(marker);
+  assert.ok(prior.focus&&prior.open&&prior.top>=0&&prior.bottom<=340,JSON.stringify({before,prior}));
+  if(mode==="no motion"||mode==="stationary touch")assert.equal(prior.y,before.y);
+  else assert.ok(prior.y<before.y,JSON.stringify({before,prior}));
+  assert.ok(neighbor.top>=0&&neighbor.bottom<=340,JSON.stringify(neighbor));
+  assert.ok(await marker.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}));
+  projects.push(projects.splice(5,1)[0]);held.resolve({owner:false,can_invite:false,now,projects});await tick;
+  await p.waitForFunction(()=>document.querySelector("#community-panel > [data-project]:last-child")?.dataset.project==="reading-5");
+  assert.equal(await panel.locator(":scope > [data-project]").last().getAttribute("data-project"),"reading-5");
+  const after=await passiveProjectGeometry(target),neighborAfter=await passiveProjectGeometry(marker);
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.ok(after.focus&&after.open,JSON.stringify({prior,after}));
+  if(["touch","key","wheel"].includes(mode))
+    assert.ok(after.top>=340&&Math.abs(neighborAfter.top-neighbor.top)<=1,JSON.stringify({prior,neighbor,after,neighborAfter}));
+  else assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify({prior,after}));
+  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const mode of ["wheel","key"])test("Community passive viewport · "+mode+" without actual motion retains legitimate reveal at "+width,async t=>{
+  const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width);
+  await p.setViewportSize({width,height:600});
+  const target=summary(0);await target.press("Enter");
+  await target.evaluate(el=>{el.focus({preventScroll:true});window.scrollTo({top:0,behavior:"instant"});});
+  const before=await passiveProjectGeometry(target),original=await target.elementHandle();
+  assert.ok(before.focus&&before.open&&before.y===0&&before.top>=0&&before.bottom<=600,JSON.stringify(before));
+  const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return held.promise;};
+  const count=reads.filter(op=>op==="community").length,tick=p.clock.fastForward(23000);await started.promise;
+  if(mode==="wheel"){await p.mouse.move(145,100);await p.mouse.wheel(0,-40);}
+  else await p.keyboard.press("ArrowUp");
+  await p.waitForTimeout(300);
+  assert.equal(await p.evaluate(()=>scrollY),before.y);
+  projects.push(projects.shift());held.resolve({owner:false,can_invite:false,now,projects});await tick;
+  await p.waitForFunction(()=>document.querySelector("#community-panel > [data-project]:last-child")?.dataset.project==="reading-0");
+  const after=await passiveProjectGeometry(target);
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.ok(after.focus&&after.open&&after.top>=0&&after.bottom<=600,JSON.stringify({before,after}));
+  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])test("Community passive selection · unrelated update keeps exact reading node at "+width,async t=>{
   const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width);
   const target=summary(5);await target.press("Enter");

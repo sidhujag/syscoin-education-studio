@@ -53,14 +53,67 @@ export function communityPanel(api){
     const matches=boxes.filter(box=>box.dataset.project===id);
     return matches.length===1&&readingProjects.has(matches[0])?matches[0]:null;
   }
-  function projectReading(boxes,focused){
+  function watchProjectMotion(){
+    const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
+    let owner=null,intent=null,touch=null;
+    const focused=()=>{
+      const summary=document.activeElement,box=summary?.parentElement;
+      return box?.parentElement===panel&&readerRows.has(box)&&projectSummary(box)===summary?summary:null;
+    };
+    // Input alone is not a viewport decision (for example at a scroll edge).
+    // Observe actual motion for the same current reader during this read.
+    const remember=()=>{
+      if(intent&&focused()===intent.control&&scrollY!==intent.y)owner=intent.control;
+    };
+    let observedControl=focused(),observedY=scrollY;
+    const observe=()=>{observedControl=focused();observedY=scrollY;};
+    const start=control=>{
+      remember();
+      // A compositor wheel scroll can land before its wheel event is
+      // delivered. Compare with the last observed viewport for this control.
+      intent={control,y:observedControl===control?observedY:scrollY};
+      remember();
+    };
+    window.addEventListener("focusin",()=>{
+      const current=focused();
+      if(owner!==current)owner=null;
+      if(intent?.control!==current)intent=null;
+      if(touch?.control!==current)touch=null;
+      observe();
+    },options);
+    window.addEventListener("wheel",event=>{
+      const control=focused();
+      if(event.isTrusted&&event.deltaY&&control)start(control);
+    },options);
+    window.addEventListener("keydown",event=>{
+      const control=focused();
+      if(event.isTrusted&&control&&["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(event.key))start(control);
+    },options);
+    window.addEventListener("touchstart",event=>{
+      const control=focused();
+      if(event.isTrusted&&control&&event.touches.length===1)touch={control,y:scrollY};
+    },options);
+    window.addEventListener("touchmove",event=>{
+      if(event.isTrusted&&touch&&focused()===touch.control)intent=touch;
+    },options);
+    window.addEventListener("touchend",event=>{
+      if(!event.isTrusted)return;
+      remember();if(intent===touch)intent=null;touch=null;
+    },options);
+    // A native scroll may cancel touch delivery before its motion lands.
+    window.addEventListener("touchcancel",event=>{if(event.isTrusted)touch=null;},options);
+    window.addEventListener("scroll",()=>{remember();observe();},options);
+    return {current(){remember();return owner===focused()?owner:null;},clear:()=>guard.abort()};
+  }
+  function projectReading(boxes,focused,motionOwner){
     const box=boxes.find(box=>readingProjects.has(box)&&projectSummary(box)===focused);
     if(!box)return null;
-    const r=focused.getBoundingClientRect(),reveal=r.top>=0&&r.bottom<=innerHeight;
+    const r=focused.getBoundingClientRect(),moved=motionOwner===focused;
+    const reveal=!moved&&r.top>=0&&r.bottom<=innerHeight;
     let marker;
-    if(r.bottom<=0||r.top>=innerHeight){
+    if(moved||r.bottom<=0||r.top>=innerHeight){
       for(const candidate of boxes){
-        if(uniqueProject(boxes,candidate.dataset.project)!==candidate)continue;
+        if(candidate===box||uniqueProject(boxes,candidate.dataset.project)!==candidate)continue;
         const summary=projectSummary(candidate),bounds=summary.getBoundingClientRect();
         if(bounds.top<0||bounds.bottom>innerHeight||bounds.width<=0||bounds.height<=0)continue;
         if(!summary.contains(document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2)))continue;
@@ -141,6 +194,7 @@ export function communityPanel(api){
       parking.focus({preventScroll:true});parking.scrollIntoView({block:"nearest",behavior:"instant"});
       document.addEventListener("focusin",moved);parking.addEventListener("click",abandon);
     }
+    const motion=!payload&&passive&&account.role==="viewer"?watchProjectMotion():null;
     panel.inert=busy;
     try{
       const data=payload?await api("contribute",retry.request):await api("community");
@@ -162,9 +216,11 @@ export function communityPanel(api){
       // needs a fallback; a surviving outside control keeps its focus.
       if(!payload&&redraw&&!data.can_invite&&!data.projects.length&&
          root.contains(document.activeElement))hiddenOwned=document.activeElement;
+      const motionOwner=motion?.current();
+      motion?.clear();
       readInfo.replaceChildren();readInfo.remove();
       if(redraw){
-        last=tag;draw(data,payload,!payload&&passive);
+        last=tag;draw(data,payload,!payload&&passive,motionOwner);
       }
       if(restoreRead)restoreFocus(refreshControl());
       else if(restoreRefresh)restoreFocus(refreshControl(),document.body,bounds.top>=0&&bounds.bottom<=innerHeight);
@@ -191,6 +247,7 @@ export function communityPanel(api){
       if(!feedback.isConnected)panel.prepend(feedback);
       if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
+      motion?.clear();
       if(park){document.removeEventListener("focusin",moved);parking.removeEventListener("click",abandon);}
       if(seq===call){
         busy=false;panel.inert=false;
@@ -403,11 +460,11 @@ export function communityPanel(api){
       },"quiet"));
     return box;
   }
-  function draw({owner,can_invite,projects,now},sent,passive=false){
+  function draw({owner,can_invite,projects,now},sent,passive=false,motionOwner=null){
     root.hidden=!can_invite&&!projects.length;
     const passiveReader=passive&&!owner&&!can_invite;
     const previous=passiveReader?projectBoxes():[];
-    const reading=passiveReader&&!root.hidden?projectReading(previous,document.activeElement):null;
+    const reading=passiveReader&&!root.hidden?projectReading(previous,document.activeElement,motionOwner):null;
     // Carry a draft only to the same form, topic and audience. The account's
     // whole panel is cleared when the user or permission changes.
     const forms=new Map(),focused=document.activeElement;

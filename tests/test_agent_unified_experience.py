@@ -287,15 +287,17 @@ class UnifiedExperience(TestCase):
             page,pin=capture(*args,**kwargs)
             pin.pop("labels")
             return page,pin
-        for prior in (True,False):
-            with self.subTest(prior=prior),ExitStack() as stack:
+        from itertools import product
+        ranked=dict(query="Spruce",cursor="",open=[])
+        for prior,lookup in product((True,False),(selector,ranked)):
+            with self.subTest(prior=prior,selector=lookup),ExitStack() as stack:
                 if prior:
                     stack.enter_context(patch.object(attention,"_item",side_effect=old_projection))
                     stack.enter_context(patch.object(recall,"capture_page",side_effect=old_capture))
                 model=stack.enter_context(patch.object(agent_models,"complete"))
                 goal=self.agent.goal("Recall the selected local mail source.",
                     loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0))
-                model.return_value=(json.dumps(dict(action="reconsider",text=selector,next="keep")),(30,8))
+                model.return_value=(json.dumps(dict(action="reconsider",text=lookup,next="keep")),(30,8))
                 self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
                 model.return_value=(json.dumps(dict(action="answer",text="I found the source.",next="keep")),(30,8))
                 with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost checkpoint")),self.assertRaisesRegex(RuntimeError,"Lost checkpoint"):

@@ -74,8 +74,8 @@ def descriptor(body, actor, now):
     if (not isinstance(body,dict) or set(body)!={"title","text","data","receiver","expires","actions"}
             or body["receiver"]!=actor or type(body["expires"]) is not int
             or not now<body["expires"]<=now+7*86400 or not isinstance(body["actions"],list)
-            or not 1<=len(body["actions"])<=8):
-        raise ValueError("Choose an expiring card with actions and yourself as the private receiver.")
+            or not 0<=len(body["actions"])<=8):
+        raise ValueError("Choose an expiring card with up to eight actions and yourself as the private receiver.")
     text(body["title"],120); text(body["text"],1200,empty=True)
     _display(body["data"])
     seen=set()
@@ -190,7 +190,7 @@ def project(view, row, audience):
         if not sender:
             return
     stamp=digest([row["event"],row["checksum"],current["audience"],actor,sender])
-    can_respond=bool(sender and actor!=row["actor"] and not current["concluded"]
+    can_respond=bool(body["actions"] and sender and actor!=row["actor"] and not current["concluded"]
                      and body["expires"]>now)
     card=dict(event=row["event"],app="",revision=row["revision"],mode="interactive",
                 name=body["title"],summary=body["text"],data=body["data"],author=audience.names[row["actor"]],

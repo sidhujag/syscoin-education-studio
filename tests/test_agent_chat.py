@@ -124,6 +124,16 @@ class Scenarios:
 
         initial = contacts()
         self.assertEqual(set(initial),{self.ids[n] for n in ("lead","Bob","Cam")})
+        head, bob, cam = [initial[self.ids[n]] for n in ("lead","Bob","Cam")]
+        self.assertEqual((head["relation"],head["rank"]),("manager","coordinator"))
+        self.assertNotIn("manager",head)
+        self.assertEqual((bob["relation"],bob["rank"],bob["sector"],bob["manager"]),
+                         ("direct report","staff","engineering",self.ids["Ada"]))
+        self.assertEqual((cam["relation"],cam["rank"],cam["sector"],cam["manager"]),
+                         ("sector lead","manager","community",self.ids["lead"]))
+        inbox={item["id"]:item for item in self.ada.inbox()["result"]["contacts"]}
+        self.assertEqual(inbox,{key:{k:v for k,v in c.items() if k!="seat"} for key,c in initial.items()})
+        self.assertEqual(self.contact(self.bob,self.lead)["relation"],"coordinator")
         room = self.create()
         offer = self.lead.work.placements()
         plan = test_peer_tasks.chart(offer["packet"])
@@ -131,8 +141,16 @@ class Scenarios:
         plan["placements"][1] = place(ids["Bob"],ids["Cam"],"community",role="Writer")
         self.lead.work.place(offer,plan,operation="move-report")
         self.assertEqual(set(contacts()),{self.ids[n] for n in ("lead","Cam")})
+        moved=self.contact(self.cam,self.bob)
+        self.assertEqual((moved["manager"],moved["sector"],moved["relation"]),
+                         (self.ids["Cam"],"community","direct report"))
+        self.assertNotEqual(moved["seat"],bob["seat"])
         with self.assertRaises(ValueError):
             self.ada.chat.invite(self.ada.chat.get(room),initial[self.ids["Bob"]],operation="stale-contact")
+        # These annotations are descriptive. A forged relation does not
+        # create a new contact or change the exact invitation seat.
+        with self.assertRaises(ValueError):
+            self.ada.chat.invite(self.ada.chat.get(room),dict(moved,relation="direct report",manager=self.ids["Ada"]),operation="forged-contact")
 
     def test_current_sibling_contacts_can_coordinate_without_manager_relay(self):
         from tests.independent_fixtures import place
@@ -150,6 +168,8 @@ class Scenarios:
             self.bob.post(self.ids["Dan"],"Cross-team message.",operation="unrelated")
         move_dan(True,"same-team")
         contact=self.contact(self.bob,self.dan)
+        self.assertEqual((contact["relation"],contact["manager"],contact["rank"],contact["sector"]),
+                         ("team peer",self.ids["Ada"],"staff","engineering"))
         self.assertEqual(self.contact(self.dan,self.bob)["id"],self.ids["Bob"])
         self.bob.post(self.ids["Dan"],"Coordinate this team's build.",operation="peer-dm")
         self.assertIn("Coordinate this team's build.",[r["text"] for r in self.dan.events(after=0)["events"]])
@@ -480,6 +500,26 @@ class Scenarios:
         self.join(room,self.ada,self.bob,"bob-return")
         self.assertRaises(ValueError,self.bob.chat.card,key)
         self.assertEqual(self.callbacks(self.bob),[])
+
+    def test_read_only_card_uses_same_native_authority_and_replay(self):
+        room=self.create(self.ada)
+        self.join(room,self.ada,self.bob,"bob")
+        view=self.ada.chat.get(room)
+        body=dict(self.attachment(),actions=[],data={"Open":3,"Done":12})
+        receipt=self.ada.chat.interactive(view,body,operation="dashboard")
+        self.assertEqual(self.ada.chat.interactive(view,body,operation="dashboard"),receipt)
+        card=self.bob.chat.card(receipt["event_id"])
+        self.assertEqual(card["data"],body["data"])
+        self.assertEqual(card["actions"],[])
+        self.assertFalse(card["can_respond"])
+        self.assertRaises(ValueError,self.bob.chat.respond,card,"choose",{},operation="invalid")
+        self.assertRaises(ValueError,self.cam.chat.card,receipt["event_id"])
+        self.assertNotIn(receipt["event_id"],{e["id"] for e in self.cam.events(after=0)["events"]})
+        self.assertFalse([e for e in self.ada.events(after=0)["events"]
+                          if e.get("coordination",{}).get("type")=="card.response"])
+        events=self.bob.events(after=0,limit=20)["events"]
+        event,=[e for e in events if e["id"]==receipt["event_id"]]
+        self.assertEqual(event["attachment"]["type"],"interactive")
 
     def test_interactive_utf8_field_and_response_byte_bounds(self):
         from studio.agent_store import encode

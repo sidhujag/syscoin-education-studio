@@ -97,6 +97,10 @@ class Message(TypedDict):
 
 class Contact(PublicRole):
     id: str
+    rank: Literal["coordinator", "manager", "staff"]
+    sector: str
+    relation: Literal["manager", "direct report", "sector lead", "team peer", "coordinator"]
+    manager: NotRequired[str]
 
 
 class Messages(TypedDict):

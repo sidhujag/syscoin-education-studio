@@ -115,7 +115,27 @@ def menu(db,row,config,records):
     if "channels" in caps and type(card) is int and 0<card<2**53 and "card" not in kinds:
         _offer(methods,"card",event=card)
     used={digest(record["plan"]) for record in records}
-    for rec in records:
+    # Page controls must survive the bounded menu even when a catalog or
+    # channel page offers many individual inspections. The cursor is supplied
+    # by a completed signed read, never invented by model text.
+    for rec in reversed(records):
+        kind,data,previous=rec["kind"],rec["value"],rec["plan"]
+        if kind in ("catalog","tools") and "apps" in caps:
+            field="cursor"
+            cursor=data.get("next")
+        elif kind in ("channels","invitations") and "channels" in caps:
+            field="before"
+            cursor=data.get("before")
+        else:
+            continue
+        if type(cursor) is not int or cursor<=0:
+            continue
+        plan=dict(previous,**{field:cursor})
+        if digest(plan) not in used and plan not in methods.values():
+            _offer(methods,kind,**{k:v for k,v in plan.items() if k!="studio"})
+    # Inspect the newest page first. Older page results remain available as
+    # receipts, but must not crowd out every newly discovered item.
+    for rec in reversed(records):
         data=rec["value"]
         if rec["kind"]=="catalog" and "apps" in caps:
             for app in _tools(data):
@@ -193,9 +213,9 @@ def menu(db,row,config,records):
         release=_release(row)
         if set(release)=={"kind","title"} and digest(dict(studio="create",title=release["title"])) not in used:
             _offer(methods,"create",title=release["title"])
-    # Keep menus bounded for every installed app and channel. An optional
-    # future pagination adapter can use the signed cursors in the result.
-    return dict(list(methods.items())[:24])
+    # Keep menus bounded; signed continuation and newest-page choices precede
+    # older per-item inspections.
+    return dict(list(methods.items())[:32])
 
 
 def describe(plan):
@@ -209,10 +229,13 @@ def describe(plan):
         return dict(name="inspect_operation",app=plan["app"]["id"],operation=plan["tool"]["name"],
                     purpose=plan["tool"]["description"])
     if kind=="tools":
-        return dict(name="inspect_app",app=plan["app"]["id"],purpose="Inspect available native operation contracts.")
+        return dict(name="more_tools" if "cursor" in plan else "inspect_app",app=plan["app"]["id"],
+                    purpose="Read the next native operation page." if "cursor" in plan else "Inspect available native operation contracts.")
     if kind=="channel":
         return dict(name="inspect_channel",group_id=plan["group_id"],purpose="Inspect the current shared channel.")
     if kind in ("catalog","channels","invitations","contacts","card"):
+        if "cursor" in plan or "before" in plan:
+            return dict(name="more_"+kind,purpose="Read the next signed Studio capability page.")
         return dict(name=kind,purpose="Read current signed Studio capability metadata.")
     return dict(name=kind,purpose="Submit the exact locally authorized shared change; no model-composed input is released.")
 
@@ -383,9 +406,9 @@ def execute(agent,goal,step,plan,config,route,*,current):
     # provider execution. An interrupted action only reads the original
     # receipt. A native status-only receipt is not a recovered data page.
     if kind=="catalog":
-        result=apps.catalog(filter="enabled")
+        result=apps.catalog(filter="enabled",cursor=plan.get("cursor",0))
     elif kind=="tools":
-        result=apps.tools(plan["app"])
+        result=apps.tools(plan["app"],cursor=plan.get("cursor",0))
     elif kind=="describe":
         result=apps.describe(plan["app"],plan["tool"],source_check=True)
         if result["name"]!=plan["tool"]["name"] or result["version"]!=plan["tool"]["version"]:
@@ -410,9 +433,9 @@ def execute(agent,goal,step,plan,config,route,*,current):
         if "data" not in result:
             result=dict(result,state="confirmed_status_only",summary="Original invocation confirmed; its private result was not recovered.")
     elif kind=="channels":
-        result=chat.list()
+        result=chat.list(before=plan.get("before",0))
     elif kind=="invitations":
-        result=chat.invitations()
+        result=chat.invitations(before=plan.get("before",0))
     elif kind=="channel":
         result=chat.get(plan["group_id"])
     elif kind=="contacts":

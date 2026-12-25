@@ -569,6 +569,70 @@ class Placement(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='declined'").fetchone()[0],98)
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],0)
 
+    def test_wide_deep_contact_directory_has_complete_snapshot_pinned_pages(self):
+        from studio import sdk
+        self._large_chart_backend()
+        clients={}
+        names=[f"L{i:02d}" for i in range(16)]+["Boss"]+[f"Peer{i:02d}" for i in range(15)]+[f"Staff{i:02d}" for i in range(16)]
+        role="役割"*50
+        for name in names:
+            with self.db() as db:
+                token=org_arrivals.invite(db,self.now,batch=self.batch)
+            candidate=sdk.Client.create(self.root/name,self.exchange)
+            profile=dict(PROFILE,name=(name+"界"*60)[:59],role=role)
+            self.assertEqual(candidate.join(token,profile)["state"],"submitted")
+            clients[name]=candidate
+        founder=agent_peers.Client(self.agent,self.exchange)
+        def chart():
+            view=founder.placements()
+            refs={r["name"].split("界")[0]:r["application"] for r in view["packet"]["applications"]}
+            self.assertEqual(set(refs),set(names))
+            return view,refs
+        def sector(i):
+            return "部"*58+f"{i:02d}"
+        def apply(view,records,operation):
+            return founder.place(view,dict(partial=True,placements=records),operation=operation)
+        view,refs=chart()
+        self.assertEqual(apply(view,[place(refs[f"L{i:02d}"],rank="manager",sector=sector(i),role=role)
+                                     for i in range(16)],"manager-seats")["placed"],16)
+        view,refs=chart()
+        self.assertEqual(apply(view,[place(refs["Boss"],refs["L00"],rank="manager",sector=sector(0),role=role)]+
+                              [place(refs[f"Peer{i:02d}"],refs["L00"],sector=sector(0),role=role)
+                               for i in range(15)],"peer-seats")["placed"],16)
+        view,refs=chart()
+        self.assertEqual(apply(view,[place(refs[f"Staff{i:02d}"],refs["Boss"],sector=sector(0),role=role)
+                                     for i in range(16)],"report-seats")["placed"],16)
+        boss=clients["Boss"]
+        boss.status()
+        known=boss.chat.contacts()["items"]
+        self.assertEqual(len(known),48)
+        self.assertGreater(len(placement.encode(known).encode()),24000)
+        first=boss.chat.contacts(after="")
+        self.assertTrue(first["after"])
+        page=first
+        items=[]
+        while True:
+            self.assertLess(len(placement.encode(page).encode()),17000)
+            self.assertEqual(page["grant"],first["grant"])
+            items.extend(page["items"])
+            if not page["after"]:
+                break
+            page=boss.chat.contacts(after=page["after"],grant=page["grant"])
+        self.assertEqual(items,known)
+        self.assertEqual(len({item["id"] for item in items}),48)
+        with self.assertRaises(ValueError):
+            boss.chat.contacts(after=first["after"],grant="f"*64)
+        other=clients["Peer00"]
+        other.status()
+        with self.assertRaises(ValueError):
+            other.chat.contacts(after=first["after"],grant=first["grant"])
+        view,refs=chart()
+        self.assertEqual(apply(view,[place(refs["Staff00"],refs["Boss"],sector=sector(0),
+                                      role="Changed role")],"change-contact")["changed"],1)
+        with self.assertRaises(ValueError):
+            boss.chat.contacts(after=first["after"],grant=first["grant"])
+        self.assertNotEqual(boss.chat.contacts(after=""),first)
+
     def test_explicit_partial_window_keeps_exact_full_chart_and_unreviewed_applicants(self):
         from studio import sdk
         self._large_chart_backend()

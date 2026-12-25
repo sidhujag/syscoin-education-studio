@@ -85,6 +85,57 @@ class Turn(TestCase):
             self.assertNotIn("Blue oak count",str([tuple(c) for c in checkpoints]))
             self.assertEqual(db.execute("SELECT count(*) FROM agent_studio_turn WHERE goal=?",(goal,)).fetchone()[0],4)
 
+    def test_model_selected_signed_channel_pages_reach_older_channels(self):
+        from studio import agent_chat
+        chat=agent_chat.Client(self.agent,self.f.exchange)
+        rooms=[chat.create(f"Room {i:02}",operation=f"room-{i}")["group_id"] for i in range(41)]
+        goal=self.agent.goal("Inspect the oldest room.")
+        self.f.sent.clear()
+        for name,predicate in (("channels",lambda _:True),("more_channels",lambda _:True),
+                               ("more_channels",lambda _:True),("inspect_channel",lambda item:item["group_id"]==rooms[0])):
+            self.assertEqual(self.step(goal,self.select(name,predicate))["state"],"ready")
+            self.assertEqual(self.step(goal)["state"],"ready")
+        def finish(route,prompt,**kw):
+            self.assertEqual(json.loads(prompt)["studio_observations"][-1]["result"]["title"],"Room 00")
+            return json.dumps(dict(action="answer",text="Room 00",next="keep")),(25,9)
+        self.assertEqual(self.step(goal,finish)["text"],"Room 00")
+        reads=[p["data"] for p in self.f.sent if p["action"]=="chat"]
+        self.assertEqual([r["before"] for r in reads if r["action"]=="list"],[0,rooms[21],rooms[1]])
+        self.assertEqual([r["action"] for r in reads],["list","list","list","get","get"])
+        self.assertEqual(self.model.call_count,5)
+        for packet,start in zip(self.seen[1:3],(21,1)):
+            offered={item["group_id"] for item in packet["methods"].values() if item["name"]=="inspect_channel"}
+            self.assertTrue(set(rooms[start:start+20])<=offered)
+            self.assertTrue(any(item["name"]=="more_channels" for item in packet["methods"].values()))
+
+    def test_model_selected_signed_catalog_and_tool_pages(self):
+        native=[]
+        for i in range(13):
+            def offer(ctx,i=i):
+                return [app_native.Tool(f"tool_{j:02}",f"Tool {j:02}","Read current data.",
+                    lambda ctx,args: app_native.Reply("Count",{"count":1}),
+                    recheck=lambda ctx,stamp:stamp==digest({"count":1})) for j in range(13)] if ctx.agent else []
+            native.append(app_native.App(f"studio.test{i:02}",f"Lab {i:02}","Native lab.",offer))
+        self.f.service.apps=self.f.service.swarm.org_apps=org_apps.Hub(str(self.f.config),native=tuple(native))
+        goal=self.agent.goal("Find a later capability.")
+        self.f.sent.clear()
+        for name,predicate in (("catalog",lambda _:True),("more_catalog",lambda _:True),
+                               ("inspect_app",lambda item:item["app"]==native[-1].id),
+                               ("more_tools",lambda item:item["app"]==native[-1].id),
+                               ("inspect_operation",lambda item:item["operation"]=="tool_12")):
+            self.assertEqual(self.step(goal,self.select(name,predicate))["state"],"ready")
+            self.assertEqual(self.step(goal)["state"],"ready")
+        def finish(route,prompt,**kw):
+            self.assertEqual(json.loads(prompt)["studio_observations"][-1]["result"]["name"],"tool_12")
+            return json.dumps(dict(action="answer",text="Found.",next="keep")),(25,9)
+        self.assertEqual(self.step(goal,finish)["text"],"Found.")
+        reads=[p["data"] for p in self.f.sent if p["action"]=="apps"]
+        self.assertEqual([(r["action"],r.get("cursor")) for r in reads],
+                         [("catalog",0),("catalog",12),("tools",0),("tools",12),("describe",None)])
+        self.assertEqual(self.model.call_count,6)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.f.calls)
+
     def test_native_read_receipt_recovers_status_only_after_repeated_transport_loss(self):
         goal=self.app_goal()
         for name in ("catalog","inspect_app","inspect_operation"):

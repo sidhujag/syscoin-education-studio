@@ -238,11 +238,19 @@ def _read(db, now, applicant, scope, data):
         items = [dict(group_id=r["id"],title=r["title"],revision=r["revision"],owner_visible=True,
                       admin=_admin(db,r["id"],applicant,scope)) for r in groups.values()]
         return dict(items=items[:20],before=items[19]["group_id"] if len(items)>20 else 0)
-    if action=="contacts" and set(data)=={"action"}:
+    if action=="contacts" and set(data) in ({"action"},{"action","after"},{"action","after","grant"}):
         from . import org_arrival_mail
         contacts=org_arrival_mail._contacts(db,store.member(db,actor))
-        return dict(items=[dict(c,seat=target[1]) for key,c in sorted(contacts.items())
-                           if (target:=_contact(db,scope,actor,key,contacts=contacts))])
+        items = [dict(c,seat=target[1]) for key,c in sorted(contacts.items())
+                 if (target:=_contact(db,scope,actor,key,contacts=contacts))]
+        visible = {item["id"] for item in items} | {actor}
+        for item in items:
+            if item.get("manager") not in visible:
+                item.pop("manager",None)
+        if "after" in data:
+            from . import org_peer_resources
+            return org_peer_resources.inventory_page(items,scope.grant,"contacts",data,"items")
+        return dict(items=items)
     if action=="invitations" and set(data)=={"action","before"}:
         before=store.integer(data["before"],0,_MAX,"before")
         items=[]

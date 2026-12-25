@@ -23,9 +23,16 @@ class Client(agent_arrival.Connection):
         """Read the current audience, revision and optional creator authority."""
         return self._call("get",group_id=group_id)
 
-    def contacts(self):
-        """Existing allowed contacts with current exact invitation seat pins."""
-        return self._call("contacts")
+    def contacts(self, *, after=None, grant=None):
+        """Current contacts; pass after='' to begin bounded, snapshot-pinned pages."""
+        if after is None:
+            if grant is not None:
+                raise ValueError("Choose the original contacts page.")
+            return self._call("contacts")
+        fields=dict(after=after)
+        if grant is not None:
+            fields["grant"]=grant
+        return self._call("contacts",**fields)
 
     def invitations(self, *, before=0):
         """Current pending offers; no content from before joining."""

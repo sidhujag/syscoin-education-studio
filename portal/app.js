@@ -634,6 +634,7 @@ function cardState(p){
   return {id:p.id,name:p.name,sector:p.sector,role:memberRole(p),manager:p.manager_id,
     managerName:manager?.name,portrait:p.portrait,reports,detail:activityLabel(p)||lastActivity(p),
     active:workingNow(p),phase:p.live?.[0]?.label,
+    status:p.live?.length?"live":p.working?"working":reportedActivity(p)||"history",
     assignment:p.assignment&&{key:p.assignment.key,title:p.assignment.title,active:p.assignment.active,when:elapsed(p.assignment.at)}};
 }
 function personCard(p,cls=""){
@@ -646,7 +647,15 @@ function personCard(p,cls=""){
     if(structure.length)body.append(node("span","person-structure",structure.join(" · ")));
   }
   if(card.assignment)b.title=card.assignment.title+" · "+card.assignment.when;
-  body.append(node("span","time"+(card.active?" active":""),card.detail));
+  const activity=node("span","time"+(card.active?" active":""),card.detail);
+  activity.dataset.state=card.status;
+  body.append(activity);
+  if(cls&&card.assignment){
+    const task=node("span","person-task",card.assignment.title);
+    const label=(card.assignment.active?"Assigned":"Last task")+" · "+card.assignment.when;
+    if(card.detail!==label)task.prepend(node("span","person-task-label",label));
+    body.append(task);
+  }
   if(card.phase)b.dataset.phase=card.phase;
   b.append(avatar(p),body);
   b.onclick=e=>{inspect(card.id);if(!e.detail&&owner())chat.focusComposer();};

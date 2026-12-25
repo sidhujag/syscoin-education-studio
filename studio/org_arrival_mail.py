@@ -69,10 +69,27 @@ def _contacts(db, who):
             contacts.setdefault(row["id"],dict(row))
     head = org_roster.coordinator(db)
     if who["id"] != head:
-        contacts[head] = store.member(db, head)
+        contacts.setdefault(head, store.member(db, head))
     readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading")}
-    return {key: {k: row[k] for k in ("id", "name", "role")}
-            for key, row in contacts.items() if key not in readers}
+    contacts = {key: row for key, row in contacts.items() if key not in readers}
+    # Hierarchy is current roster context, not another invitation or task
+    # grant. Only return a manager's ID if that member is already visible.
+    result = {}
+    roster = {row["id"]: row for row in db.execute("""SELECT id,name,role,rank,sector,parent_id FROM org_members
+        WHERE active AND id IN (SELECT value FROM json_each(?))""", (store.compact(list(contacts)),))}
+    for key in contacts:
+        row = roster.get(key)
+        if not row:
+            continue
+        parent = row["parent_id"]
+        relation = ("manager" if key==who["parent_id"] else "direct report" if parent==who["id"]
+                    else "coordinator" if key==head else contacts[key].get("relation", "team peer"))
+        item = dict((k,row[k]) for k in ("id","name","role","rank","sector"))
+        item["relation"] = relation
+        if parent and (parent==who["id"] or parent in contacts):
+            item["manager"] = parent
+        result[key] = item
+    return result
 
 
 def _current(db, now, event, *related):

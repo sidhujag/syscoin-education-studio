@@ -975,7 +975,13 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   const roster=handlers.snapshot().members;
   for(const person of roster)person.independent=true;
   roster[1].working=false;roster[1].activity_status={source:"reported",state:"working",at:now,expires:now+120};
+  roster[1].assignment={key:"peer:review",title:"Review native verifier rollout",active:true,at:now-120};
+  roster[2].activity_status={source:"reported",state:"waiting",at:now,expires:now+120};
+  roster[2].assignment={key:"peer:check",title:"Check independent proof benchmarks",active:true,at:now-180};
   for(let i=0;i<5;i++)roster.push({id:"lead-"+i,manager_id:"coordinator",sector:"engineering",name:"Lead "+i,role:"Lead",independent:true});
+  Object.assign(roster.find(p=>p.id==="lead-0"),{independent:false,assignment:{key:"peer:done",title:"Publish the reviewed result",active:false,at:now-3600}});
+  Object.assign(roster.find(p=>p.id==="lead-1"),{activity_status:{source:"reported",state:"paused",at:now,expires:now+120}});
+  await p.emulateMedia({reducedMotion:"reduce"});
   roster.push({id:"deep",manager_id:"dev-1",sector:"engineering",name:"Deep specialist",role:"Developer",independent:true},
     {id:"deeper",manager_id:"deep",sector:"engineering",name:"Senior individual contributor",role:"Research",independent:true});
   await open();await p.waitForSelector("#branches > .report-branch:last-child");
@@ -983,6 +989,17 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   assert.equal(await p.locator("#branches [data-member=deep]").count(),0);
   assert.match(await p.locator("#people [data-member=eng] .person-structure").textContent(),/Reports to Aster.*1 direct report/);
   assert.equal(await p.locator("#people [data-member=eng] .time").textContent(),"Working (reported)");
+  const member=id=>p.locator('#branches [data-member="'+id+'"]');
+  assert.equal(await member("eng").locator(".person-task").innerText(),"Assigned · 2m ago\nReview native verifier rollout");
+  assert.equal(await member("lead-0").locator(".person-task").innerText(),"Publish the reviewed result");
+  assert.equal(await member("lead-0").locator(".time").innerText(),"Last task · 1h ago");
+  assert.equal(await member("lead-1").locator(".time").getAttribute("data-state"),"paused");
+  assert.equal(await member("lead-2").locator(".time").getAttribute("data-state"),"unknown");
+  assert.ok(await member("eng").locator(".person-task").isVisible());
+  assert.ok(await member("eng").locator(".time").evaluate(el=>getComputedStyle(el,"::before").animationName==="none"));
+  const connected=()=>p.locator("#branches").evaluate(el=>parseFloat(getComputedStyle(el).borderInlineStartWidth)>0&&
+    [...el.children].every(branch=>parseFloat(getComputedStyle(branch,"::before").width)>0&&getComputedStyle(branch,"::before").display!=="none"));
+  assert.ok(await connected());
   const disclosure=id=>p.locator('#branches [data-report-branch="'+id+'"]');
   await disclosure("eng").press("Enter");
   await p.waitForSelector('#branches [data-member="dev-1"]');
@@ -990,6 +1007,12 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   await disclosure("deep").press("Enter");await p.waitForSelector('#branches [data-member="deeper"]');
   assert.equal(await p.locator('#branches [data-member="deeper"]').count(),1);
   assert.match(await p.locator('#branches [data-member="deeper"] .person-structure').textContent(),/Reports to Deep specialist/);
+  assert.equal(await member("dev-1").locator(".time").getAttribute("data-state"),"waiting");
+  assert.equal(await member("dev-1").locator(".person-task").innerText(),"Assigned · 3m ago\nCheck independent proof benchmarks");
+  assert.ok(await connected());
+  await disclosure("eng").press("Enter");await member("deeper").waitFor({state:"detached"});
+  await disclosure("eng").press("Enter");await member("deeper").waitFor();
+  await disclosure("deep").focus();
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
     [...document.querySelectorAll("#branches .person,#branches summary")].every(el=>el.scrollWidth<=el.clientWidth+1)));
   // Signed status and member changes redraw the current tree, preserving the disclosure and keyboard focus.
@@ -997,6 +1020,8 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   await p.clock.fastForward(5100);await p.waitForSelector('#branches [data-member=eng] .time:text-is("Idle (reported)")');
   assert.equal(await p.locator("#branches details[open]").count(),3);
   assert.ok(await disclosure("deep").evaluate(el=>document.activeElement===el));
+  assert.equal(await member("eng").locator(".time").getAttribute("data-state"),"idle");
+  assert.ok(await connected());
   await p.locator('#branches [data-member="deeper"]').click();await p.waitForSelector('#person:text-is("Senior individual contributor")');
   assert.match(await p.textContent("#description"),/Reports to Deep specialist/);
   await p.click("#close");await p.waitForSelector("#detail",{state:"hidden"});

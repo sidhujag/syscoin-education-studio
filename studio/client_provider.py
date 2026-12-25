@@ -203,7 +203,7 @@ class Provider:
 
     def _send(self,payload,body,schema,output_tokens,timeout,before_send,*,plain=False,
               accounts=False,on_throttle=None,prepare=None,decode=None,recording=None,
-              transport=None,max_bytes=MAX_RESPONSE_BYTES):
+              transport=None,max_bytes=MAX_RESPONSE_BYTES,before_post=None):
         if transport is None:
             transport = HTTPSConnection
         key = self.credential()
@@ -230,6 +230,8 @@ class Provider:
                     # bytes, even for an ordinary single-account grant.
                     from .agent_model_pool import connect
                     connect(connection)
+                    if before_post is not None:
+                        before_post()
                     try:
                         connection.request("POST", "/v1/responses", body=wire, headers=headers)
                         with connection.getresponse() as reply:

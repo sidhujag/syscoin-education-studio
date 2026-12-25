@@ -623,7 +623,8 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(.04)
                 self.assertTrue(changed)
                 self.assertEqual(context,"")
-            self.assertTrue(self.grant.observer_current())
+            from studio.agent_studio_turn import read_current
+            self.assertTrue(await asyncio.to_thread(read_current,self.grant.observer_current,self.grant.current))
             await until(lambda:channel.readyState=="open")
             channel.send(json.dumps(dict(type="session.close")))
             await self.ledger()

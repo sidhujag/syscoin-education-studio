@@ -1149,8 +1149,7 @@ function waitForSettings(){
   delete $("settings").dataset.ready;
   if($("resources").open)pool.update();
   hosting.hideInvitation();
-  text("invitation-health","Invitation status unavailable.");
-  text("calendar-health","Meet connector status unavailable.");
+  drawConnections();
   $("heartbeat").textContent="Checking Studio service…";
   $("worker-warning").hidden=true;
   $("media-usage").hidden=true;text("media-usage","");
@@ -1186,8 +1185,10 @@ function meetHealth(status,seen){
   }
 }
 function drawConnections(next){
-  text("invitation-health",invitationStatus(next.invitation_check));
-  text("calendar-health",meetHealth(next.calendar?.state,next.calendar?.seen));
+  for(const [id,copy] of [
+    ["invitation-health",next?invitationStatus(next.invitation_check):"Invitation status unavailable."],
+    ["calendar-health",next?meetHealth(next.calendar?.state,next.calendar?.seen):"Meet connector status unavailable."]
+  ])if($(id).textContent!==copy)text(id,copy);
 }
 function drawSettings(next){
   config=next;

@@ -76,11 +76,12 @@
 #knowledge-results,#knowledge-detail{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
 #knowledge-results{padding:0 18px 20px}
 /* In a short, text-enlarged standalone browser, keep enough space to
-   read a result. The controls may scroll above that nested result pane. */
-#knowledge[open]:modal:not(.kb-selected) .kb-browser{
+   read a result, including alternates beside a selected reference.
+   The controls may scroll above that nested result pane. */
+#knowledge[open]:modal .kb-browser{
   overflow:auto;overscroll-behavior:contain;scrollbar-width:thin
 }
-#knowledge[open]:modal:not(.kb-selected) #knowledge-results{
+#knowledge[open]:modal #knowledge-results{
   min-height:min(4em,65dvh);overscroll-behavior-y:auto
 }
 #knowledge-list{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}

@@ -12190,6 +12190,195 @@ async function libraryDesk(t,width,previews=false){
   const row=p.locator("#knowledge-list .kb-entry").filter({has:p.locator('[data-item="method:2"]')});
   return {...desk,row,item,terms,config};
 }
+for(const width of [320,1180])test("Knowledge · removed inline reference returns keyboard focus at "+width,async t=>{
+  const {p,row,config,posts,terms}=await libraryDesk(t,width);
+  await p.fill("#draft","Keep this draft.");
+  await p.click("#top-knowledge");await row.waitFor();
+  const cite=row.getByRole("button",{name:"Cite",exact:true});
+  config.missing=true;
+  await cite.focus();await cite.press("Enter");
+  await p.waitForSelector("#knowledge-results:has-text('This reference is no longer available.')");
+  assert.equal(await row.count(),0);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"knowledge-refresh");
+  const refresh=await p.locator("#knowledge-refresh").boundingBox();
+  assert.ok(refresh.y>=0&&refresh.y+refresh.height<=p.viewportSize().height,JSON.stringify(refresh));
+  assert.equal(terms.filter(q=>q.item).length,1);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.deepEqual(posts,[]);
+});
+
+test("Knowledge · a delayed withdrawn reference does not steal newer focus",async t=>{
+  const {p,row,handlers}=await libraryDesk(t,1180);
+  await p.click("#top-knowledge");await row.waitFor();
+  const original=handlers.knowledge;
+  const result=Promise.withResolvers();
+  handlers.knowledge=(...args)=>args[3].has("item")?result.promise:original(...args);
+  const cite=row.getByRole("button",{name:"Cite",exact:true});
+  await cite.focus();await cite.press("Enter");
+  await p.waitForSelector(".kb-inline:has-text('Opening')");
+  await p.locator("#knowledge-search").focus();
+  result.resolve({status:409,error:"No longer available."});
+  await p.waitForSelector("#knowledge-results:has-text('This reference is no longer available.')");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"knowledge-search");
+});
+
+
+for(const width of [320,1320])test("Knowledge · failed paging returns keyboard focus to retry and recovered card at "+width,async t=>{
+  const {p,posts,item,handlers}=await libraryDesk(t,width),pages=[];
+  let fail=true;
+  handlers.knowledge=(_member,before)=>{
+    pages.push(before||"first");
+    if(!before)return {items:[{...item,key:"tool:1",title:"First result"}],before:"next:tool:1",total:2,disputed:0};
+    if(fail)return {status:503,error:"Knowledge unavailable."};
+    return {items:[item],before:"",total:2,disputed:0};
+  };
+  await p.fill("#draft","Keep this.");
+  await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more"),retry=p.getByRole("button",{name:"Try again",exact:true});
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");
+  await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator('[data-item="tool:1"]').count(),1);
+  await p.clock.fastForward(6000);assert.deepEqual(pages,["first","next:tool:1"]);
+  await p.keyboard.press("Enter");await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(pages,["first","next:tool:1","next:tool:1"]);
+  fail=false;await p.keyboard.press("Enter");
+  const card=p.locator('[data-item="method:2"]');await card.waitFor();
+  assert.ok(await card.evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator("#knowledge-list .kb-entry").count(),2);
+  assert.deepEqual(pages,["first","next:tool:1","next:tool:1","next:tool:1"]);
+  await p.click("#knowledge-close");
+  assert.equal(await p.inputValue("#draft"),"Keep this.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1320])test("Knowledge · delayed paging never steals deliberately moved focus at "+width,async t=>{
+  const {p,posts,item,handlers}=await libraryDesk(t,width);
+  let release,started;
+  const pending=new Promise(resolve=>{release=resolve;}),request=new Promise(resolve=>{started=resolve;});
+  handlers.knowledge=(_member,before)=>{
+    if(!before)return {items:[{...item,key:"tool:1",title:"First result"}],before:"next:tool:1",total:2,disputed:0};
+    started();return pending;
+  };
+  await p.fill("#draft","Keep this.");
+  await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more"),search=p.locator("#knowledge-search");
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await request;
+  await search.focus();release({status:503,error:"Knowledge unavailable."});
+  const retry=p.getByRole("button",{name:"Try again",exact:true});
+  await retry.waitFor();
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator('[data-item="tool:1"]').count(),1);
+  let finish,began;
+  const recovery=new Promise(resolve=>{finish=resolve;}),again=new Promise(resolve=>{began=resolve;});
+  handlers.knowledge=()=>{began();return recovery;};
+  await retry.focus();await p.keyboard.press("Enter");await again;
+  await search.focus();finish({items:[item],before:"",total:2,disputed:0});
+  await p.locator('[data-item="method:2"]').waitFor();
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  await p.click("#knowledge-close");
+  assert.equal(await p.inputValue("#draft"),"Keep this.");assert.deepEqual(posts,[]);
+});
+
+test("Knowledge · invalidated page offers refresh without retrying the stale cursor",async t=>{
+  const {p,posts,item,handlers}=await libraryDesk(t,390),pages=[];
+  handlers.knowledge=(_member,before)=>{
+    pages.push(before||"first");
+    if(!before)return {items:[{...item,key:"tool:1"}],before:"next:tool:1",total:2,disputed:0};
+    return {status:409,error:"Changed library."};
+  };
+  await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more");await more.waitFor();await more.focus();
+  await p.keyboard.press("Enter");
+  await p.waitForSelector("#knowledge-status:has-text('The library changed')");
+  assert.ok(await p.locator("#knowledge-refresh").evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator("#knowledge-list .kb-entry").count(),0);
+  assert.deepEqual(pages,["first","next:tool:1"]);
+  assert.equal(await p.getByRole("button",{name:"Try again",exact:true}).count(),0);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1320])test("Knowledge · invalidated paging while existing result owns focus at "+width,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.knowledge=(_member,before)=>{
+    if(!before)return {items:[{...item,key:"tool:1",title:"First result"}],before:"next:tool:1",total:2,disputed:0};
+    started.resolve();return pending.promise;
+  };
+  await p.fill("#draft","Retain my draft.");
+  await p.click("#top-knowledge");const more=p.locator("#knowledge-more"),first=p.locator('[data-item="tool:1"]');
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await started.promise;
+  await first.focus();assert.ok(await first.evaluate(el=>el===document.activeElement));
+  pending.resolve({status:409,error:"Library changed."});
+  await p.waitForSelector("#knowledge-status:has-text('The library changed')");
+  assert.equal(await first.count(),0);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"knowledge-refresh");
+  const refresh=await p.locator("#knowledge-refresh").boundingBox();
+  assert.ok(refresh.y>=0&&refresh.y+refresh.height<=p.viewportSize().height,JSON.stringify(refresh));
+  assert.equal(await p.inputValue("#draft"),"Retain my draft.");
+  assert.deepEqual(posts,[]);
+});
+for(const width of [320,1320])test("Knowledge · duplicate final page returns focus to existing row at "+width,async t=>{
+  const {p,item,handlers}=await libraryDesk(t,width);
+  handlers.knowledge=(_member,before)=>({items:[item],before:before?"":"next:method:2",total:1,disputed:0});
+  await p.click("#top-knowledge");const more=p.locator("#knowledge-more"),card=p.locator('[data-item="method:2"]');
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");
+  await more.waitFor({state:"hidden"});
+  await p.waitForFunction(()=>document.activeElement.dataset.item==="method:2");
+  assert.equal(await card.count(),1);
+  const b=await card.boundingBox();assert.ok(b.y+b.height>0&&b.y<p.viewportSize().height);
+});
+
+for(const width of [320,1320])test("Knowledge · invalidated paging preserves surviving search focus at "+width,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.knowledge=(_member,before)=>{
+    if(!before)return {items:[item],before:"next:method:2",total:2,disputed:0};
+    started.resolve();return pending.promise;
+  };
+  await p.click("#top-knowledge");const more=p.locator("#knowledge-more"),search=p.locator("#knowledge-search");
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await started.promise;
+  await search.focus();pending.resolve({status:409,error:"Library changed."});
+  await p.waitForSelector("#knowledge-status:has-text('The library changed')");
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1320])test("Knowledge · invalidated paging while details own focus at "+width,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.knowledge=(_member,before,_job,q)=>{
+    if(q.has("item"))return {item};
+    if(!before)return {items:[item],before:"next:method:2",total:2,disputed:0};
+    started.resolve();return pending.promise;
+  };
+  await p.click("#top-knowledge");const more=p.locator("#knowledge-more"),card=p.locator('[data-item="method:2"]');
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await started.promise;
+  await card.focus();await p.keyboard.press("Enter");
+  const cite=p.getByRole("button",{name:"Cite in draft",exact:true});
+  await cite.waitFor();await cite.focus();assert.ok(await cite.evaluate(el=>el===document.activeElement));
+  pending.resolve({status:409,error:"Library changed."});
+  await p.waitForSelector("#knowledge-status:has-text('The library changed')");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"knowledge-refresh");
+  assert.deepEqual(posts,[]);
+});
+
+test("Knowledge · invalidated paging preserves surviving composer focus",async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,1320);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.knowledge=(_member,before)=>{
+    if(!before)return {items:[item],before:"next:method:2",total:2,disputed:0};
+    started.resolve();return pending.promise;
+  };
+  await p.fill("#draft","Retain my draft.");await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more"),draft=p.locator("#draft");
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await started.promise;
+  await draft.focus();assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  pending.resolve({status:409,error:"Library changed."});
+  await p.waitForSelector("#knowledge-status:has-text('The library changed')");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  assert.equal(await p.inputValue("#draft"),"Retain my draft.");assert.deepEqual(posts,[]);
+});
+
 test("Chat controls · touch Send stays clear and the Knowledge label fits the available header",async t=>{
   const {p,posts}=await libraryDesk(t,390);
   await p.fill("#draft","Keep this in the draft");
@@ -15575,6 +15764,124 @@ for(const width of [320,1180])test("Historical recording receipt · mixed timest
   assert.doesNotMatch(valid,/Frame count unknown|Recorded timing details unavailable|Audio starts/);
   assert.ok(await p.getByText("Retained recording metadata.",{exact:true}).isVisible());
   assert.equal(await p.locator("audio,video").count(),0);assert.ok(!reads.includes("media"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Storyboard keyboard preview, retry and moved focus at "+width,async t=>{
+  const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+  let complete,ready;
+  handlers.storyboard=body=>{
+    assert.equal(body.action,"export");
+    return new Promise(resolve=>{complete=resolve;ready();});
+  };
+  const packet={language:"en",pin:media.pin,duration_ms:8000,svg:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"/>'};
+  await open("/#activity");await p.click(".initiative summary");
+  const preview=p.locator(".storyboard").getByRole("button",{name:"Preview",exact:true});
+  const activate=async result=>{
+    await preview.focus();
+    const request=new Promise(resolve=>{ready=resolve;});
+    await p.keyboard.press("Enter");await request;
+    complete(result);
+  };
+  await activate({status:503,error:"Temporarily unavailable"});
+  await p.getByText("Temporarily unavailable",{exact:true}).waitFor();
+  await p.waitForSelector(".storyboard button:enabled");
+  assert.ok(await preview.evaluate(el=>document.activeElement===el));
+  const retried=new Promise(resolve=>{ready=resolve;});
+  await p.keyboard.press("Enter");await retried;
+  complete(packet);
+  const stop=p.locator(".storyboard").getByRole("button",{name:"Stop preview",exact:true});
+  await stop.waitFor();await p.waitForSelector(".storyboard button:enabled");
+  assert.ok(await stop.evaluate(el=>document.activeElement===el));
+  await p.keyboard.press("Enter");await preview.waitFor();
+  assert.ok(await preview.evaluate(el=>document.activeElement===el));
+
+  // A new explicit preview request may finish after the reader moves on.
+  const request=new Promise(resolve=>{ready=resolve;});
+  await p.keyboard.press("Enter");await request;
+  await p.focus("#workspace-work");
+  complete({status:503,error:"Temporarily unavailable"});
+  await p.getByText("Temporarily unavailable",{exact:true}).waitFor();
+  await p.waitForSelector(".storyboard button:enabled");
+  assert.ok(await p.locator("#workspace-work").evaluate(el=>document.activeElement===el));
+  assert.deepEqual(posts.map(r=>r.body.action),["export","export","export"]);
+});
+
+for(const width of [320,1180])test("Storyboard keyboard review and expiry return to safe text at "+width,async t=>{
+  const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+  handlers.storyboard=body=>body.action==="approve"?{...media,review:"owner",review_id:1}:{status:409,error:"Expired"};
+  await open("/#activity");await p.click(".initiative summary");
+  const review=p.locator(".storyboard").getByRole("button",{name:"Review rights and claims",exact:true});
+  await review.focus();
+  p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
+  await p.getByText(/Owner reviewed/).waitFor();
+  assert.ok(await p.locator(".storyboard > strong").evaluate(el=>document.activeElement===el));
+  const preview=p.locator(".storyboard").getByRole("button",{name:"Preview",exact:true});
+  await preview.focus();await p.keyboard.press("Enter");
+  const expired=p.getByText("This preview expired. Refresh Work.",{exact:true});
+  await expired.waitFor();
+  assert.ok(await expired.evaluate(el=>document.activeElement===el));
+  assert.deepEqual(posts.map(r=>r.body.action),["approve","export"]);
+});
+for(const width of [320,1320])for(const move of ["Close","Back"])test("Knowledge · resolved dispute delayed "+move+" at "+width,async t=>{
+  const {p,item,row,handlers,posts}=await libraryDesk(t,width);
+  item.status="contested";
+  const original=handlers.knowledge,pending=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.knowledge=(...args)=>{
+    if(args[3].has("item")){started.resolve();return pending.promise;}
+    return original(...args);
+  };
+  await p.fill("#draft","Wait for confirmation.");await p.click("#top-knowledge");
+  await p.click("#knowledge-issues");await row.waitFor();
+  const trigger=move==="Close"?row.getByRole("button",{name:"Evidence",exact:true}):row.locator(".kb-card");
+  await trigger.focus();await p.keyboard.press("Enter");await started.promise;
+  const focus=p.locator(move==="Close"?"#knowledge-close":"#knowledge-back");
+  await focus.focus();assert.ok(await focus.evaluate(el=>el===document.activeElement));
+  pending.resolve({item:{...item,status:"proven"}});
+  await p.waitForSelector("#knowledge-status:has-text('No disputed')");
+  assert.equal(await row.count(),0);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),move==="Close"?"knowledge-close":"knowledge-issues");
+  if(move==="Close"){await p.keyboard.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});}
+  else {
+    assert.equal(await p.locator("#knowledge-back").isVisible(),false);
+    const b=await p.locator("#knowledge-issues").boundingBox();
+    assert.ok(b.y>=0&&b.y+b.height<=p.viewportSize().height,JSON.stringify(b));
+  }
+  assert.equal(await p.inputValue("#draft"),"Wait for confirmation.");assert.deepEqual(posts,[]);
+});
+for(const width of [320,1320])for(const focus of ["detail","back","close"])test("Knowledge · resolved dispute task return "+focus+" at "+width,async t=>{
+  const {p,item,row,handlers,posts}=await libraryDesk(t,width);
+  item.status="contested";
+  await p.fill("#draft","Keep this draft.");await p.click("#top-knowledge");
+  await p.click("#knowledge-issues");await row.waitFor();
+  await row.getByRole("button",{name:"Source",exact:true}).click();
+  await p.waitForSelector(".task-title:visible:has-text('Check the wallet upgrade')");
+  item.status="proven";
+  const previous=handlers.knowledge,pending=Promise.withResolvers(),started=Promise.withResolvers();
+  const reload=Promise.withResolvers(),reloading=Promise.withResolvers();
+  let detailRead=false;
+  handlers.knowledge=(...args)=>{
+    if(args[3].has("item")){detailRead=true;started.resolve();return pending.promise;}
+    if(detailRead){reloading.resolve();return reload.promise;}
+    return previous(...args);
+  };
+  await p.click(".task-back:visible:has-text('Knowledge')");await started.promise;
+  await p.waitForSelector("#knowledge-detail:has-text('Opening')");
+  assert.equal(await row.count(),0);
+  const target=p.locator("#knowledge-"+focus);await target.focus();
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  pending.resolve({item});await reloading.promise;
+  const expected=focus==="close"?"knowledge-close":"knowledge-refresh";
+  assert.equal(await p.evaluate(()=>document.activeElement.id),expected);
+  assert.equal(await p.locator("#knowledge-issues").isVisible(),false);
+  reload.resolve({items:[],before:"",total:0,disputed:0});
+  await p.waitForSelector("#knowledge-status:has-text('No disputed')");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),expected);
+  if(focus==="close"){await p.keyboard.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});}
+  else {
+    const r=await p.locator("#knowledge-refresh").boundingBox();assert.ok(r.y>=0&&r.y+r.height<=p.viewportSize().height);
+    await p.click("#knowledge-close");
+  }
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Community invitations · generic default and explicit specialized guidance at "+width,async t=>{

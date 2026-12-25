@@ -108,12 +108,11 @@ class _View:
         self.enabled = _open(db)
         if not self.enabled:
             return
-        from . import cloud_assembly
+        from . import cloud_assembly, org_coord_events
         workspace = wire._public(org_arrivals._signer(db))
         batch = cloud_assembly.current(db)["batch"]
         self.scope = access.Scope(db,self.now,"owner",owner=True)
-        for row in db.execute("""SELECT * FROM org_arrivals WHERE state='placed' AND sponsor=''
-                AND member!='' ORDER BY id"""):
+        for row in org_coord_events.current_placements(db, self.scope._members).values():
             actor = row["member"]
             seat = self.scope.eligible_seat(actor)
             if (not seat or not org_arrivals._hex(row["public_key"],64)

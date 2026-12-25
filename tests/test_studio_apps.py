@@ -369,6 +369,62 @@ class Apps(TestCase):
         self.assertTrue(self.client.preferences(app, enabled=True, from_event=card["event"])["enabled"])
         self.assertEqual(len(self.calls), 1)
 
+    def test_channel_list_reuses_one_app_policy_and_current_room_grants(self):
+        from studio import org_app_chat
+        target = self.open()
+        self.api(dict(CALL, **target))
+        rooms = [self.room.room]
+        for i in range(8):
+            group = self.room.create(f"Room {i+2}")
+            self.assertEqual(self.room.add(group, 1), self.room.actor)
+            rooms.append(group)
+        uninvited = self.room.create("Unrelated room")
+        counts = []
+
+        def stamps():
+            policy = org_apps.Directory.policy
+            with patch.object(org_apps.Directory, "policy", autospec=True, side_effect=policy) as calls:
+                page = cloud_people.route(self.service, self.guest, "channel-list", {}, "")
+                counts.append(calls.call_count)
+            current = {c["id"]: c["app_revision"] for c in page["channels"]}
+            with store.database(self.p.path) as db:
+                hub = self.service.apps.read()
+                self.assertEqual(current, {room:org_app_chat.stamp(db, self.p.now, hub, self.room.actor, room)
+                                           for room in current})
+            self.assertNotIn(uninvited, current)
+            return current
+
+        def publish(group):
+            share = dict(source=REQ, destination=dict(thread=f"group:{group}", root=0), **target)
+            review = self.api(dict(action="preview", **share))
+            return self.api(dict(action="share", mode="snapshot", request_id=review["post_id"],
+                                 stamp=review["stamp"], **share))["item"]
+
+        empty = stamps()
+        self.assertEqual(set(empty), set(rooms))
+        self.assertEqual(len(set(empty.values())), 1)
+        for room in (rooms[0], rooms[2], uninvited):
+            publish(room)
+        mixed = stamps()
+        self.assertNotEqual(mixed[rooms[0]], empty[rooms[0]])
+        self.assertNotEqual(mixed[rooms[0]], mixed[rooms[2]])
+        self.assertEqual(mixed[rooms[1]], empty[rooms[1]])
+        self.room.change(rooms[0], 2, action="remove", id=self.room.actor)
+        self.assertNotIn(rooms[0], stamps())
+        self.assertEqual(self.room.add(rooms[0], 3), self.room.actor)
+        self.assertEqual(stamps()[rooms[0]], empty[rooms[0]])
+        publish(rooms[0])
+        restored = stamps()
+        self.assertNotEqual(restored[rooms[0]], mixed[rooms[0]])
+        self.entry["access"]["owner"] = dict(GRANT, present=[])
+        self.install()
+        self.assertEqual(len(set(stamps().values())), 1)
+        self.entry["access"]["owner"] = GRANT
+        self.install()
+        self.assertEqual(stamps(), restored)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(counts, [1]*len(counts))
+
     def test_inline_live_card_and_backfill_only_from_subscription(self):
         target = self.open()
         self.api(dict(CALL,**target))

@@ -488,10 +488,10 @@ def reply_policy(db, agent, goal, *, recover):
         # A repeated command cannot rearm a consumed answer. The owner can
         # stop a pending continuation, including after its tool was selected.
         if not recover:
-            # Process loss after tool execution but before checkpoint can
-            # leave the same outstanding receipt in an apparently ready row.
-            ready_receipt = (row["state"]=="ready" and row["phase"]=="tool"
-                             and _local_recovery_plan(db,goal) and _current_tool_receipt(db,agent,row))
+            # Process loss before a tool or summary checkpoint can leave
+            # the same outstanding receipt in an apparently ready row.
+            ready_receipt = (row["state"]=="ready" and row["phase"] in ("tool","summarize")
+                             and _local_recovery_plan(db,goal) and not _cancelable_hold(db,agent,row))
             if ready_receipt or (row["state"] not in ("ready", "help") and not (
                     row["state"] == "held" and _cancelable_hold(db, agent, row))):
                 raise ValueError("Review the current attempt before changing the plan.")

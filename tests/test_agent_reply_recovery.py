@@ -530,6 +530,57 @@ class CurrentReplyCancellation(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
         f.t.h.llama.request.assert_called_once()
 
+    def test_local_summary_checkpoint_loss_preserves_current_receipt_even_while_ready(self):
+        f,goal,prior,current=self.prepare()
+        worker=self.cold(f.agent)
+        worker.connect(f.t.reader,reconcile=False)
+        self.assertEqual(worker.run(goal=goal)["state"],"ready")
+        with worker.store() as db:
+            row=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+            self.assertEqual((row["state"],row["phase"]),("ready","summarize"))
+            key=agent_local._step(worker.identity,row).key
+            self.assertIsNone(agent_inference.receipt(db,worker.actor,key))
+        with patch.object(agent_local.Personal,"finish",side_effect=RuntimeError("Lost summary checkpoint")):
+            self.assertRaises(RuntimeError,worker.run,goal=goal)
+        local=self.cold(f.agent)
+        with local.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,phase,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("ready","summarize","",0))
+            exact=agent_inference.receipt(db,local.actor,key)
+            self.assertEqual(exact["state"],"completed")
+            costs=tuple(db.execute("SELECT * FROM org_cost_usage WHERE usage_ref=?",(exact["usage_ref"],)).fetchone())
+        self.assertRaises(ValueError,local.reply_policy,goal,recover=False)
+        local.connect(f.t.reader,reconcile=False)
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No second tool")), \
+                patch.object(agent_models,"complete",side_effect=AssertionError("Recover exact summary")):
+            result=local.run(goal=goal)
+            self.assertEqual(result["text"],"driver")
+            self.assertEqual(result["receipt"]["usage_ref"],exact["usage_ref"])
+        with local.store() as db:
+            self.assertEqual(agent_inference.receipt(db,local.actor,key),exact)
+            self.assertEqual(tuple(db.execute("SELECT * FROM org_cost_usage WHERE usage_ref=?",
+                                              (exact["usage_ref"],)).fetchone()),costs)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
+        f.t.h.llama.request.assert_called_once()
+
+    def test_unspent_ready_local_summary_can_still_be_cancelled(self):
+        f,goal,prior,current=self.prepare()
+        worker=self.cold(f.agent)
+        worker.connect(f.t.reader,reconcile=False)
+        self.assertEqual(worker.run(goal=goal)["state"],"ready")
+        local=self.cold(f.agent)
+        original=self.accounting(local,prior)
+        with local.store() as db:
+            row=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+            self.assertEqual((row["state"],row["phase"]),("ready","summarize"))
+            self.assertIsNone(agent_inference.receipt(db,local.actor,agent_local._step(local.identity,row).key))
+        with patch.object(agent_models,"complete",side_effect=AssertionError("No canceled inference")):
+            self.assertEqual(local.reply_policy(goal,recover=False)["reply_policy"],"manual")
+            self.assertEqual(local.run()["state"],"idle")
+            self.assertEqual(local.run(goal=goal)["state"],"help")
+        self.assertEqual(self.accounting(local,prior),original)
+        f.t.h.llama.request.assert_called_once()
+
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
 class PostgresCurrentReplyCancellation(CurrentReplyCancellation):

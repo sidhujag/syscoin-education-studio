@@ -64,6 +64,63 @@ class Scenarios:
             self.assertLessEqual(work,baseline+10)
         self.assertEqual({c["id"] for c in self.dan.chat.contacts()["items"]},set(initial))
 
+    def test_coordination_replay_skips_expired_candidates_not_current_sources(self):
+        from studio import org_coord_events as coord
+        room=self.create()
+        self.invite(room,self.ada,self.bob,"expired-source")
+        stale=self.bob.chat.invitations()["items"][0]
+        original=next(e for e in self.bob.events(after=0)["events"]
+                      if e.get("coordination",{}).get("type")=="channel.invited")
+        self.assertEqual(original["coordination"]["expires"],stale["expires"])
+        self.team.now=stale["expires"]
+        before=self.bob.events(after=0)
+        self.assertNotIn(original["id"],{e["id"] for e in before["events"]})
+        with self.team.db() as db:
+            sample=db.execute("""SELECT c.payload,a.pin,a.applicant,e.member_id FROM org_coord_events c
+                JOIN org_coord_audience a ON c.event=a.event JOIN org_events e ON e.id=c.event
+                WHERE c.event=?""", (original["id"],)).fetchone()
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            count=12000
+            # The exact immutable expired payload and recipient pin, not new
+            # invitations or invented access. Scale the old delivery history.
+            db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
+                VALUES(?,?,'coordination','Coordination update','',?)""",
+                ((base+i+1,sample["member_id"],self.team.now-100) for i in range(count)))
+            db.executemany("INSERT INTO org_coord_events VALUES(?,?)",
+                ((base+i+1,sample["payload"]) for i in range(count)))
+            db.executemany("INSERT INTO org_coord_audience VALUES(?,?,?)",
+                ((sample["applicant"],base+i+1,sample["pin"]) for i in range(count)))
+        with patch.object(coord,"visible",wraps=coord.visible) as check:
+            self.assertEqual(self.bob.events(after=0),before)
+        self.assertFalse(any(original["id"]<=call.args[3]<=base+count for call in check.call_args_list))
+        # A new positive expiry remains deliverable and the old invisible
+        # rows do not advance or monopolize an offline reader's cursor.
+        self.invite(room,self.ada,self.bob,"fresh-source")
+        fresh=self.bob.chat.invitations()["items"][0]
+        page=self.bob.events(after=0)
+        current=[e for e in page["events"] if e.get("coordination",{}).get("type")=="channel.invited"]
+        self.assertEqual(len(current),1)
+        self.assertGreater(current[0]["id"],base+count)
+        self.assertEqual(current[0]["coordination"]["expires"],fresh["expires"])
+        self.assertNotIn(current[0]["id"],{e["id"] for e in self.cam.events(after=0)["events"]})
+        self.bob.acknowledge_events(page["cursor"])
+        self.assertEqual(self.bob.events()["events"],[])
+        self.bob.chat.accept(fresh,operation="fresh-accept")
+        for i in range(24):
+            self.ada.chat.post(self.ada.chat.get(room),f"Please check report {i}.",operation=f"fresh-mention-{i}",
+                               mentions=[self.ids["Bob"]])
+        # Dense current zero-expiry actions still page in their original
+        # order and carry exact source references. A withdrawn room remains
+        # inaccessible after its membership has changed.
+        items=[e for page in self.bob.event_pages(limit=7) for e in page["events"]]
+        mentions=[e for e in items if e.get("coordination",{}).get("type")=="channel.mention"]
+        self.assertEqual(len(mentions),24)
+        self.assertTrue(all(e["coordination"]["expires"]==0 for e in mentions))
+        self.assertEqual([e["id"] for e in items],sorted({e["id"] for e in items}))
+        self.bob.chat.leave(self.bob.chat.get(room),operation="leave-fresh")
+        self.assertFalse(any(e.get("coordination",{}).get("type")=="channel.mention"
+                             for page in self.bob.event_pages(limit=7) for e in page["events"]))
+
     def test_signed_contacts_and_replay_without_optional_active_index(self):
         self.bob.post(self.ids["Dan"],"A current private DM.",operation="legacy-index-dm")
         room=self.create()

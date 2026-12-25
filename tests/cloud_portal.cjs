@@ -18626,3 +18626,23 @@ for(const width of [320,1180])test("Workspace history · Back and Forward retain
   assert.ok(await p.locator("#work-back").evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const failed of [false,true])test("Member inspection · explicit return to parked status has newer focus at "+width+" failed="+failed,async t=>{
+ const {p,handlers,posts,reads}=await inspectionChat(t,width);
+ handlers["member-inspection"]=member=>inspectionReceipt(member);
+ await p.click("#member-inspection > summary");const report=p.locator("#inspection-report"),refresh=p.locator("#inspection-refresh"),status=p.locator("#inspection-status"),summary=p.locator("#member-inspection > summary");
+ await report.getByText("Agent-managed model",{exact:true}).waitFor();
+ const started=Promise.withResolvers(),pending=Promise.withResolvers();handlers["member-inspection"]=member=>{started.resolve(member);return pending.promise;};
+ const before=reads.filter(op=>op==="member-inspection").length;
+ await refresh.focus();await refresh.press("Enter");const member=await started.promise;
+ assert.ok(await status.evaluate(el=>el===document.activeElement));
+ await summary.focus();assert.ok(await summary.evaluate(el=>el===document.activeElement));
+ await status.focus();assert.ok(await status.evaluate(el=>el===document.activeElement));
+ pending.resolve(failed?{status:503,error:"Unavailable"}:inspectionReceipt(member,"lab:recovered"));
+ await refresh.waitFor({state:"visible"});await p.waitForSelector("#inspection-refresh:enabled");
+ assert.ok(await status.evaluate(el=>el===document.activeElement));assert.equal(reads.filter(op=>op==="member-inspection").length,before+1);
+ handlers["member-inspection"]=actor=>inspectionReceipt(actor,"lab:again");
+ await refresh.focus();await refresh.press("Enter");await report.getByText(/#7 · lab:again/).waitFor({state:"attached"});
+ assert.ok(await refresh.evaluate(el=>el===document.activeElement&&!el.disabled));
+ assert.deepEqual(posts,[]);
+});

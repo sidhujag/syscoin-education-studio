@@ -265,14 +265,14 @@ function report(data){
 export function memberInspection(api,member){
   const panel=$("member-inspection"),status=$("inspection-status");
   const body=$("inspection-report"),refresh=$("inspection-refresh"),pane=$("person-more");
-  let generation=0;
+  let generation=0,releaseFocus=null;
   function fullyVisible(control){
     const r=control.getBoundingClientRect(),box=pane.getBoundingClientRect();
     const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
     return r.height>0&&r.top>=Math.max(0,top)-1&&r.bottom<=Math.min(innerHeight,bottom)+1;
   }
   function clear(){
-    generation++;panel.open=false;status.textContent="";body.replaceChildren();refresh.disabled=false;
+    releaseFocus?.();generation++;panel.open=false;status.textContent="";body.replaceChildren();refresh.disabled=false;
   }
   function reset(){clear();panel.hidden=true;}
   function show(id){
@@ -289,13 +289,19 @@ export function memberInspection(api,member){
     // Disable duplicate reads without discarding the keyboard's return
     // point. A deliberate move elsewhere takes precedence over recovery.
     if(restore){status.tabIndex=-1;status.focus({preventScroll:true});}
+    let owned=restore&&document.activeElement===status;
+    const abandon=()=>{
+      owned=false;status.removeEventListener("blur",abandon);
+      if(releaseFocus===abandon)releaseFocus=null;
+    };
+    if(owned){releaseFocus=abandon;status.addEventListener("blur",abandon,{once:true});}
     refresh.disabled=true;body.replaceChildren();
     const parkedScroll=wasVisible?pane.scrollTop:0;
     let reveal=false;
     // Read the return point before changing the result. If the reader moved
     // the pane so the owned status or Refresh is clipped, keep that position
     // rather than scrolling back merely because keyboard focus is restored.
-    const ownsVisiblePosition=()=>wasVisible&&document.activeElement===status&&
+    const ownsVisiblePosition=()=>owned&&wasVisible&&document.activeElement===status&&
       (Math.abs(pane.scrollTop-parkedScroll)<1||fullyVisible(status)&&fullyVisible(refresh));
     try{
       const data=await api("member-inspection",null,"&member="+encodeURIComponent(actor));
@@ -307,9 +313,11 @@ export function memberInspection(api,member){
     }catch{
       if(current()){reveal=ownsVisiblePosition();status.textContent="Couldn’t verify this profile. Refresh to retry.";}
     }finally{
+      const returnFocus=owned&&document.activeElement===status;
+      abandon();
       if(current()){
         refresh.disabled=false;
-        if(restore&&document.activeElement===status){
+        if(returnFocus){
           refresh.focus({preventScroll:true});
           if(reveal&&!fullyVisible(refresh))refresh.scrollIntoView({block:"nearest",behavior:"instant"});
         }

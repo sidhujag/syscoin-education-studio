@@ -44,9 +44,10 @@ def _rank(route, prompt, effort):
     question = Counter(_words(query))
     if paragraphs:
         # Okapi BM25, k1=1.2, b=0.75. Longer passages get a smaller term-frequency bonus.
+        idf = {w: math.log1p((n - df[w] + 0.5)/(df[w] + 0.5)) for w in question if w in df}
         def score(v):
             length = 1.2 * (0.25 + 0.75 * v.total() / mean)
-            return sum(math.log1p((n - df[w] + 0.5)/(df[w] + 0.5)) * 2.2*v[w]/(v[w]+length)
+            return sum(idf[w] * 2.2*v[w]/(v[w]+length)
                        for w in v.keys() & question.keys())
     else:
         weights = {w: (1 + math.log((n+1)/(count+1)))**2 for w, count in df.items()}

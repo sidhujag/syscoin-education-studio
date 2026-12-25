@@ -114,6 +114,44 @@ class CloudView(TestCase):
         self.assertEqual(members["engineering"]["last_at"], NOW-10)
         self.assertIsNone(members["marketing"]["last_at"])
 
+    def test_roster_fences_old_epoch_work_without_releasing_its_receipt(self):
+        from studio import cloud_presence, org_shared_work
+        def working(db):
+            epoch = org_store.settings(db)["epoch"]
+            turn = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
+                VALUES('engineering',?,?,?,'fixture','working','Org worker 1')""",
+                (epoch,NOW-1,NOW+60)).lastrowid
+            cloud_presence._mark(db,"engineering","turn",turn,"Thinking")
+            return turn
+        def roster(owner=False):
+            snapshot=cloud_view.snapshot(self.swarm,NOW,owner=owner)
+            return next(person for person in snapshot["members"] if person["id"]=="engineering")
+        with org_store.database(self.path, write=True) as db:
+            db.execute("UPDATE org_control SET enabled=1")
+            old=working(db)
+        self.assertTrue(roster()["working"])
+        self.assertEqual(roster(True)["live"],[dict(label="Thinking")])
+        with org_store.database(self.path, write=True) as db:
+            org_shared_work.change(db,NOW,"Review the new build.",True)
+            self.assertEqual(cloud_presence.read(db,NOW),{})
+        # Goal changes advance the authorization epoch. An unresolved old
+        # attempt can retain its receipt for billing, but isn't current work.
+        self.assertFalse(roster()["working"])
+        self.assertFalse(roster(True)["working"])
+        self.assertNotIn("live",roster(True))
+        with org_store.database(self.path) as db:
+            self.assertEqual(tuple(db.execute("SELECT status,epoch,deadline FROM org_turns WHERE id=?",
+                                              (old,)).fetchone()),("working",0,NOW+60))
+        with org_store.database(self.path,write=True) as db:
+            org_store.interrupt(db,NOW,"engineering")
+            new=working(db)
+        self.assertTrue(roster()["working"])
+        self.assertEqual(roster(True)["live"],[dict(label="Thinking")])
+        with org_store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_turns SET deadline=? WHERE id=?",(NOW,new))
+        self.assertFalse(roster()["working"])
+        self.assertNotIn("live",roster(True))
+
     def test_rolling_total_counts_all_calls_without_identifying_voice_participants(self):
         with org_store.database(self.path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1,version=3,budget=96,reserve=24,goal=?,issue=?",

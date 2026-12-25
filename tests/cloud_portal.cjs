@@ -27354,10 +27354,10 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
      // Wait for actual delivery, not merely a synchronous offset change.
      await p.waitForFunction(y=>mediaResize.scrolls.includes(y),rotated.y-1);
      if(reordered){
-       // Deterministic CDP ordering pressure: a trusted wheel carries an
-       // input timestamp from before this native scroll sample, delivered
-       // after it. Choose the age from the unpatched clock, so CPU contention
-       // cannot turn the legitimate ordering test into the expired case.
+       // Deliberately sample a raw write, then deliver a trusted CDP wheel
+       // with an earlier input timestamp. This tests the ambiguous case's
+       // bounded closer-to-boundary policy, not inferred wheel causation.
+       // Choose age from the unpatched clock, independent of CPU contention.
        earlierInput=await p.evaluate(({y,age})=>{
          const sample=mediaResize.events.find(e=>e.type==="scroll"&&e.y===y);
          return (performance.timeOrigin+sample.stamp-age)/1000;

@@ -65,6 +65,24 @@ export function elementPlacement(target){
     full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
 }
 
+// Unrounded distance from a known sole flow child's rendered end to the
+// pane's padding edge. Other rendered children or horizontal overflow make
+// that extent ambiguous; never probe by changing the reader's scroll.
+export function renderedEndGap(port,content){
+  if(!port||!content||content.parentElement!==port||port.scrollWidth>port.clientWidth||
+     [...port.children].some(el=>el!==content&&getComputedStyle(el).display!=="none")||
+     !port.getClientRects().length||!content.getClientRects().length)return null;
+  const style=getComputedStyle(port),flow=getComputedStyle(content);
+  if(flow.position!=="static"||flow.cssFloat!=="none")return null;
+  const bounds=port.getBoundingClientRect(),rect=content.getBoundingClientRect();
+  const gap=rect.bottom+parseFloat(flow.marginBottom)+parseFloat(style.paddingBottom)-
+    (bounds.bottom-parseFloat(style.borderBottomWidth));
+  // Separately rounded CSSOM dimensions can disagree by a pixel, but
+  // not by a second layout's unmeasured descendant overflow.
+  const limit=Math.max(0,port.scrollHeight-port.clientHeight);
+  return Number.isFinite(gap)&&Math.abs(port.scrollTop+gap-limit)<=1?gap:null;
+}
+
 // Page within an oversized highlighted option without changing its selection.
 export function pageListOption(list,option,direction){
   const r=option?.getBoundingClientRect(),box=list.getBoundingClientRect();

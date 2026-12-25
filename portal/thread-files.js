@@ -1,4 +1,4 @@
-import {node,citation,showProgress,watchReaderScroll} from "./ui.js";
+import {node,citation,showProgress,watchReaderScroll,renderedEndGap} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
@@ -171,23 +171,19 @@ export function threadFiles({root,api,name,jump}){
   }
   function adoptBoundaryRounding(parked,next){
     const step=parked.scroll-next.scroll;
-    if(!atClampedEnd(parked,next)||step<=0||step>1||root.childElementCount!==1||
-       shell.parentElement!==root||root.scrollWidth>root.clientWidth)return;
-    // CSSOM scrollHeight/clientHeight round separately. For this single
-    // flow shell, use its unrounded rendered end and the pane's padding
-    // edge. Treat a step closer to that edge as reaching the boundary,
+    if(!atClampedEnd(parked,next)||step<=0||step>1)return;
+    // CSSOM scrollHeight/clientHeight round separately. Treat a step
+    // closer to the unrounded rendered end as reaching the boundary,
     // not as departing from it. A near-end step away is different.
-    const style=getComputedStyle(root),bounds=root.getBoundingClientRect(),content=shell.getBoundingClientRect();
-    const gap=content.bottom+parseFloat(getComputedStyle(shell).marginBottom)+parseFloat(style.paddingBottom)-
-      (bounds.bottom-parseFloat(style.borderBottomWidth));
-    if(Math.abs(gap)<Math.abs(gap-step))parked.scroll=next.scroll;
+    const gap=renderedEndGap(root,shell);
+    if(gap!==null&&Math.abs(gap)<Math.abs(gap-step))parked.scroll=next.scroll;
   }
   const boundaryWheelWindow=500; // Same bounded wheel-motion window as watchReaderScroll.
   function acceptReaderGesture(parked,event,dir,from,sample){
     // A trusted outward wheel at a resize clamp can round backwards one
     // CSS pixel. The compositor may move before or after wheel delivery.
-    // An already sampled raw move is only linked if input creation preceded
-    // that exact native scroll sample (not merely because it is near the end).
+    // Apply the same boundary policy to an already sampled raw move only
+    // if input creation preceded that exact sample; ordering is not proof of cause.
     parked.outward=null;
     if(parked.clampEnd===null||!(dir>0)||event.defaultPrevented)return true;
     const next=panePosition();

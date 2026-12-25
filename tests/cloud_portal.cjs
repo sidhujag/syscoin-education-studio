@@ -843,10 +843,10 @@ for(const width of [320,1180])test("Public receipts · focused project heading r
  const resources=p.locator("#resources > summary");assert.ok(await resources.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight),await p.evaluate(()=>document.activeElement.tagName));assert.deepEqual(posts,[]);
 });
 for(const width of [320,1180])test("Community focus · delayed explicit Refresh respects deliberate outside move on success and failure at "+width,async t=>{
- const {p,refresh,handlers,fresh,panel,posts}=await communityRefreshFixture(t,width),outside=p.locator("#workspace-work"),heading=p.locator("#community > summary");
+ const {p,refresh,handlers,fresh,panel,posts}=await communityRefreshFixture(t,width),outside=p.locator("#work-back"),heading=p.locator("#community > summary");
  for(const failure of [false,true]){
    const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return pending.promise;};
-   await refresh.focus();await p.keyboard.press("Enter");await started.promise;await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+   await refresh.focus();await p.keyboard.press("Enter");await started.promise;await outside.focus();assert.ok(await outside.isVisible()&&await outside.evaluate(el=>el===document.activeElement));
    // A deliberate move back to the parking disclosure is still a newer focus.
    if(failure)await heading.focus();
    pending.resolve(failure?{status:503,error:"Unavailable"}:fresh());await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
@@ -857,7 +857,7 @@ for(const width of [320,1180])test("Community focus · delayed explicit Refresh 
 for(const width of [320,1180])test("Community focus · delayed passive redraw preserves deliberately moved focus at "+width,async t=>{
  const {p,refresh,handlers,projects,fresh,panel,posts}=await communityRefreshFixture(t,width);await refresh.focus();await pauseAfterSetup(p);
  const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return pending.promise;};
- const tick=p.clock.fastForward(23000);await started.promise;const outside=p.locator("#workspace-work");await outside.focus();
+ const tick=p.clock.fastForward(23000);await started.promise;const outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.isVisible()&&await outside.evaluate(el=>el===document.activeElement));
  projects.push({id:"other",kind:"general",label:"Unrelated cohort",brief:"Ordinary feedback.",start:now-5,initial_end:now+50,end:now+100,members:[],evidence:[]});
  handlers.community=fresh;pending.resolve(fresh());await tick;await panel.getByText("Unrelated cohort",{exact:true}).waitFor();assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
 });

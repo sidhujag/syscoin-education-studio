@@ -1750,7 +1750,7 @@ test("A withdrawn decision closes its source and cannot be submitted",async t=>{
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Identify same-subject messages and restore batches at "+width,async t=>{
+for(const width of [320,1180])test("Historical Trash batches restore exact members without retired poll controls at "+width,async t=>{
   const {p,open,handlers,posts}=await inboxFixture(t,width);
   handlers.inbox=()=>({unread:0,latest:[]});
   const recipients=["eng","dev-1"];
@@ -1761,15 +1761,13 @@ for(const width of [320,1180])test("Identify same-subject messages and restore b
     rooms:0,posts:1,id:"batch-"+n}))});
   await open("/#activity");await p.click("#open-inbox");await p.click("#organize>summary");
   const section=p.locator("#cleanup-results");
-  const choose=section.getByRole("checkbox",{name:/Aster → Alex Reed.*#22/});
-  await choose.check();
-  await section.getByRole("button",{name:"Move 1 to Trash"}).click();
-  await p.waitForFunction(()=>document.querySelector("#cleanup-results input:not(:disabled)")!==null);
+  await section.getByRole("button",{name:/Restore 1 message.*Aster → Sam.*#11/}).waitFor();
+  assert.equal(await section.getByRole("checkbox").count(),0);
+  assert.equal(await section.getByRole("button",{name:/Move .*Trash/}).count(),0);
   assert.equal(await section.evaluate(e=>e.scrollWidth-e.clientWidth),0);
   await section.getByRole("button",{name:/Restore 1 message.*Aster → Sam.*#11/}).click();
-  await p.waitForFunction(()=>document.querySelector("#cleanup-results input:not(:disabled)")!==null);
-  assert.deepEqual(posts,[{op:"cleanup",body:{digest:"reviewed",selected:["message:22"]}},
-                          {op:"cleanup",body:{restore:"batch-0"}}]);
+  await section.getByRole("button",{name:/Restore 1 message.*Aster → Sam.*#11/}).waitFor();
+  assert.deepEqual(posts,[{op:"cleanup",body:{restore:"batch-0"}}]);
 });
 
 test("Inbox opens a buried mention before reading it and preserves counts beyond 64 threads",async t=>{
@@ -6492,7 +6490,7 @@ for(const width of [320,1180]){
         empty_archives:deleted?remaining:original};
     };
     const panel=await openEmptyArchives(p,open),area=p.locator("#cleanup-results");
-    await area.getByRole("checkbox",{name:/Other check/}).check();
+    assert.equal(await area.getByRole("checkbox",{name:/Other check/}).count(),0);
     await area.getByText("Quiet channels (1)").click();
     await area.getByText("Select all quiet channels").click();
     const button=panel.getByRole("button",{name:/Delete selected/});
@@ -6513,7 +6511,7 @@ for(const width of [320,1180]){
     await area.getByText("Empty archives (3)",{exact:true}).waitFor();
     assert.deepEqual(posts[1],{op:"cleanup",body:{restore:"batch-7"}});
     assert.equal(posts.length,2);
-    await area.getByText("1 matching reminder").waitFor();
+    assert.equal(await area.getByText("1 matching reminder").count(),0);
   });
 
   test("Empty archives delete all uses the full count across pages at "+width,async t=>{

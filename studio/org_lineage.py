@@ -208,7 +208,6 @@ class Inputs:
         self.note_ids = ()
         self.focus_source = None
         self.sessions = []
-        self.service_receipts = []
         self.usage_prices = None
         self.review_events = set()
         self.group_titles = set()
@@ -286,10 +285,6 @@ class Inputs:
             # Only prices in the original snapshot matter. The current
             # send, its helpers and later unrelated work are new usages.
             if earlier and not earlier.items() <= org_cost_sources.usage_prices(db,kinds).items():
-                return False
-        if self.service_receipts:
-            from . import org_service_receipts
-            if not org_service_receipts.current(db,now,self.service_receipts):
                 return False
         if self.access_views:
             from . import org_access

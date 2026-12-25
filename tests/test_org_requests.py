@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import cloud_requests, cloud_services, model, org_delivery, org_grants, org_knowledge, org_requests, org_store as store
+from studio import cloud_requests, cloud_services, org_grants, org_requests, org_store as store
 from tests import seeded_roster
 
 
@@ -54,6 +54,18 @@ class Requests(TestCase):
         self.spend=25
         self.update("UPDATE org_control SET enabled=1")
 
+    def use_workspace(self,pool):
+        from studio import pg_workspace
+        with patch.object(pg_workspace,"_initial_image",return_value=self.path.read_bytes()):
+            self.path=self.swarm.db_path=pg_workspace.Workspace(pool,None)
+
+    def restart(self,now=None):
+        from studio import pg_workspace
+        if isinstance(self.path,pg_workspace.Workspace):
+            self.path=self.swarm.db_path=pg_workspace.Workspace(self.path.pool,None)
+        else:
+            seeded_roster.init(self.path,self.now if now is None else now)
+
     def exchange(self,*_):
         self.calls+=1
         self.callback()
@@ -87,81 +99,40 @@ class Requests(TestCase):
             key=store.event(db,self.now,"owner","message","Question",QUESTION,peer=actor,notify=True)
             return dict(sender="owner",kind="message",body=QUESTION,id=key)
 
-    def offer(self,actor=ACTOR,**context):
+    def inventory(self,actor=ACTOR):
         with store.database(self.path) as db:
             db.execute("PRAGMA query_only=ON")
-            context.setdefault("you",{"id":actor})
-            schema=dict(type="object",properties={},required=[],additionalProperties=False)
-            org_requests.offer(db,store.member(db,actor),context,schema,self.now)
-            if "services" in context:
-                self.assertTrue(model._matches({"service_request":None},schema))
-            return context
+            choices=org_requests.discover(db,actor,self.now)
+            return {"services":choices} if choices else {}
 
-    def submit(self,context=None,actor=ACTOR,**values):
-        item=dict(target=self.target,action="send",operation="check",arguments='{"id":"private-input"}',
-                  question=0,recipe="")
-        item.update(values)
-        if context is None:
-            context=self.offer(actor)
+    def seed(self,actor=ACTOR,arguments='{"id":"private-input"}',question=0):
+        """Historical fixture only: create an old ledger row without a hosted turn."""
         with store.database(self.path,write=True) as db:
-            return org_requests.apply(db,store.member(db,actor),context,dict(service_request=item),self.now)
+            choices=org_requests.discover(db,actor,self.now,self.target)
+            if not choices:
+                return "held"
+            selected,=choices
+            plan,encoded=org_requests.prepare(selected,"check",json.loads(arguments))
+            org_requests._install(db)
+            request="historical:"+org_requests._key(actor,db.execute(
+                "SELECT count(*) FROM org_service_requests").fetchone()[0])
+            key=org_requests.enqueue(db,self.now,store.member(db,actor),selected,plan,encoded,request,question or None)
+            return "queued" if key else "held"
 
     def tick(self):
         return cloud_requests.tick(self.service,lambda:self.now)
 
     def status(self,actor=ACTOR):
         with store.database(self.path) as db:
-            return org_requests.status(db,actor)
-
-    def test_granted_team_preview_recipe_and_denied_shared_requests(self):
-        self.assertNotIn("services",self.offer())
-        self.assertFalse(self.tick())
-        self.permit(actor="engineering",team=True)
-        self.assertNotIn("services",self.offer("marketing"))
-        for context in (dict(simulation=True),dict(group_request={"posts":[1]}),
-                        dict(voice_request={"source":"Meet"})):
-            self.assertNotIn("services",self.offer(**context))
-        offer=self.offer()
-        self.assertIn("check",str(offer["services"]))
-        self.assertIn("No request sent",self.submit(offer,operation="GET /items/{id}",action="preview"))
-        for args in ('{"id":"a","id":"b"}','{"other":"x"}','[]','{'):
-            self.assertIn("held",self.submit(offer,action="preview",arguments=args))
-        self.assertIn("Shared recipe",self.submit(action="share",arguments="{}",recipe="Use a short example."))
-        self.assertIn("held",self.submit(action="share",recipe="Do not copy my arguments."))
-        with store.database(self.path) as db:
-            notes=org_knowledge.search(db,"short example",sector="engineering",member_id="rpc")
-            self.assertIn("short example",str(notes))
-            self.assertNotIn("private-input",str(notes))
-        self.assertEqual(self.rows("SELECT count(*) FROM org_grant_claims"),[(0,)])
-        self.assertEqual(self.calls,0)
+            return [dict(r,response=json.loads(r["response"]) if r["response"] else None) for r in db.execute("""
+                SELECT r.*,c.spent_micros FROM org_service_requests r JOIN org_grant_claims c ON r.claim=c.id
+                WHERE r.actor=? ORDER BY r.id DESC""",(actor,))]
 
 
-    def expire_dispatch(self):
-        self.now+=121
-        self.assertTrue(self.tick())
-        item,=self.status()
-        self.assertEqual((item["state"],item["spent_micros"]),("unknown",None))
-        self.assertIsNotNone(item["notice"])
-        return item["notice"]
-
-
-    def test_private_service_menu_preserves_complete_operations(self):
-        self.permit()
-        info=self.offer()["services"][0]
-        original=info["operations"][0]
-        info["operations"]=[dict(original,operation=f"status{i}",path="/"+("a"*600)) for i in range(16)]
-        seen=set()
-        for turn in range(16):
-            menu=org_requests._menu([info],turn)
-            self.assertLessEqual(len(store.compact(menu).encode()),8192)
-            for op in menu[0]["operations"]:
-                self.assertIn(op,info["operations"])
-                seen.add(op["operation"])
-        self.assertEqual(len(seen),16)
 
     def test_retired_queued_request_is_held_without_provider_or_data(self):
         self.permit()
-        self.assertIn("queued",self.submit())
+        self.assertIn("queued",self.seed())
         self.assertFalse(self.tick()) # no new historical dispatch on old active epoch
         self.update("UPDATE org_control SET enabled=0,epoch=epoch+1")
         self.assertTrue(self.tick())
@@ -173,7 +144,7 @@ class Requests(TestCase):
 
     def test_historical_in_flight_expiry_preserves_unknown_reservation_without_retry(self):
         self.permit()
-        self.assertIn("queued",self.submit())
+        self.assertIn("queued",self.seed())
         # An earlier process crossed a dispatch boundary before retirement.
         self.update("UPDATE org_service_requests SET state='dispatch',deadline=?",self.now+120)
         self.update("UPDATE org_control SET enabled=0,epoch=epoch+1")
@@ -186,3 +157,10 @@ class Requests(TestCase):
         self.assertEqual(self.calls,0)
         with store.database(self.path) as db:
             self.assertEqual(tuple(org_grants._usage(db,self.now,self.grant["id"])),(0,80,1))
+
+class PostgresRequests(Requests):
+    def setUp(self):
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        super().setUp()
+        self.use_workspace(pool)

@@ -12,8 +12,14 @@ class HistoricalSources(TestCase):
         self.addCleanup(f.doCleanups)
         f.setUp()
         f.permit(managed=True)
-        offer = f.offer(session_offer={"historical":True})
-        self.assertTrue(offer["services"][0]["managed"])
+        # Explicit historical assignment offer, selected from its exact
+        # current grant. No hosted model context is manufactured.
+        from studio import org_grants
+        offer=f.inventory()
+        with store.database(f.path) as db:
+            self.assertIn(f.grant["id"],org_grants.managed(db))
+        self.assertEqual(offer["services"][0]["grant_id"],f.grant["id"])
+        offer["services"][0]["managed"]=True
         with store.database(f.path,write=True) as db:
             historical_sessions.install(db)
             who=store.member(db,ACTOR)

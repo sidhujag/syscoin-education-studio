@@ -39,11 +39,15 @@ class PassReceipts(TestCase):
                 return maker.publish(dict(recipe(root),format="tool",title=artifact["name"],artifact=artifact),
                                      grant=grant,operation=op)["id"]
 
+            third_method=dict(first_method,name="Third checked method",source=module(
+                "(drop (i32.const 5678)) (memory.copy (i32.const 32768) "
+                "(i32.const 0) (local.get 0)) (local.get 0)"))
             first,second=publish(first_method,"first-method"),publish(second_method,"second-method")
+            third=publish(third_method,"third-method")
             cells=[dict(input=f"Check {i}",output=f"Check {i}") for i in range(2)]
 
             def approve(operation):
-                work.approve(agent,operation=operation,objective=team.goal,topic="Build checks",calls=0,batches=2,
+                work.approve(agent,operation=operation,objective=team.goal,topic="Build checks",calls=0,batches=3,
                              cases=[dict(input="New example",output="New example")],checks=cells,
                              share=True,transport=transport)
 
@@ -157,6 +161,29 @@ class PassReceipts(TestCase):
                 self.assertLess(measure(study,{first,second}),small+30)
                 self.assertEqual(runner.call_count,2)
 
+                # A new genuine pass publication with the index already
+                # installed must not submit repeated schema DDL.
+                self.assertEqual(study.consider(study.public[third],0),"ready")
+                trace=[]
+                original_store=agent.store
+                @contextmanager
+                def traced(*args,**kwargs):
+                    with original_store(*args,**kwargs) as db:
+                        db.set_trace_callback(trace.append)
+                        try:yield db
+                        finally:db.set_trace_callback(None)
+                with patch.object(agent,"store",traced):
+                    self.assertEqual(current().send(),"ready")
+                self.assertTrue(any("INSERT INTO peer_outbox" in query for query in trace))
+                self.assertFalse(any("CREATE INDEX" in query and agent_peers._PASS_INDEX in query for query in trace))
+                study=current()
+                self.assertEqual(study.checked(),{first,second,third})
+                self.assertEqual(runner.call_count,3)
+                reader=agent_peers.Client(agent,transport)
+                third_pass=next(r["id"] for r in study.public.values() if r["target"]==third and r["result"]=="pass")
+                reader.withdraw(third_pass,grant=study.binding["grant"],operation="withdraw-third")
+                study=current()
+
                 # The current signed board can withdraw the exact pass. A
                 # suspended local validation also cannot open an older receipt.
                 pass_id=next(r["id"] for r in study.public.values() if r["target"]==first and r["result"]=="pass")
@@ -174,7 +201,7 @@ class PassReceipts(TestCase):
                     current()
                 approve("new-grant")
                 measure(current("new-grant"),set())
-                self.assertEqual(runner.call_count,2)
+                self.assertEqual(runner.call_count,3)
             team.service.swarm.org_api_request.assert_not_called()
             print("Study current pass SQL VM ticks:",small,mature,old)
 

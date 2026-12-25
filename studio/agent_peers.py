@@ -70,10 +70,12 @@ _PASS_INDEX = "peer_outbox_current_pass"
 def _index_passes(db):
     # Install only with a new local publication intent. A read-only replay
     # from an older store can keep using the original receipt query.
-    db.execute(f"""CREATE INDEX IF NOT EXISTS {_PASS_INDEX} ON peer_outbox(
-        workspace,reference,json_extract(payload,'$.grant'),
-        json_extract(payload,'$.item.target'),json_extract(payload,'$.item.receipt'))
-        WHERE json_extract(payload,'$.item.result')='pass'""")
+    if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+        AND name=? AND tbl_name='peer_outbox'""",(_PASS_INDEX,)).fetchone():
+        db.execute(f"""CREATE INDEX IF NOT EXISTS {_PASS_INDEX} ON peer_outbox(
+            workspace,reference,json_extract(payload,'$.grant'),
+            json_extract(payload,'$.item.target'),json_extract(payload,'$.item.receipt'))
+            WHERE json_extract(payload,'$.item.result')='pass'""")
 
 
 class Client(arrival.Connection):

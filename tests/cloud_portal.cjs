@@ -1139,6 +1139,75 @@ for(const width of [320,1180])test("Community focus · passive unrelated project
  await p.clock.fastForward(23000);await panel.getByText("Unrelated cohort",{exact:true}).waitFor();assert.ok(!await old.evaluate(el=>el.isConnected));
  assert.ok(await refresh.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.tagName));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["stationary","wheel","raw","offscreen","clipped","wheel return","raw return","key","touch","newer Tab","resize stationary","resize reader","boundary"])test("Community manual reader context · "+mode+" at "+width,async t=>{
+ const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width);
+ const refresh=panel.getByRole("button",{name:"Refresh projects",exact:true}),parking=p.locator("#community > summary");
+ if(mode==="boundary")await p.setViewportSize({width,height:600});
+ await refresh.evaluate((el,mode)=>{
+   el.scrollIntoView({block:mode.endsWith("return")?"end":"center",behavior:"instant"});
+   if(mode.endsWith("return"))scrollBy({top:Math.ceil(el.getBoundingClientRect().bottom-innerHeight)+2,behavior:"instant"});
+   el.focus({preventScroll:true});
+ },mode);
+ if(mode==="offscreen")await summary(12).evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ if(mode==="clipped")await refresh.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
+ if(mode==="boundary")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.textContent?.trim().slice(0,70),y:scrollY,top:r.top,bottom:r.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=-.5&&r.bottom<=innerHeight+.5,max:document.documentElement.scrollHeight-innerHeight,tab:a.tabIndex};});
+ const before=await geometry();assert.ok(["offscreen","clipped"].includes(mode)?!before.full:before.hit&&before.full,JSON.stringify(before));
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return pending.promise;};
+ const count=reads.filter(op=>op==="community").length;
+ await p.evaluate(()=>{window.communityManualReveals=[];const old=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest("#community"))communityManualReveals.push(this.textContent?.trim().slice(0,50));return old.apply(this,args);};});
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await parking.evaluate(el=>el===document.activeElement));assert.ok(await panel.evaluate(el=>el.inert));
+ const parked=await geometry(),parkTab=await parking.evaluate(el=>({tab:el.tabIndex,attr:el.getAttribute("tabindex")}));
+ if(mode.includes("resize")){await p.setViewportSize({width:width===320?568:320,height:300});await p.waitForTimeout(150);}
+ const resized=await geometry();
+ if(["wheel","resize reader","wheel return"].includes(mode)){
+   await p.mouse.move(6,160);await p.mouse.wheel(0,180);await p.waitForFunction(y=>scrollY>y,resized.y);await p.waitForTimeout(150);
+   if(mode.endsWith("return")){const delta=(await geometry()).y-resized.y;await p.mouse.wheel(0,-delta);await p.waitForFunction(y=>scrollY===y,resized.y);await p.waitForTimeout(150);}
+ }
+ if(mode.startsWith("raw")){
+   await p.evaluate(()=>scrollBy({top:180,behavior:"instant"}));await p.waitForFunction(y=>scrollY>y,resized.y);await p.waitForTimeout(150);
+   if(mode.endsWith("return")){await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),resized.y);await p.waitForTimeout(150);}
+ }
+ if(mode==="key"){await p.keyboard.press("PageDown");await p.waitForFunction(y=>scrollY>y,resized.y);await p.waitForTimeout(150);}
+ if(mode==="touch"){
+   const cdp=await p.context().newCDPSession(p);if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+   const send=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:145,y}]});
+   await send("touchStart",245);for(const y of [220,190,160,130,100]){await send("touchMove",y);await p.waitForTimeout(60);}await send("touchEnd");await cdp.detach();
+   await p.waitForFunction(y=>scrollY>y,resized.y);await p.waitForTimeout(300);
+ }
+ if(mode==="boundary"){assert.equal(resized.y,0);await p.mouse.move(6,160);await p.mouse.wheel(0,-10000);await p.waitForTimeout(150);assert.equal((await geometry()).y,0);}
+ let newer;if(mode==="newer Tab"){await p.keyboard.press("Tab");newer=await p.evaluateHandle(()=>document.activeElement);assert.ok(await newer.evaluate(el=>el!==document.querySelector("#community > summary")));}
+ const chosen=await geometry(),revealsAtChoice=await p.evaluate(()=>communityManualReveals.length);
+ const failure=["wheel","wheel return","raw return","resize stationary","boundary"].includes(mode);
+ const visibleMarker=await p.evaluate(()=>{
+   const candidates=[document.querySelector("#community > summary"),...document.querySelectorAll("#community-panel > [data-project] > summary")];
+   // The panel is inert while this read is pending, but its visible rows
+   // remain the reader's visual anchors (not pointer hit targets).
+   for(const el of candidates){const r=el.getBoundingClientRect();if(r.height>0&&r.top>=0&&r.bottom<=innerHeight)return {id:el.parentElement.dataset.project||"outer",text:el.textContent,top:r.top};}
+   return null;
+ });
+ pending.resolve(failure?{status:503,error:"Unavailable"}:{owner:false,can_invite:false,now,projects});
+ if(failure)await panel.getByText(/Could not refresh projects/).waitFor();await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ const after=await geometry(),reveals=await p.evaluate(()=>communityManualReveals);
+ console.log("COMMUNITY_MANUAL_READER",JSON.stringify({width,mode,before,parked,resized,chosen,after,revealsAtChoice,reveals,parkTab}));
+ assert.equal(parkTab.tab,0);assert.equal(parkTab.attr,null);
+ if(newer)assert.ok(await newer.evaluate(el=>el===document.activeElement));else assert.ok(await refresh.evaluate(el=>el===document.activeElement));
+ if(["offscreen","clipped"].includes(mode))assert.equal(parked.y,before.y,JSON.stringify({before,parked}));
+ if(["offscreen","clipped","wheel","raw","resize reader","newer Tab","wheel return","raw return","key","touch"].includes(mode)){
+   // A read warning can insert above the same reader content. Browser
+   // anchoring may compensate by its exact height without a forced reveal.
+   if(failure){
+     assert.ok(visibleMarker,JSON.stringify(chosen));
+     const marker=visibleMarker.id==="outer"?parking:panel.locator(`[data-project="${visibleMarker.id}"] > summary`);
+     const current=await marker.evaluate(el=>({text:el.textContent,top:el.getBoundingClientRect().top}));
+     assert.equal(current.text,visibleMarker.text);assert.ok(Math.abs(current.top-visibleMarker.top)<=1,JSON.stringify({visibleMarker,current,chosen,after}));
+   }else assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
+   assert.equal(reveals.length,revealsAtChoice);
+ }else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Public receipts · focused project heading returns to Resources when final receipt disappears at "+width,async t=>{
  const {p,inventory,posts}=await resourcesPage(t,{width});inventory.servers.sequencer.configured=true;
  const channel={provider:"folder",destination:"Local folder 1234",handle:"Education",account_state:"ready",account_id:"42",revision:1,operator:"eng",id:1,mode:"media",author:"eng",state:"verified",counters:{}};

@@ -54,6 +54,52 @@ class ImageTool(TestCase):
             self.assertIsNone(ai.receipt(db, self.agent.actor, "no-decoder"))
             self.assertEqual(tuple(ai._window(db, "personal", agent_local.now())), (0,0,0))
 
+    def test_native_png_decoder_missing_while_encoder_is_present_never_dispatches(self):
+        from PIL import Image, features
+        capability, = self.options()
+        # Pillow's zlib feature checks the encoder, not the decoder.
+        with patch.object(Image.core, "zip_decoder", None):
+            self.assertTrue(features.check_codec("zlib"))
+            with patch.object(agent_image, "_provider", return_value=(png((10,20,30)), (120,700))) as provider:
+                receipt = self.generate("missing-native-decoder", capability=capability)
+                self.assertEqual(receipt["state"], "held")
+                self.assertEqual(self.options(), [])
+                provider.assert_not_called()
+        with self.agent.store() as db:
+            self.assertIsNone(ai.receipt(db, self.agent.actor, "missing-native-decoder"))
+            self.assertEqual(tuple(ai._window(db, "personal", agent_local.now())), (0,0,0))
+
+    def test_cached_png_proof_rechecks_a_replaced_broken_native_decoder(self):
+        from PIL import Image
+        capability, = self.options()
+        with patch.object(Image.core, "zip_decoder", side_effect=OSError("broken decoder")) as broken:
+            self.assertEqual(self.options(), [])
+            self.assertGreater(broken.call_count, 0)
+            with patch.object(agent_image, "_provider") as provider:
+                self.assertEqual(self.generate("broken-native-decoder", capability=capability)["state"], "held")
+                provider.assert_not_called()
+        self.assertEqual(self.options(), [capability])
+        with self.agent.store() as db:
+            self.assertIsNone(ai.receipt(db, self.agent.actor, "broken-native-decoder"))
+
+    def test_already_normalized_asset_survives_local_decoder_loss_during_settlement(self):
+        capability, = self.options()
+        normalize = agent_image._normalize
+        with patch.object(agent_image, "_decoder", wraps=agent_image._decoder) as decoder:
+            def lose_after_decode(raw, size):
+                asset = normalize(raw, size)
+                decoder.return_value = None
+                return asset
+            with patch.object(agent_image, "_normalize", side_effect=lose_after_decode), patch.object(
+                    agent_image, "_provider", return_value=(png((10,20,30)), (120,700))) as provider:
+                receipt = self.generate("decoded", capability=capability)
+                self.assertEqual(receipt["state"], "completed")
+                self.assertEqual(__import__("hashlib").sha256(self.agent.images.read(receipt)).hexdigest(),
+                                 receipt["text"])
+                self.assertEqual(self.options(), [])
+                self.assertEqual(self.generate("decoded", capability=capability), receipt)
+                provider.assert_called_once()
+
     def test_decoder_loss_after_connect_stops_post_and_settles_zero_dispatch(self):
         capability, = self.options()
         conn = MagicMock()

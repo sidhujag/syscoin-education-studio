@@ -1,5 +1,6 @@
 """One paid image tool call, one private immutable asset; never a publishing authority."""
 from base64 import b64decode, b64encode
+from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -70,14 +71,31 @@ def _space(db):
             or db.execute("SELECT coalesce(sum(length(bytes)),0) FROM agent_image_assets").fetchone()[0]<=15*_LIMIT)
 
 
+@lru_cache(maxsize=1)
+def _png_roundtrip(Image, _encoder, _decoder, _opener, _saver):
+    """Cache only a successful tiny roundtrip on these exact codec handlers."""
+    pixel = (17, 31, 53)
+    with BytesIO() as data, Image.new("RGB", (1, 1), pixel) as sample:
+        sample.save(data, format="PNG")
+        data.seek(0)
+        with Image.open(data, formats=("PNG",)) as result:
+            result.load()
+            if (result.mode, result.size, result.getpixel((0, 0))) != ("RGB", (1, 1), pixel):
+                raise ValueError("Local PNG roundtrip failed.")
+
+
 def _decoder():
     """Optional local PNG support must be usable before any paid request."""
     try:
-        from PIL import Image, PngImagePlugin, features
-        if (features.check_codec("zlib") and PngImagePlugin.PngImageFile.format in Image.OPEN
-                and PngImagePlugin.PngImageFile.format in Image.SAVE):
+        from PIL import Image, PngImagePlugin
+        kind = PngImagePlugin.PngImageFile.format
+        encoder, decoder = Image.core.zip_encoder, Image.core.zip_decoder
+        if callable(encoder) and callable(decoder):
+            # A changed native or registered handler must prove itself again.
+            # A missing or replaced handler cannot reuse a cached success.
+            _png_roundtrip(Image, encoder, decoder, Image.OPEN[kind], Image.SAVE[kind])
             return Image
-    except (ImportError, OSError, AttributeError):
+    except Exception:
         pass
     return None
 
@@ -410,7 +428,7 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
         return ((not before_send or before_send(tx))
                 and tuple(tx.execute("SELECT epoch,paused FROM person").fetchone())==(epoch,0)
                 and tx.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(agent.actor,route)).fetchone()==grant
-                and ai._ready(tx,grant) and _decoder() is not None
+                and ai._ready(tx,grant)
                 and _profile(route,action)=={k:capability[k] for k in (_EDIT_FIELDS if source else _FIELDS)}
                 and (not source or _source_current(tx,agent.actor,source)))
     state,reason,asset,counts,estimate="unknown","No confirmed image receipt.",None,None,None
@@ -433,7 +451,7 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
             still_current=False
     def before_provider():
         with agent.store() as db:
-            return bool(current(db) and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
+            return bool(current(db) and _decoder() is not None and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
                 AND digest=? AND state='unknown' AND ended IS NULL""",(agent.actor,operation,stamp)).fetchone())
     valid=still_current and before_provider()
     if not valid:

@@ -1,5 +1,4 @@
 """Load the versioned Syscoin reading list included in a deployment."""
-import codecs
 import json
 import re
 import urllib.parse
@@ -52,14 +51,22 @@ def _load_catalog(source_dir):
             excerpt_path = (directory / entry["path"]).resolve()
             if not excerpt_path.is_relative_to(directory) or not excerpt_path.is_file():
                 raise ValueError("Source excerpts must be files within the source directory.")
-            with excerpt_path.open("rb") as excerpt:
-                raw = excerpt.read(MAX_SOURCE_BYTES + 1)
-            # A bounded excerpt must remain literal source text. If the byte
-            # limit cuts a UTF-8 character, omit that incomplete final character
-            # instead of inventing a replacement glyph and exceeding the limit.
+            # Keep the literal bounded prefix. If it cuts a UTF-8 character,
+            # check only the missing bytes of that character before omitting it.
+            # Unrelated bytes beyond the limit are never part of the excerpt.
             try:
-                source["excerpt"] = codecs.getincrementaldecoder("utf-8")().decode(
-                    raw[:MAX_SOURCE_BYTES], final=len(raw) <= MAX_SOURCE_BYTES)
+                with excerpt_path.open("rb") as excerpt:
+                    raw = excerpt.read(MAX_SOURCE_BYTES)
+                    try:
+                        source["excerpt"] = raw.decode("utf-8")
+                    except UnicodeDecodeError as error:
+                        if (len(raw) != MAX_SOURCE_BYTES or error.end != len(raw)
+                                or error.reason != "unexpected end of data"):
+                            raise
+                        tail = raw[error.start:]
+                        width = 2 if tail[0] < 0xe0 else 3 if tail[0] < 0xf0 else 4
+                        (tail + excerpt.read(width - len(tail))).decode("utf-8")
+                        source["excerpt"] = raw[:error.start].decode("utf-8")
             except UnicodeDecodeError as error:
                 raise ValueError("Source excerpts must contain valid UTF-8 text.") from error
             if len(source["excerpt"].strip()) < MIN_EVIDENCE_QUOTE:

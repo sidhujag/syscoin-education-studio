@@ -37,3 +37,20 @@ class CatalogExcerpt(TestCase):
         for raw in (b"An ordinary source \xff", b"An unfinished character \xe2\x82"):
             with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, "valid UTF-8"):
                 self.load(raw)
+
+    def test_invalid_utf8_crossing_the_limit_is_not_a_truncated_character(self):
+        for tail, split in ((b"\xed\xa0\x80more", 2), (b"\xe2Aafter", 1),
+                            (b"\xf4\x90\x80\x80more", 1), (b"\xf0\x9f\x92", 1),
+                            (b"\xe2\x82", 2), (b"\xe2", 1)):
+            with self.subTest(tail=tail, split=split), self.assertRaisesRegex(ValueError, "valid UTF-8"):
+                self.load(b"a" * (catalog.MAX_SOURCE_BYTES - split) + tail)
+
+    def test_unrelated_bytes_beyond_limit_are_not_decoded(self):
+        exact = b"a" * catalog.MAX_SOURCE_BYTES
+        self.assertEqual(self.load(exact + b"\xff").encode(), exact)
+        for character in ("é", "字", "🌱"):
+            encoded = character.encode()
+            for split in range(1, len(encoded)):
+                with self.subTest(character=character, split=split):
+                    prefix = b"a" * (catalog.MAX_SOURCE_BYTES - split)
+                    self.assertEqual(self.load(prefix + encoded + b"\xff").encode(), prefix)

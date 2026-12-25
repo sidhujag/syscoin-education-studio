@@ -119,12 +119,13 @@ function resourceReceipts({api,owner,same,visible,clear}){
     const current=()=>serial===key&&active();
     const source=document.activeElement===launcher?launcher:null;
     const wasVisible=source&&elementPlacement(source)?.full;
-    let owned=!!source,parked,handoff,target=source;
-    const lost=()=>{owned=false;};
+    let owned=!!source,reader,handoff,target=source;
+    const lost=()=>{owned=false;reader?.close();};
     const settle=()=>{
-      // Capture the reader's scroll before a replacement can reflow the page.
+      // Capture before replacing the page; returning to the same viewport
+      // after actual reader motion does not restore automatic reveal.
       if(!handoff&&owned&&document.activeElement===status)
-        handoff={reveal:wasVisible&&scrollY===parked,reading:scrollY};
+        handoff={reveal:wasVisible&&reader?.reveal(),reading:scrollY};
     };
     async function authorize(){
       const user=await api("session");
@@ -140,7 +141,7 @@ function resourceReceipts({api,owner,same,visible,clear}){
     body.replaceChildren();confirm.hidden=true;
     reload.disabled=older.disabled=newer.disabled=true;
     if(owned){
-      focusFeedback(status,wasVisible);parked=scrollY;
+      focusFeedback(status,wasVisible);reader=watchFocusedReader(status,{current});
       status.addEventListener("blur",lost,{once:true});
     }
     try{
@@ -180,7 +181,7 @@ function resourceReceipts({api,owner,same,visible,clear}){
       settle();target=reload;reset();
       status.textContent=decision?"Refresh receipts to check the decision before trying again.":"Couldn’t load receipts. Refresh to try again.";
     }finally{
-      status.removeEventListener("blur",lost);
+      status.removeEventListener("blur",lost);reader?.close();
       if(current())reload.disabled=older.disabled=newer.disabled=false;
       if(handoff&&owned&&active()&&document.activeElement===status){
         if(!target||target.disabled||!target.getClientRects().length)target=reload;

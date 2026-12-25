@@ -1,6 +1,6 @@
 # Voluntary community projects
 
-The owner can invite an existing, individually approved Google viewer from **Work → Community projects**. The feature creates its first project only on the first approved invitation. Studio never sends an invitation email. A person needs their own Google sign-in, their exact address in the existing `CLOUD_VIEWERS` list and an invitation to that project. Only enroll people who already qualify for the shared viewer dashboard.
+The owner can invite an existing, individually approved Google viewer from **Team → Work → Community projects**. The feature creates its first project only on the first approved invitation. Studio never sends an invitation email. A person needs their own Google sign-in, their exact address in the existing `CLOUD_VIEWERS` list and an invitation to that project. Only enroll people who already qualify for the shared viewer dashboard.
 
 For an independently witnessed exercise, choose **zkSYS local build and return**.
 Follow the [developer protocol](developer-builds.md) instead of the reporting steps
@@ -33,7 +33,7 @@ For a Spanish zkSYS study, use the exact approved tutorial as the public invitat
 
 A participant who joins can select **Leí la guía de arriba** before starting or contributing. They can also skip it and continue normally. Confirmation applies only to eligible studies already open for that invitation. It records the participant’s own statement and gives no credit for an attempt or return. Withdrawal or removal deletes the confirmation.
 
-After two weeks, **Work → Experiments & outcomes** shows a separate comparison among people who confirmed reading and then started. It requires at least five such people, the declared minimum and complete results for that measure. The main cohort counts include everyone eligible for the measure, regardless of reading confirmation. Only a repeat of the same method and revision in a compatible cohort can show an earlier reader comparison. These groups are self-selected and cannot establish causation.
+After two weeks, **Team → Work → Experiments & results** shows a separate comparison among people who confirmed reading and then started. It requires at least five such people, the declared minimum and complete results for that measure. The main cohort counts include everyone eligible for the measure, regardless of reading confirmation. Only a repeat of the same method and revision in a compatible cohort can show an earlier reader comparison. These groups are self-selected and cannot establish causation.
 
 If public readings are enabled, the study can retain a dated zkSYS endpoint sample that Operations already observed during the trial and that was fresh at confirmation. The participant action makes no network request to the endpoint. This sample says nothing about an individual’s network activity.
 

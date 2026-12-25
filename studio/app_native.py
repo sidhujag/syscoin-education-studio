@@ -106,7 +106,13 @@ class Tool:
                    native=True, present=False, fresh=self.fresh, effect="change" if self.write else "read")
         if self.channel:
             row["protocol"] = dict(channel=self.channel, command=self.command, operation=self.operation)
-        return dict(row, version=digest([row, self.revision, self.scope]))
+        # Presentation-only member picker hints must not invalidate a saved
+        # native operation receipt. Everything else remains version-bound.
+        semantic = dict(row, inputSchema=dict(schema, properties={
+            name: {key: value for key, value in field.items() if key != "x-studio-picker"}
+            for name, field in self.inputs.items()
+        }))
+        return dict(row, version=digest([semantic, self.revision, self.scope]))
 
 
 @dataclass(frozen=True)

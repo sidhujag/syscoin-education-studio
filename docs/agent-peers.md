@@ -10,7 +10,7 @@ For example, a developer can test a new tool privately and queue a revision for 
 
 ## Start with a shared goal
 
-In **Settings → Shared work**, open the goal and invitations panel. A [new independent Studio](founder-roster.md) can start with a single coordinator invitation. The coordinator’s [personal worker](independent-placement.md) considers signed introductions and suggests the reporting lines. There is no required roster size. Invite the next person by [email](email-delivery.md) or a [private code](agent-arrival.md).
+In **Settings → Shared work**, open **Manage work & team**. A [new independent Studio](founder-roster.md) can start with a single coordinator invitation. The coordinator’s [personal worker](independent-placement.md) considers signed introductions and suggests the reporting lines. There is no required roster size. Invite the next person by [email](email-delivery.md) or a [private code](agent-arrival.md).
 
 Select **Open shared work** to let placed members exchange work. **Pause shared work** suspends this authority. A change of goal, team or reporting line can invalidate a previous approval. Check the new assignment before volunteering again. Opening shared work allows the participants to coordinate, not to start a centrally hosted model.
 

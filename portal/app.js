@@ -59,7 +59,7 @@ let returnMember=null,returnChannel=null;
 let memberDetails=null;
 const owner=()=>session?.role==="owner";
 const sharedPaused=()=>owner()&&state?.shared_work?.enabled===false;
-const sharedWarning="Open shared work in Settings for agents to pick up messages.";
+const sharedWarning="Shared work is paused. Agents can still exchange messages.";
 // A restored draft has its own audience. A newer post or a temporary
 // composer hint says nothing about which workers can receive this one.
 function workKind(ids){
@@ -88,7 +88,7 @@ function syncApps(){
   const allowed=()=>!retired&&session?.apps===true&&(owner()||session.channels)&&Date.now()<session.expires_at*1000;
   if(!allowed()){
     appLoad=null;apps?.clear();apps=null;
-    $("team-find").hidden=$("profile-methods").hidden=true;
+    $("profile-methods").hidden=true;
     return;
   }
   if(apps||appLoad)return;
@@ -96,6 +96,7 @@ function syncApps(){
   load.then(({appShell})=>{
     if(load!==appLoad||!allowed())return;
     apps=appShell({allowed,api:data=>api("apps",data),owner:owner(),
+      members:()=>allowed()&&owner()&&state?roster:null,
       knowledge:owner()&&session.conversations?key=>api("knowledge",null,"&item="+encodeURIComponent(key)):null,
       openReference(key){
         if(!hasRail())return "Knowledge isn’t available in this view.";
@@ -128,7 +129,6 @@ function syncApps(){
     });
     if(channelsOnly())participant?.bindApps();
     else if(owner()){
-      $("team-find").hidden=false;
       if(selected&&!thread)memberStatus();
       if(state)apps.changed(state.app_revision);
       if(selected&&$("messages").querySelector("article"))requestHistory();
@@ -244,6 +244,11 @@ function switchReason(){
   if(pendingPost?.uncertain)return "Delivery is unconfirmed. Close this panel and check the last message before switching chats.";
   if(pendingPost)return "Finish sending the current message before switching chats.";
 }
+function createReason(){
+  const reason=switchReason();
+  if(reason)return reason;
+  if((chat.hasDraft()&&!parkable())||tools.hasDraft()||profileEdits())return "Save or clear your draft before creating a channel.";
+}
 function hasRail(){
   return owner()&&!retired&&session.conversations===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
 }
@@ -258,15 +263,11 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
     showConversation(row);
     if(keyboard)chat.focusComposer();
   },
-  createReason(){
-    const reason=switchReason();
-    if(reason)return reason;
-    if((chat.hasDraft()&&!parkable())||tools.hasDraft()||profileEdits())return "Save or clear your draft before creating a channel.";
-  },
+  createReason,
   create:()=>picker.open(null),
   close:leaveChat,
   team(){
-    leaveChat();
+    leaveChat(false);
     if(!$("detail").open){
       location.hash="team";
       window.scrollTo(0,0);
@@ -274,13 +275,7 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
     }
   },
   history(){
-    leaveChat();
-    if($("detail").open)return;
-    // The Work index is the same route as the workspace action, not a
-    // chat-only copy of its commitments, outputs or historical reviews.
-    openWorkspaceWork();
-    $("workspace-work").focus({preventScroll:true});
-    window.scrollTo(0,0);
+    openHistory();
   }
 });
 function focusMessage(post,offset,takeFocus=true){
@@ -296,7 +291,7 @@ const inbox=inboxPanel({api,name:memberName,unread:rail.unread,owner:()=>owner()
     const side=tools.reading();
     if(side&&latest)return null;
     const box=side||$("messages");
-    if(!selected||!$("detail").open||apps?.obscured()||document.hidden||!document.hasFocus()||
+    if(!selected||!$("detail").open||$("chat-history").open||apps?.obscured()||document.hidden||!document.hasFocus()||
        waitingRoster||!box.clientHeight)return null;
     if(latest&&(messageCursor||box.scrollHeight-box.scrollTop-box.clientHeight>=40))return null;
     return conversation();
@@ -534,13 +529,15 @@ function portalStream(){
 const stream=portalStream();
 function clean(){
   plainDrafts.clear();window.removeEventListener("beforeunload",draftWarning);
+  workReturning=false;returnHistory=focusHistory=null;closeHistory(false);
+  chatPage=1;chatKind="";maxChats=6;filterRemote=revealChats=false;
   portraits.close();
   clearTimeout(sessionTimer);
   appLoad=null;apps?.clear();apps=null;
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
   notice();
   returnMemberFocus=null;
-  expandedBranches.clear();reportsByManager.clear();teamRendered=null;sharedRowsRendered.clear();
+  expandedBranches.clear();reportsByManager.clear();rosterMode="hierarchy";teamRendered=null;sharedRowsRendered.clear();
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
@@ -560,6 +557,7 @@ function clean(){
   $("workspace").hidden=$("profile").hidden=$("nav").hidden=true;
   $("detail").close(); $("messages").replaceChildren(); $("recent").replaceChildren();
 
+  $("workspace-goal").hidden=true;text("workspace-goal-text","");
   pendingPost=state=config=session=null;
 }
 function signedOut(){
@@ -722,6 +720,7 @@ function reportBranch(person,ancestors=new Set(),lead=false){
   return branch;
 }
 const plannedDepartments=()=>owner()?state.departments||[]:[];
+let rosterMode="hierarchy";
 function directory(){
   const term=$("find").value.trim();
   const team=filter?state.members.filter(p=>p.sector===filter):state.members;
@@ -733,6 +732,25 @@ function directory(){
     (state.members.length===1?" member":" members");
   if($("directory-count").textContent!==count)text("directory-count",count);
   $("directory-clear").hidden=!filtered;
+  const first=roster.get(coordinatorId());
+  for(const tree of $("branches").querySelectorAll(".report-tree")){
+    const id=tree.firstElementChild.dataset.reportBranch;
+    if(tree.open&&directReports(id).length)expandedBranches.add(id);else expandedBranches.delete(id);
+  }
+  const hierarchy=!!first&&!filtered&&rosterMode==="hierarchy";
+  $("team-hierarchy").disabled=!first;
+  $("team-hierarchy").setAttribute("aria-pressed",String(hierarchy));
+  $("team-people").setAttribute("aria-pressed",String(!hierarchy));
+  $("team-map").hidden=!hierarchy;
+  $("people").hidden=hierarchy;
+  if(hierarchy){
+    $("people").replaceChildren();
+    $("root").replaceChildren(personCard(first,"leader"));
+    $("branches").replaceChildren(...directReports(first.id).map(p=>reportBranch(p,new Set([first.id]),true)));
+    return;
+  }
+  $("root").replaceChildren();
+  $("branches").replaceChildren();
   $("people").replaceChildren(...people.map(p=>{
     const person=personCard(p);
     if(!hasRail()||!p.assignment?.key)return person;
@@ -752,10 +770,6 @@ function selectDepartment(group){
   filter=group;
   for(const b of $("filters").children)b.setAttribute("aria-pressed",String(b.dataset.group===group));
   directory();
-}
-function focusDirectory(){
-  $("find").focus({preventScroll:true});
-  $("find").scrollIntoView({block:"center"});
 }
 function listRow(key,p,title,when){
   const row=node(p?"button":"div","lineitem");
@@ -837,10 +851,15 @@ function render(){
   text("members",roster.size);
   const outside=state.members.some(p=>p.independent);
   const pause=$("work-paused"),compact=view==="activity";
+  const savedGoal=owner()&&!onboarding&&outside&&(view==="team"||compact)&&typeof state.shared_work?.goal==="string"
+    ?state.shared_work.goal.trim():"";
+  $("workspace-goal").hidden=!savedGoal;
+  $("workspace-goal-link").hidden=sharedPaused();
+  if($("workspace-goal-text").textContent!==savedGoal)text("workspace-goal-text",savedGoal);
   pause.hidden=!outside||onboarding||!sharedPaused()||!(view==="team"||compact);
   if(!pause.hidden&&compact!==$("sync").parentNode.contains(pause)){
     if(compact)$("sync").after(pause);else $("team").before(pause);
-    pause.querySelector("a").textContent=compact?"Shared work paused · Settings":"Open shared work in Settings";
+    pause.querySelector("a").textContent=compact?"Shared work paused · Settings":"Settings";
   }
   text("working-label","Working now");
   const activeMembers=state.members.filter(workingNow);
@@ -852,7 +871,10 @@ function render(){
   const summary=state.members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
     " reported working · "+counts.join(" · "):"Studio-observed activity";
   $("working").title=$("working").ariaLabel=summary;
-  $("team-threads").hidden=!session.briefing;
+  $("team-threads").hidden=!historyAllowed()||hasRail();
+  $("rail-history").hidden=!historyAllowed();
+  $("new-group").hidden=hasRail();
+  if(!historyAllowed())closeHistory(false);
   portraits.update();
   $("welcome").hidden=!onboarding;
   $("directory").hidden=onboarding;
@@ -864,12 +886,6 @@ function render(){
   const teamProjection=view==="team"?JSON.stringify([hasRail(),first?.id,plannedDepartments(),state.members.map(cardState)]):null;
   const teamChanged=view==="team"&&teamProjection!==teamRendered;
   if(teamChanged){
-    $("root").replaceChildren(...(first?[personCard(first,"leader")]:[]));
-    for(const tree of $("branches").querySelectorAll(".report-tree")){
-      const id=tree.firstElementChild.dataset.reportBranch;
-      if(tree.open&&directReports(id).length)expandedBranches.add(id);else expandedBranches.delete(id);
-    }
-    $("branches").replaceChildren(...directReports(first?.id).map(p=>reportBranch(p,new Set([first.id]),true)));
     const occupied=new Set(state.members.map(p=>p.sector));
     const groups=[...new Set(["",...occupied,...plannedDepartments().map(d=>d.name)])];
     if(!groups.includes(filter))filter="";
@@ -887,24 +903,21 @@ function render(){
   }
   if(view==="activity"){
     workSections();
-    if(!$("shared-activity").hidden){
-      const timeline=sharedRows("timeline",state.activity.map(e=>["event:"+(e.id??JSON.stringify([e.member_id,e.kind,e.at])),
-        roster.get(e.member_id),labels[e.kind]||"Activity",e.at]),"Shared updates will appear here as the team works.");
+    const timeline=sharedRows("timeline",state.activity.map(e=>["event:"+(e.id??JSON.stringify([e.member_id,e.kind,e.at])),
+      roster.get(e.member_id),labels[e.kind]||"Activity",e.at]),"Shared updates will appear here as the team works.");
+    if(!$("shared-projects").hidden){
       // Case and project IDs are allocated independently; never confuse them
       // when a poll changes their ordering or lead.
       const work=[...state.projects.map(j=>["project",j]),...state.cases.map(j=>["case",j])]
         .sort(([,a],[,b])=>b.updated_at-a.updated_at);
       const jobs=sharedRows("jobs",work.map(([kind,j])=>[kind+":"+(j.id??j.title),roster.get(j.lead_id),
         j.title+" · "+j.status.replaceAll("_"," "),j.updated_at]),"No shared projects or cases yet.");
-      if(active?.row&&(active.section.id==="timeline"?timeline:jobs))restoreMemberFocus(active);
+      if(active?.row&&active.section.id==="jobs"&&jobs)restoreMemberFocus(active);
     }else{
-      // Briefing owners use a different list. Skip even the signature work,
-      // and discard legacy rows if a previously visible section is hidden.
-      for(const id of ["timeline","jobs"]){
-        if($(id).childElementCount)$(id).replaceChildren();
-        sharedRowsRendered.delete(id);
-      }
+      // Detailed owners already see their projects in the briefing.
+      $("jobs").replaceChildren();sharedRowsRendered.delete("jobs");
     }
+    if(active?.row&&active.section.id==="timeline"&&timeline)restoreMemberFocus(active);
   }
   if(teamChanged)restoreMemberFocus(active);
 }
@@ -937,7 +950,7 @@ function invitationStatus(check){
 }
 function meetHealth(status,seen){
   const when=seen?" "+elapsed(seen).toLowerCase():"";
-  const help=" Check Meet setup below.";
+  const help=" Review Meet in Manage work & team.";
   switch(status){
     case "checked":return "Meet connector checked in"+when+". Invited agents can request to join. Google Meet and the meeting host control admission.";
     case "unknown":return "Meet unavailable. The connector has never checked in."+help;
@@ -956,7 +969,6 @@ function drawConnections(next){
 function drawSettings(next){
   config=next;
   $("settings").dataset.ready="true";
-  $("settings").dataset.independent="true";
   $("hosting").hidden=false;
   if(openSharing){
     openSharing=false;
@@ -981,11 +993,7 @@ function drawSettings(next){
 let thread=null, audience=null, briefing=null, focusJob=0, maxWork=6, maxChats=6, chatKind="";
 let chatPage=1,filterRemote=false,revealChats=false;
 let projectPage=1,revealProjects=false;
-$("team-threads").onclick=()=>{
-  chatPage=1;chatKind="";maxChats=6;filterRemote=false;revealChats=true;briefing=null;
-  for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(!item.dataset.kind));
-  location.hash="activity";
-};
+$("team-threads").onclick=openHistory;
 function memberName(id){
   return roster.get(id)?.name||briefing?.retired.find(p=>p.id===id)?.name||
     (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
@@ -1075,6 +1083,7 @@ function requestHistory(fresh=false){
   }else refresh();
 }
 function showConversation(row,fresh=false,cursor=null){
+  returnHistory=null;
   const [kind,id]=row.thread.split(":");
   if(row.people&&kind==="group")returnChannel=row.thread;
   if(kind==="dm"&&roster.has(id)){inspect(id,cursor);return;}
@@ -1230,8 +1239,12 @@ function showWorkspace(user){
 }
 function workSections(){
   $("work-tools").hidden=!owner();
-  $("shared-activity").hidden=!!(owner()&&session?.briefing);
-  $("briefing").hidden=!$("shared-activity").hidden;
+  $("work-history").hidden=!historyAllowed()||hasRail();
+  const detailed=!!(owner()&&session?.briefing);
+  $("shared-activity").hidden=false;
+  $("shared-projects").hidden=detailed;
+  $("briefing").hidden=!detailed;
+  if(!detailed)$("work-attention").hidden=true;
 }
 // A disclosure can open before we know the roster. Only defer its
 // first read. Closing it or leaving Work cancels that intent.
@@ -1262,6 +1275,75 @@ function adoptRoster(next){
   }
 }
 let returningWork,workIntent=false;
+let workReturning=false,returnHistory=null,focusHistory=null;
+const historyAllowed=()=>owner()&&!retired&&session?.briefing===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
+function historyOpen(){return $("chat-history").open&&historyAllowed();}
+function closeHistory(refocus=true){
+  const dialog=$("chat-history");
+  if(!dialog.open)return;
+  dialog.close();$("conversations").replaceChildren();focusHistory=null;
+  if(briefing)briefing={...briefing,threads:[]};
+  revealChats=false;
+  version++;
+  if(refocus&&historyAllowed()){
+    if(conversation()&&$("detail").classList.contains("rail-only")){
+      $("rail-close").click(); // existing resume-chat path restores the composer/scroll
+    }else{
+      const target=$("detail").open?$("rail-history"):view==="activity"?$("work-history"):$("team-threads");
+      target.focus({preventScroll:true});
+    }
+  }
+}
+function historyNotice(reason){
+  text("history-notice",reason||"");$("history-notice").hidden=!reason;
+}
+function historyLoading(){
+  const focused=document.activeElement;
+  if($("conversations").contains(focused)||focused===$("chat-back")||focused===$("chat-more")){
+    $("work-history-title").focus({preventScroll:true});
+    $("work-history-title").scrollIntoView({block:"nearest"});
+  }
+  $("conversations").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading conversations…"));
+  $("chat-back").hidden=$("chat-more").hidden=true;
+}
+function historyFailed(){
+  if(!historyOpen()||briefing)return;
+  const focused=document.activeElement,retry=node("button","quiet","Retry history");
+  retry.id="history-retry";
+  retry.onclick=()=>{historyLoading();refresh(undefined,false,undefined,true);};
+  const failed=node("p","empty","Conversation history couldn’t be loaded.");
+  failed.setAttribute("role","status");
+  $("conversations").replaceChildren(failed,retry);
+  if(focused===$("work-history-title")||focused.id==="history-retry"){
+    retry.focus({preventScroll:true});
+    retry.scrollIntoView({block:"nearest"});
+  }
+}
+function openHistory(key=null){
+  if(!historyAllowed()||historyOpen())return;
+  focusHistory=null;
+  revealChats=true;briefing=null;
+  historyNotice("");
+  for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(chatKind===item.dataset.kind));
+  historyLoading();
+  $("new-group").hidden=hasRail();
+  text("history-close",conversation()?"Back to chat":$("detail").open?"Back to Chats":view==="activity"?"Back to Work":"Back to Team");
+  $("chat-history").showModal();$("chat-history").scrollTop=0;
+  $("history-close").focus({preventScroll:true});
+  focusHistory=typeof key==="string"?key:null;
+  version++;refresh(undefined,false,undefined,true);
+}
+// An intervening focus move releases this return, even if the reader
+// moves back to Close before the authorized history read completes.
+$("chat-history").addEventListener("focusin",e=>{
+  if(e.target!==$("history-close"))focusHistory=null;
+});
+$("work-history").onclick=openHistory;
+$("history-close").onclick=()=>closeHistory();
+$("chat-history").oncancel=e=>{e.preventDefault();closeHistory();};
+$("work-back").onclick=()=>{
+  workReturning=true;moveToView("team",$("work-back"));
+};
 let routeFocus;
 function moveToView(target,trigger){
   if(location.hash==="#"+target)return;
@@ -1287,6 +1369,7 @@ function prepareWork(){
   // a card after matching its current revision, evidence and media.
   returningWork??=expandedWork();
   briefing=null;
+  $("work-attention").hidden=true;
   for(const id of ["initiatives","conversations","timeline","jobs","owner-wait","research-scopes"])$(id).replaceChildren();
   for(const id of ["owner-wait","research-scopes","project-back","show-more","chat-back","chat-more",
     "stale-filter","archived-filter"])$(id).hidden=true;
@@ -1305,7 +1388,7 @@ function prepareWork(){
 }
 let briefingCoordinator;
 function drawBriefing(next){
-  if(chatPage>1&&!next.threads.length&&!next.more_threads){
+  if(historyOpen()&&chatPage>1&&!next.threads.length&&!next.more_threads){
     changePage(chatPage-1);
     return;
   }
@@ -1318,17 +1401,9 @@ function drawBriefing(next){
   const same=briefing&&briefingCoordinator===coordinator&&JSON.stringify(briefing)===JSON.stringify(next);
   briefingCoordinator=coordinator;
   briefing=next;
-  if(same&&$("initiatives").childNodes.length)return decisionWait(next.owner_wait,state.now,memberName,true);
-  const focused=document.activeElement;
-  const keep=$("briefing").contains(focused)&&!revealProjects&&!revealChats;
-  const top=keep&&focused.getBoundingClientRect().top;
-  // Anchor the lower column when the user has scrolled far enough to
-  // see the history rows, without moving someone reading an initiative.
-  const historyPane=$("conversations").closest("section");
-  const readingHistory=$("activity").hasAttribute("aria-busy")&&!selected&&!keep&&!revealProjects&&!revealChats&&
-    scrollY>0&&!document.querySelector("dialog[open]")&&$("conversations").getBoundingClientRect().bottom<=innerHeight+1;
-  const historyTop=readingHistory&&historyPane.getBoundingClientRect().top;
-  text("initiatives-title",projectPage===1?"Shared work items":"Shared work items · page "+projectPage);
+  if(view==="activity"&&same&&$("initiatives").childNodes.length)decisionWait(next.owner_wait,state.now,memberName,true);
+  else if(view==="activity"){
+  text("initiatives-title",projectPage===1?"Work updates":"Work updates · page "+projectPage);
   research.draw(next.research,next.benchmarks,next.measurements);
   drawWork(cards.slice(0,maxWork),{
     measurements:next.measurements,memberName, elapsed, available:id=>roster.has(id),coordinator:coordinatorId(),
@@ -1344,6 +1419,9 @@ function drawBriefing(next){
   },returningWork);
   returningWork=undefined;
   decisionWait(next.owner_wait,state.now,memberName);
+  const waiting=next.owner_wait?.open||0;
+  $("work-attention").hidden=!waiting;
+  text("work-attention-count",waiting+" question"+(waiting===1?"":"s")+" need"+(waiting===1?"s":"")+" your answer");
   $("project-back").hidden=projectPage===1;
   $("show-more").hidden=maxWork>=cards.length&&!next.more_projects;
   text("show-more",maxWork>=cards.length&&next.more_projects?"More projects":"Show more");
@@ -1351,8 +1429,15 @@ function drawBriefing(next){
     revealProjects=false;
     $("initiatives-title").scrollIntoView({block:"start"});
   }
+  }
+  if(!historyOpen()||same&&!revealChats&&$("conversations").childElementCount)return;
+  const dialog=$("chat-history"),focused=document.activeElement,keep=dialog.contains(focused)&&!revealChats;
+  const rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect(),scroll=dialog.scrollTop;
+  const top=keep&&rect.top,visible=rect.top>=bounds.top&&rect.bottom<=bounds.bottom;
+  let hiddenFocus=false;
   for(const kind of ["stale","archived"]){
     const count=next[kind+"_groups"]||0,filter=$(kind+"-filter");
+    if(!count&&chatKind!==kind&&focused===filter)hiddenFocus=true;
     filter.hidden=!count&&chatKind!==kind;
     filter.textContent=(kind==="stale"?"Stale":"Archived")+" ("+count+")";
   }
@@ -1368,7 +1453,16 @@ function drawBriefing(next){
       if(row[kind])copy.append(node("span","chat-state "+kind,kind[0].toUpperCase()+kind.slice(1)));
     }
     btn.append(copy,node("small","",row.created_at?elapsed(row.created_at):"New"));
-    btn.onclick=e=>{showConversation(row);if(!e.detail)chat.focusComposer();};return btn;
+    btn.onclick=e=>{
+      if(!historyOpen())return;
+      if(conversation()===row.thread){closeHistory();return;}
+      const reason=switchReason();
+      if(reason){historyNotice(reason);return;}
+      if(!canLeaveChat())return;
+      closeHistory(false);
+      showConversation(row);returnHistory=row.thread;
+      if(!e.detail)chat.focusComposer();
+    };return btn;
   });
   $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty",
     chatKind==="archived"?"No archived channels.":chatKind==="stale"?"No stale channels.":"Team chats will appear here.")]));
@@ -1376,23 +1470,41 @@ function drawBriefing(next){
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
   text("chat-more",maxChats>=filtered.length&&next.more_threads?"Older conversations":"Show more");
+  if(hiddenFocus&&(document.activeElement===focused||document.activeElement===document.body)){
+    const fallback=$("chat-filter").querySelector('[aria-pressed="true"]');
+    fallback?.focus({preventScroll:true});
+    if(visible)fallback?.scrollIntoView({block:"nearest"});
+    else dialog.scrollTop=scroll; // A deliberate clipped/offscreen position isn't a request to reveal.
+  }
   if(keep&&document.activeElement===document.body){
     const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
     current?.focus({preventScroll:true});
-    if(current&&scrollY&&top>=0&&top<innerHeight)scrollBy(0,current.getBoundingClientRect().top-top);
-    if(!current&&focused.dataset.thread)restoreMemberFocus({thread:focused.dataset.thread});
+    if(current&&top>=0&&top<innerHeight)$("chat-history").scrollTop+=current.getBoundingClientRect().top-top;
+    if(!current&&focused.dataset.thread){
+      const fallback=$("chat-filter").querySelector('[aria-pressed="true"]');
+      fallback?.focus({preventScroll:true});fallback?.scrollIntoView({block:"nearest"});
+    }
   }
-  if(readingHistory)scrollBy(0,historyPane.getBoundingClientRect().top-historyTop);
   if(revealChats){
     revealChats=false;
-    $("chat-filter").closest("section").scrollIntoView({block:"start"});
+    // A pending return or page owns focus only until the reader moves it.
+    const returned=focusHistory&&focused===$("history-close");
+    const paged=focused===$("work-history-title")||focused.id==="history-retry";
+    const target=returned?rows.find(row=>row.dataset.thread===focusHistory):paged?rows[0]:null;
+    focusHistory=null;
+    if(returned||paged){
+      dialog.scrollTop=0;
+      const next=target||$("chat-filter").querySelector('[aria-pressed="true"]');
+      next?.focus({preventScroll:true});next?.scrollIntoView({block:"nearest"});
+    }
   }
 }
 for(const b of $("chat-filter").children)b.onclick=()=>{
-  if(!briefing)return;
+  if(!historyOpen())return;
+  focusHistory=null;
   for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(item===b));
   chatKind=b.dataset.kind;maxChats=6;
-  if(filterRemote||chatPage>1||briefing.more_threads||["archived","stale"].includes(chatKind)){
+  if(!briefing||filterRemote||chatPage>1||briefing.more_threads||["archived","stale"].includes(chatKind)){
     filterRemote=!!chatKind;
     changePage(1);return;
   }
@@ -1415,9 +1527,8 @@ $("show-more").onclick=()=>{
 function changePage(next){
   chatPage=next;maxChats=12;version++;revealChats=true;
   briefing=null;
-  $("conversations").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading conversations…"));
-  $("chat-more").hidden=$("chat-back").hidden=true;
-  refresh();
+  historyLoading();
+  refresh(undefined,false,undefined,true);
 }
 $("chat-back").onclick=()=>changePage(Math.max(1,chatPage-1));
 $("chat-more").onclick=()=>{
@@ -1535,6 +1646,7 @@ function drawReports(id){
 }
 function inspect(id,cursor=null){
   const p=roster.get(id);if(!p)return;
+  returnHistory=null;
   resetThread();
   selected=id; version++;pendingPost=null;messageCursor=cursor;$("pages").hidden=true;
   chat.begin({title:p.name,sub:memberRole(p),person:true,owner:owner(),independent:p.independent});
@@ -1557,8 +1669,9 @@ function canLeaveChat(keepPlain=true){
   if(guidance.editing())return confirm("Leave this chat and discard unsaved profile and message drafts?");
   return !draft||keepPlain&&parkPlain()||confirm("Discard the unsent draft?");
 }
-function leaveChat(){
+function leaveChat(back=true){
   if(!canLeaveChat())return;
+  const previousHistory=back&&returnHistory;returnHistory=null;
   selected=null;version++;pendingPost=null;
   $("messages").replaceChildren();$("recent").replaceChildren();$("reports").replaceChildren();
   returnChannel=null;rail.clear();resetThread();$("detail").close();
@@ -1568,6 +1681,7 @@ function leaveChat(){
   if(!retired&&session)rail.update();
   restoreMemberFocus(returnMemberFocus);
   returnMemberFocus=null;
+  if(previousHistory&&historyAllowed()){openHistory(previousHistory);return;}
   if(view==="activity"&&!briefing&&owner()&&session.briefing)readView();
 }
 $("close").onclick=leaveChat;
@@ -1900,7 +2014,7 @@ function watchReply(member,id,responders){
   schedule();
 }
 
-async function refresh(verified,overview=false,signal){
+async function refresh(verified,overview=false,signal,skipMessages=false){
   if(retired||document.hidden)return;
   let pending=true;
   const seq=++refreshNumber, v=version, member=selected;
@@ -1927,7 +2041,7 @@ async function refresh(verified,overview=false,signal){
       await showChannels(person);
       return;
     }
-    const messages=overview?null:readChat(auth);
+    const messages=overview||skipMessages?null:readChat(auth);
     const snapshot=read("snapshot");
     // A slow briefing needn't stall an explicitly requested section.
     const early=!state&&view==="activity"&&owner()&&Promise.all([auth,snapshot]).then(([user,next])=>{
@@ -1940,8 +2054,8 @@ async function refresh(verified,overview=false,signal){
       owner()&&view==="settings"?read("settings"):null,
       messages,
       owner()&&view==="engineering"?read("engineering",issues.before()):null,
-      owner()&&session.briefing&&view==="activity"?read("briefing",(filterRemote?"&kind="+chatKind:"")+
-        (chatPage>1?"&page="+chatPage:"")+(projectPage>1||chatPage>1?"&project_page="+projectPage:"")):null,early]);
+      owner()&&session.briefing&&(view==="activity"||historyOpen())?read("briefing",(historyOpen()&&filterRemote?"&kind="+chatKind:"")+
+        (historyOpen()&&chatPage>1?"&page="+chatPage:"")+(projectPage>1||historyOpen()&&chatPage>1?"&project_page="+projectPage:"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(!currentSession(user))return;
     stream.start();
@@ -1991,6 +2105,7 @@ async function refresh(verified,overview=false,signal){
   }catch(e){
     if(seq!==refreshNumber||v!==version||retired)return;
     if(e.status===403&&currentUser){clean();location.reload();return;}
+    historyFailed();
     learning.lock();
     if(view==="settings")waitForSettings();
     if(view==="engineering"){issues.offline();}
@@ -2023,7 +2138,8 @@ function navigate(verified){
      !(["settings","engineering"].includes(target)&&owner()))target="team";
   if(target!==view&&!retired&&(learning.editing()||community.hasDraft()||participant?.hasDraft()||hosting.hasDraft())&&
      !confirm("Discard unsaved edits and drafts to leave this section?")){
-    workIntent=false;history.replaceState(null,"","#"+view);
+    workIntent=false;workReturning=false;
+    history.replaceState(null,"","#"+view);
     if(document.activeElement===document.body&&trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     return;
   }
@@ -2039,12 +2155,18 @@ function navigate(verified){
     issues.leave();
   }
   const enteringWork=target==="activity"&&target!==view;
+  const traversingWork=!trigger&&target!==view&&[target,view].every(v=>v==="team"||v==="activity");
+  const returningFromWork=workReturning;
+  workReturning=false;
+  if(target!==view)closeHistory(false);
   if(target!==view){learning.leave();peers.clear();tools.hide();}
   view=target;
   if(view!=="activity")community.clear();
   if(view!=="engineering")focusJob=0;
   const heading={team:"The team",activity:"Work",channels:"Channels",engineering:"Review",settings:"Settings"}[view];
   text("heading",heading);
+  $("workspace-work").hidden=view==="activity";
+  $("work-back").hidden=view!=="activity";
   document.title=(view==="team"?"Team":heading)+" · Syscoin Studio";
   for(const b of document.querySelectorAll("[data-view]")){
     $(b.dataset.view).hidden=b.dataset.view!==view;
@@ -2061,13 +2183,22 @@ function navigate(verified){
   // navigation. Keep keyboard users oriented at the new heading. Persistent
   // navigation controls retain their own focus.
   if(document.activeElement===document.body||document.activeElement===prior){
-    if(trigger?.getClientRects().length)trigger.focus({preventScroll:true});
+    if(enteringWork&&trigger===$("workspace-work"))$("work-back").focus({preventScroll:true});
+    else if(returningFromWork)$("workspace-work").focus({preventScroll:true});
+    else if(trigger?.getClientRects().length)trigger.focus({preventScroll:true});
+    else if(traversingWork&&document.activeElement===document.body&&state){
+      const launcher=$(enteringWork?"work-back":"workspace-work");
+      if(launcher.getClientRects().length){
+        launcher.focus({preventScroll:true});launcher.scrollIntoView({block:"nearest"});
+      }
+    }
     else if(outgoingFocus&&$("heading").getClientRects().length){
       $("heading").tabIndex=-1;
       $("heading").focus();
     }
   }
   readView(verified);
+
 }
 function readView(verified){
   viewRead?.abort();
@@ -2076,20 +2207,30 @@ function readView(verified){
 }
 for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>moveToView(b.dataset.view,b);
 $("workspace-work").onclick=openWorkspaceWork;
-$("team-find").onclick=()=>apps?.find($("team-find"));
+$("new-group").onclick=()=>{
+  if(!historyOpen())return;
+  const reason=createReason();if(reason){historyNotice(reason);return;}
+  closeHistory(false);picker.open(null);
+};
+$("work-attention-open").onclick=()=>{if(owner()&&!retired&&view==="activity"&&!$("work-attention").hidden)$("open-inbox").click();};
 $("profile-methods").onclick=()=>{
   const p=roster.get(selected);
   if(owner()&&!thread&&p)apps?.find($("profile-methods"),p.id,p.name);
 };
 window.addEventListener("hashchange",navigate);
 $("find").oninput=directory;
-$("directory-jump").onclick=focusDirectory;
+$("team-hierarchy").onclick=()=>{
+  rosterMode="hierarchy";
+  $("find").value="";
+  selectDepartment("");
+};
+$("team-people").onclick=()=>{rosterMode="people";directory();};
 $("directory-clear").onclick=()=>{
   $("find").value="";
   selectDepartment("");
-  focusDirectory();
+  $("find").focus();
 };
-$("work-paused").querySelector("a").onclick=()=>{openSharing=true;};
+$("workspace-goal-link").onclick=$("work-paused").querySelector("a").onclick=()=>{openSharing=true;};
 $("team-sharing").onclick=$("setup-coordinator").onclick=()=>{
   if(!owner()||view!=="team"||(!state?.founder_pending&&!roster.get(coordinatorId())?.independent))return;
   openSharing=true;

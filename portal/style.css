@@ -41,6 +41,11 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 .workspace-heading{justify-content:flex-start;flex-wrap:wrap;gap:8px}
 #workspace-work{white-space:nowrap}
 #workspace-work:not([aria-current]){border-color:#3c554c;color:var(--fg)}
+.workspace-goal{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 14px;padding:0 2px;font-size:14px;line-height:1.45}
+.workspace-goal p{margin:0;min-width:0;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--muted)}
+.workspace-goal strong{font-weight:600;color:var(--fg);margin-right:6px}
+.workspace-goal a{flex-shrink:0;white-space:nowrap}
+
 .stats{gap:clamp(16px,3.8vw,64px);padding-bottom:4px}
 .stats div{border-left:1px solid var(--hair);padding-left:clamp(16px,1.6vw,26px);display:grid;gap:3px}
 .stats span{color:var(--muted);font-size:14px}
@@ -54,19 +59,34 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 #welcome h1{font-size:clamp(34px,4.5vw,50px)}
 #welcome p{max-width:58ch;margin:14px 0}
 #welcome button{margin-top:8px}
-#hosting.first-invite>.columns{grid-template-columns:1fr}
-#hosting.first-invite #assembly{border-bottom:1px solid var(--hair);padding-bottom:24px}
 #hosting.first-invite #assembly-heading,#first-joined{color:var(--mint)}
 #assembly,#hosting-confirm,#invitation{scroll-margin-block:20px}
 #branches:empty,.map:has(#root:empty){display:none}
 .person,.lineitem{text-align:left;display:flex;gap:13px;align-items:center;padding:18px;background:#14241f;border-color:var(--hair);border-radius:13px}
 .map{--tree-indent:14px;--tree-gap:6px;--tree-line:#6a9581}
-.map-heading{flex-wrap:wrap;gap:6px;margin-bottom:12px}
-.map-heading h2{font-family:inherit;font-size:16px;font-weight:600;line-height:1.4;letter-spacing:0}
-.map-heading button,.directory-results button{padding:7px 10px;min-height:40px}
+.roster-toolbar{gap:8px;flex-wrap:wrap}
+.roster-toolbar .search{flex:1;max-width:440px;min-width:min(100%,165px)}
+#directory .roster-mode{margin:0;flex-wrap:nowrap;padding:3px;border:1px solid var(--hair);border-radius:24px}
+.roster-mode button,.directory-results button{padding:7px 10px;min-height:40px}
+#directory #filters{margin:8px 0 10px}
+#directory .directory-results{margin:0 0 8px}
+/* Total membership is already in the workspace header. Keep the live
+   result announcement available without repeating the visible count. */
+#directory .directory-results:has(#directory-clear[hidden]){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);margin:0}
+/* Team and Work are two views of the same workspace header. */
+main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
+#directory .map{padding:16px}
+#workspace:has(>:is(#team,#activity):not([hidden]))>.intro{margin-bottom:16px}
+#workspace:has(>:is(#team,#activity):not([hidden])) h1#heading{font-size:clamp(40px,4vw,52px)}
+#workspace:has(>:is(#team,#activity):not([hidden])) .tag{margin-bottom:5px}
+#workspace:has(>#team:not([hidden])) .team-chat{justify-content:flex-start;gap:6px;margin-bottom:14px}
 .directory-results{gap:6px;margin:-7px 0 10px;flex-wrap:wrap}
 .directory-results p{font-size:13px;font-variant-numeric:tabular-nums}
-@media(any-pointer:coarse){.map-heading button,.directory-results button,#workspace-work{min-height:44px}}
+@media(any-pointer:coarse){
+ .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
+ .workspace-goal{align-items:center}
+ .workspace-goal a{display:inline-flex;align-items:center}
+}
 .map .person{border-radius:10px;padding:8px 12px;min-width:0;width:100%;gap:12px;text-align:left}
 .map .person.leader{border-color:#618e78;background:#1e3930;box-shadow:0 6px 24px #0b151340}
 .map .leader strong{font-size:18px}
@@ -186,7 +206,11 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #host-scope[open]{padding-bottom:1px}
 #agent-host .row,#collaboration .row{flex-wrap:wrap}
 #shared-overview{white-space:pre-wrap;max-height:14rem;overflow:auto}
-#shared-work{margin-bottom:20px;border-bottom:1px solid var(--hair);padding-bottom:16px}
+#work-team-actions{flex-wrap:wrap}
+#service-health>.scope{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px;padding-top:18px;border-top:1px solid var(--hair)}
+@media(max-width:760px){#service-health>.scope{grid-template-columns:1fr}}
+#shared-work h3{margin-bottom:12px}
+#shared-work{margin:0;padding:0}
 #shared-work label{margin-top:0;font-weight:600}
 #shared-work textarea{display:block;resize:vertical}
 #shared-work #shared-notice{color:var(--mint)}
@@ -196,7 +220,22 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #meet-toggle{margin-top:12px}
 #hosting>.row{margin-block:14px}
 #hosting-message{margin:0}
-#assembly{min-width:0}
+#hosting .settings-stack{display:grid;gap:24px}
+#assembly{min-width:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:start}
+#assembly #shared-work,#team-invitations{min-width:0}
+#shared-work[hidden]+#team-invitations,#assembly>#peer-compute{grid-column:1/-1}
+#shared-work:not([hidden])+#team-invitations{border-inline-start:1px solid var(--hair);padding-inline-start:24px}
+#meet-connection{border-top:1px solid var(--hair);padding-top:18px;max-width:100%}
+#meet-connection>summary{cursor:pointer;font-weight:560;line-height:1.5}
+#meet-connection>summary .pill{margin-inline-start:6px;vertical-align:middle}
+#meet-connection p{margin:8px 0 14px}
+#meet-choice{max-width:30rem}
+#access-resources,#service-health{margin-top:20px}
+#access-resources>p{margin:10px 0 18px}
+#access-resources>.settings-disclosure{border-top:1px solid var(--hair);padding-block:7px}
+#access-resources>.settings-disclosure>summary{font-size:19px;font-weight:500;line-height:1.5;cursor:pointer;min-height:44px;padding-block:6px}
+#access-resources>.settings-disclosure>summary .pill{vertical-align:middle;margin-left:6px}
+@media(max-width:760px){#assembly{grid-template-columns:1fr;gap:20px}#shared-work:not([hidden])+#team-invitations{border-inline-start:0;padding-inline-start:0;border-top:1px solid var(--hair);padding-top:20px}}
 #assembly p{margin:9px 0;max-width:78ch}
 #assembly p:empty{display:none}
 #assembly-counts{font-variant-numeric:tabular-nums;color:var(--fg)}
@@ -257,7 +296,21 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .columns{grid-template-columns:1fr}.map{padding:12px;--tree-indent:6px}.map .person{padding:8px;gap:8px}.map .avatar{width:32px;height:32px;font-size:12px}.map .copy{display:flex;flex-direction:column;gap:2px}.map .time{align-self:start}.map .leader strong{font-size:16px}.map .person-task{margin-top:2px}.copy strong{font-size:15px}.copy small{font-size:12px}.time{font-size:11px;line-height:17px}.row.line{margin-top:32px}.panel .row{flex-wrap:wrap}.buttons{flex-wrap:wrap}.segments button{padding:6px 10px}dialog{padding:18px}
 }
 @media(max-width:470px){nav button{padding:9px 4px;font-size:13px;flex:auto}}
-@media(max-width:560px){#directory .line{flex-wrap:wrap}.search{width:100%}}
+@media(max-width:560px){
+.search{width:100%}
+main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
+#workspace:has(>:is(#team,#activity):not([hidden]))>.intro{gap:6px;align-items:stretch;margin-bottom:10px}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats{justify-content:flex-start;gap:18px}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:flex;align-items:baseline;gap:7px;padding-left:8px}
+/* Keep the next inline statistic fixed when the initial dash becomes a count. */
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats strong{font-size:22px;min-inline-size:3ch}
+#workspace:has(>:is(#team,#activity):not([hidden])) h1#heading{font-size:36px}
+#directory .roster-toolbar .search{flex-basis:100%;max-width:none}
+#directory #filters{flex-wrap:nowrap;overflow-x:auto;padding:3px 0;scrollbar-width:thin}
+#directory #filters button{flex:none}
+#directory .team-chat{margin-bottom:6px}
+#directory .map{padding:10px}
+}
 .learning{margin:.6rem 0 1rem}
 .learning summary{font-weight:600;cursor:pointer}
 .viewpoint{padding:.8rem 0;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
@@ -309,7 +362,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #chat-filter button,#new-group,#manage-group,#pages button{font-size:13px;padding:7px 10px}
 #detail[open]{display:flex;flex-direction:column;width:min(96vw,680px);height:min(88dvh,810px);max-height:96dvh;
  padding:0;overflow:hidden;isolation:isolate;background:#101e1a;box-shadow:0 24px 90px #0006}
-#detail.view-only{height:auto}
+#detail.view-only{height:fit-content}
 #detail .icon,.icon{display:inline-grid;place-items:center;flex:none;width:38px;height:38px;border-radius:50%;
  background:transparent;color:var(--muted);padding:0;font-size:24px;line-height:1;border:0}
 .icon:hover:enabled,#detail .icon:hover:enabled{background:#284137;color:var(--fg)}
@@ -335,7 +388,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #calendar-invite .row{flex-wrap:wrap;gap:6px}
 #copy-calendar-tag{padding:8px 12px;font-size:13px}
 #calendar-tag{display:block;margin:6px 0;overflow-wrap:anywhere;font-size:12px;-webkit-user-select:all;user-select:all}
-#member-guidance,#member-preferences,#member-inspection{margin-top:6px;font-size:14px}
+#member-guidance,#member-inspection{margin-top:6px;font-size:14px}
 #member-guidance summary{color:var(--mint);cursor:pointer;padding:9px 0}
 #member-guidance textarea{display:block;width:100%;min-height:92px;margin:7px 0;resize:vertical}
 #member-guidance .buttons{gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px}
@@ -358,12 +411,9 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .repair-cases{display:grid;gap:10px}
 .repair-cases .learn-fields{align-items:end}
 @media(max-width:450px){.repair-cases .learn-fields{grid-template-columns:1fr}}
-#member-preferences summary{color:var(--mint);cursor:pointer;padding:9px 0}
 .preference-fields{display:grid;grid-template-columns:1.35fr 1fr;gap:7px}
 .preference-fields select{display:block;margin-top:4px;padding:8px 3px;min-height:40px}
 #recall-hint{display:block;margin:7px 0}
-#member-preferences .buttons{gap:5px;justify-content:flex-end}
-#member-preferences button{padding:8px 12px}
 #preference-note{flex:1 1 100px}
 #recent:empty,#description:empty{display:none}
 #detail #call-bar,#detail #meet-bar{padding:9px 20px;margin:0;border-bottom:1px solid var(--hair);flex:none}
@@ -1162,3 +1212,15 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  position:fixed;inset-block:var(--visible-top) auto;margin-block:0;
  height:var(--visible-height);max-height:var(--visible-height)
 }
+
+#chat-history{width:min(95vw,720px);height:min(85dvh,620px);padding:0}
+#chat-history>.chats{border:0;margin:0}
+#chat-history .chat-heading{align-items:center}
+#briefing{grid-template-columns:1fr}
+
+#rail-board:empty{display:none}
+#rail-board:not(:empty)+#rail-board-empty{display:none}
+#rail-board-empty{margin:auto;text-align:center}
+
+#work-tools #open-inbox{min-width:7rem}
+#work-tools #open-inbox[hidden]{display:inline-flex!important;visibility:hidden}

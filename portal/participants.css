@@ -85,7 +85,11 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   display:flex;align-items:center;justify-content:start;width:100%;gap:10px;min-height:40px;padding:7px 10px;
 }
 #participant-home .ph-nav{font-size:15px}
-#participant-home .ph-hash{font-size:20px;line-height:1;color:var(--muted);width:19px;text-align:center}
+#participant-home .ph-hash{font-size:20px;line-height:1;color:var(--muted);width:max(19px,.65em);flex:none;text-align:center}
+/* Keep the channel marker at its glyph width. A title may use a full row
+   when enlarged text leaves too little room beside the marker. */
+#participant-home .ph-nav:has(>.ph-hash){flex-wrap:wrap}
+#participant-home .ph-nav>.ph-hash+span{flex:1 1 min-content;max-width:100%;overflow-wrap:break-word}
 #participant-home .ph-nav[aria-current],#participant-home .ph-people{color:var(--mint);background:#1c3029}
 #participant-home .ph-nav[aria-current] .ph-hash{color:inherit}
 @media(forced-colors:active){

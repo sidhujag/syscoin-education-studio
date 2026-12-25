@@ -1502,6 +1502,64 @@ for(const width of [320,390,1320])test("Guest identity, audience and message con
   assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-read","channel-list"].includes(c.op))));
 });
 
+for(const [width,height,scale,forced] of [[320,340,1,false],[568,320,1,false],[1180,340,1,false],[320,340,2,false],[568,320,2,false],[1180,340,2,false],[320,220,2,true],[568,220,2,true],[1180,340,2,true]])test("Pass54 passive public channel names remain readable at "+width+"x"+height+" text="+scale+" forced="+forced,async t=>{
+  const p=await mount(t,width,undefined,{height,passiveDirectory:true});
+  if(forced)await p.emulateMedia({forcedColors:"active"});
+  const titles=["Fictional educational reading and comparison of public reference notes","Références éducatives et étude des exemples — María Fernández","公开教育参考资料的阅读和比较 — fictional reading notes","Reading room"];
+  await p.evaluate(async titles=>{
+    fixture.info.channels=titles.map((title,i)=>({id:20+i,title,revision:1,latest:0,updated_at:0}));
+    await home.refresh("work");
+  },titles);
+  await menu(p,width);
+  const sidebar=p.locator(".ph-sidebar"),list=sidebar.locator(".ph-list"),channels=list.locator("[data-anchor^='channel:']");
+  assert.equal(await channels.count(),titles.length);
+  if(scale===2)await sidebar.evaluate(el=>{const nodes=[el,...el.querySelectorAll(".ph-list,.ph-nav,.ph-nav *,.ph-label,.ph-identity,.ph-identity *")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+  const evidence=[];
+  await sidebar.getByRole("searchbox").focus();await p.keyboard.press("Tab");
+  assert.ok(await list.locator("[data-anchor=tasks]").evaluate(e=>e===document.activeElement));
+  for(const [i,title] of titles.entries()){
+    const row=channels.nth(i);await p.keyboard.press("Tab");
+    const actual=await row.evaluate(el=>{
+      const list=el.closest(".ph-list"),sidebar=list.closest(".ph-sidebar");
+      const bounds=n=>{const b=n.getBoundingClientRect(),top=b.top+n.clientTop;return {top,bottom:top+n.clientHeight}};
+      const visibleBounds=()=>{const a=bounds(list),b=bounds(sidebar);return {top:Math.max(0,a.top,b.top),bottom:Math.min(innerHeight,a.bottom,b.bottom)};};
+      const fields=[];
+      const [hash,title]=el.querySelectorAll(":scope>span");
+      const rects=target=>{const r=new Range();r.selectNodeContents(target);return [...r.getClientRects()];};
+      const hashBox=hash.getBoundingClientRect();
+      const titleBox=title.getBoundingClientRect();
+      const geometry={hashWidth:hashBox.width,hashGlyph:rects(hash).map(r=>[r.left,r.right,r.top,r.bottom]),titleGlyph:rects(title).map(r=>[r.left,r.right,r.top,r.bottom]),titleStart:titleBox.left};
+      const noOverlap=rects(hash).every(a=>rects(title).every(b=>a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top));
+      for(const target of el.querySelectorAll(":scope>span")){
+        const text=target.firstChild,range=new Range();range.selectNodeContents(target);const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height);
+        const within=pieces().every(r=>{const x=target.getBoundingClientRect();return r.left>=x.left-.5&&r.right<=x.right+.5&&r.top>=x.top-.5&&r.bottom<=x.bottom+.5;});
+        const splits=[...text.data.matchAll(/[A-Za-zÀ-ÿ]+/g)].filter(m=>{const r=new Range();r.setStart(text,m.index);r.setEnd(text,m.index+m[0].length);return r.getClientRects().length>1;}).map(m=>m[0]);
+        const hit=[];
+        for(let j=0;j<pieces().length;j++){
+          for(const pane of [list,sidebar]){
+            const q=pieces()[j],b=bounds(pane),d=q.top<b.top?Math.floor(q.top-b.top):q.bottom>b.bottom?Math.ceil(q.bottom-b.bottom):0;
+            if(d)pane.scrollBy({top:d,behavior:"instant"});
+          }
+          const q=pieces()[j],b=visibleBounds();if(q.top<b.top||q.bottom>b.bottom)window.scrollBy({top:q.top<b.top?Math.floor(q.top-b.top):Math.ceil(q.bottom-b.bottom),behavior:"instant"});
+          const r=pieces()[j],v=visibleBounds();hit.push(r.top>=v.top-.5&&r.bottom<=v.bottom+.5&&r.left>=0&&r.right<=innerWidth&&target.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)));
+        }
+        fields.push({text:target.textContent,within,splits,hit,color:getComputedStyle(target).color});
+      }
+      return {fields,noOverlap,geometry,focus:el===document.activeElement&&el.matches(":focus-visible"),horizontal:list.scrollWidth<=list.clientWidth+1&&sidebar.scrollWidth<=sidebar.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth};
+    });
+    assert.deepEqual(actual.fields.map(x=>x.text),["#",title]);evidence.push(actual);
+    assert.ok(Math.abs(actual.geometry.hashWidth-(scale===2?26:19))<.6,JSON.stringify(actual.geometry));
+    if(scale===1&&title==="Reading room"){
+      const [left]=actual.geometry.hashGlyph,[right]=actual.geometry.titleGlyph;
+      assert.ok(left[2]<right[3]&&right[2]<left[3]&&left[1]<right[0],"Short ordinary channel marker and title stay on the same row");
+    }
+    if(process.env.STUDIO_PASS54_CAPTURE&&i===0)await row.screenshot({path:"/tmp/studio-perf-pass54-fixed-"+width+"-"+height+"-text"+scale+"-"+forced+".png"});
+  }
+  if(process.env.STUDIO_PASS54_CAPTURE)console.log("PASS54 channel labels "+JSON.stringify({width,height,scale,forced,evidence}));
+  assert.ok(evidence.every(e=>e.focus&&e.horizontal&&e.noOverlap&&e.fields.every((f,i)=>(i===0||f.within)&&f.splits.length===0&&f.hit.every(Boolean))),JSON.stringify(evidence));
+  assert.ok((await p.evaluate(()=>fixture.calls)).every(c=>c.op==="channel-list"));
+});
+
 test("A long channel name keeps the full audience label and a single-line empty composer",async t=>{
   const p=await mount(t,320),room="Release engineering — mobile builds and cold start review";
   await p.evaluate(async title=>{fixture.info.channels[0].title=title;await home.refresh();},room);

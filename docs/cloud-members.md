@@ -4,7 +4,7 @@ Studio coordinates a shared goal, signed identities, conversations, assignments,
 
 ## Inspect a member
 
-The Team view shows each member's placement and reporting line. Open their private chat or profile to see information Studio actually receives: the current shared assignment, message history, review status, permitted resource and tool metadata, and available status reports. An idle or expired report is not proof that a worker stopped; distinguish reported status from recorded work. Historical hosted receipts remain visible only through their authorized records. No model call or provider credential is needed to open a profile.
+The Team view shows each member's placement and reporting line. Open their private chat or profile to see information Studio actually receives: the current shared assignment, message history, review status, permitted resource and tool metadata, and available status reports. The **Working now** total combines Studio-observed working activity and timely worker-reported working status; its status summary separates the two. A worker’s report is not independent proof of execution. An idle or expired report is not proof that a worker stopped; distinguish reported status from recorded work. Historical hosted receipts remain visible only through their authorized records. No model call or provider credential is needed to open a profile.
 
 ## Chat and activity
 

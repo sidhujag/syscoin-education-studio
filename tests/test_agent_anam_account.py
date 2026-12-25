@@ -68,6 +68,20 @@ class Accounts(TestCase):
             [run]=self.worker.rows("agent_model_runs",agent=agents[i])
             self.assertEqual((run["state"],run["dispatches"]),("completed",1))
 
+    def test_non_anam_declared_renderer_cannot_use_reference_local_account(self):
+        self.install(self.agent,0)
+        external=dict(profile(0),provider="local-renderer")
+        for model in ("anam","rendered"):
+            packet=dict(type="private",session=dict(model=model,audio={"output":{"voice":client_live.media_id(external)}}))
+            record=self.worker.record(self.agent,channel="Studio call",content=digest(packet))
+            with self.assertRaises(ValueError):
+                agent_live.reserve(self.worker.f.fleet,self.worker.cfg,record,packet=packet)
+        with self.assertRaises(ValueError):
+            account.configure(self.agent,"renderer","org-0",media=external)
+        self.assertEqual(self.worker.rows("agent_model_runs"),[])
+        legitimate=self.opening(self.agent,profile(0))
+        legitimate.unstarted()
+
     def test_missing_or_revoked_slot_never_uses_host_global_or_other_actor(self):
         with patch.dict(os.environ,ANAM_API_KEY="global-synthetic-do-not-use",AGENT_ANAM=json.dumps({"coordinator":profile(0)}),STUDIO_ANAM="unapproved"):
             with self.assertRaises(ValueError):

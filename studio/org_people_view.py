@@ -4,7 +4,7 @@ import re
 from functools import cached_property
 from itertools import islice
 
-from . import org_chat, org_discussions, org_founder, org_peer_access, org_people
+from . import org_chat, org_discussions, org_founder, org_peer_access, org_people, org_roster
 from . import org_portraits, org_shared_work, org_store as store, org_worklog
 
 
@@ -16,7 +16,7 @@ _TASK_PAGE = 40
 def _members(db):
     if org_founder.pending(db):
         return {}
-    return {row["id"]:dict(row) for row in db.execute("""SELECT id,name,role FROM org_members m INDEXED BY org_active_role
+    return {row["id"]:dict(row) for row in db.execute(f"""SELECT id,name,role FROM {org_roster.active_source(db,"m")}
         WHERE active=1 AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)
         ORDER BY m.rowid""")}
 
@@ -183,7 +183,7 @@ def _tasks(db, now, rooms, members, before):
     return tasks,cursor
 
 
-def overview(db, now, actor, *, before=None):
+def overview(db, now, actor, *, before=None, apps=None):
     grants = org_people.channels(db,actor)
     name = org_people.names(db,[actor]).get(actor) if grants else None
     if not name:
@@ -197,6 +197,12 @@ def overview(db, now, actor, *, before=None):
     tasks,cursor = _tasks(db,now,rooms,members,before)
     org_portraits.members(db, members.values())
     org_portraits.revisions(db, channels)
+    if apps:
+        from . import org_app_chat, org_interactive
+        if getattr(apps, "path", True) or org_interactive.available(db):
+            stamps = org_app_chat.channel_stamps(db, now, apps.read(), actor, grants)
+            for channel in channels:
+                channel["app_revision"] = stamps[channel["id"]]
     result = dict(id=actor,name=name,channels=channels,members=list(members.values()),tasks=tasks,
                   portrait=org_portraits.current(db,actor),owner_portrait=org_portraits.current(db,"owner"))
     if cursor:

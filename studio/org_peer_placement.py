@@ -251,7 +251,10 @@ def _preview(db, now, row, standing):
     evidence, notices = _signals(scope, offer, standing)
     grants = [list(r) for r in db.execute("""SELECT id,revision,status,expires_at,expires_at>?
         FROM org_grants ORDER BY id""", (now,))] if org_grants.installed(db) else []
-    basis = [row["batch"], scope.grant, ctl["version"], scope._changes, offer.packet, evidence, grants]
+    # Placement is the operation that binds the complete revision ledger,
+    # including retired members. Ordinary authority reads never need it.
+    basis = [row["batch"], scope.grant, ctl["version"], org_peer_access.position_revisions(db),
+             offer.packet, evidence, grants]
     stamp = digest(basis + [notices] if standing else basis)
     result = dict(goal=scope.goal, grant=scope.grant, stamp=stamp, packet=offer.packet)
     if standing:

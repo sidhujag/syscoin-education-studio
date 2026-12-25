@@ -601,6 +601,13 @@ def _studio_records(db,row,config,route=None):
 
 
 class Iterative(agent_local.Personal):
+    def _check_wake(self,db,config,page):
+        blocked=attention.wake_block(db,self.agent,self.goal,config,page)
+        if blocked=="pending":
+            raise _Wait("ready","Check the current private notification preference.",retry_at=agent_local.now()+30)
+        if blocked=="muted":
+            raise _Wait("help",attention.QUIET_REASON)
+
     def _current(self, db, step, receipt=None):
         row = db.execute("""SELECT g.* FROM goals g,person p WHERE g.id=? AND g.lease=?
             AND NOT p.paused AND p.identity=?""", (self.goal, self.lease, self.agent.identity)).fetchone()
@@ -914,17 +921,23 @@ class Iterative(agent_local.Personal):
             self._current(db, step, receipt)
             choices, prompt, route, effort, visuals = self._offer(db, step, prefetched, contacts)
             page=json.loads(policy(db,self.goal)["offer"]).get("local_observations")
+            if receipt is None and row["step"]==0:
+                self._check_wake(db,config,page)
             if receipt is None and page and not attention.current(db,self.agent,page,pending=True):
                 raise _Wait("help","The selected local observations were already considered or changed.")
         def authorized(db, destination):
             page=json.loads(policy(db,self.goal)["offer"]).get("local_observations")
-            return (destination == route and (not page or attention.current(db,self.agent,page,pending=True)) and
+            return (destination == route and (row["step"]!=0 or not attention.wake_block(db,self.agent,self.goal,config,page))
+                    and (not page or attention.current(db,self.agent,page,pending=True)) and
                     self._offer(db, step) == (choices, prompt, route, effort, visuals))
         if receipt is None:
             with database(self.agent.path, detached=True) as db:
                 receipt = ai.infer(db, self.agent.actor, prompt, objective=self.objective, request_id=step.key,
                     route=route, effort=effort, now=agent_local.now(), context="private",
                     personal=choices, goal=self.goal, before_send=authorized, public_visuals=visuals)
+        if receipt["state"]=="held" and receipt.get("usage_ref") is None and page and row["step"]==0:
+            with self.agent.store() as db:
+                self._check_wake(db,config,page)
         if (receipt["state"]=="held" and receipt.get("usage_ref") is None
                 and type(retry:=receipt.get("retry_at")) is int and retry>agent_local.now()):
             # No provider reservation exists: retain this exact decision and
@@ -1130,12 +1143,21 @@ class Iterative(agent_local.Personal):
                         # An interrupted exact signed read is not evidence
                         # that the original operation failed. Retry only its
                         # receipt, under a durable bounded backoff.
-                        delay=studio_turn.defer_receipt(db,self.goal,step.key)
+                        delay=studio_turn.defer_check(db,self.goal,step.key)
+                elif pending and pending["state"]=="prepared" and isinstance(error,OSError) and current(db):
+                    from .agent_arrival import ResponseRejected
+                    # No effect started. Retry only temporary transport loss,
+                    # not a definite denial, invalid reply or effect preflight.
+                    if not isinstance(error,ResponseRejected):
+                        delay=studio_turn.defer_check(db,self.goal,step.key,metadata=True)
             if pending and pending["state"]=="unknown":
                 if delay:
                     raise _Wait("ready","Reconcile the original signed Studio operation; no new invocation.",
                                 retry_at=agent_local.now()+delay)
                 raise _Wait("unknown","The original signed Studio operation is not confirmed; no new invocation.")
+            if delay:
+                raise _Wait("ready","Reconnect to Studio for the original metadata read; no new inference.",
+                            retry_at=agent_local.now()+delay)
             raise _Wait("held","Check the original Studio capability and inputs.") from None
 
     def observe(self, step):

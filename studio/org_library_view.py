@@ -176,7 +176,7 @@ def _rank(entries, query):
 
 def _scope(db, now):
     if access.active(db):
-        scope = access.Scope(db, now, "owner", owner=True)
+        scope = access.Scope(db, now, "owner", owner=True, read_only=True)
         if scope.enabled and scope.direction:
             return scope
 

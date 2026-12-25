@@ -39,7 +39,7 @@ function time(seconds){
   return el;
 }
 function warning(event){event.preventDefault();event.returnValue="";}
-const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric"});
+const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
 const visual=/^(?:image\/(?:jpeg|gif|png|webp)|video\/(?:mp4|quicktime|webm))$/;
 function previews(post){
   if(post?.member_id!=="owner"||!Array.isArray(post.previews)||post.previews.length>4)return [];
@@ -68,11 +68,34 @@ function updateRows(feed,rows){
   }
 }
 
+function visibleBounds(pane){
+  const r=pane?.getBoundingClientRect(),top=r?r.top+pane.clientTop:0,left=r?r.left+pane.clientLeft:0;
+  return {top:Math.max(0,top),bottom:Math.min(innerHeight,r?top+pane.clientHeight:innerHeight),
+    left:Math.max(0,left),right:Math.min(innerWidth,r?left+pane.clientWidth:innerWidth)};
+}
+function fullyVisible(control,pane){
+  const r=control.getBoundingClientRect(),b=visibleBounds(pane);
+  return r.width>0&&r.height>0&&r.top>=b.top&&r.bottom<=b.bottom&&r.left>=b.left&&r.right<=b.right;
+}
+function restoreRowFocus(control,reveal,pane){
+  control.focus({preventScroll:true});
+  if(!reveal||document.activeElement!==control||fullyVisible(control,pane))return;
+  // Reveal only within the pane that used to contain a fully visible row.
+  // Integer scroll positions need an outward rounding at fractional edges.
+  if(pane){
+    const r=control.getBoundingClientRect(),b=visibleBounds(pane);
+    const delta=r.top<b.top?Math.floor(r.top-b.top):r.bottom>b.bottom?Math.ceil(r.bottom-b.bottom):0;
+    if(delta)pane.scrollBy({top:delta,behavior:"instant"});
+  }else control.scrollIntoView({block:"nearest",behavior:"instant"});
+}
+
 // Recent activity can send a channel to the top. Follow the rows that
 // stayed together, even when the moving channel was itself visible.
-function replaceDirectory(list,rows){
+function replaceDirectory(list,rows,fallback){
   const scroll=list.scrollTop,bounds=list.getBoundingClientRect(),anchors=new Map();
-  const focus=list.contains(document.activeElement)&&document.activeElement.dataset.anchor;
+  const active=document.activeElement,focus=list.contains(active)&&active.dataset.anchor;
+  const pageFocus=list.contains(active)&&active.dataset.pageKey;
+  const reveal=(focus||pageFocus)&&fullyVisible(active,list);
   if(scroll&&bounds.height){
     for(const row of list.children){
       const box=row.getBoundingClientRect();
@@ -84,10 +107,14 @@ function replaceDirectory(list,rows){
   const moves=[];
   for(const row of rows){
     const key=row.dataset.anchor;
-    if(focus&&key===focus)row.focus({preventScroll:true});
     if(anchors.has(key))moves.push(row.getBoundingClientRect().top-anchors.get(key));
   }
   if(moves.length)list.scrollTop+=moves.sort((a,b)=>a-b)[Math.floor(moves.length/2)];
+  if((focus||pageFocus)&&[active,document.body].includes(document.activeElement)){
+    const row=pageFocus?[...list.querySelectorAll("[data-page-key]")].find(control=>control.dataset.pageKey===pageFocus):
+      rows.find(row=>row.dataset.anchor===focus);
+    restoreRowFocus(row||fallback,reveal,row?list:null);
+  }
 }
 
 // One signed-in participant. Drafts and unresolved receipts stay in this tab.
@@ -300,14 +327,21 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       node("small","",names.join(", ")||(item.workers.length?"":"Unassigned")));
     return b;
   }
-  function taskPager(){
+  function taskPager(directory=false){
     const row=node("div","ph-pages");
     const turn=path=>{wanted=path;return refresh();};
-    if(pages.length){
-      row.append(button("ph-inline","Newer tasks",()=>turn(pages.slice(0,-1))));
-      if(pages.length>1)row.append(button("ph-inline","Latest",()=>turn([])));
+    function page(label,path){
+      const control=button("ph-inline",label,()=>turn(path()));
+      // Only the filtered directory needs a descendant focus anchor. A
+      // changed cursor is a different target, even when its label matches.
+      if(directory)control.dataset.pageKey=JSON.stringify([label,path()]);
+      return control;
     }
-    if(overview.before)row.append(button("ph-inline","Older tasks",()=>turn([...pages,overview.before])));
+    if(pages.length){
+      row.append(page("Newer tasks",()=>pages.slice(0,-1)));
+      if(pages.length>1)row.append(page("Latest",()=>[]));
+    }
+    if(overview.before)row.append(page("Older tasks",()=>[...pages,overview.before]));
     return row;
   }
   function myProfile(){
@@ -360,8 +394,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     section("Members",members.map(memberButton));
     if(q)section("Tasks",tasks.map(taskButton));
     if(!rows.length)rows.push(node("p","ph-empty",q?"No matches":"No channels or members to show."));
-    if(q&&(pages.length||overview.before))rows.push(taskPager());
-    replaceDirectory(list,rows);
+    if(q&&(pages.length||overview.before))rows.push(taskPager(true));
+    replaceDirectory(list,rows,input);
   }
   input.oninput=()=>{list.scrollTop=0;directory();};
   input.onkeydown=e=>{if(e.key==="Escape"&&!input.value)showMenu(false);};
@@ -411,8 +445,22 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       head=heading("Details","",true);
       content.append(node("p","ph-empty","This item is no longer available."));
     }
+    const previousContent=el.querySelector(":scope > .ph-content"),activeBefore=document.activeElement;
+    const focusedRow=previousContent?.contains(activeBefore)&&activeBefore.dataset.anchor?.startsWith("task:")&&activeBefore.dataset.anchor;
+    const focusedPager=el.querySelector(":scope > .ph-pages")?.contains(activeBefore)&&activeBefore.matches("button");
+    const focusedHeading=el.querySelector(".ph-heading h2")===activeBefore;
+    const focusedHeadControl=el.querySelector(".ph-head > button")===activeBefore;
+    const revealRow=focusedRow&&fullyVisible(activeBefore,previousContent);
+    const revealHeading=(focusedPager||focusedHeading||focusedHeadControl)&&fullyVisible(activeBefore);
     const offset=this.page===pages.length?el.children[1]?.scrollTop:0;
     this.page=pages.length;
+    const restoreHeading=()=>{
+      if((focusedPager||focusedHeading||focusedHeadControl)&&[activeBefore,document.body].includes(document.activeElement)&&!activeBefore.isConnected){
+        const title=el.querySelector(focusedHeadControl?".ph-head > button":".ph-heading h2");
+        if(!focusedHeadControl)title.tabIndex=-1;
+        restoreRowFocus(title,revealHeading);
+      }
+    };
     // The public Tasks panel may change because another task or member was
     // updated. Keep exact unchanged rows in the existing scroll container.
     if(type==="tasks"&&el.children[1]){
@@ -448,11 +496,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           }
         }
       }
+      restoreHeading();
       return;
     }
     el.replaceChildren(head,content);
     if(paged)el.append(taskPager());
     content.scrollTop=offset||0;
+    if(focusedRow&&[activeBefore,document.body].includes(document.activeElement)){
+      const row=[...content.children].find(row=>row.dataset.anchor===focusedRow);
+      const target=row||head.querySelector("h2");
+      if(!row)target.tabIndex=-1;
+      restoreRowFocus(target,revealRow,row?content:null);
+    }else restoreHeading();
   }
   function portrait(id,room){
     if(id==="owner")return overview.owner_portrait;
@@ -592,8 +647,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       let day;
       for(const post of items){
         if(post.id===page.root?.id)continue;
-        const date=dayLabel.format(post.created_at*1000);
-        if(day!==date)keep("day:"+post.id,day=date,()=>node("div","ph-day",date));
+        const instant=new Date(post.created_at*1000),localDay=instant.toDateString();
+        if(day!==localDay){
+          day=localDay;const date=dayLabel.format(instant);
+          keep("day:"+post.id,date,()=>node("div","ph-day",date));
+        }
         display(post);
       }
       if(!items.length&&!thread)rows.push(node("p","ph-empty","No messages yet. Start the conversation."));

@@ -6706,10 +6706,24 @@ test("Voice admission never falls back to an unplaced roster member or a missing
     meet:{reference:"a".repeat(20),state:"ready",actions:["join"],ends:now+300}});
   await open();await p.click("#ask-aster");await p.waitForSelector("#messages:has-text('Text works')");
   assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  await pauseAfterSetup(p);
   candidate.independent=true;
-  handlers.messages=member=>({member,items:[]});
+  handlers.messages=member=>({member,items:[{id:2,member_id:member,body:"Fresh private read, no voice",created_at:now+1}]});
+  // The private read may finish before the new placement arrives. Hold
+  // that roster response so this test exercises both projections explicitly.
+  const snapshot=handlers.snapshot,placement=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>placement.resolve(snapshot()));
+  handlers.snapshot=()=>{started.resolve();return placement.promise;};
+  await p.clock.fastForward(4100);await started.promise;
+  await p.waitForSelector("#messages:has-text('Fresh private read, no voice')");
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  handlers.snapshot=snapshot;placement.resolve(snapshot());
+  await p.waitForFunction(()=>document.getElementById("sector").textContent==="Independent worker");
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));
+  // An ordinary subsequent private read supplies the negative permission
+  // against the now-current roster, with neither call option ever offered.
   await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
-  assert.ok(await p.isHidden("#call"));assert.deepEqual(posts,[]);
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-return"));assert.deepEqual(posts,[]);
 });
 
 test("Independent voice · require both current permissions and ignore delayed reads after a switch",async t=>{
@@ -14074,23 +14088,34 @@ for(const [width,height] of [[320,760],[390,844],[844,390],[1180,760]]){
     const motion={portrait:"p01"};
     const {p,handlers,posts}=await screenCall(t,{width,mode:"camera",motion});
     await p.setViewportSize({width,height});
-    let reads=0;
-    await p.route(origin+"/p01.png",route=>++reads===1?
-      route.fulfill({status:404,body:"Unavailable"}):
-      route.fulfill({contentType:"image/png",path:path.join(__dirname,"../portal/p01.png")}));
+    // The familiar portrait may already be decoded from a CSS background.
+    // Inject one error at the explicit image loader, not the shared URL,
+    // so the simulated failure reaches the retry control on every browser.
+    await p.evaluate(()=>{
+      window.portraitReads=0;
+      const src=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");
+      Object.defineProperty(HTMLImageElement.prototype,"src",{...src,set(value){
+        if(new URL(value,location.href).pathname==="/p01.png"&&++window.portraitReads===1){
+          queueMicrotask(()=>this.dispatchEvent(new Event("error")));return;
+        }
+        src.set.call(this,value);
+      }});
+    });
     const deck={title:"Studio",steps:[{title:"Camera",text:"Look at the preview."}]};
     const signal={agent_camera_id:"start",agent_camera:true,presentation_id:"lesson",presentation:deck};
 
     await p.fill("#draft","Keep this question");
     await callUpdate(p,signal);
     await p.waitForSelector("#retry-video");
+    assert.equal(await p.evaluate(()=>portraitReads),1);
+    assert.ok(await p.isHidden(".call-room"));
     assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
     assert.match(await p.innerText(".call-feedback"),/portrait is unavailable/);
     await callUpdate(p,signal);
-    assert.equal(reads,1);
+    assert.equal(await p.evaluate(()=>portraitReads),1);
     await p.click("#retry-video");
     await p.waitForSelector(".call-room canvas");
-    assert.equal(reads,2);
+    assert.equal(await p.evaluate(()=>portraitReads),2);
     assert.ok(await p.isHidden(".call-feedback"));
     assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.audio().readyState]),[null,1,"live"]);
     await p.click("#share-camera");

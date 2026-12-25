@@ -633,7 +633,7 @@ def _before(binding,cursor,*,legacy=False):
 def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
     """Return private matches in relevance and completion order. Empty query selects recent records."""
     if limit is None:
-        profile = json.loads(db.execute("SELECT preferences FROM person").fetchone()[0])
+        profile = agent_store.preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0])
         limit = profile.get("recall", 6)
     if type(limit) is not int or limit < 1 or not isinstance(query, str) or type(cursor) is not str:
         raise ValueError("Use a text query and a positive result limit.")

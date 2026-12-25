@@ -18,6 +18,12 @@ REQ = "request_abcdefghijkl"
 CALL = dict(action="call", request_id=REQ, tool=TOOL["name"], version=TOOL["version"], arguments={"floor":2})
 
 
+def reviewed_preference(api, target, token="owner", **changes):
+    """An intentional current preference choice, never a stale replay."""
+    item = next(a for a in api(dict(action="catalog"), token)["items"] if a["id"] == target["app"])
+    return dict(action="preferences", **target, preference_stamp=item["preference_stamp"], **changes)
+
+
 class Apps(TestCase):
     def setUp(self):
         self.room = room = test_org_people_chat.HumanChat()
@@ -65,7 +71,12 @@ class Apps(TestCase):
     def open(self, token="owner"):
         item, = self.api(dict(action="catalog"), token)["items"]
         target = dict(app=item["id"], revision=item["revision"])
-        self.api(dict(**target,action="preferences",enabled=True), token)
+        preference = dict(**target, action="preferences", enabled=True)
+        if item.get("native"):
+            self.assertNotIn("preference_stamp", item)
+        else:
+            preference["preference_stamp"] = item["preference_stamp"]
+        self.api(preference, token)
         return target
 
     def test_same_operation_and_separate_receipts(self):
@@ -102,7 +113,7 @@ class Apps(TestCase):
         owner={a["id"]:dict(app=a["id"],revision=a["revision"]) for a in self.api(dict(action="catalog"))["items"]}
         agent={a["id"]:a for a in self.client.catalog()["items"]}
         for name in owner:
-            self.api(dict(action="preferences",enabled=True,**owner[name]))
+            self.api(reviewed_preference(self.api,owner[name],enabled=True))
             self.client.preferences(agent[name],enabled=True)
             self.api(dict(CALL,**owner[name],request_id=REQ+name))
         def share(name,request):
@@ -235,7 +246,7 @@ class Apps(TestCase):
         item, = self.api(dict(action="catalog"))["items"]
         self.assertFalse(any(item["permissions"].values()))
         target = self.open()
-        self.assertRaises(ValueError, self.api, dict(action="preferences",subscribed=True,**target))
+        self.assertRaises(ValueError, self.api, reviewed_preference(self.api,target,subscribed=True))
         self.assertRaises(ValueError, self.api, dict(CALL,**target))
         self.assertEqual(self.api(dict(action="updates"))["items"], [])
         self.discovery.assert_not_called()
@@ -334,7 +345,7 @@ class Apps(TestCase):
         apps = self.api(dict(action="catalog",query="Room finder"))["items"]
         self.assertEqual({a["id"] for a in apps}, {"resources","backup"})
         backup = dict(app="backup",revision=apps[1]["revision"])
-        self.api(dict(action="preferences",enabled=True,**backup))
+        self.api(reviewed_preference(self.api,backup,enabled=True))
         original = self.api(dict(CALL,**first))
         self.assertEqual(self.api(dict(CALL,**first)),original)
         self.assertRaises(ValueError,self.api,dict(CALL,**first,arguments={"floor":7}))
@@ -349,7 +360,7 @@ class Apps(TestCase):
         target = self.open()
         def paused(*args, before_call):
             self.api(dict(action="preferences",enabled=False,**target))
-            self.api(dict(action="preferences",enabled=True,**target))
+            self.api(reviewed_preference(self.api,target,enabled=True))
             return self.invoke(*args,before_call=before_call)
         self.transport.side_effect = paused
         self.assertRaises(ValueError,self.api,dict(CALL,**target))
@@ -357,7 +368,7 @@ class Apps(TestCase):
         def late(*args, before_call):
             result = self.invoke(*args,before_call=before_call)
             self.api(dict(action="preferences",enabled=False,**target))
-            self.api(dict(action="preferences",enabled=True,**target))
+            self.api(reviewed_preference(self.api,target,enabled=True))
             return result
         self.transport.side_effect = late
         self.assertRaises(ValueError,self.api,dict(CALL,**target))
@@ -439,15 +450,18 @@ class Apps(TestCase):
         preview = self.api(dict(action="preview", **share))
         card = self.api(dict(action="share", mode="live", request_id=preview["post_id"],
                              stamp=preview["stamp"], **share))["item"]
-        enable = dict(action="preferences", enabled=True, from_event=card["event"], **target)
+        enable = reviewed_preference(self.api, target, "guest", enabled=True, from_event=card["event"])
         self.entry["access"][self.room.actor] = dict(invoke=["hidden"], revision="2")
         self.install()
         self.assertRaises(store.Conflict, self.api, enable, "guest")
+        self.assertRaises(store.Conflict, self.api, reviewed_preference(
+            self.api, target, "guest", enabled=True, from_event=card["event"]), "guest")
         item, = self.api(dict(action="catalog"), "guest")["items"]
         self.assertTrue(item["permissions"]["invoke"])
         self.assertFalse(item["enabled"])
         self.entry["access"][self.room.actor] = GRANT
         self.install()
+        enable = reviewed_preference(self.api, target, "guest", enabled=True, from_event=card["event"])
         self.assertRaises(store.Conflict, self.api, dict(enable, from_event=card["event"]+1), "guest")
         self.assertTrue(self.api(enable, "guest")["item"]["enabled"])
         app, = self.client.catalog()["items"]

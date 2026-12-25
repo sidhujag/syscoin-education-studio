@@ -36,16 +36,30 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     for(const e of c.displayPending?.splice(0)||[]) displayControl(c,e);
   }
   const audible=c=>c&&c===active&&c.relayQualified;
+  function hideHear(){
+    const hear=$("hear"),owned=openChat()&&document.activeElement===hear;
+    hear.hidden=true;
+    if(owned){
+      const mute=$("mute"),target=mute.hidden||mute.disabled?hangup:mute;
+      if(!target.hidden&&!target.disabled)focus(target);
+    }
+  }
+  const soundPrompt="Enable sound in this browser.";
   function playSound(c,manual=false){
     if(!audible(c))return;
     const attempt=c.soundAttempt={};
     const current=()=>audible(c)&&c.soundAttempt===attempt;
     c.audio.play().then(()=>{
-      if(current())$("hear").hidden=true;
+      if(current()){
+        // Only replace this call’s stale local playback warning, not a
+        // newer connection or session status.
+        if(c.ready&&label.textContent===soundPrompt)status("On the call · "+c.member.name);
+        hideHear();
+      }
       else if(!audible(c))c.audio.pause();
     }).catch(()=>{if(current()){
       $("hear").hidden=false;
-      if(manual)status("Enable sound in this browser.");
+      if(manual)status(soundPrompt);
     }});
   }
   function view(call) {
@@ -302,7 +316,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
         status(paused?"Reconnecting · Microphone and sound paused.":"On the call · "+c.member.name);
       };
       const pauseRelay=()=>{
-        c.relayQualified=false;c.soundAttempt=null;track.enabled=false;c.audio.pause();$("hear").hidden=true;
+        c.relayQualified=false;c.soundAttempt=null;track.enabled=false;c.audio.pause();hideHear();
         c.audio.srcObject?.getAudioTracks().forEach(t=>{t.enabled=false;});
         c.video?.getVideoTracks().forEach(t=>{t.enabled=false;});
         c.media?.connected(false);

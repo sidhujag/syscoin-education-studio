@@ -144,6 +144,8 @@ class Client:
         changes = dict(enabled=enabled, pinned=pinned, subscribed=subscribed, from_event=from_event)
         if self._question:
             changes["follow_stamp"] = app["follow_stamp"]
+        elif "preference_stamp" in app:
+            changes["preference_stamp"] = app["preference_stamp"]
         return self._send("preferences", **_app(app),
                           **{k: v for k, v in changes.items() if v is not None})["item"]
 

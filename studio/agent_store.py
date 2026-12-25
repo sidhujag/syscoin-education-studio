@@ -59,6 +59,17 @@ def digest(data):
     return sha256(encode(data).encode()).hexdigest()
 
 
+def preference_profile(raw, **changes):
+    profile = json.loads(raw)
+    if changes:
+        profile.update(changes)
+    # Previous SDK setters accepted the numerically equal 3.0 and 6.0.
+    # Normalize those exact values on read as well as the next explicit edit.
+    if isinstance(profile, dict) and type(profile.get("recall")) is float and profile["recall"] in (3, 6):
+        profile["recall"] = int(profile["recall"])
+    return profile
+
+
 def text(value, maximum, *, empty=False):
     if (not isinstance(value, str) or len(value.encode()) > maximum
             or not empty and not value.strip() or text_rules.CONTROLS.search(value)

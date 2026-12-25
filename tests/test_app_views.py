@@ -121,10 +121,10 @@ class Views(TestCase):
 
     def test_pin_and_follow_preserve_view_but_off_on_retires_it(self):
         saved, form = self.saved(), self.form()
-        self.api(dict(action="preferences", **self.app, pinned=True, subscribed=True))
+        self.api(setup.reviewed_preference(self.api,self.app,pinned=True,subscribed=True))
         self.assertTrue(self.api(dict(action="view_check", **saved))["current"])
         for enabled in (False, True):
-            self.api(dict(action="preferences", **self.app, enabled=enabled))
+            self.api(setup.reviewed_preference(self.api,self.app,enabled=enabled))
             self.denied(saved)
             self.denied(form)
         fresh = self.saved()
@@ -140,7 +140,7 @@ class Views(TestCase):
             self.api(dict(action="preferences", **self.app, enabled=False), actor)
             self.denied(previous, "guest")
             self.assertNotIn("provider_view", self.card())
-            self.api(dict(action="preferences", **self.app, enabled=True), actor)
+            self.api(setup.reviewed_preference(self.api,self.app,actor,enabled=True), actor)
             self.denied(previous, "guest")
             fresh = self.target(self.card())
             self.assertEqual(fresh["stamp"], previous["stamp"])
@@ -289,7 +289,7 @@ class Views(TestCase):
         self.assertEqual(len(self.t.calls), 1)
         def stale(*args, **options):
             self.api(dict(action="preferences", **self.app, enabled=False))
-            self.api(dict(action="preferences", **self.app, enabled=True))
+            self.api(setup.reviewed_preference(self.api,self.app,enabled=True))
             return submit(*args, **options)
         self.t.transport.side_effect = stale
         self.assertRaises(_DENIED, self.api, dict(data, request_id=setup.REQ+"2"))

@@ -40,6 +40,8 @@ _WATCH = {
     "peer_task_events": ("target", ""),
     "peer_claims": ("entry", ""),
     "peer_limits": ("actor", "blocked"),
+    "peer_cpu_grants": ("id", "revoked"),
+    "grants": ("id", "status revision"),
     "peer_host_jobs": ("id", "state"),
     "peer_cpu_jobs": ("id", "state"),
     "service_requests": ("id", "state"),
@@ -69,6 +71,10 @@ def watch(db):
         actions = [("INSERT", "NEW", "")]
         if changes:
             when = " OR ".join(f"OLD.{c} IS NOT NEW.{c}" for c in changes)
+            if name=="grants":
+                # Revoking an already paused approval changes only its audit
+                # state, not the signed current resource inventory.
+                when = f"({when}) AND (OLD.status='active' OR NEW.status='active')"
             actions.append(("UPDATE OF "+",".join(changes), "NEW", "WHEN "+when))
         if name in ("peer_claims", "people_channels"):
             actions.append(("DELETE", "OLD", ""))
@@ -105,6 +111,18 @@ def _changed(db, watched):
         for name in _tables(db)-tables:
             for key, in db.execute(f"SELECT {_WATCH[name][0]} FROM org_{name}"):
                 result[name].add(key)
+    # General hosted approvals are not signed outside resource permissions.
+    # Only the direct binding installed in the same transaction can change
+    # the independent resource catalog (including a later revoke or pause).
+    if keys := result.get("grants"):
+        direct = set()
+        if org_peer_access.installed(db,"org_peer_service_grants"):
+            direct = {r[0] for r in db.execute("""SELECT grant_id FROM org_peer_service_grants
+                WHERE grant_id IN (SELECT value FROM json_each(?))""",(json.dumps(sorted(keys)),))}
+        if direct:
+            result["grants"] = direct
+        else:
+            del result["grants"]
     return result
 
 
@@ -271,6 +289,29 @@ def _reporting_changes(db, changed, placed):
             yield actor
 
 
+def _permission_changes(db, now, changes, placed):
+    """A changed approval is a refresh hint for its original current seat."""
+    if keys := changes.get("grants"):
+        from . import org_coord_events, org_peer_services
+        rows = db.execute("""SELECT g.actor,p.seat,p.deployment FROM org_grants g
+            JOIN org_peer_service_grants p ON p.grant_id=g.id
+            WHERE g.id IN (SELECT value FROM json_each(?))""",(json.dumps(sorted(keys)),)).fetchall()
+        scope = org_peer_access.Scope(db,now,None,owner=True)
+        current = org_coord_events.placements(db,{r["actor"] for r in rows},scope)
+        for row in rows:
+            actor = row["actor"]
+            if (actor in current and placed.get(actor)==current[actor]["id"]
+                    and row["seat"]==org_peer_services.binding(scope,row["deployment"],actor=actor)):
+                yield actor
+    if keys := changes.get("peer_cpu_grants"):
+        from . import org_peer_compute
+        view = org_peer_compute._View(db,now)
+        for actor,binding in db.execute("""SELECT actor,binding FROM org_peer_cpu_grants
+                WHERE id IN (SELECT value FROM json_each(?)) AND expires>?""",(json.dumps(sorted(keys)),now)):
+            if actor in placed and (member:=view.members.get(actor)) and member[1]==binding:
+                yield actor
+
+
 def collect(db, watched):
     """Resolve recipient IDs from the final image, after per-action rollback."""
     changes = _changed(db, watched)
@@ -351,6 +392,8 @@ def collect(db, watched):
         for actor in _contact_changes(db,changes["members"],placed):
             add(actor)
     for actor in changes["turns"] | changes["peer_limits"]:
+        add(actor)
+    for actor in _permission_changes(db,now,changes,placed):
         add(actor)
     for key in changes["patch_proposals"]:
         for author, reviewer in db.execute("SELECT actor,reviewer FROM org_patch_proposals WHERE id=?", (key,)):

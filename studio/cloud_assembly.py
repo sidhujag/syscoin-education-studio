@@ -95,34 +95,43 @@ def change(service,data,*,authorize):
             now=int(time.time())
             if authorize() is not True:
                 raise PermissionError()
-            from . import app_resources
-            action=data.get("action")
-            if action in app_resources.SETTINGS:
-                receipt=app_resources.control(db,now,data,deployment=service.config.deployment)
-                extra={"inspection":receipt} if action=="compute_inspect" else {}
-                return dict(_status(service,db,now),**extra)
-            old=_status(service,db,now)
-            if old.get("founder_pending"):
-                from . import org_founder
-                result=org_founder.change(service,db,now,old,data)
-                return dict(_status(service,db,now),**result)
-            if action in ("succession_invite","succession_revoke"):
-                from . import org_founder
-                result=org_founder.succession_change(db,now,old,data)
-                return dict(_status(service,db,now),**result)
-            if "founder" in data or "founder_revision" in data:
-                raise store.Conflict(_CHANGED)
-            if action=="access":
-                return _access(service,db,now,old,data)
-            from . import cloud_email_invites
-            if action in cloud_email_invites.ACTIONS:
-                return cloud_email_invites.change(service,db,now,old,data)
-            if action=="invite" and set(data)=={"action","batch"}:
-                if not old["invite"] or data["batch"]!=old["batch"]:
-                    raise store.Conflict(_CHANGED)
-                return dict(invitation=org_arrivals.invite(db,now,batch=old["batch"]),expires=now+org_arrivals.TTL)
-            raise ValueError("Choose a shared access or invitation action.")
+            result = _change(service, db, now, data)
+            # A logout, rotation or expired freshness during an invitation,
+            # succession or control edit must not commit the staged grants.
+            # All work below is local transactional state; SMTP runs later.
+            if authorize() is not True:
+                raise PermissionError()
+            return result
 
+
+def _change(service, db, now, data):
+    from . import app_resources
+    action=data.get("action")
+    if action in app_resources.SETTINGS:
+        receipt=app_resources.control(db,now,data,deployment=service.config.deployment)
+        extra={"inspection":receipt} if action=="compute_inspect" else {}
+        return dict(_status(service,db,now),**extra)
+    old=_status(service,db,now)
+    if old.get("founder_pending"):
+        from . import org_founder
+        result=org_founder.change(service,db,now,old,data)
+        return dict(_status(service,db,now),**result)
+    if action in ("succession_invite","succession_revoke"):
+        from . import org_founder
+        result=org_founder.succession_change(db,now,old,data)
+        return dict(_status(service,db,now),**result)
+    if "founder" in data or "founder_revision" in data:
+        raise store.Conflict(_CHANGED)
+    if action=="access":
+        return _access(service,db,now,old,data)
+    from . import cloud_email_invites
+    if action in cloud_email_invites.ACTIONS:
+        return cloud_email_invites.change(service,db,now,old,data)
+    if action=="invite" and set(data)=={"action","batch"}:
+        if not old["invite"] or data["batch"]!=old["batch"]:
+            raise store.Conflict(_CHANGED)
+        return dict(invitation=org_arrivals.invite(db,now,batch=old["batch"]),expires=now+org_arrivals.TTL)
+    raise ValueError("Choose a shared access or invitation action.")
 
 def _shared_topic(db, now, request, *, media=None):
     """A read-only preflight. The final exchange must still verify the signed request."""

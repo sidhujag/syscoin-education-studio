@@ -190,7 +190,24 @@ export function storyboardPanel(work,send,ask){
     const ownsFocus=()=>owned&&document.activeElement===notice&&active();
     const handoff=target=>{
       target.focus({preventScroll:true});
-      if(reveal&&document.activeElement===target)target.scrollIntoView({block:"nearest",behavior:"instant"});
+      if(!reveal||document.activeElement!==target)return;
+      target.scrollIntoView({block:"nearest",behavior:"instant"});
+      // A rotation can leave nearest scrolling a fraction short. Correct
+      // only the binding edge of a control that fits, never a reader clip.
+      const vp=window.visualViewport,r=target.getBoundingClientRect();
+      let top=vp?.offsetTop||0,bottom=top+(vp?.height??innerHeight),above=window,below=window;
+      for(let parent=target.parentElement;parent&&parent!==document.scrollingElement;parent=parent.parentElement){
+        if(!parent.getClientRects().length)continue;
+        const overflow=getComputedStyle(parent).overflowY;
+        if(overflow==="visible")continue;
+        const bounds=parent.getBoundingClientRect(),start=bounds.top+parent.clientTop,end=start+parent.clientHeight;
+        const port=overflow!=="clip"&&parent.scrollHeight>parent.clientHeight?parent:null;
+        if(start>top){top=start;above=port;}
+        if(end<bottom){bottom=end;below=port;}
+      }
+      if(document.activeElement!==target||r.height<=0||r.height>bottom-top)return;
+      const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+      if(delta&&Math.abs(delta)<=1)(delta<0?above:below)?.scrollBy({top:delta,behavior:"instant"});
     };
     const replace=next=>{
       checkScroll();

@@ -17999,6 +17999,25 @@ for(const width of [320,1180])test("Storyboard keyboard preview, retry and moved
   assert.deepEqual(posts.map(r=>r.body.action),["export","export","export"]);
 });
 
+for(const [width,height,nextWidth,nextHeight] of [[320,760,568,300],[568,300,320,760],[1180,760,320,340]])test("Storyboard keyboard preview keeps owned rotation fully visible from "+width+"x"+height+" to "+nextWidth+"x"+nextHeight,async t=>{
+  const {p,open,posts,handlers}=await storyboardPage(t,width);await p.setViewportSize({width,height});
+  const started=Promise.withResolvers(),held=Promise.withResolvers(),failed={status:503,error:"Temporarily unavailable"};
+  t.after(()=>held.resolve(failed));handlers.storyboard=body=>{assert.equal(body.action,"export");started.resolve();return held.promise;};
+  await open("/#activity");await p.click(".initiative summary");
+  const preview=p.locator(".storyboard").getByRole("button",{name:"Preview",exact:true}),status=p.locator(".storyboard [role=status]");
+  const measure=()=>preview.evaluate(el=>{const r=el.getBoundingClientRect(),vp=window.visualViewport,x=vp?.offsetLeft||0,y=vp?.offsetTop||0;
+    return {scroll:scrollY,focus:document.activeElement===el,active:document.activeElement.getAttribute("role")||document.activeElement.tagName,top:r.top,bottom:r.bottom,left:r.left,right:r.right,viewport:{top:y,bottom:y+(vp?.height??innerHeight),left:x,right:x+(vp?.width??innerWidth)},full:r.top>=y&&r.bottom<=y+(vp?.height??innerHeight)&&r.left>=x&&r.right<=x+(vp?.width??innerWidth),hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  await preview.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await measure();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+  await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+  const pending=await measure();await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForFunction(([w,h])=>innerWidth===w&&innerHeight===h,[nextWidth,nextHeight]);
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const rotated=await measure();assert.ok(await status.evaluate(el=>el===document.activeElement));
+  held.resolve(failed);await p.getByText(failed.error,{exact:true}).waitFor();await p.waitForSelector(".storyboard button:enabled");
+  const after=await measure();console.log("STORYBOARD_ROTATION",width,height,nextWidth,nextHeight,JSON.stringify({before,pending,rotated,after}));
+  assert.deepEqual(posts.map(x=>x.body.action),["export"]);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,pending,rotated,after}));
+});
+
 for(const width of [320,1180])for(const action of ["wheel","PageUp","Home","clipped"])test("Storyboard keyboard preview preserves deliberate reader scroll"+(action==="wheel"?"":" · "+action)+" at "+width,async t=>{
   const {p,open,posts,handlers}=await storyboardPage(t,width);
   await p.setViewportSize({width,height:340});

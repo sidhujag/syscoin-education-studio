@@ -29543,6 +29543,9 @@ for(const width of [320,1180])for(const mode of ["different names","same name an
  const firstNode=await first.elementHandle(),secondNode=await second.elementHandle();await second.focus();updated=true;
  if(mode==="withdrawal")members.splice(members.indexOf(eng),1);
  if(mode==="rename")eng.name="Alex Green updated";
+ // Drive exactly the intended refresh; another later poll must not repair
+ // a stale contact before the assertion of authoritative adoption.
+ await pauseAfterSetup(p);const beforeSync=await p.textContent("#sync");
  hold=true;await p.clock.fastForward(16000);await Promise.all([rosterStarted.promise,readStarted.promise]);
  const rosterReply=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
  if(order==="roster first"){
@@ -29554,10 +29557,13 @@ for(const width of [320,1180])for(const mode of ["different names","same name an
    assert.equal(await second.innerText(),secondLabel);rosterGate.resolve();await (await rosterReply).finished();
  }
  hold=false;await p.waitForSelector('#messages article[data-message="12"]:has-text("Historical reply updated")');
- if(mode==="rename")await p.getByRole("button",{name:"Message Alex Green updated",exact:true}).waitFor();
+ // The workspace's updated timestamp is set after authoritative adoption,
+ // even when the compact Chats rail is hidden and intentionally not drawn.
+ await p.waitForFunction(last=>document.getElementById("sync").textContent!==last,beforeSync);
+ if(mode==="rename")assert.equal(await second.innerText(),"Message Alex Green updated");
  assert.ok(await firstNode.evaluate(el=>el.isConnected));
  if(mode==="withdrawal"){
-   await second.waitFor({state:"detached"});assert.ok(await p.locator("#profile-toggle").evaluate(el=>document.activeElement===el));
+   assert.equal(await second.count(),0);assert.ok(await p.locator("#profile-toggle").evaluate(el=>document.activeElement===el));
    await secondNode.evaluate(el=>el.click());assert.ok(await p.isHidden("#send"));assert.equal(await p.locator('#messages article[data-message="12"]').count(),1);
  }else{
    assert.ok(await secondNode.evaluate(el=>el.isConnected&&el===document.activeElement));

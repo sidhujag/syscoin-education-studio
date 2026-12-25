@@ -624,14 +624,27 @@ class Attention(TestCase):
         self.assertEqual(attention.wake(self.agent),"idle")
 
     def test_paid_failure_remains_fenced_after_original_page_is_repacked(self):
+        self.paid_failure_repack((40,12))
+
+    def test_zero_tokens_without_actual_cost_remain_conservatively_fenced(self):
+        self.paid_failure_repack((0,0))
+
+    def paid_failure_repack(self,counts):
         from studio import agent_observation_turn as attention
         self.paid_attention(goal_budget=100000)
         first,second=[self.f.dm(f"Original {i}.") for i in range(2)]
         self.catch()
         self.assertEqual(attention.wake(self.agent),"ready")
         # A malformed result with confirmed usage is a paid failure.
-        self.model.return_value=("invalid JSON",(40,12))
-        self.assertEqual(self.agent.run()["state"],"failed")
+        self.model.return_value=("invalid JSON",counts)
+        failed=self.agent.run()
+        self.assertEqual(failed["state"],"failed")
+        with self.agent.store() as db:
+            cost,estimate,reserve=db.execute("""SELECT cost,estimate,reserve FROM agent_model_runs
+                WHERE actor=? AND request_id=?""",(self.agent.actor,failed["request_id"])).fetchone()
+            self.assertIsNone(cost)
+            self.assertEqual(estimate,sum(counts))
+            self.assertGreater(reserve,0)
         self.assertEqual(self.model.call_count,1)
         self.assertEqual(self.agent.observations()["pending"],2)
         self.assertEqual(attention.wake(self.agent),"idle")
@@ -649,6 +662,32 @@ class Attention(TestCase):
         self.assertEqual(self.model.call_count,2)
         self.assertEqual(attention.wake(self.agent),"idle")
         self.assertEqual(self.agent.observations()["pending"],3)
+
+    def test_explicit_zero_charge_is_not_a_paid_failure_fence(self):
+        from studio import agent_observation_turn as attention, model
+        self.paid_attention(goal_budget=100000)
+        first=self.f.dm("Original observation.")
+        self.catch()
+        self.assertEqual(attention.wake(self.agent),"ready")
+        self.model.side_effect=model.StepError("Refused before charging",unspent=True)
+        failed=self.agent.run()
+        self.assertEqual(failed["state"],"failed")
+        with self.agent.store() as db:
+            cost,reserve=db.execute("SELECT cost,reserve FROM agent_model_runs WHERE request_id=?",
+                                    (failed["request_id"],)).fetchone()
+            self.assertEqual(cost,0)
+            self.assertGreater(reserve,0)
+        self.assertEqual(attention.wake(self.agent),"idle")
+        later=self.f.dm("New observation.")
+        self.catch()
+        seen=[]
+        def answer(route,prompt,**kw):
+            seen.extend(i["id"] for i in json.loads(prompt)["local_observations"])
+            return self.choice("answer","Local consideration complete.",consider=[])
+        self.model.side_effect=answer
+        self.assertEqual(attention.wake(self.agent),"ready")
+        self.assertEqual(self.agent.run()["state"],"completed")
+        self.assertEqual(seen,[self.qualified(first),self.qualified(later)])
 
     def test_changed_split_child_never_reserves_or_dispatches_replacement(self):
         from studio import agent_observation_turn as attention

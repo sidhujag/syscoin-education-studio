@@ -347,18 +347,20 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         # A paid failure is a known original exposure, not a successful
         # disposition. Keep its exact input pins from the durable offer; a
         # new composition must not quietly pay for those same items again.
-        from . import agent_inference,agent_local
+        from . import agent_local
         for goal,offer in db.execute("""SELECT g.id,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
             WHERE json_extract(l.config,'$.local_attention')=1
               AND json_extract(l.config,'$.standing')=?
               AND json_extract(l.config,'$.attention_scope')=?
               AND g.state='failed' AND g.step=0 AND l.offer!=''""",
             (saved["generation"],scope_key)):
-            receipt=agent_inference.receipt(db,agent.actor,agent_local.decision_key(agent.identity,goal,0))
-            if not receipt or receipt["state"]!="failed" or not receipt["dispatches"]:
-                continue
-            charge=receipt["cost_micros"] if receipt["cost_micros"] is not None else receipt["estimate_micros"]
-            if (charge or 0)>0:
+            # Use the same conservative cost basis as the rolling payer
+            # ledger: zero reported tokens alone do not establish a $0 charge.
+            # A positively confirmed zero cost remains distinguishable.
+            receipt=db.execute("""SELECT coalesce(cost,reserve) FROM agent_model_runs
+                WHERE actor=? AND request_id=? AND state='failed'""",
+                (agent.actor,agent_local.decision_key(agent.identity,goal,0))).fetchone()
+            if receipt and receipt[0]>0:
                 page=json.loads(offer).get("local_observations")
                 if page:
                     failed.update(agent_store.digest(item) for item in page["items"])

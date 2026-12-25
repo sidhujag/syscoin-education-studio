@@ -377,22 +377,33 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         # placement may change without changing a device-owned source. Fence
         # just those original source pins, not unrelated new observations.
         # Recovery of the original goal restores its durable offer directly.
-        # Filter the goal/standing first, not the actor's entire run archive.
+        # A later native-read decision can itself have an unresolved
+        # receipt after the first page was considered. Renewing the standing
+        # allowance does not settle that exact in-flight exposure. Only the
+        # current model step and original pinned offer can fence it. A
+        # trusted settlement or committed decision can permit a newly
+        # reviewed generation to reconsider a still-pending source.
         from . import agent_local, agent_outcomes
         if agent_outcomes.installed(db):
-            for goal,offer,request in db.execute("""SELECT g.id,l.offer,r.request_id
+            for goal,step,offer,approval,request in db.execute("""SELECT g.id,g.step,l.offer,l.config,r.request_id
                 FROM agent_goal_loops l CROSS JOIN goals g ON g.id=l.goal
                 CROSS JOIN agent_model_steps s ON s.goal=g.id AND s.actor=? AND s.task='iteration'
                 CROSS JOIN agent_model_runs r ON r.actor=s.actor AND r.usage_ref=s.usage_ref
-                WHERE json_extract(l.config,'$.local_attention')=1
-                  AND json_extract(l.config,'$.standing')=?
-                  AND g.step=0 AND l.offer!=''
-                  AND (r.state IN ('unknown','completed') OR
-                       (r.state='failed' AND coalesce(r.cost,r.reserve)>0))""",
+                WHERE json_extract(l.config,'$.local_attention')=1 AND l.offer!=''
+                  AND ((g.step=0 AND json_extract(l.config,'$.standing')=?
+                        AND (r.state IN ('unknown','completed') OR
+                             (r.state='failed' AND coalesce(r.cost,r.reserve)>0)))
+                    OR (g.step>0 AND g.phase='iterate' AND
+                        (r.state='unknown' OR (r.state='completed' AND r.reconciled IS NULL))))""",
                 (agent.actor,saved["generation"])):
-                if request!=agent_local.decision_key(agent.identity,goal,0):
+                if request!=agent_local.decision_key(agent.identity,goal,step):
                     continue
                 if page:=json.loads(offer).get("local_observations"):
+                    if step:
+                        original=json.loads(approval)
+                        if (page!=original.get("attention_pin")
+                                or agent_store.digest(page)!=original.get("attention_page")):
+                            continue
                     exposed.update(agent_store.digest(item) for item in page["items"])
     def split(page):
         items=page["items"]

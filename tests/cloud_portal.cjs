@@ -18896,6 +18896,41 @@ for(const width of [320,1320])for(const focus of ["detail","back","close"])test(
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
 });
 
+
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const scale of [1,2])for(const mode of ["active","paused"])test("Workspace goal summary · actual saved direction remains readable "+mode+" at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,handlers,reads,posts,scripts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  const snapshot=handlers.snapshot();snapshot.members[0].independent=true;
+  const goal="Review the educational references and prepare a concise summary of verified material.";
+  handlers.snapshot=()=>({...snapshot,shared_work:{enabled:mode==="active",goal,revision:3},founder_pending:false});
+  await open();const summary=p.locator("#workspace-goal"),link=summary.getByRole("link",{name:"View goal"});await summary.waitFor();
+  if(scale===2)await summary.evaluate(box=>{
+    const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)el.style.setProperty("font-size",size*2+"px","important");
+  });
+  const layout=await summary.evaluate(box=>{
+    const paragraph=box.querySelector("p"),goal=box.querySelector("#workspace-goal-text"),link=box.querySelector("a");
+    const p=paragraph.getBoundingClientRect(),l=link.getBoundingClientRect(),b=box.getBoundingClientRect(),range=document.createRange();
+    range.setStart(goal.firstChild,0);range.setEnd(goal.firstChild,goal.textContent.indexOf(" "));
+    const first=[...range.getClientRects()].filter(r=>r.width&&r.height);
+    return {text:goal.textContent,firstVisible:first.length>0&&first.every(r=>r.top>=p.top&&r.bottom<=p.bottom&&r.left>=p.left&&r.right<=p.right),
+      paragraph:{left:p.left,right:p.right,top:p.top,bottom:p.bottom,width:p.width,height:p.height},
+      link:{left:l.left,right:l.right,top:l.top,bottom:l.bottom,visible:!link.hidden},width:b.width,
+      lineHeight:parseFloat(getComputedStyle(paragraph).lineHeight),doc:document.documentElement.scrollWidth};
+  });
+  assert.equal(layout.text,goal);assert.ok(layout.firstVisible,JSON.stringify(layout));
+  assert.ok(layout.doc===width&&layout.paragraph.height<=layout.lineHeight*2+.5,JSON.stringify(layout));
+  assert.equal(layout.link.visible,mode==="active");
+  if(mode==="active"){
+    if(scale===2&&width===320){
+      assert.ok(layout.link.top>=layout.paragraph.bottom&&layout.paragraph.width>=layout.width-4.5,JSON.stringify(layout));
+    }else assert.ok(layout.link.left>=layout.paragraph.right&&layout.link.top<layout.paragraph.bottom,JSON.stringify(layout));
+    // The existing navigation remains keyboard focusable; don't activate it.
+    await link.focus();assert.ok(await link.evaluate(el=>{const r=el.getBoundingClientRect();return document.activeElement===el&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth;}));
+  }
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});
+
 for(const width of [320,1180])test("Shared goal · current saved goal visible in Team and Work without another read at "+width,async t=>{
   const {p,open,handlers,config,user,posts,reads}=await portal(t,{width});
   const goal="Coordinate a release and publish reproducible test evidence. ".repeat(4).trim();

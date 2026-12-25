@@ -29945,3 +29945,77 @@ for(const width of [320,1180])for(const mode of ["close","forward"])test("Indepe
   assert.deepEqual(back.caret,[5,12]);assert.equal(back.draft,initial.draft);
   assert.equal(forward.draft,initial.draft);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const surface of ["Inbox","Work"])for(const mode of ["success","repeat failure","withdrawn","changed","newer focus","refocused status","refocused status short","dismiss","role loss","definite","route change","withdrawn before retry"])test("Decision read Retry · "+surface+" "+mode+" at "+width,async t=>{
+  const {p,open,handlers,posts,items,detail,dialog,user,config}=await decisionFixture(t,width);
+  if(mode==="refocused status short")await p.setViewportSize({width,height:340});
+  const original=handlers.briefing,entered=Promise.withResolvers(),held=Promise.withResolvers();
+  let detailReads=0;t.after(()=>held.resolve(detail));
+  handlers.briefing=(...args)=>{
+    if(args[3].get("item")!=="decision:13")return original(...args);
+    if(++detailReads===1)return {status:mode==="definite"?409:503,error:"Temporarily unavailable"};
+    if(detailReads===2){entered.resolve();return held.promise;}
+    return detail;
+  };
+  if(mode==="route change"){await open();await p.click("#workspace-work");await p.waitForSelector("#activity:visible");}
+  else await open("/#activity");
+  if(surface==="Inbox"){await p.click("#open-inbox");await p.locator("#inbox-items button").click();}
+  else await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).click();
+  await dialog.locator("p[role=status]").filter({hasText:"Temporarily unavailable"}).waitFor();
+  const retry=dialog.getByRole("button",{name:"Retry",exact:true}),later=dialog.getByRole("button",{name:"Later",exact:true});
+  const send=dialog.getByRole("button",{name:"Send decision",exact:true}),answer=dialog.locator("textarea");
+  assert.equal(detailReads,1);assert.ok(await send.isDisabled());
+  if(mode==="definite"){assert.equal(await retry.count(),0);await later.click();assert.deepEqual(posts,[]);return;}
+  if(mode==="withdrawn before retry"){
+    await retry.focus();items.pop();await p.clock.fastForward(16000);
+    await dialog.getByText(/no longer current/).waitFor();
+    assert.equal(await retry.count(),0);assert.equal(await answer.count(),0);
+    assert.ok(await later.evaluate(el=>document.activeElement===el));
+    assert.equal(detailReads,1);assert.deepEqual(posts,[]);return;
+  }
+  if(mode==="route change"){
+    await p.goBack();await p.waitForSelector("#team:visible");assert.ok(await dialog.isVisible());
+  }
+  // Retry once, on demand, without losing the original dialog/source.
+  config.version++;await p.clock.fastForward(16000);assert.equal(detailReads,1);
+  const old=await dialog.elementHandle();
+  await retry.press("Enter");await entered.promise;
+  const status=dialog.locator("p[role=status]");await status.filter({hasText:"Loading"}).waitFor();
+  assert.ok(await status.evaluate(el=>document.activeElement===el));await p.keyboard.press("Enter");
+  assert.equal(detailReads,2);assert.deepEqual(posts,[]);
+  if(mode==="withdrawn"||mode==="changed"){
+    if(mode==="withdrawn")items.pop();else items[0]={...items[0],revision:19};
+    await p.clock.fastForward(16000);
+    await dialog.getByText(/no longer current/).waitFor();
+  }else if(mode==="newer focus"){await p.keyboard.press("Tab");assert.ok(await later.evaluate(el=>document.activeElement===el));}
+  else if(mode.startsWith("refocused status")){await p.keyboard.press("Tab");assert.ok(await later.evaluate(el=>document.activeElement===el));await status.click();assert.ok(await status.evaluate(el=>document.activeElement===el));}
+  else if(mode==="dismiss"){await later.click();await dialog.waitFor({state:"detached"});}
+  else if(mode==="role loss"){
+    user.role="viewer";await p.clock.fastForward(16000);await p.waitForSelector("#prefs",{state:"hidden"});
+  }
+  held.resolve(mode==="repeat failure"?{status:503,error:"Still unavailable"}:detail);
+  if(mode==="dismiss"||mode==="role loss"){
+    await p.clock.fastForward(5000);assert.equal(await dialog.count(),0);
+  }else if(mode==="withdrawn"||mode==="changed"){
+    await p.clock.fastForward(5000);assert.equal(await answer.count(),0);assert.equal(await retry.count(),0);
+    assert.ok(await send.isDisabled());assert.match(await status.textContent(),/no longer current/);
+  }else{
+    if(mode==="repeat failure"){
+      await retry.waitFor();assert.ok(await retry.evaluate(el=>document.activeElement===el));
+      await retry.press("Enter");assert.equal(await retry.count(),0);
+    }
+    await answer.waitFor();assert.match(await dialog.innerText(),/Can we release the build\?/);
+    assert.ok(await old.evaluate(el=>el.isConnected));assert.ok(await send.isDisabled());
+    if(mode.startsWith("refocused status")){
+      assert.ok(await status.evaluate(el=>document.activeElement===el&&el.textContent.trim()&&el.getBoundingClientRect().height>0));
+      assert.match(await status.textContent(),/loaded/i);
+      assert.ok(await status.evaluate(el=>{const r=el.getBoundingClientRect(),box=el.closest("dialog").getBoundingClientRect();return r.top>=box.top&&r.bottom<=box.bottom&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+      await p.keyboard.press("Tab");
+      assert.ok(await dialog.locator("summary").evaluate(el=>document.activeElement===el));
+      await p.keyboard.press("Tab");
+      assert.ok(await answer.evaluate(el=>document.activeElement===el));
+    }else assert.ok(await (mode==="newer focus"?later:answer).evaluate(el=>document.activeElement===el));
+    assert.equal(detailReads,mode==="repeat failure"?3:2);
+  }
+  assert.deepEqual(posts,[]);
+});

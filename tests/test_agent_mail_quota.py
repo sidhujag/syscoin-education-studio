@@ -308,6 +308,104 @@ class Quota(TestCase):
         self.assertEqual(self.replies(),self.events)
         self.assertEqual(self.model.call_count,5)
 
+    def test_stale_due_order_cannot_erase_an_identical_replacement_burst(self):
+        for _ in range(3):
+            self.new(); self.reply()
+        self.assertEqual(self.cursor(),(3,0,False))
+        old=self.agent()
+        entered,release=Event(),Event()
+        actual,driver=Agent.store,get_ident()
+        waited=[]
+        @contextmanager
+        def delay(agent,write=False):
+            if agent is old and get_ident()!=driver and write and not waited:
+                waited.append(True); entered.set()
+                self.assertTrue(release.wait(30))
+            with actual(agent,write=write) as db:
+                yield db
+        answer=partial(mail.idle,old,transport=self.send,distinguish_wait=True)
+        with patch.object(Agent,"store",delay),ThreadPoolExecutor(1) as pool:
+            stale=pool.submit(cloud._studio_turn,old,None,self.send,answer)
+            try:
+                self.assertTrue(entered.wait(30))
+                self.assertEqual(self.wake(),"idle")  # The first due work opportunity is used.
+                self.assertEqual(self.cursor(),(0,0,False))
+                for _ in range(3):
+                    self.new(); self.reply()
+                self.assertEqual(self.cursor(),(3,0,False))  # Same tuple, entirely new replies.
+            finally:
+                release.set()
+            self.assertEqual(stale.result(30),"busy")
+        self.assertEqual(self.cursor(),(3,0,False))
+        self.assertEqual(self.replies(),self.events)
+        self.assertEqual(self.model.call_count,6)
+
+    def test_late_non_due_work_cannot_erase_an_identical_replacement_burst(self):
+        self.study()
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.cursor(),(0,1,False))
+        # The two actual cases are now processed; the next poll completes
+        # the study and consumes the old non-due mail quota in its finally.
+        self.assertEqual(work.advance(self.agent(),transport=self.send),"ready")
+        self.new(); self.reply()
+        self.assertEqual(self.cursor(),(1,1,False))
+        entered,release=Event(),Event()
+        actual,driver=work.advance,get_ident()
+        def delay(*args,**kw):
+            state=actual(*args,**kw)
+            if get_ident()!=driver:
+                self.assertEqual(state,"completed")
+                entered.set(); self.assertTrue(release.wait(30))
+            return state
+        with patch.object(work,"advance",side_effect=delay),ThreadPoolExecutor(1) as pool:
+            stale=pool.submit(cloud._studio_turn,self.agent(),None,self.send,None)
+            try:
+                self.assertTrue(entered.wait(30))
+                self.assertEqual(self.cursor(),(1,1,False))
+                for _ in range(2):
+                    self.new(); self.reply()
+                self.assertEqual(self.cursor(),(3,1,False))
+                self.assertEqual(self.wake(),"idle")
+                self.assertEqual(self.cursor(),(0,1,False))
+                for _ in range(3):
+                    self.new(); self.reply()
+                self.assertEqual(self.cursor(),(3,1,False))
+            finally:
+                release.set()
+            self.assertEqual(stale.result(30),"completed")
+        self.assertEqual(self.cursor(),(3,1,False))
+        self.assertEqual(self.replies(),self.events)
+        self.assertEqual(self.model.call_count,8)
+
+    def test_legacy_cursor_upgrades_in_exact_mail_receipt_transaction(self):
+        with self.agent().store(write=True) as db:
+            db.execute("""CREATE TABLE agent_poll(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                replies INTEGER,first INTEGER,peer_due INTEGER NOT NULL CHECK(peer_due IN (0,1)))""")
+            db.execute("INSERT INTO agent_poll VALUES(1,2,1,1)")
+        with self.agent().store() as db:
+            self.assertEqual(cloud._cursor_snapshot(db),(2,1,True,0))
+        with self.assertRaisesRegex(RuntimeError,"Before commit"):
+            with self.agent().store(write=True) as db:
+                cloud._count_mail(db)
+                self.assertEqual(cloud._cursor_snapshot(db),(3,1,True,0))
+                raise RuntimeError("Before commit")
+        with self.agent().store() as db:
+            self.assertEqual(cloud._cursor_snapshot(db),(2,1,True,0))
+            self.assertNotIn("generation",[r[1] for r in db.execute("PRAGMA table_info(agent_poll)")])
+        self.new(); self.reply()
+        with self.agent().store() as db:
+            self.assertEqual(cloud._cursor_snapshot(db),(3,1,True,0))
+        self.assertEqual(self.wake(),"idle")
+        with self.agent().store() as db:
+            snapshot=cloud._cursor_snapshot(db)
+            self.assertEqual(snapshot[:3],(0,1,False))
+            self.assertGreater(snapshot[3],0)
+        self.new(); self.reply()
+        with self.agent().store() as db:
+            self.assertEqual(cloud._cursor_snapshot(db),(1,1,False,snapshot[3]))
+        self.assertEqual(self.replies(),self.events)
+        self.assertEqual(self.model.call_count,2)
+
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
 class PostgresQuota(Quota):

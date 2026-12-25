@@ -21,24 +21,31 @@ _MAX_MAIL_COUNT = 2**31 - 1
 _WORK = ("peer", "placement", "initiative")
 
 
-def _cursor(db):
+def _cursor_snapshot(db):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_poll'").fetchone():
-        row = db.execute("SELECT replies,first,peer_due FROM agent_poll").fetchone()
+        row = db.execute("SELECT * FROM agent_poll").fetchone()
         if row:
-            return tuple(row)
-    return 0, 0, False
+            return (row["replies"], row["first"], row["peer_due"],
+                    row["generation"] if "generation" in row.keys() else 0)
+    return 0, 0, False, 0
+
+
+def _cursor(db):
+    return _cursor_snapshot(db)[:3]
 
 
 def _install_cursor(db):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_poll(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), replies INTEGER, first INTEGER,
-        peer_due INTEGER NOT NULL CHECK(peer_due IN (0,1)))""")
+        peer_due INTEGER NOT NULL CHECK(peer_due IN (0,1)), generation INTEGER NOT NULL DEFAULT 0)""")
+    if not any(row[1] == "generation" for row in db.execute("PRAGMA table_info(agent_poll)")):
+        db.execute("ALTER TABLE agent_poll ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
 
 
 def _count_mail(db):
     """Count one newly confirmed automatic reply in its receipt transaction."""
     _install_cursor(db)
-    db.execute("""INSERT INTO agent_poll VALUES(1,1,0,0)
+    db.execute("""INSERT INTO agent_poll(singleton,replies,first,peer_due) VALUES(1,1,0,0)
         ON CONFLICT(singleton) DO UPDATE SET replies=min(replies+1,?)""", (_MAX_MAIL_COUNT,))
 
 
@@ -46,13 +53,15 @@ def _same_work(live, cursor):
     return live[1] == cursor[1] and (not cursor[2] or live[2])
 
 
-def _reset_mail(db, cursor, replies):
-    live = _cursor(db)
-    if not _same_work(live,cursor) or live[0] < replies:
-        return False
+def _reset_mail(db, cursor, replies, generation):
+    live = _cursor_snapshot(db)
+    if live[3] != generation or not _same_work(live,cursor) or live[0] < replies:
+        return None
     if replies:
-        db.execute("UPDATE agent_poll SET replies=replies-? WHERE singleton=1",(replies,))
-    return True
+        _install_cursor(db)
+        db.execute("UPDATE agent_poll SET replies=replies-?,generation=generation+1 WHERE singleton=1",(replies,))
+        return generation+1
+    return generation
 
 
 def _observe_mail(agent, transport):
@@ -113,7 +122,9 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
     """Choose the order of existing checks. Only an unused turn can pass to another lane."""
     from . import agent_peer_work, agent_placement, agent_initiative, agent_observation_turn, agent_mail_outbox
     with agent.store() as db:
-        cursor = _cursor(db) if cursor is None else cursor
+        snapshot = _cursor_snapshot(db)
+        cursor = snapshot[:3] if cursor is None else cursor
+        generation = snapshot[3]
         observe=agent_observation_turn.enabled(db)
     replies, first, peer_due = cursor
     lanes=(*_WORK,"attention") if observe else _WORK
@@ -122,7 +133,7 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
     due = bool(work and replies >= _MAIL_BURST)
     inbox = ("mail",) if mail else ()
     order = work + inbox if due else inbox + work
-    reset, work_reset, cap, count_completed = due, False, False, False
+    reset, work_reset, cap, count_completed, worked = due, False, False, False, False
     # A work hint can give away a work-capable turn before the private peer
     # study gets a chance. Repay that missed check on the next scheduled
     # poll available for Studio work. Hints never run personal studies.
@@ -138,9 +149,11 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                 # has its first chance. Later mail acknowledgements belong
                 # to the new burst, including ones committed during this work.
                 with agent.store(write=True) as db:
-                    current = _reset_mail(db,cursor,replies)
+                    current = _reset_mail(db,cursor,replies,generation)
                 reset, work_reset, replies = False, True, 0
-                if due and not current:
+                if current is not None:
+                    generation = current
+                elif due:
                     # A newer worker already used this due turn. Do not
                     # consume its new burst or follow the stale work order.
                     first, peer_due = cursor[1:]
@@ -201,6 +214,7 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                     continue
             if state != "idle":
                 if lane != "mail":
+                    worked = True
                     reset = bool(replies) and not work_reset
                     # An owed check is not a new round-robin selection.
                     if not (lane == "peer" and repay_peer and first != 0):
@@ -219,27 +233,36 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
         # elsewhere, but rotate the next work turn so a persistent error in
         # one lane cannot prevent the other lanes from being checked.
         if lane in work:
+            worked = True
             reset = bool(replies) and not work_reset
             if not (lane == "peer" and repay_peer and first != 0):
                 first = (lanes.index(lane) + 1) % len(lanes)
         raise
     finally:
-        if reset or cap or count_completed or (first, peer_due) != cursor[1:]:
+        if reset or cap or count_completed or worked or (first, peer_due) != cursor[1:]:
             with agent.store(write=True) as db:
-                live = _cursor(db)
-                live_replies, live_first, live_peer = live
+                live = _cursor_snapshot(db)
+                live_replies, live_first, live_peer, latest = live
                 # A non-due work turn or uncertain reply consumes only
-                # its preceding quota, not later independent completions.
-                if (reset or cap) and _same_work(live,cursor) and live_replies >= replies:
-                    live_replies -= replies if reset else max(0, replies - (_MAIL_BURST - 1))
-                elif count_completed:
+                # its preceding quota, not a replacement burst that happens
+                # to have the same counts and work cursor after another poll.
+                advance = False
+                if latest == generation:
+                    if (reset or cap) and _same_work(live,cursor) and live_replies >= replies:
+                        consumed = replies if reset else max(0, replies - (_MAIL_BURST - 1))
+                        live_replies -= consumed
+                        advance = bool(consumed)
+                    # Never replace an independently advanced scheduling key.
+                    live_first = first if live_first == cursor[1] else live_first
+                    live_peer = peer_due if live_peer == cursor[2] else live_peer
+                    advance = advance or worked or (live_first, live_peer) != live[1:3]
+                if count_completed:
                     live_replies = min(_MAX_MAIL_COUNT, live_replies + 1)
-                # Never replace an independently advanced scheduling key.
-                saved = (live_replies, first if live_first == cursor[1] else live_first,
-                         peer_due if live_peer == cursor[2] else live_peer)
+                saved = (live_replies, live_first, live_peer, latest+int(advance))
                 if saved != live:
                     _install_cursor(db)
-                    db.execute("INSERT OR REPLACE INTO agent_poll VALUES(1,?,?,?)", saved)
+                    db.execute("""INSERT OR REPLACE INTO agent_poll(singleton,replies,first,peer_due,generation)
+                        VALUES(1,?,?,?,?)""", saved)
 
 
 class Fleet:

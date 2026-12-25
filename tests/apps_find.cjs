@@ -50,7 +50,8 @@ async function mount(t,width=390,height=844,guest=false){
       const row=rows.find(r=>r.reference===key);
       if(!row)return {item:null};
       const item={...row,key,kind:row.kind==="solution"?"note":row.kind,body:"Current text for "+key,
-        scope:"Studio",summary:row.description,evidence:[],status:row.status||"reference",checks:0,uses:0};
+        scope:"Studio",summary:row.description,evidence:[],status:row.status||"reference",checks:0,uses:0,
+        ...state.knowledgeDetails?.[key]};
       return u.has("item")?{item}:{items:[item]};
     }
     case "apps":
@@ -128,6 +129,36 @@ for(const pending of ["warming","partial"]){
   });
 }
 
+for(const width of [320,1180])test("Find · exact published tool detail distinguishes release tests and later evidence at "+width,async t=>{
+  const {panel,directory,find,pick,button,rows,calls,state}=await mount(t,width);
+  const tool=rows.find(row=>row.id==="tool:1");
+  Object.assign(tool,{status:"untested",checks:0,uses:0});
+  assert.equal("published" in tool,false);
+  // The search card has only report evidence; the exact reference carries
+  // the release flag separately. Never infer it from the title or counters.
+  state.knowledgeDetails={"tool:1":{published:true,status:"untested"}};
+  await directory();await find();
+  const row=pick(tool.title);
+  await row.waitFor();
+  assert.match(await row.innerText(),/No reported checks/);
+  assert.doesNotMatch(await row.innerText(),/Tests passed/);
+  await row.click();
+  await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Tests passed/);
+  assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/No reported checks/);
+  await button("Back").click();await row.waitFor();
+  assert.match(await row.innerText(),/No reported checks/);
+  state.knowledgeDetails["tool:1"]={published:true,status:"checked",checks:1,uses:0};
+  await row.click();await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Checked by another operator/);
+  assert.doesNotMatch(await panel.locator(".ap-kind").innerText(),/Tests passed/);
+  await button("Back").click();await row.waitFor();
+  state.knowledgeDetails["tool:1"]={published:false,status:"untested",checks:0,uses:0};
+  await row.click();await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/No reported checks/);
+  assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),["tool:1","tool:1","tool:1"]);
+  assert.equal(calls.some(d=>["describe","resolve","tools","call"].includes(d.action)),false);
+});
 for(const width of [320,1180])test("Find · lesson topic is unverified text, guide source stays distinct at "+width,async t=>{
   const {panel,directory,find,pick,button,rows,calls}=await mount(t,width);
   const url="https://example.invalid/lesson-topic";

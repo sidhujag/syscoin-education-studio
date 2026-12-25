@@ -108,7 +108,7 @@ def _parser():
     goal.add_argument("--loop", type=json.loads,
                       help='Opt-in result-driven local goal: {"route": "...", "effort": "", "steps": 5, "budget_micros": 0}')
     run = commands.add_parser("run", help="Continue a goal through the next checkpoint")
-    run.add_argument("--goal", default="", help="Goal ID, by default the oldest ready goal")
+    run.add_argument("--goal", help="Goal ID; omit to use the oldest ready goal")
     run.add_argument("--decide", action="store_true",
                      help="Let the selected private generator choose a first step and future model. "
                           "Local rankers run normally.")
@@ -246,7 +246,7 @@ def _dispatch(factory, a):
     if command == "reply-policy":
         return agent.reply_policy(a.goal, recover=a.policy == "once")
     if command == "run":
-        return agent.run(goal=a.goal, route=a.route, effort=a.effort, steps=a.steps, decide=a.decide)
+        return agent.run(goal=a.goal or "", route=a.route, effort=a.effort, steps=a.steps, decide=a.decide)
     if command == "continuation":
         return agent.continuation(False if a.disable else a.approve)
     if command == "prefer":
@@ -281,6 +281,8 @@ def main(factory, argv):
     if args.command == "grant-model" and args.calls is None and not args.provider_managed:
         parser.error("--budget-micros requires --calls")
     try:
+        if args.command == "run" and args.goal == "":
+            raise ValueError("Choose a goal ID, or omit --goal to use the oldest ready goal.")
         if args.cloud is not None:
             from .agent_cloud import deployment
             with deployment() as fleet:

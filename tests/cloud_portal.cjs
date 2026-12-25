@@ -4994,6 +4994,48 @@ for(const width of [320,1180])test("Review keyboard · failed read reveals fully
   assert.equal(requests.length,count+1);assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const [mode,motion] of [...["removed","failed"].flatMap(mode=>["stationary","wheel return","wheel small"].map(motion=>[mode,motion])),...["latest wheel","newer focus","boundary","key","forced color wheel"].map(motion=>["failed",motion])])test("Pass60 Review pager genuine reader "+width+" "+mode+" "+motion,async t=>{
+ const {p,open,data,job,handlers,requests,posts}=await engineering(t,{width});await p.setViewportSize({width,height:420});
+ const title=motion==="forced color wheel"?"Tested engineering work and evidence":"Historical tested engineering work. Review the exact patch, build checks and independent test evidence before deciding.";
+ data.jobs=Array.from({length:12},(_,i)=>({...job,id:100-i,case_id:100-i,title}));data.before=89;
+ await open("/#engineering");await pauseAfterSetup(p);
+ if(motion==="forced color wheel"){
+   await p.emulateMedia({forcedColors:"active"});
+   await p.evaluate(()=>{const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));sheet.insertRule("#engineering-board button,#engineering-board h2,#engineering-board button *{font-size:24px!important}",sheet.cssRules.length);});
+ }
+ if(motion==="latest wheel"){
+   await p.locator("#older-jobs").press("Enter");await p.locator("#latest-jobs:enabled").waitFor();
+ }
+ const pagerID=motion==="latest wheel"?"latest-jobs":"older-jobs";
+ const pager=p.locator("#"+pagerID);await pager.focus();
+ const geometry=()=>p.evaluate(pagerID=>{const el=document.getElementById(pagerID),b=el.getBoundingClientRect(),head=document.querySelector("#engineering-board h2").getBoundingClientRect(),marker=[...document.querySelectorAll("#job-list button")].find(row=>{const r=row.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;});
+  return {y:scrollY,max:document.documentElement.scrollHeight-innerHeight,top:b.top,bottom:b.bottom,h:innerHeight,heading:head.bottom,focused:document.activeElement===el,marker:marker&&{id:marker.textContent,top:marker.getBoundingClientRect().top}};},pagerID);
+ await pager.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const before=await geometry();
+ assert.ok(before.focused&&before.top>=0&&before.bottom<=before.h&&before.heading<0&&before.marker,JSON.stringify(before));
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),read=handlers.engineering;handlers.engineering=(...args)=>{read(...args);started.resolve();return held.promise;};t.after(()=>held.resolve(data));
+ const count=requests.length;await p.clock.fastForward(5100);await started.promise;
+ if(motion==="boundary"){await p.mouse.move(width/2,180);await p.mouse.wheel(0,60);await p.waitForTimeout(100);assert.equal((await geometry()).y,before.y);}
+ else if(motion==="key"){await p.keyboard.press("ArrowUp");await p.clock.runFor(400);await p.waitForFunction(y=>scrollY<y,before.y);for(let i=0,last=(await geometry()).y,settled=0;i<12&&settled<3;i++){await p.clock.runFor(100);await p.waitForTimeout(100);const y=(await geometry()).y;settled=y===last?settled+1:0;last=y;}}
+ else if(motion!=="stationary"){
+   await p.mouse.move(width/2,180);await p.mouse.wheel(0,motion==="wheel small"?-60:-25);await p.waitForFunction(y=>scrollY<y,before.y);await p.waitForTimeout(80);
+   if(motion==="wheel return"){await p.mouse.wheel(0,before.y-(await geometry()).y+6);await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y);await p.waitForTimeout(80);}
+   if(motion==="newer focus"){await p.locator("#job-list button").last().focus();}
+ }
+ const chosen=await geometry();assert.ok((motion==="newer focus"?!chosen.focused:chosen.focused)&&chosen.top>=0&&chosen.bottom<=chosen.h&&chosen.marker,JSON.stringify(chosen));
+ await p.evaluate(()=>{window.archiveReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.matches("#engineering-board h2,#review-empty,#older-jobs,#latest-jobs"))archiveReveals.push(this.id||this.tagName);return original.apply(this,args);};});
+ held.resolve(mode==="removed"?{...data,before:null}:{status:503,error:"Synthetic read failure"});
+ if(mode==="removed")await pager.waitFor({state:"hidden"});else await p.waitForSelector("#"+pagerID+":disabled");
+ await p.clock.fastForward(32);
+ const after=await p.evaluate(id=>{const h=document.querySelector("#engineering-board h2"),r=h.getBoundingClientRect(),m=[...document.querySelectorAll("#job-list button")].find(e=>e.textContent===id);return {y:scrollY,max:document.documentElement.scrollHeight-innerHeight,heading:[r.top,r.bottom],h:innerHeight,focused:document.activeElement===h,newer:document.activeElement===document.querySelector("#job-list button:last-child"),markerTop:m?.getBoundingClientRect().top,reveals:archiveReveals};},chosen.marker.id);
+ console.log("REVIEW_PAGER_READER",JSON.stringify({width,mode,motion,before,chosen,after}));
+ if(motion==="newer focus")assert.ok(after.newer);else assert.ok(after.focused);assert.equal(requests.length,count+1);assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+ // Removing the last-page pager can shorten the scrollport. Keep the exact
+ // surviving marker apart from its unavoidable native end clamp.
+ if(motion==="boundary"||motion==="stationary")assert.ok(after.heading[0]>=-1&&after.heading[1]<=after.h+1,JSON.stringify(after));
+ else{assert.deepEqual(after.reveals,[]);const clamp=mode==="removed"?Math.max(0,chosen.y-after.max):0;if(mode==="removed")assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));assert.ok(Math.abs(after.markerTop-chosen.marker.top-clamp)<=1,JSON.stringify({chosen,after}));}
+});
+
 async function resourcesPage(t,options={}){
   const scope=await portal(t,options);
   const {handlers,p,open,reads}=scope;

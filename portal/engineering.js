@@ -63,10 +63,12 @@ export function engineeringPanel({api,access,notice}){
   }
   function updateEngineering(explicit=false){
     const active=document.activeElement,waiting=access.busy()||!board;
-    const park=waiting&&pagers.includes(active),reveal=park&&(explicit||inView(active));
+    const park=waiting&&pagers.includes(active);
+    if(park)confirmMotion();
+    const reveal=park&&(explicit||inView(active)&&reader!==active);
     for(const pager of pagers)pager.disabled=waiting;
     // An explicit page action reveals its safe heading. A passive failure
-    // only reveals it when the previously focused pager was fully visible.
+    // only reveals it while the fully visible pager owns the viewport.
     if(park)focusHeading(reveal);
     const current=currentJob(),locked=access.busy()||!current;
     if(opened){
@@ -79,13 +81,16 @@ export function engineeringPanel({api,access,notice}){
     }
   }
   // Keyboard selection and the visible reading position have different
-  // owners. Keep one actual viewport-motion observation for the current row,
+  // owners. Keep one actual viewport-motion observation for the current control,
   // not separate gesture histories attached to a particular pending read.
   let reader=null,motion=null,viewport=scrollY;
-  const readingRow=()=>access.visible()&&!$("job").open&&
-    [...rows.values()].find(row=>row.button===document.activeElement)?.button;
+  const readingControl=()=>{
+    if(!access.visible()||$("job").open)return;
+    const active=document.activeElement;
+    return pagers.includes(active)?active:[...rows.values()].find(row=>row.button===active)?.button;
+  };
   function confirmMotion(){
-    const y=scrollY,row=readingRow();
+    const y=scrollY,row=readingControl();
     if(reader!==row)reader=null;
     if(motion&&(motion.row!==row||performance.now()-motion.at>500))motion=null;
     if(motion&&y!==motion.y&&(!motion.dir||Math.sign(y-motion.y)===motion.dir)){
@@ -95,7 +100,7 @@ export function engineeringPanel({api,access,notice}){
   }
   const scrollingKey={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
   function observeMotion(e){
-    const row=readingRow();if(!e.isTrusted||!row)return;
+    const row=readingControl();if(!e.isTrusted||!row)return;
     let dir=0,from=viewport;
     if(e.type==="wheel"){
       if(e.ctrlKey||!e.deltaY)return;
@@ -124,7 +129,7 @@ export function engineeringPanel({api,access,notice}){
     // before response rendering; an unchanged poll can't consume ownership.
     confirmMotion();
     return {focused(){
-      confirmMotion();const owned=readingRow()===reader?reader:null;
+      confirmMotion();const owned=readingControl()===reader?reader:null;
       // A later DOM reflow isn't evidence that an unresolved gesture moved.
       motion=null;return owned;
     }};

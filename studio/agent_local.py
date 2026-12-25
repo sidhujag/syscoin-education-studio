@@ -520,9 +520,11 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 return {"state": "idle", "reason": "Add a goal or inspect held work."}
         if row["state"] == "completed":
             return _completed(db, row)
+        from . import agent_iterative
         if preclaim:
             if row["lease"]!=preclaim:
-                return dict(state="interrupted" if row["state"]=="routing" else row["state"],goal=row["id"])
+                return dict(state="interrupted" if row["state"] in ("routing",agent_iterative.READY)
+                            else row["state"],goal=row["id"])
             if row["deadline"]!=0:
                 return dict(state="busy" if row["deadline"]>now() else "interrupted",goal=row["id"])
             # Consume only our unclaimed marker under this existing writer.
@@ -530,7 +532,6 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             # the same transaction adopts its token as a timed lease or an
             # early return releases it. Rollback leaves the original marker.
             db.execute("UPDATE goals SET lease='' WHERE id=? AND lease=? AND deadline=0",(row["id"],preclaim))
-        from . import agent_iterative
         iterative = agent_iterative.active(row)
         if steps is None:
             # Ordinary callers still default to one checkpoint. A standing

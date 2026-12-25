@@ -343,7 +343,7 @@ def run(agent, *, goal, route, effort, steps):
     if isinstance(first, _Ordinary):
         result = agent_local.run(agent, goal=first.goal, route=first.route, effort=first.effort,
             steps=steps-1 if first.decision is not None else steps,
-            selection=first.current if first.ready_only or first.preclaim else None, preclaim=first.preclaim)
+            selection=first.current if first.ready_only else None, preclaim=first.preclaim)
         return dict(result,decision=first.decision) if first.decision is not None else result
     if first["state"] != "ready" or steps in (None, 1):
         return first
@@ -385,6 +385,16 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         if agent_iterative.active(row):
             if not scheduled:
                 raise ValueError("Use run to continue the iterative goal's approved allowance.")
+            if (not route and not effort and row["state"] not in ("completed","help","failed")
+                    and row["deadline"]<=now and agent_iterative.arm_claim(db,goal,lease)):
+                # The existing one-use loop claim authorizes this exact
+                # unclaimed token. Adoption re-arms it within the normal
+                # driver transaction, not a new allowance or a timed lease.
+                db.execute("UPDATE goals SET lease=?,deadline=0 WHERE id=?",(lease,goal))
+                # A named loop must retain selection=None: only its signed
+                # assignment coordinator can provide that authority.
+                return _Ordinary(goal,ready_only=automatic,preclaim=lease,
+                                 checkpoint=(row["state"],row["phase"],row["step"]))
             return _Ordinary(goal, route, effort, ready_only=automatic)
         retry = agent_local.decision_retry(db, row)
         first = agent_local.initial_plan(db, row) or bool(retry)
@@ -405,7 +415,7 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
                 # Store the original selected step without holding a timed
                 # lease. Cold recovery or a newer named choice can replace it.
                 db.execute("UPDATE goals SET lease=?,deadline=0 WHERE id=?",(lease,goal))
-                return _Ordinary(goal,route,effort,ready_only=automatic,preclaim=lease,
+                return _Ordinary(goal,route,effort,ready_only=True,preclaim=lease,
                                  checkpoint=(state,row["phase"],row["step"]))
             return _Ordinary(goal,route,effort,ready_only=automatic)
 

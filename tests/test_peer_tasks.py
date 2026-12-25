@@ -164,7 +164,7 @@ class Tasks(TestCase):
         self.act(self.aster,"changes",self.dan)
 
     def test_expired_reservation_feedback_is_current_private_and_never_a_timer(self):
-        from studio import agent_messages
+        from studio import agent_messages,agent_observation_turn as attention
         self.key=self.post(self.bob,need(exclusive=True))
         def hints(client):
             agent_arrival.call(client.agent,"status",{},self.p.exchange)
@@ -183,6 +183,12 @@ class Tasks(TestCase):
             self.assertFalse(hints(client))
         self.assertEqual(hint["coordination"]["facts"],dict(until=first["until"]))
         self.assertNotIn(first["lease"],encode(hint))
+        for client in (self.dan,self.bob):
+            agent_messages.catch_up(client.agent,self.p.exchange)
+            with client.agent.store() as db:
+                receipt,=[item for item in attention.iter_observations(db,client.agent,["studio_chat"])
+                          if item["source_id"]==hint["id"]]
+                self.assertEqual(receipt["body"]["audience"],"direct")
         with self.p.db() as db:
             count=db.execute("SELECT count(*) FROM org_coord_events").fetchone()[0]
         self.p.now+=5

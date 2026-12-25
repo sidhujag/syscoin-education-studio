@@ -47,6 +47,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                 await self.live.close()
 
         self.enterContext(patch.object(agent_anam, "connect", connect))
+        self.enterContext(patch.object(agent_arrival,"https",return_value=self.worker.f.send))
         self.commands, self.events = asyncio.Queue(), asyncio.Queue()
         self.member = member
 
@@ -88,6 +89,16 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                         dict(binding=agent_store.digest(self.grant._record),nonce=data["nonce"]))
                 await self.commands.put(dict(type=data["type"],authorization=proof))
             else:
+                if shared and data["type"]=="session.started":
+                    from studio import org_spoken,org_voice_access
+                    with self.worker.f.db() as db:
+                        org_spoken.install(db)
+                        pin=org_voice_access.require(db,self.member,"test-build",meeting=True)
+                        call=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
+                            remote,deployment,live_seconds) VALUES(?,?,'Meet','ops',?,?, 'live',1,?,'test-build',0)""",
+                            (self.grant.ticket,self.member,self.worker.now,self.worker.now+1800,self.peer.session_id))
+                        org_voice_access.bind(db,call.lastrowid,pin,operator=True,private_transcript=True)
+                        org_appearance.bind_call(db,call.lastrowid,self.member)
                 if self.current_private and data["type"]=="private":
                     self.worker.outside(self.grant.ticket,state="live",seconds=0,remote=self.peer.session_id)
                     with self.worker.f.db() as db:
@@ -222,6 +233,13 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                                   utterance_id=self.peer.speech[0].correlation_id)
             self.peer.tone(25, silent=True)
             await until(lambda:any(p["type"]=="session.output_draft.delta" for p in self.external))
+            def draft():
+                return next((item for item in self.worker.agent.history("hear you")["personal"]["items"]
+                             if item["source"]=="meet_calls" and item.get("speech")=="playback_unconfirmed"),None)
+            await until(draft)
+            self.assertFalse(self.pump.done())
+            outgoing=draft()["id"]
+            self.assertEqual(self.worker.agent.open_observations([outgoing])["items"][0]["role"],"draft")
             await stream.send(dict(type="session.close"))
             await task
         self.assertIsNone(stage.latest)
@@ -236,6 +254,39 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([(row["role"],row["body"]) for row in db.execute(
                 "SELECT role,body FROM agent_private_captions ORDER BY rowid")],
                 [("user_complete","Can you hear me?"),("draft","I hear you.")])
+
+    async def test_meet_unknown_terminal_withdraws_emitted_draft_not_received_speech(self):
+        from studio import agent_recall
+        self.duration_seconds=None
+        self.responses[:]=[["A local answer about larch."]]
+        self.assertEqual((await self.open())["type"],"session.started")
+        await self.peer.words("meet-user","A question about larch.")
+        await until(lambda:self.peer.speech and self.peer.speech[0].done.is_set())
+        self.peer.tone(9)
+        await until(lambda:self.live.said)
+        await self.peer.words("meet-answer","A local answer about larch.","assistant",
+                              utterance_id=self.peer.speech[0].correlation_id)
+        self.peer.tone(25,silent=True)
+        def records():
+            return {row["speech"]:row for row in self.worker.agent.history("larch")["personal"]["items"]
+                    if row["source"]=="meet_calls"}
+        await until(lambda:set(records())=={"complete","playback_unconfirmed"})
+        items=records()
+        draft=items["playback_unconfirmed"]["id"]
+        received=items["complete"]["id"]
+        self.assertFalse(self.pump.done())
+        with self.worker.agent.store() as db:
+            self.assertTrue(agent_recall.record_pin(db,draft,self.worker.agent))
+        await self.commands.put(dict(type="session.close"))
+        await asyncio.wait_for(self.pump,5)
+        with self.worker.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(self.grant.ticket,)).fetchone()[0],"unknown")
+            self.assertIsNone(agent_recall.record_pin(db,draft,self.worker.agent))
+            self.assertTrue(agent_recall.record_pin(db,received,self.worker.agent))
+        self.assertEqual(set(records()),{"complete"})
+        self.assertNotIn("question about larch",str(self.worker.f.sent))
+        self.assertNotIn("answer about larch",str(self.worker.f.sent))
+        self.peer.client.connect_async.assert_awaited_once()
 
     @unittest.skipUnless(os.environ.get("STUDIO_TEST_RTC")=="1", "Requires local WebRTC")
     async def test_private_peer_survives_the_signalling_reply(self):
@@ -349,6 +400,20 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(agent_recall.record_pin(db,source,self.worker.agent),old_pin)
             self.assertFalse(self.pump.done())
             await until(lambda:len(self.requests)==baseline+1)
+            await until(lambda:len(self.peer.speech)>=2 and self.peer.speech[-1].done.is_set())
+            self.peer.tone(9)
+            await until(lambda:self.live.said)
+            await self.peer.words("answered-user","I hear you.","assistant",
+                                  utterance_id=self.peer.speech[-1].correlation_id)
+            self.peer.tone(25,silent=True)
+            def outgoing():
+                return next((item for item in self.worker.agent.history("hear you")["personal"]["items"]
+                             if item["source"]=="studio_calls" and item.get("speech")=="playback_unconfirmed"),None)
+            await until(outgoing)
+            draft=outgoing()["id"]
+            with self.worker.agent.store() as db:
+                self.assertTrue(agent_recall.record_pin(db,draft,self.worker.agent))
+            self.assertFalse(self.pump.done())
             # Preserve actual prefixes after gaps, explicit interruption or
             # a missing terminal receipt; never qualify the SDK aggregate.
             await chunk("gap",0,"Larch gapped prefix")
@@ -373,7 +438,9 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             await browser.close()
             await self.pump
         self.assertEqual(observed(),source)
+        self.assertIsNone(outgoing())
         with self.worker.agent.store() as db:
+            self.assertIsNone(agent_recall.record_pin(db,draft,self.worker.agent))
             call=db.execute("SELECT seconds,final FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()
             self.assertEqual(tuple(call),(None,0))
             self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(self.grant.ticket,)).fetchone()[0],"unknown")

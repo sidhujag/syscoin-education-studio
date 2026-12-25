@@ -142,8 +142,11 @@ class Duplex(TestCase):
                             with p.f.db() as db:
                                 self.assertIsNotNone(db.execute(
                                     "SELECT received FROM org_meet_chat WHERE message=?", (event,)).fetchone()[0])
-                            packet = p.reply(answer)
-                            line, = packet["your_memory"]["recent_observations"]
+                            packet = p.reply(answer,action="answer_meet")
+                            recent=packet["your_memory"]["recent_observations"]
+                            self.assertEqual({(item["source"],item["audience"],item["text"]) for item in recent if item["source"]=="studio_chat"},
+                                             {("studio_chat","direct",workers.QUESTION),("studio_chat","direct",workers.ANSWER)})
+                            line, = [item for item in packet["your_memory"]["recent_observations"] if item["source"]=="meet_calls"]
                             self.assertEqual((line["source"],line["channel"],line["speech"],line["audience"],line["text"]),
                                              ("meet_calls","Meet","fragment","meeting",speech))
                             self.assertNotIn(speech,str(p.posts))

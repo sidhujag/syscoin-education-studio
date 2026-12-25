@@ -361,7 +361,7 @@ class IndependentVoice(TestCase):
         item,=agent_arrival_mail.poll(worker,self.team.exchange)["result"]["messages"]
         self.assertEqual(item["id"],key)
         answer="I will ask for your view at the next pause."
-        agent_arrival_mail.deliver(worker,key,answer,self.team.exchange)
+        agent_arrival_mail.deliver(worker,key,answer,self.team.exchange,source=item["source"],delivery=item["reply_audience"])
         guide=cloud_live_chat.Guidance(self.service,visit,"bot_synthetic",lambda:True,lambda:"")
         self.assertEqual(guide._claim()[0],key)
         self.assertEqual(guide._current(key),("owner",item["body"]))

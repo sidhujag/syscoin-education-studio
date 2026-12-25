@@ -34,7 +34,8 @@ def begin_direct(db,record,session):
     """One actor-local relay or sideband for the exact opened private call."""
     call=db.execute("SELECT * FROM agent_live_calls WHERE ticket=?",(record["ticket"],)).fetchone()
     if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
-            or call["channel"]!="Studio call" or not (call["model"]==client_live.MODEL
+            or call["channel"]!=record["channel"] or call["channel"] not in _CHANNELS
+            or not (call["model"]==client_live.MODEL
                     or call["model"].startswith("anam-")) or call["state"]!="open"):
         raise ValueError("Check the original local call receipt.")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_direct_observers(
@@ -64,12 +65,12 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
     if channel not in _CHANNELS or not isinstance(events,list) or len(events)>16:
         raise ValueError("Check the original local call.")
     call=db.execute("SELECT * FROM agent_live_calls WHERE ticket=?",(record["ticket"],)).fetchone()
-    observer=direct_observer(db,record["ticket"]) if channel=="Studio call" else None
+    observer=direct_observer(db,record["ticket"])
     late=bool(admitted and observer and observer["session"]==digest(session) and observer["state"]=="unknown")
     if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
             or call["channel"]!=channel
             or not (call["model"].startswith("anam-") or call["model"]==client_live.MODEL)
-            or channel=="Studio call" and not (_direct_current(db,record["ticket"],session) or late)
+            or (channel=="Studio call" or observer) and not (_direct_current(db,record["ticket"],session) or late)
             or call["state"] not in ("open","ended")):
         raise ValueError("Check the original local call receipt.")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_private_captions(
@@ -151,9 +152,22 @@ def _receipt_filter(db):
     received="(o.role IN ('user_complete','user_partial') OR (o.role='user' AND o.end>o.start))"
     valid=" AND (o.role!='user' OR o.end>o.start)"
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
-        attached="EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket AND d.session=c.session)"
+        observed="EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket AND d.session=c.session)"
+        attached="EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket AND d.session=c.session AND d.state='attached')"
         closed="EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket AND d.session=c.session AND d.state='closed')"
-        return valid+f" AND (({received} AND (c.channel!='Studio call' OR {attached})) OR (c.state='ended' AND (c.channel!='Studio call' OR {closed})))"
+        # Provider-emitted output is local experience, not playback evidence.
+        # Expose it before terminal only on the exact attached, unexpired
+        # call. An unknown terminal destroys those drafts, not received audio.
+        from . import agent_live
+        now=int(agent_live.time.time())
+        active=f"(o.role IN ('draft','assistant') AND c.state='open' AND c.expires>{now} AND {attached}"
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_revoked'").fetchone():
+            active+=" AND NOT EXISTS (SELECT 1 FROM agent_live_revoked r WHERE r.ticket=c.ticket AND r.binding=c.binding)"
+        active+=")"
+        # Meet rows written before local observer attachment keep their
+        # previous receipt rule; no retroactive active-output authorization.
+        prior_meet="(c.channel='Meet' AND NOT EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket))"
+        return valid+f" AND (({received} AND ({prior_meet} OR {observed})) OR {active} OR (c.state='ended' AND ({prior_meet} OR {closed})))"
     return valid+f" AND c.channel!='Studio call' AND ({received} OR c.state='ended')"
 
 
@@ -210,7 +224,7 @@ def _has_dispositions(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_caption_dispositions'").fetchone()
 
 
-def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_only=False,received_only=False,exclude_ticket=None,all_pending=False,count_only=False):
+def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_only=False,speech_only=False,exclude_ticket=None,all_pending=False,count_only=False):
     """Reopen exact receipt-backed local observations, including received input."""
     from . import agent_live, agent_messages
     placement=agent_messages._scope(db)
@@ -226,8 +240,10 @@ def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_
         return 0 if count_only else ()
     conditions=(" AND d.retained IS NULL" if disposition and pending_only else
                 " AND d.retained=1" if retained_only else "")
-    if received_only:
-        conditions+=" AND (o.role IN ('user_complete','user_partial') OR (o.role='user' AND o.end>o.start))"
+    if speech_only:
+        # Qualifying own drafts require the exact attached or closed receipt.
+        # They remain unconfirmed playback, not received speech.
+        conditions+=" AND o.role!='context'"
     args=[channel,scope(seat)]
     if exclude_ticket is not None:
         conditions+=" AND o.ticket!=?"

@@ -258,6 +258,29 @@ class Calls(TestCase):
         self.sdk.create.assert_called_once()
         self.assertEqual(self.runs(), [("unknown",1)])
 
+    def test_native_private_start_rate_limit_records_exact_pool_cooldown(self):
+        from studio import agent_model_pool
+        commands=[]
+        @asynccontextmanager
+        async def connection(key):
+            class Socket:
+                async def send(self,packet):
+                    commands.append(packet["type"])
+                async def recv(self):
+                    return SimpleNamespace(type="error",error=SimpleNamespace(code="rate_limit_exceeded"))
+            yield Socket()
+        self.api.side_effect=connection
+        self.assertEqual(self.ring(),dict(type="error",status="unknown"))
+        self.assertEqual(commands,["session.start"])
+        self.assertEqual(self.runs(),[("unknown",1)])
+        self.assertEqual(self.ring(),REFUSED)
+        self.assertEqual(commands,["session.start"])
+        with self.f.agent.store() as db:
+            row=db.execute("SELECT actor,pool,until FROM agent_account_sends").fetchone()
+            self.assertEqual(row["actor"],self.f.agent.actor)
+            self.assertEqual(row["until"],self.worker.now+61)
+            self.assertEqual(agent_model_pool.cooling(db,row["actor"],row["pool"],self.worker.now),row["until"])
+
     def hangup(self, obj, method, *, shutdown=False):
         entered, release = Event(), Event()
         original, receive = getattr(obj,method), self.receiver

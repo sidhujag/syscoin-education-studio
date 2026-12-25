@@ -13,15 +13,22 @@ class MixedMemory(TestCase):
         self.wake()
         return event
 
-    def age(self, label):
-        for i in range(3):
+    def age(self, label, count=3):
+        for i in range(count):
             self.exchange(f"Does the {label} package {i} pass?")
 
-    def teach(self, *, direct=False):
+    def teach(self, *, direct=False, hide_recent=False, expose_recent=False):
         self.observatory = self.exchange("The observatory uses a sundial.")
         earlier = self.exchange("Case 03. The Orion memo names buttercup as the launch color.",
                                 "Keep the case palette handy." if direct else "", topic="Case")
-        self.age("first")
+        self.age("first",1 if expose_recent else 3)
+        if hide_recent:
+            # Keep the unrelated first source outside the natural recent
+            # view as well as the selected signed lookup. No model turn.
+            action=self.f.f.owner
+            room=action("create_group",title="Unrelated passive updates",members=["coordinator",self.f.f.member])["group_id"]
+            for i in range(15):
+                action("group_message",group_id=room,revision=1,body=f"Passive unrelated update {i}.")
         self.f.ask("Find the Orion memo in earlier history.")
         query = dict(query="Orion", person="owner", group="", direction="received", limit=5, before=0)
         self.f.model.side_effect = [owner.offer(query, action="history"),
@@ -32,7 +39,9 @@ class MixedMemory(TestCase):
         learned = self.exchange("Case 12. The compiler uses the Magnolia target.",
                                 "Ask about Olivine when comparing compiler traces.")
         self.assertIn("buttercup", str(self.f.model.call_args.args[1]))
-        self.age("second")
+        if hide_recent:
+            self.assertNotIn("sundial",str(self.f.packet()))
+        self.age("second",1 if expose_recent else 3)
         return earlier, learned
 
     def old_merge(self, actor, earlier):
@@ -99,12 +108,27 @@ class Pointers(MixedMemory):
         self.assertNotIn("Flowerpot", str(self.f.c.actor.reflections()))
 
     def test_correction_to_context_hidden_from_lookup_leaves_nested_lesson_intact(self):
-        self.teach()
+        self.teach(hide_recent=True)
         self.exchange("What did we decide for the compiler?", "Read Cobalt traces.", topic="minerals")
         self.correct_observatory()
         self.exchange("What do we know about minerals?")
         self.assertIn("Cobalt", str(self.f.packet()))
         self.assertNotIn("sundial", str(self.f.packet()))
+
+    def test_correction_to_exposed_recent_source_retires_nested_lesson(self):
+        # Leave the original source well inside the bounded recent page.
+        self.teach(expose_recent=True)
+        self.exchange("What did we decide for the compiler?", "Read Cobalt traces.", topic="minerals")
+        self.assertIn("sundial",str(self.f.packet()))
+        actor=self.f.c.actor
+        with actor.store() as db:
+            origins=json.loads(db.execute("SELECT origins FROM agent_insights WHERE topic='minerals'").fetchone()[0])
+            self.assertTrue(any(key.startswith(f"studio_chat:{self.observatory}:")
+                                for key in origins["local_records"]))
+        self.correct_observatory()
+        self.exchange("What do we know about minerals?")
+        self.assertNotIn("Cobalt",str(self.f.packet()))
+        self.assertNotIn("sundial",str(self.f.packet()))
 
     def correct_observatory(self):
         self.f.f.owner(body="Correction, use a clock at the observatory.", reply_to=self.observatory,supersedes=self.observatory)

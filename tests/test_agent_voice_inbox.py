@@ -73,7 +73,7 @@ class Inbox(TestCase):
         event = self.ask()
         if meeting:
             self.v.pump()
-        self.model.return_value = mail.offer("I can explain the check.")
+        self.model.return_value = mail.offer("I can explain the check.",action="answer_meet" if meeting else "answer")
         self.w.wake()
         self.assertEqual([(s["sender"],s["text"]) for s in self.speech()],
                          [("you", SAID), ("participant" if meeting else "owner", HEARD)])

@@ -151,7 +151,19 @@ class Text(TestCase):
         packet = str(self.worker.packet())
         self.assertIn("14 fields", packet)
         self.assertIn(LESSON, packet)
-        self.assertEqual(latest in packet, save)
+        # A recent signed statement is part of the actor's private experience
+        # even when no durable reflection was chosen. Do not mistake it for
+        # a saved lesson or republish a private lookup into shared history.
+        memory = self.worker.packet()["your_memory"]
+        self.assertEqual(any(row.get("thought") == latest and row.get("source_kind") == "reflection"
+                             for row in memory["reminders"]), save)
+        self.assertEqual(any(row["insight"] == latest for row in self.f.a.reflections("Explorer")), save)
+        if not save:
+            observed, = [row for row in memory["recent_observations"] if row["text"] == latest]
+            self.assertEqual((observed["source"], observed["audience"], observed["sender"]),
+                             ("studio_chat", "direct", "owner"))
+            self.assertTrue(observed["id"].startswith(f"studio_chat:{key}:"))
+        self.assertNotIn(latest, str(self.worker.p.sent))
         self.assertIn("Check design first.", packet)
         history = self.f.a.history("fields", person="owner", transport=self.worker.p.exchange)["studio"]["items"]
         self.assertIn(change, [r["id"] for r in history])

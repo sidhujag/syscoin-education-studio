@@ -255,9 +255,23 @@ def _report(view, actor=None):
     if not installed(db):
         return result
     selected = {}
-    for row in db.execute("""SELECT * FROM org_peer_cpu_grants WHERE id IN
-            (SELECT id FROM org_peer_cpu_grants ORDER BY id DESC LIMIT 64)
-            OR (expires>? AND revoked=0) ORDER BY id DESC""",(view.now,)):
+    source, prefix = "org_peer_cpu_grants", ""
+    params = dict(now=view.now)
+    if actor is not None:
+        # Bound the visible reporting chain, not the entire organization's
+        # history. Unrelated grants cannot displace a supervisor's receipts.
+        bindings = {member: binding for member, (_, binding, managers, _) in view.members.items()
+                    if actor in managers}
+        if not bindings:
+            return result
+        params["bindings"] = encode(bindings)
+        source = "visible"
+        prefix = """WITH visible AS (
+            SELECT g.* FROM org_peer_cpu_grants g
+            JOIN json_each(:bindings) a ON a.key=g.actor AND a.value=g.binding) """
+    for row in db.execute(prefix+f"""SELECT * FROM {source} WHERE id IN
+            (SELECT id FROM {source} ORDER BY id DESC LIMIT 64)
+            OR (expires>:now AND revoked=0) ORDER BY id DESC""",params):
         if actor is not None and not view.manages(actor,row):
             continue
         host = view.hosts.get(row["slot"])

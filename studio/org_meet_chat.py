@@ -116,6 +116,17 @@ def context(db, actor, event):
             WHERE c.message=? AND e.member_id='owner' AND e.peer_id=?""",(event,actor)).fetchone()
 
 
+def destination(db, actor, event, now):
+    """The owner's exact explicit live visit, not the presence of any call."""
+    routed=context(db,actor,event)
+    if routed:
+        call=_visit(db,actor,now,routed["reference"])
+        if call and call["id"]==routed["call"]:
+            from . import org_voice_access
+            if org_voice_access.connected(db,call["ticket"],call["deployment"]):
+                return routed["reference"]
+
+
 def _exposure_current(db, call, reference, ids, now):
     # Actual exposed sources must still be visible to this exact visit.
     # A private media/evidence hold can arrive after generation or claim.

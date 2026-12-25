@@ -183,7 +183,7 @@ class MeetQueue(TestCase):
         msg,=[m for m in packet["messages"] if m["id"]==message]
         if during:
             during()
-        result=mail.deliver(agent,message,answer,self.f.team.exchange,source=msg["source"])["result"]
+        result=mail.deliver(agent,message,answer,self.f.team.exchange,source=msg["source"],delivery=msg.get("reply_audience"))["result"]
         self.assertEqual(result["state"],"delivered")
         row=self.f.one("""SELECT e.body FROM org_events e JOIN org_chat_answers a ON a.report=e.id
                           WHERE a.message=?""",message)
@@ -494,7 +494,7 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         with self.q.db(True) as db:
             report=store.event(db,self.q.f.now,self.q.actor,"owner","Private reply",text,reply_to=message)
             owner=dict(id=message,kind="message",sender="owner",body="Which design?")
-            org_chat.answer(db,self.q.actor,report,[owner])
+            org_chat.answer(db,self.q.actor,report,[owner],mirror=True)
             if isolated:
                 org_personal.isolate(db,report,dict(messages=[owner]))
             return report

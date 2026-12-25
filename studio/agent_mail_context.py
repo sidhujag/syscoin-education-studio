@@ -17,6 +17,8 @@ class _Mail(Choices):
     message: str = ""
     local_memory: bool = False
     history_parent: str = ""
+    event: int = 0  # Already supplied exact signed message, not another recent observation.
+    destination: str = ""  # Current explicit owner-selected external visit, if offered.
 
     def contract(self):
         if self.channel and self.methods:
@@ -74,6 +76,11 @@ class _Mail(Choices):
                      "Do not claim to have taken actions or seen originals. Explain limitations if relevant. "
                      "Use answer with at most 1200 characters of plain text in the sender's language.")
         actions = ["answer", *self.methods]
+        if self.destination:
+            guide += (" The owner explicitly routed this request to a current Meet visit. Answer remains private Studio text. "
+                      "Choose answer_meet only if you intend the reply to also be delivered to participants in that visit. "
+                      "Use discretion with your source-labelled personal memories; do not forward private records automatically.")
+            actions.append("answer_meet")
         if self.local_memory:
             from . import agent_recall
             if "history" not in actions:
@@ -99,6 +106,8 @@ class _Mail(Choices):
             return "No reply.", dict(action="read")
         if action == "answer":
             return _text(text,1200), dict(action="answer")
+        if action == "answer_meet" and self.destination:
+            return _text(text,1200), dict(action="answer",delivery=dict(channel="Meet",reference=self.destination))
         if action not in self.methods and not (action=="history" and self.local_memory):
             raise ValueError("Choose an offered Studio read.")
         if action in ("apps", "app_updates"):
@@ -179,6 +188,8 @@ def _methods(msg, seat, check, resources, private_text, apps):
 
 def _question(msg):
     question = dict(subject=msg["subject"], message=msg["body"])
+    if msg.get("reply_audience"):
+        question["reply_audience"] = msg["reply_audience"]
     if msg["kind"] == "group":
         question.update(as_member=msg.get("as_member", {}))
         if msg.get("quote"):
@@ -195,7 +206,8 @@ def price(db, actor, msg, seat, options, frame, *, resources, private_text, apps
     methods = _methods(msg, seat, False, resources, private_text, apps)
     from . import agent_memory
     offer = _Mail(methods, {}, {}, 0, 0, "", channel=msg["kind"]=="group",
-                  can_acknowledge=bool(msg.get("can_acknowledge")),local_memory=bool(agent_memory.settings(db)))
+                  can_acknowledge=bool(msg.get("can_acknowledge")),local_memory=bool(agent_memory.settings(db)),event=msg["id"],
+                  destination=msg.get("reply_audience",{}).get("reference",""))
     prompt = encode(_question(msg))
     now = agent_local.now()
     bound = ai.message_bound(db, actor, now, prompt, offer, frame)
@@ -394,7 +406,8 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         offer = _Mail(methods,{},{},0,0,digest([key,check]),media="media" in msg,channel=channel,
                       can_acknowledge=bool(msg.get("can_acknowledge")),
                       message=msg["body"] if "apps" in methods else "",
-                      local_memory=local_memory,history_parent=check if local_check else "")
+                      local_memory=local_memory,history_parent=check if local_check else "",event=event,
+                      destination=msg.get("reply_audience",{}).get("reference",""))
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],
                                request_id=request,now=agent_local.now(),route=choice["route"],
@@ -456,6 +469,11 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
     if not live:
         return result("held",block=True)
     proposal = receipt["proposal"] or {}
+    delivery = proposal.get("delivery")
+    if delivery is not None:
+        if delivery != msg.get("reply_audience") or not delivery or proposal.get("action")!="answer":
+            return result("held",block=True)
+        proposal={k:v for k,v in proposal.items() if k!="delivery"}
     silent = channel and msg.get("can_acknowledge") and proposal == {"action": "read"}
     body = "" if silent else receipt["text"]
     if lookup_local:=proposal.get("local_history"):
@@ -519,6 +537,8 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
     except ValueError:
         return result("held",block=True)
     data = dict(query,body=body,**anchors)
+    if delivery is not None:
+        data["delivery"] = delivery
     from . import agent_mail_outbox
     try:
         with agent.store(write=True) as db:

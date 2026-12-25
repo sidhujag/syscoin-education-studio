@@ -103,7 +103,7 @@ def upgrade(db):
           AND t.started_at>=m.created_at AND r.id>m.id AND r.kind IN ('progress','waiting','blocked')""")
 
 
-def answer(db, actor, report, messages):
+def answer(db, actor, report, messages, *, mirror=False):
     """Bind a committed answer to the exact owner inputs present on this turn."""
     bound=False
     for msg in messages:
@@ -115,7 +115,7 @@ def answer(db, actor, report, messages):
                        (report,"dm:"+actor))
             if db.execute("INSERT OR IGNORE INTO org_chat_answers VALUES(?,?)", (report,msg["id"])).rowcount:
                 bound=True
-    if bound:
+    if bound and mirror:
         from . import org_meet_chat
         org_meet_chat.reply(db,actor,report)
 

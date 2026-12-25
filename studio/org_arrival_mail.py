@@ -268,7 +268,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             private = any(m["sender"] == "owner" for m in direct)
     # Only the placed recipient's private owner requests carry work guidance.
     # Include it in the source check so a superseded reply cannot be delivered.
-    from . import org_role_briefs
+    from . import org_role_briefs, org_meet_chat
     brief = private and org_role_briefs.current(db, actor)
     org_chat_sources.annotate(db,now,actor,direct)
     for item in direct:
@@ -277,6 +277,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             item["conversation_only"] = True
         if brief and item["sender"] == "owner":
             item["role_brief"] = brief
+        if item["sender"]=="owner" and (destination:=org_meet_chat.destination(db,actor,item["id"],now)):
+            item["reply_audience"] = dict(channel="Meet",reference=destination)
         item["source"] = digest([applicant["reference"], actor, epoch, item])
 
     # As on a hosted turn, give private owner questions their own response.
@@ -374,7 +376,7 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None):
     return store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=True, reply_to=reply)
 
 
-def _deliver(db, now, actor, msg, body):
+def _deliver(db, now, actor, msg, body, *, mirror=False):
     source = msg["id"]
     if msg["can_reply"] != bool(body) and not (msg.get("manual_only") or msg.get("can_acknowledge")):
         raise ValueError("This request needs a reply. Use an empty body only for a read receipt.")
@@ -396,7 +398,7 @@ def _deliver(db, now, actor, msg, body):
             (source, msg["group_id"], actor, source, source))
     elif body and msg["sender"] == "owner":
         sent = store.event(db, now, actor, "progress", "Independent reply", body, reply_to=source)
-        org_chat.answer(db, actor, sent, [msg])
+        org_chat.answer(db, actor, sent, [msg], mirror=mirror)
     elif body:
         sent = _handoff(db, now, actor, msg["sender"], "Independent reply", body, source)
         org_replies._answered(db, now, source, actor, sent)
@@ -513,7 +515,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         subject = _text(data["subject"], 125, optional=True) or "Team message"
         if recipient not in _contacts(db, who) or type(data["needs_reply"]) is not bool:
             raise ValueError("Choose a current contact and whether to request a reply.")
-    elif action == "deliver" and set(data)-{"supersedes"} in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
+    elif action == "deliver" and set(data)-{"supersedes","delivery"} in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
                                                _REPLY | _LOOKUP | _RECALL, _REPLY | {"app_evidence"},
                                                _REPLY | _RECALL | {"app_evidence"}):
         event = store.integer(data["event"], 1, 2**63-1, "a message")
@@ -555,7 +557,10 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 if not service:
                     raise store.Conflict("Review this private answer.")
                 cloud_apps.check_delivery(service, db, now, applicant, msg, data["app_evidence"])
-            sent = _deliver(db, now, actor, msg, body)
+            mirror = "delivery" in data
+            if mirror and (not body or data["delivery"]!=msg.get("reply_audience") or not msg.get("reply_audience")):
+                raise store.Conflict("Choose the original current reply audience.")
+            sent = _deliver(db, now, actor, msg, body, mirror=mirror)
             # Retire all temporary sources for this DM in the delivery
             # transaction, including a read whose response never arrived.
             # A lost delivery ACK uses the existing signed receipt.

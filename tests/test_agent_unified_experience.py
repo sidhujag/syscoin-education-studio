@@ -458,6 +458,181 @@ class UnifiedExperience(TestCase):
         self.agent.pause()
         self.assertEqual(compare(),[])
 
+    def test_direction_comes_from_original_sender_and_call_role_not_text(self):
+        from studio import agent_arrival,agent_chat,agent_call_memory,agent_memory,agent_recall,agent_store
+        dm,_,amended=self.seed_shared()
+        message,=agent_messages.poll(self.agent,self.transport)["result"]["messages"]
+        self.assertEqual(message["id"],dm)
+        own_dm="I sent the DM reply."
+        own_group="I sent the group post."
+        own_voice="My voice draft."
+        own_meet="My meeting draft."
+        heard_meet="Their meeting input."
+        forwarded="Previously forwarded provider context."
+        agent_messages.deliver(self.agent,dm,own_dm,self.transport,source=message["source"])
+        chat=agent_chat.Client(self.agent,self.transport)
+        room=chat.create("Direction workshop",operation="direction-room")["group_id"]
+        child=self.team.invite(self.team.load()); self.team.place()
+        member=agent_arrival.call(child,"status",{},self.transport)["member"]
+        contact=next(c for c in chat.contacts()["items"] if c["id"]==member)
+        invitation=chat.invite(chat.get(room),contact,operation="direction-invite")
+        peer=agent_chat.Client(child,self.transport)
+        offer=next(c for c in peer.invitations()["items"] if c["id"]==invitation["invitation"])
+        peer.accept(offer,operation="direction-accept")
+        chat.post(chat.get(room),own_group,operation="direction-post")
+        self.catch()
+        for channel,heard,said in (("Studio call",CAPTION,own_voice),("Meet",heard_meet,own_meet)):
+            call=self.live.reserve(channel)
+            sid="direction-"+channel.replace(" ","-")
+            call.dispatch()
+            call.settle({"session_id":sid},final=False)
+            output=dict(type="session.output_transcript.delta",event_id="said",start_ms=2,end_ms=3,delta=said)
+            if channel=="Studio call":
+                with self.assertRaises(ValueError):
+                    call.remember_captions(sid,[output])
+            self.assertFalse(any(row.get("text")==said for row in self.agent.observations()["items"]))
+            call.begin_observer(sid)
+            call.remember_captions(sid,[dict(type="session.input_transcript.delta",event_id="heard",start_ms=1,end_ms=2,delta=heard),output])
+            if channel=="Meet":
+                call.remember_captions(sid,[dict(type=agent_call_memory.MEET_TEXT,event_id="context",start_ms=0,end_ms=0,delta=forwarded)])
+            active,=[row for row in self.agent.observations()["items"] if row.get("text")==said]
+            self.assertEqual((active["direction"],active["speech"]),("outgoing","playback_unconfirmed"))
+            call.settle({"seconds":1},final=True)
+            call.end_observer(sid,closed=True)
+        unknown="Unconfirmed draft on a lost session."
+        call=self.live.reserve("Meet")
+        sid="direction-lost"
+        call.dispatch()
+        call.settle({"session_id":sid},final=False)
+        call.begin_observer(sid)
+        call.remember_captions(sid,[dict(type="session.output_transcript.delta",event_id="lost-draft",start_ms=1,end_ms=2,delta=unknown)])
+        live,=[row for row in self.agent.observations()["items"] if row.get("text")==unknown]
+        self.assertEqual((live["direction"],live["speech"]),("outgoing","playback_unconfirmed"))
+        call.end_observer(sid,closed=False)
+        self.assertEqual(self.agent.open_observations([live["id"]]),{"items":[]})
+        expected={DM:("incoming","direct"),CORRECTION:("incoming","group"),own_dm:("outgoing","direct"),
+                  own_group:("outgoing","group"),CAPTION:("incoming","private_call"),own_voice:("outgoing","private_call"),
+                  heard_meet:("incoming","meeting"),own_meet:("outgoing","meeting"),forwarded:("context","meeting")}
+        with self.agent.store() as db:
+            by_text={item["body"].get("text"):item for item in attention.iter_observations(db,self.agent,list(attention.SOURCES))}
+            for text,(direction,audience) in expected.items():
+                item=by_text[text]; body=item["body"]
+                self.assertEqual((body["direction"],body["audience"]),(direction,audience))
+                old_body={k:v for k,v in body.items() if k!="direction"}
+                self.assertEqual(item["body_stamp"],agent_store.digest(old_body))
+                self.assertTrue(attention.open_observation(db,self.agent,attention.pin_item(item)))
+                record=agent_recall.exact_record(db,item["id"],self.agent)
+                old_stamp=agent_store.digest({k:v for k,v in record.items() if k not in ("pending","direction")})
+                self.assertEqual(agent_recall.record_pin(db,item["id"],self.agent),old_stamp)
+                selector=dict(query="",cursor="",open=[item["id"]])
+                _,pin=agent_recall.capture_page(db,self.agent,selector)
+                self.assertEqual(pin["rows"],[[item["id"],old_stamp]])
+                self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin)["items"][0]["direction"],direction)
+                if text in (own_voice,own_meet):
+                    self.assertEqual((body["role"],body["speech"]),("draft","playback_unconfirmed"))
+        for text,(direction,audience) in expected.items():
+            rows=[item for item in self.agent.history(text)["personal"]["items"] if text in item["text"] and item["source"] in attention.SOURCES]
+            self.assertTrue(any((row["direction"],row["audience"])==(direction,audience) for row in rows))
+        goal=self.agent.goal("Consider recent conversation and speech.",loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0))
+        def decide(route,prompt,**kw):
+            recent=json.loads(prompt)["your_memory"]["recent_observations"]
+            self.assertNotIn(forwarded,str(recent))
+            for text in (own_dm,own_group,own_voice,own_meet):
+                row,=[item for item in recent if item.get("text")==text]
+                self.assertEqual(row["direction"],"outgoing")
+                if text in (own_voice,own_meet):
+                    self.assertEqual(row["speech"],"playback_unconfirmed")
+            return json.dumps(dict(action="answer",next="keep",text="I considered the experiences.")),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
+            self.assertEqual(model.call_count,1)
+        self.assertFalse(any(speech in str(self.team.sent) for speech in (CAPTION,own_voice,heard_meet,own_meet)))
+        # Retained source cards and reflections reopening exact original
+        # observations use the same direction and unconfirmed speech labels.
+        self.agent.consume_observations([by_text[own_voice]["id"]],retain=True)
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=2,budget_micros=0,
+            observation_sources=["studio_calls"],observation_wake=False))
+        with self.agent.store() as db:
+            terms=agent_recall._terms(own_voice)
+            card,=agent_memory._retained_sources(db,own_voice,terms,set(),terms,{},2)
+            detail,=agent_memory._observation_detail(db,card["origins"],terms,set(),terms)
+            for view in (card["view"],detail):
+                self.assertEqual((view["direction"],view["who"],view["speech"]),
+                                 ("outgoing","self","playback_unconfirmed"))
+
+    def test_natural_private_turn_receives_recent_authorized_sources_without_standing(self):
+        from studio import agent_iterative,agent_store
+        self.seed_shared()
+        self.seed_callback()
+        self.seed_mail(reply=True,second_message=False)
+        self.seed_call()
+        with self.agent.store() as db:
+            self.assertIsNone(agent_iterative._standing(db))
+            callback,=[i for i in attention.iter_observations(db,self.agent,["studio_callbacks"])]
+            self.assertEqual(callback["body"]["audience"],"direct")
+            old=attention.pin_item(callback)
+            old["body_stamp"]=agent_store.digest(dict(callback["body"],audience="studio"))
+            self.assertIsNone(attention.open_observation(db,self.agent,old))
+            self.assertTrue(attention.open_observation(db,self.agent,attention.pin_item(callback)))
+        goal=self.agent.goal("Consider the current observations.",loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0))
+        def decide(route,prompt,**kw):
+            experience=json.loads(prompt)["your_memory"]["recent_observations"]
+            texts={item["source"] for item in experience}
+            self.assertEqual(texts,{"studio_chat","studio_callbacks","personal_mail","studio_calls"})
+            for text in (CORRECTION,CALLBACK,EMAIL,CAPTION,DM):
+                self.assertIn(text,str(experience))
+            self.assertNotIn(GROUP,str(experience)) # The superseded earlier content isn't a current observation.
+            self.assertEqual(len({item["id"] for item in experience}),len(experience))
+            self.assertFalse(any("reply_allowed" in item or "reply_purpose" in item for item in experience))
+            return json.dumps(dict(action="answer",next="keep",text="Current observations considered.")),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
+            self.assertEqual(attention.wake(self.agent),"idle")
+            self.assertEqual(model.call_count,1)
+        self.assertFalse(self.mail.sent)
+        self.assertFalse(any(x in str(self.team.sent) for x in (CAPTION,EMAIL)))
+
+    def test_natural_addressed_reply_has_one_current_event_and_other_recent_sources(self):
+        from studio import agent_arrival_mail
+        current,_,_=self.seed_shared()
+        self.seed_callback()
+        self.seed_mail(second_message=False)
+        self.seed_call()
+        reply="The current question is noted."
+        def decide(route,prompt,**kw):
+            body=json.loads(prompt)
+            self.assertEqual(body["message"],DM)
+            recent=body["your_memory"]["recent_observations"]
+            self.assertFalse(any(item["id"].startswith(f"studio_chat:{current}:") for item in recent))
+            for text in (CORRECTION,CALLBACK,EMAIL,CAPTION):
+                self.assertIn(text,str(recent))
+            return json.dumps(dict(action="answer",text=reply)),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            result=agent_arrival_mail.idle(self.agent,self.transport,mail_tools=True)
+            self.assertEqual(result,"completed")
+            self.assertEqual(model.call_count,1)
+        deliveries=[m for m in self.team.sent if m["action"]=="deliver"]
+        self.assertEqual(len(deliveries),1)
+        self.assertIn(reply,str(deliveries[0]))
+        self.assertFalse(any(x in str(deliveries) for x in (CORRECTION,CALLBACK,EMAIL,CAPTION)))
+        self.assertFalse(self.mail.sent)
+
+    def test_natural_recent_callback_withdrawal_fences_paid_result(self):
+        self.seed_callback()
+        goal=self.agent.goal("Consider the current evidence.",loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0))
+        def decide(route,prompt,**kw):
+            callback,=[item for item in json.loads(prompt)["your_memory"]["recent_observations"]
+                       if item["source"]=="studio_callbacks"]
+            self.assertIn(CALLBACK,str(callback))
+            self.agent.consume_observations([callback["id"]],retain=False)
+            return json.dumps(dict(action="answer",next="keep",text="Callback-derived result.")),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            self.assertEqual(self.agent.run(goal=goal)["state"],"failed")
+            self.assertEqual(self.agent.run(goal=goal)["state"],"failed")
+            self.assertEqual(model.call_count,1)
+        self.assertNotIn(CALLBACK,str(self.agent.history("Cedar")))
+        self.assertFalse(self.mail.sent)
+
     def test_iteration_many_received_fragments_and_core_note_across_wakes(self):
         from studio import agent_memory,agent_local,agent_recall
         call,sid=self.seed_call()

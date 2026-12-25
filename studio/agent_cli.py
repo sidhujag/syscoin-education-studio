@@ -275,6 +275,19 @@ def _dispatch(factory, a):
     return getattr(agent, command)()
 
 
+def _write_json(result, stream):
+    raw = encode(result)
+    encoding = getattr(stream, "encoding", None)
+    if encoding and not raw.isascii():
+        try:
+            raw.encode(encoding)
+        except UnicodeEncodeError:
+            # Preserve the exact JSON value on a restricted text stream.
+            # Decide before writing, never after a committed operation.
+            raw = json.dumps(result, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    print(raw, file=stream)
+
+
 def main(factory, argv):
     parser = _parser()
     args = parser.parse_args(argv)
@@ -289,11 +302,11 @@ def main(factory, argv):
         else:
             result = _dispatch(factory, args)
     except StoreError as exc:
-        print(encode({"state": "error", "reason": str(exc)}), file=sys.stderr)
+        _write_json({"state": "error", "reason": str(exc)}, sys.stderr)
         return 2
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
         reason = str(exc) if type(exc) is ValueError else "Check the file, arguments and current agent state."
-        print(encode({"state": "error", "reason": reason}), file=sys.stderr)
+        _write_json({"state": "error", "reason": reason}, sys.stderr)
         return 2
-    print(encode(result))
+    _write_json(result, sys.stdout)
     return 1 if result.get("state") in ("held", "unknown", "failed", "help", "interrupted") or result.get("ok") is False else 0

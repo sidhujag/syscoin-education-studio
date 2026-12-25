@@ -683,23 +683,72 @@ for(const width of [320,1180])test("Independent passive Find delayed appended Re
  assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
 });
 
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],[320,240,2],[568,220,2]])test("Pass42 passive Find guides · distinguish exact published source title endings at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,panel,directory,find,pick,rows,calls}=await mount(t,width,height);
+  const titles=["Reading public educational references in English","Reading public educational references in Spanish"];
+  rows.splice(0,rows.length,...titles.map((title,i)=>({id:"guide:"+(41+i)+":1",reference:"guide:"+(41+i)+":1",kind:"guide",title,
+    description:"Introductory educational notes.",source:"Public guide",author:"lin",byline:"Lin",status:"reference"})),
+    {id:"guide:43:1",reference:"guide:43:1",kind:"guide",title:"Reference checklist",description:"Ordinary reading notes.",source:"Public guide",author:"lin",byline:"Lin",status:"reference"},
+    {id:"knowledge:44",reference:"knowledge:44",kind:"note",title:"Ordinary reference note",description:"Ordinary reading notes.",source:"Public reference",author:"lin",byline:"Lin",status:"reference"});
+  await directory();await find("release");for(const title of [...titles,"Reference checklist","Ordinary reference note"])await pick(title).waitFor();
+  const list=panel.locator(".ap-list");
+  if(scale===2)await list.evaluate(box=>{const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");});
+  const results=[];
+  for(const title of [...titles,"Reference checklist"]){
+    const row=pick(title),name=row.locator("strong");await row.focus();
+    const seen=await name.evaluate(el=>{
+      const row=el.closest("button"),body=row.closest(".ap-scroll"),text=el.firstChild,word=el.textContent.split(" ").at(-1),range=document.createRange();
+      range.setStart(text,text.length-word.length);range.setEnd(text,text.length);
+      const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height),rect=el.getBoundingClientRect();
+      const preRects=pieces().map(r=>({left:r.left-rect.left,right:r.right-rect.left,top:r.top-rect.top,bottom:r.bottom-rect.top}));
+      const complete=pieces().length>0&&pieces().every(r=>r.top>=rect.top-.5&&r.bottom<=rect.bottom+.5&&r.left>=rect.left-.5&&r.right<=rect.right+.5);
+      for(let i=0;i<pieces().length;i++){
+        const r=pieces()[i],b=body.getBoundingClientRect(),top=b.top+body.clientTop,bottom=top+body.clientHeight;
+        const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+        if(delta)body.scrollBy({top:delta,behavior:"instant"});
+      }
+      const bounds=body.getBoundingClientRect(),top=Math.max(0,bounds.top+body.clientTop),bottom=Math.min(innerHeight,bounds.top+body.clientTop+body.clientHeight);
+      return {title:el.textContent,complete,visible:pieces().every(r=>r.top>=top-.5&&r.bottom<=bottom+.5&&row.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))),
+        focused:row===document.activeElement,horizontal:body.scrollWidth<=body.clientWidth&&document.documentElement.scrollWidth<=innerWidth,clamp:getComputedStyle(el).webkitLineClamp,
+        titleHeight:rect.height,lineHeight:parseFloat(getComputedStyle(el).lineHeight),titleWidth:rect.width,copyWidth:el.parentElement.getBoundingClientRect().width,copyFont:parseFloat(getComputedStyle(el.parentElement).fontSize),preRects};
+    });
+    assert.equal(seen.title,title);assert.equal(await row.locator(".ap-copy small").evaluate(el=>getComputedStyle(el).webkitLineClamp),"3");results.push(seen);
+  }
+  if(process.env.STUDIO_PASS42_GEOMETRY)console.log("PASS42 GUIDE "+JSON.stringify({width,height,scale,results}));
+  // Keep ordinary notes and all descriptions compact. Only the actual
+  // constrained text column of a Guide (like a Lesson) reveals full titles.
+  assert.equal(await pick("Ordinary reference note").locator("strong").evaluate(el=>getComputedStyle(el).webkitLineClamp),"2");
+  assert.ok(results.slice(0,2).every(row=>row.complete&&row.visible&&row.focused&&row.horizontal),JSON.stringify(results));
+  for(const row of results)assert.equal(row.clamp,row.copyWidth<=16*row.copyFont?"none":"2",JSON.stringify(row));
+  const short=results[2];assert.ok(short.titleHeight<=2*short.lineHeight&&short.visible&&short.focused&&short.horizontal&&
+    short.preRects.every(r=>r.bottom<=short.titleHeight+.5&&r.left>=0&&r.right<=short.titleWidth+.5),JSON.stringify(short));
+  assert.ok(calls.every(row=>["catalog","discover"].includes(row.action)),JSON.stringify(calls));assert.equal(calls.filter(row=>row.action==="discover").length,1);
+});
+
 for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
   [320,240,2],[568,220,2]])test("Find lessons · distinguish exact educational title endings at "+width+"x"+height+" text="+scale,async t=>{
   const {p,panel,directory,find,pick,rows,calls}=await mount(t,width,height);
   const titles=["Reading public educational references in English","Reading public educational references in Spanish"];
   rows.splice(0,rows.length,...titles.map((title,i)=>({id:"report:"+(20+i),reference:"report:"+(20+i),kind:"solution",title,
     description:"Introductory educational notes.",source:"Public educational topic",author:"lin",byline:"Lin",status:"reference"})),
-    {id:"guide:21:1",reference:"guide:21:1",kind:"guide",title:"Reference checklist",description:"Ordinary reading notes.",source:"Public guide",author:"lin",byline:"Lin",status:"reference"});
+    {id:"guide:21:1",reference:"guide:21:1",kind:"guide",title:"Reference checklist",description:"Ordinary reading notes.",source:"Public guide",author:"lin",byline:"Lin",status:"reference"},
+    {id:"knowledge:21",reference:"knowledge:21",kind:"note",title:"Ordinary reference note",description:"Ordinary reading notes.",source:"Public reference",author:"lin",byline:"Lin",status:"reference"});
   await directory();await find("release");
-  await pick(titles[0]).waitFor();await pick(titles[1]).waitFor();await pick("Reference checklist").waitFor();
+  await pick(titles[0]).waitFor();await pick(titles[1]).waitFor();await pick("Reference checklist").waitFor();await pick("Ordinary reference note").waitFor();
   const list=panel.locator(".ap-list");
   if(scale===2)await list.evaluate(box=>{
     const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
     for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
   });
-  // Keep the existing title and description preview behavior of other
-  // discovery kinds; only the constrained static lesson title may expand.
-  assert.equal(await pick("Reference checklist").locator("strong").evaluate(el=>getComputedStyle(el).webkitLineClamp),"2");
+  // Guides now share the narrow educational-title breakpoint. A short
+  // Guide still fits within its previous two-line visual budget, and an
+  // ordinary note retains its existing title cap at every width.
+  const short=await pick("Reference checklist").locator("strong").evaluate(el=>({
+    clamp:getComputedStyle(el).webkitLineClamp,height:el.getBoundingClientRect().height,line:parseFloat(getComputedStyle(el).lineHeight),
+    constrained:el.parentElement.getBoundingClientRect().width<=16*parseFloat(getComputedStyle(el.parentElement).fontSize)
+  }));
+  assert.equal(short.clamp,short.constrained?"none":"2");assert.ok(short.height<=2*short.line,JSON.stringify(short));
+  assert.equal(await pick("Ordinary reference note").locator("strong").evaluate(el=>getComputedStyle(el).webkitLineClamp),"2");
   for(const title of titles){
     const row=pick(title),name=row.locator("strong");await row.focus();
     const seen=await name.evaluate(el=>{

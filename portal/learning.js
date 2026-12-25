@@ -1008,7 +1008,13 @@ function section(box,draw,{api,expires,members,owner,ask}){
       keyboardRead=reader;
       refresh.addEventListener("blur",leaveReader,{once:true});
     }
-    const readerVisible=reader&&elementPlacement(refresh)?.full,readerX=scrollX,readerY=scrollY;
+    const readerFullyVisible=()=>{
+      const place=elementPlacement(refresh),r=place?.rect,vp=window.visualViewport;
+      const left=vp?.offsetLeft||0,top=vp?.offsetTop||0;
+      return !!place?.full&&r.width>0&&r.height>0&&r.left>=left&&r.top>=top&&
+        r.right<=left+(vp?.width||innerWidth)&&r.bottom<=top+(vp?.height||innerHeight);
+    };
+    const readerVisible=reader&&readerFullyVisible(),readerX=scrollX,readerY=scrollY;
     const readerScroll=reader?watchReaderScroll({events:document,scrollEvents:window,
       focused:()=>keyboardRead===reader&&document.activeElement===refresh?refresh:null,
       position:()=>scrollY,limit:()=>Math.max(0,document.documentElement.scrollHeight-innerHeight)}):null;
@@ -1025,7 +1031,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
       // A first successful timestamp can wrap the toolbar and move the
       // still-owned button out of view. Capture ownership before that layout.
       revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
-        !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&elementPlacement(refresh)?.full;
+        !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&readerFullyVisible();
       show(data,null,scrollOwner);
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.

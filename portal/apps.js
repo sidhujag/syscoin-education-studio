@@ -1113,7 +1113,7 @@ export function createApps(host){
       notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
     }
     function retryRead(append,event){
-      if(!["directory","shared"].includes(v.kind)||document.activeElement!==event.currentTarget)return load(append);
+      if(!["directory","shared","updates"].includes(v.kind)||document.activeElement!==event.currentTarget)return load(append);
       const r=event.currentTarget.getBoundingClientRect(),b=body.getBoundingClientRect();
       const park={scroll:body.scrollTop,reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
         r.bottom<=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight),guard:new AbortController()};
@@ -1123,19 +1123,27 @@ export function createApps(host){
       // Losing the actual parked control releases ownership, even when the
       // reader clicks non-focusable copy or deliberately returns later.
       notice.addEventListener("blur",()=>{park.moved=true;},{once:true,signal:park.guard.signal});
-      body.addEventListener("wheel",()=>{park.reveal=false;},{signal:park.guard.signal});
+      park.reader=watchReaderScroll({events:body,focused:()=>!park.moved&&document.activeElement===notice?notice:null,
+        position:()=>body.scrollTop,limit:()=>Math.max(0,body.scrollHeight-body.clientHeight)});
       return load(append,park);
     }
+    function releasePark(park){park?.reader.close();park?.guard.abort();}
     async function load(append=false,park=null){
       clearTimeout(timer);
       const number=++seq;
       if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
       if(!local&&Array.from(v.query||"").length>160){
-        notice.textContent="Use up to 160 characters.";park?.guard.abort();return;
+        notice.textContent="Use up to 160 characters.";releasePark(park);return;
       }
       more.disabled=true;progressInStatus(notice,"Loading…","Still loading results…");
-      if(park)park.pending=body.scrollTop;
-      const rememberScroll=()=>{if(park&&body.scrollTop!==park.pending){park.scroll=body.scrollTop;park.reveal=false;}};
+      if(park){park.pending=body.scrollTop;park.reader.reset();}
+      const rememberScroll=()=>{
+        // A boundary gesture is not a reading move, but an actual trip
+        // away and back still is. Confirm it before rendering the response.
+        if(park&&(park.reader.snapshot()===notice||body.scrollTop!==park.pending)){
+          park.scroll=body.scrollTop;park.reveal=false;
+        }
+      };
       const prior=out.childElementCount,move=append&&document.activeElement===more;
       try{
         do{
@@ -1187,7 +1195,7 @@ export function createApps(host){
       }finally{
         if(number===seq)more.disabled=false;
         if(park){
-          park.guard.abort();
+          releasePark(park);
           if(live(token)&&number===seq&&!park.moved&&[notice,document.body].includes(document.activeElement)){
             const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
             const target=notice.querySelector("button")||first?.querySelector("button")||first||input;
@@ -1198,7 +1206,7 @@ export function createApps(host){
               const bottom=top+body.clientHeight;
               const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
               if(document.activeElement===target&&r.height<=body.clientHeight&&delta&&Math.abs(delta)<=1)body.scrollTop+=delta;
-            }else body.scrollTop=park.scroll;
+            }else if(body.scrollTop!==park.scroll)body.scrollTop=park.scroll;
           }
         }
       }

@@ -607,7 +607,10 @@ def _write(scope, principal, data, *, signed=False):
         if (not signed and isinstance(item,dict)
                 and (item.get("kind")=="evidence" or item.get("format")=="tool")):
             raise ValueError("Use the method's personal runner for this receipt.")
-        result = Board(scope).add(item)
+        # A new root has no existing task, contribution or receipt to
+        # project. Keep targeted or malformed records on their original path.
+        roots = [] if signed and isinstance(item,dict) and item.get("kind")=="opportunity" and "target" not in item else None
+        result = Board(scope,opportunities=roots).add(item)
     elif signed and data.get("action")=="review_tool":
         base = ("action","grant","operation","target","stamp","decision")
         value = data.get("decision")

@@ -148,7 +148,7 @@ export function threadFiles({root,api,name,jump}){
     if(document.activeElement!==panel){clearReaderFocus();return;}
     readerFocus=parked;panel.addEventListener("blur",parked.moved);
     parked.reader=watchReaderScroll({events:root,focused:()=>readerFocus===parked&&document.activeElement===panel?panel:null,
-      position:()=>root.scrollTop,limit:paneLimit,accepts:(_event,_row,dir,from)=>acceptReaderGesture(parked,dir,from)});
+      position:()=>root.scrollTop,limit:paneLimit,accepts:(event,_row,dir,from,sample)=>acceptReaderGesture(parked,event,dir,from,sample)});
     window.addEventListener("resize",parked.resized,{passive:true});
     return parked;
   }
@@ -163,14 +163,16 @@ export function threadFiles({root,api,name,jump}){
     parked.clampEnd=parked.reveal&&(clamp||same&&next.viewport===parked.viewport&&next.limit===parked.clampEnd)?next.limit:null;
     Object.assign(parked,next);
   }
-  function acceptReaderGesture(parked,dir,from){
-    // The shared watcher admits trusted directional input. At a known
-    // resize clamp outward input can round backwards one CSS pixel.
-    // Adopt only an offset newly observed at this event, not earlier
-    // programmatic scrolling the watcher has already sampled.
-    if(parked.clampEnd!==null&&dir>0&&from===parked.scroll){
+  function acceptReaderGesture(parked,event,dir,from,sample){
+    // At a known resize clamp, trusted outward input can round backwards
+    // one CSS pixel. A compositor scroll may be delivered before its wheel;
+    // accept only the exact sample from this boundary whose occurrence is
+    // later than the native input timestamp, not an earlier raw movement.
+    if(parked.clampEnd!==null&&dir>0){
       const next=panePosition();
-      if(next.viewport===parked.viewport&&next.limit===parked.clampEnd&&
+      const delayedWheel=event.type==="wheel"&&sample?.from===parked.scroll&&
+        sample.to===from&&from===next.scroll&&event.timeStamp<sample.stamp;
+      if((from===parked.scroll||delayedWheel)&&next.viewport===parked.viewport&&next.limit===parked.clampEnd&&
          parked.scroll-next.scroll>0&&parked.scroll-next.scroll<=1&&
          Math.abs(parked.scroll-next.limit)<=1&&Math.abs(next.scroll-next.limit)<=1)parked.scroll=next.scroll;
     }

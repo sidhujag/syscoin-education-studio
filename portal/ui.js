@@ -78,18 +78,21 @@ export function pageListOption(list,option,direction){
 // Works for the page or an independent scrollport. A gesture at its boundary
 // or programmatic layout movement does not release automatic reveal.
 export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true}){
-  let intent=null,motion=null,touch=null,viewport=position();
-  const confirm=()=>{
+  let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null;
+  const confirm=event=>{
     const y=position();
     // A slow keydown handler can delay native scrolling. Keep a bounded
     // keyboard-only window, but never retain a canceled default action.
     if(intent&&(intent.keyEvent?.defaultPrevented||performance.now()-intent.at>(intent.keyEvent?1500:500)))intent=null;
     if(intent&&focused()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
+    // Optional consumers can distinguish a native scroll sample delivered
+    // before its input event from a raw position changed before that input.
+    if(y!==viewport)lastScroll=event?.isTrusted&&event.type==="scroll"?{from:viewport,to:y,stamp:event.timeStamp}:null;
     viewport=y;
   };
   const begin=(e,dir,from=viewport)=>{
     const row=focused();
-    if(!e.isTrusted||!dir||!row||!accepts(e,row,dir,from))return;
+    if(!e.isTrusted||!dir||!row||!accepts(e,row,dir,from,lastScroll))return;
     const y=position(),end=limit();
     if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
     // The compositor may move before delivery of the passive input event.
@@ -118,7 +121,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   };
   const endTouch=()=>{touch=null;};
   const active=()=>motion||intent?.row||touch?.row;
-  const moved=e=>{if(e.target!==active())intent=motion=touch=null;viewport=position();};
+  const moved=e=>{if(e.target!==active())intent=motion=touch=null;viewport=position();lastScroll=null;};
   const left=e=>{if(e.target===active())intent=motion=touch=null;};
   const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
   for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],
@@ -129,8 +132,8 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   return {focused:currentMotion,
     // A response may reflow the page. Confirm real input before rendering,
     // then discard its transient intent without erasing the focus lifetime.
-    snapshot(){const row=currentMotion();intent=null;if(touch)touch.scroll=viewport;return row;},
-    reset(){intent=motion=touch=null;viewport=position();},close(){guard.abort();}};
+    snapshot(){const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;},
+    reset(){intent=motion=touch=lastScroll=null;viewport=position();},close(){guard.abort();}};
 }
 
 // These are display-only fallback glyphs, not member identifiers.

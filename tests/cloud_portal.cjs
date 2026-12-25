@@ -72,13 +72,16 @@ after(async()=>{
   await within(closing,"Isolated browser cleanup did not finish");
 });
 
-async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
+async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false}={}){
   const p=await engine.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
     offline:true,serviceWorkers:"block",timezoneId});
   p.setDefaultTimeout(4000);
-  await p.clock.install({time:new Date(now*1000)});
+  // Playwright Clock rewrites Event.timeStamp on first access. Input-order
+  // regressions need the native input creation time, not the virtual clock.
+  if(!nativeClock)await p.clock.install({time:new Date(now*1000)});
+  const epoch=nativeClock?Math.floor(Date.now()/1000):now;
   const errors=[],reads=[],posts=[],scripts=[];
-  const user={email:role+"@example.invalid",role,fresh_until:now+300,expires_at:now+3600};
+  const user={email:role+"@example.invalid",role,fresh_until:epoch+300,expires_at:epoch+3600};
   const config={model:"test-model",enabled:false,authorized:false,active:0,version:7,goal:"",budget:0,workers:2,failures:0,
     worker_online:true,last_seen:now-10,
     key:{configured:true,hint:"…0001",revision:3,updated_at:now-600}};
@@ -26646,11 +26649,12 @@ for(const width of [320,1180])test("Paused permission CTA · temporary hosting r
 });
 
 // Media pagination reads attachment metadata, not the recording or photo bytes.
-async function sharedMediaPage(t,width,scale,mode){
- const f=await portal(t,{width}),{p,handlers,open}=f;
- handlers.messages=member=>({member,items:[{id:91,member_id:member,created_at:now-90,body:"The spoken explanation is in Shared Media."}]});
- await pauseBeforeOpen(p,2);
- const item=id=>({id,member_id:"eng",created_at:now-id,media:[{id:"spoken-note-"+id,mime:"audio/wav",size:12000}]});
+async function sharedMediaPage(t,width,scale,mode,nativeClock=false){
+ const f=await portal(t,{width,nativeClock}),{p,handlers,open}=f;
+ const epoch=nativeClock?Math.floor(Date.now()/1000):now;
+ handlers.messages=member=>({member,items:[{id:91,member_id:member,created_at:epoch-90,body:"The spoken explanation is in Shared Media."}]});
+ if(!nativeClock)await pauseBeforeOpen(p,2);
+ const item=id=>({id,member_id:"eng",created_at:epoch-id,media:[{id:"spoken-note-"+id,mime:"audio/wav",size:12000}]});
  const page=(items,before=0)=>({thread:"dm:eng",category:"media",items,before});
  const current=page([item(81),item(80)],80),older=page([item(50)]);
  const queries=[],state={held:null,fail:mode==="retry"};
@@ -26776,9 +26780,11 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cur
 
 // A native viewport clamp during a held page read is layout, not reader
 // motion. Genuine gestures, clipped origin and arbitrary scroll still win.
-for(const mode of ["resize only","resize and return","wheel then resize","resize then wheel","outward boundary wheel","inward boundary wheel","programmatic scroll","programmatic boundary scroll","programmatic then outward boundary","newer focus","clipped origin"])
+for(const mode of ["resize only","resize and return","wheel then resize","resize then wheel","outward boundary wheel","outward boundary wheel reordered","inward boundary wheel","programmatic scroll","programmatic boundary scroll","programmatic then outward boundary","newer focus","clipped origin"])
  test("Shared Media pager · native resize ownership "+mode,async t=>{
-   const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,320,2,"success");
+   const outward=mode==="outward boundary wheel"||mode==="outward boundary wheel reordered";
+   const nativeClock=outward||mode==="programmatic then outward boundary";
+   const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,320,2,"success",nativeClock);
    const tab=p.locator('.shelf-tab[data-category="media"]'),pager=p.locator(".shelf-older"),pane=p.locator("#side-shared");
    await tab.focus();for(let i=0;i<10&&!(await pager.evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
    assert.ok(await pager.evaluate(el=>el===document.activeElement));
@@ -26795,12 +26801,13 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
    if(mode==="clipped origin")assert.ok(!before.full,JSON.stringify(before));
    else assert.ok(before.full&&before.hit,JSON.stringify(before));
    const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
-   t.after(()=>held.response.resolve(current));const count=queries.length,poll=p.clock.fastForward(16000);
+   t.after(()=>held.response.resolve(current));const count=queries.length,poll=nativeClock?null:p.clock.fastForward(16000);
+   if(nativeClock)await p.waitForSelector('.shelf-panel[aria-busy="true"]',{timeout:25000});
    await held.started.promise;assert.equal((await geometry()).focus,"shelf-panel");
    await pane.evaluate(el=>{
-     window.mediaResize={trusted:[],reveals:[],scrolls:[]};
-     el.addEventListener("scroll",()=>mediaResize.scrolls.push(el.scrollTop),{passive:true});
-     for(const type of ["wheel","keydown","touchmove"])el.addEventListener(type,e=>{if(e.isTrusted)mediaResize.trusted.push(type);},{capture:true,passive:true});
+     window.mediaResize={trusted:[],reveals:[],scrolls:[],events:[]};
+     el.addEventListener("scroll",e=>{mediaResize.scrolls.push(el.scrollTop);mediaResize.events.push({type:e.type,y:el.scrollTop,stamp:e.timeStamp});},{passive:true});
+     for(const type of ["wheel","keydown","touchmove"])el.addEventListener(type,e=>{if(e.isTrusted){mediaResize.trusted.push(type);mediaResize.events.push({type,y:el.scrollTop,stamp:e.timeStamp});}},{capture:true,passive:true});
      const reveal=Element.prototype.scrollIntoView;
      Element.prototype.scrollIntoView=function(...args){if(this.matches(".shelf-tab,.shelf-older,.shelf-newer,.shelf-retry")&&el.contains(this))mediaResize.reveals.push(this.className);return reveal.apply(this,args);};
    });
@@ -26824,16 +26831,32 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
    if(mode!=="clipped origin")assert.ok(rotated.y<before.y&&Math.abs(rotated.y-rotated.max)<=1,JSON.stringify({before,rotated}));
    if(mode==="resize and return")await resize(320,340);
    if(mode==="resize then wheel")await wheelReturn();
-   if(mode==="programmatic then outward boundary"){
-     await pane.evaluate(el=>el.scrollTop-=1);
-     // A previously sampled raw movement is not attributable to the later
-     // stationary outward event.
-     await p.waitForFunction(y=>mediaResize.scrolls.includes(y),rotated.y-1);
+   let earlierInput;
+   if(mode==="outward boundary wheel reordered"){
+     // Deterministic CDP ordering pressure: the trusted wheel carries a
+     // creation timestamp from before the native scroll sample, but is
+     // delivered after it. This is not a claim of spontaneous reordering.
+     earlierInput=await p.evaluate(()=>Date.now()/1000);await p.waitForTimeout(75);
    }
-   if(mode.endsWith("boundary wheel")||mode==="programmatic then outward boundary"){
-     const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);
-     if(mode==="outward boundary wheel"||mode==="programmatic then outward boundary"){
-       await p.mouse.wheel(0,3000);await p.waitForFunction(()=>mediaResize.trusted.includes("wheel"));await p.waitForTimeout(200);
+   if(earlierInput||mode==="programmatic then outward boundary"){
+     await pane.evaluate(el=>el.scrollTop-=1);
+     // Wait for actual delivery, not merely a synchronous offset change.
+     await p.waitForFunction(y=>mediaResize.scrolls.includes(y),rotated.y-1);
+     await p.waitForTimeout(75);
+   }
+   if(outward||mode==="inward boundary wheel"||mode==="programmatic then outward boundary"){
+     const b=await pane.boundingBox(),x=b.x+b.width/2,y=b.y+b.height/2;await p.mouse.move(x,y);
+     if(outward||mode==="programmatic then outward boundary"){
+       if(earlierInput){
+         const cdp=await p.context().newCDPSession(p);
+         await cdp.send("Input.dispatchMouseEvent",{type:"mouseWheel",x,y,deltaX:0,deltaY:3000,timestamp:earlierInput});
+       }else await p.mouse.wheel(0,3000);
+       await p.waitForFunction(()=>mediaResize.trusted.includes("wheel"));await p.waitForTimeout(200);
+       if(earlierInput||mode==="programmatic then outward boundary"){
+         const events=await p.evaluate(()=>mediaResize.events),sample=events.find(e=>e.type==="scroll"&&e.y===rotated.y-1),wheel=events.find(e=>e.type==="wheel");
+         assert.ok(sample&&wheel&&events.indexOf(sample)<events.indexOf(wheel),JSON.stringify(events));
+         assert.ok(earlierInput?wheel.stamp<sample.stamp:wheel.stamp>sample.stamp,JSON.stringify(events));
+       }
        const at=await geometry();assert.ok(Math.abs(at.y-rotated.y)<=1&&Math.abs(at.y-at.max)<=1,JSON.stringify({rotated,at}));
      }else{
        // Prefer a genuine single-pixel inward move, but native platforms
@@ -26850,17 +26873,17 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
    const chosen=await geometry();
    if(mode==="programmatic boundary scroll")assert.equal(chosen.y,rotated.y-1);
    state.held=null;held.response.resolve({...current,before:0});
-   await poll;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+   if(poll)await poll;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
    const after=await geometry(),trace=await p.evaluate(()=>mediaResize);
    console.log("MEDIA_RESIZE_OWNERSHIP",JSON.stringify({mode,before,rotated,chosen,after,trace}));
    assert.deepEqual(queries.slice(count),[{thread:"dm:eng",before:0}]);
    assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
-   if(mode.startsWith("wheel")||mode==="resize then wheel"||mode.endsWith("boundary wheel")||mode==="programmatic then outward boundary")assert.ok(trace.trusted.includes("wheel"));
+   if(mode.startsWith("wheel")||mode==="resize then wheel"||outward||mode==="inward boundary wheel"||mode==="programmatic then outward boundary")assert.ok(trace.trusted.includes("wheel"));
    else assert.deepEqual(trace.trusted,[]);
    if(mode==="newer focus")assert.equal(after.id,"side-close");
    else{
      assert.equal(after.category,"media");assert.ok(!await pager.isVisible());
-     const outwardNoMotion=mode==="outward boundary wheel"&&chosen.y<=rotated.y;
+     const outwardNoMotion=outward&&chosen.y<=rotated.y;
      if(mode==="resize only"||mode==="resize and return"||outwardNoMotion){
        assert.ok(after.full&&after.hit,JSON.stringify({before,rotated,chosen,after}));
        assert.deepEqual(trace.reveals,["shelf-tab"]);

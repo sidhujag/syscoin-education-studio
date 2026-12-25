@@ -47,12 +47,15 @@ def _visible(db, now, ids, rooms, names):
 
 def _heads(db, now, rooms, names):
     """Verify standalone latest posts together. Replies still need their whole ancestry."""
-    if len(rooms)<2 or not org_discussions.indexed(db):
+    if len(rooms)<2 or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone():
         return {}
     heads, check = {}, {}
+    # One dirty room does not invalidate the clean heads of other stays.
+    # Its existing per-room reader will resolve the original posts instead.
     for thread,last,root in db.execute("""SELECT i.value,r.last,p.root FROM json_each(?) i
             LEFT JOIN org_discussion_rooms r ON r.thread=i.value
-            LEFT JOIN org_discussion_posts p ON p.event=r.last AND p.thread=r.thread""",
+            LEFT JOIN org_discussion_posts p ON p.event=r.last AND p.thread=r.thread
+            WHERE r.dirty IS NOT 1""",
             (store.compact(list(rooms)),)):
         if not last or last<=rooms[thread].after:
             heads[thread] = (0,0)

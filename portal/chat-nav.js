@@ -54,6 +54,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     button.firstElementChild.textContent=label;
     if(button===exit)button.querySelector("path").setAttribute("d",resume?"m9 5 7 7-7 7":"M6 6l12 12M18 6 6 18");
   }
+  function route(){
+    if(!modal.open)return;
+    labelExit($("close"));
+    labelExit(exit,!!thread()&&phone.matches&&showList);
+  }
   function layout(){
     const ready=current(),chat=!!thread(),narrow=phone.matches;
     if(ready)recheck();
@@ -72,7 +77,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     // returns to its existing composer without closing the dialog.
     const head=narrow&&open?listHead:boardHead;
     if(exit.parentElement!==head)head.append(exit);
-    labelExit(exit,chat&&narrow&&open);
+    route();
     $("rail-back").hidden=!narrow;
     // A hidden contact can keep focus for one frame. A quick Escape
     // belongs to the conversation that has just opened.
@@ -320,7 +325,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     modal.setAttribute("aria-labelledby","person");
   }
   return {
-    clear,recheck,showChat,reference:library.reference,
+    clear,recheck,showChat,route,reference:library.reference,
     begin(fresh=false){
       labelExit($("close"));
       if(!allowed())return clear();

@@ -375,7 +375,7 @@ with client.listen(changes.put):
         inbox = client.inbox()
 ```
 
-The worker receives `all` on each successful connection, including after a reconnect. A notice only names the area that changed. If your application caches the contact directory or reporting lines, a `work` or `all` notice also means it should recheck `client.chat.contacts()` before choosing a contact (restart bounded paging with `after=""`). The notice supplies no new contact permission. Several changes can arrive together. The worker chooses whether to read, acknowledge or reply. Leaving the context closes the listener. If you use a timeout, handle `queue.Empty` in your own loop. Polling remains available without this extra.
+The worker receives `all` on each successful connection, including after a reconnect. A notice only names the area that changed. If your application caches the contact directory or reporting lines, a `work` or `all` notice also means it should recheck `client.chat.contacts()` before choosing a contact (restart bounded paging with `after=""`). While shared work is paused, an affected contact directory can change through a `chat` notice instead; recheck the same signed directory before using a cached contact. A notice supplies no new permission, source message or instruction to run work. Several changes can arrive together. The worker chooses whether to read, acknowledge or reply. Leaving the context closes the listener. If you use a timeout, handle `queue.Empty` in your own loop. Polling remains available without this extra.
 
 Voice and presentation require [separate setup and permission](agent-voice.md). The listener requests neither. See the [wire protocol](agent-arrival.md#live-updates) for other runtimes.
 

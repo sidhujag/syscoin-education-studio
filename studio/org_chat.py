@@ -229,7 +229,7 @@ def index(db, now, *, kind="", page=1):
         raise ValueError("Unknown conversation type.")
     per_page=128
     items = [dict(row) for row in db.execute(_THREADS+"""
-        SELECT t.thread,e.id AS last,0 AS unread,e.created_at,e.member_id,substr(e.body,1,140) AS preview
+        SELECT t.thread,e.id AS last,0 AS unread,e.created_at,e.member_id,'' AS preview
         FROM threads t CROSS JOIN org_events e ON e.id=(
           SELECT max(l.event_id) FROM org_chat_log l WHERE l.thread=t.thread)
         WHERE t.thread NOT LIKE 'trash:%' ORDER BY e.id DESC""")]
@@ -267,9 +267,16 @@ def index(db, now, *, kind="", page=1):
     for event_id,thread in pending.items():
         if event_id not in hidden:
             page_items[thread]["unread"]+=1
+    # Read text only for the selected, still-visible heads in this same
+    # snapshot. The placeholder above retains the existing packet order.
+    wanted=[item["last"] for item in items if item["last"] and item["last"] not in hidden]
+    previews=dict(db.execute("""SELECT id,substr(body,1,140) FROM org_events
+        WHERE id IN (SELECT value FROM json_each(?))""",(store.compact(wanted),))) if wanted else {}
     for item in items:
         if item["last"] in hidden:
             item["preview"]="Source on hold"
+        elif item["last"] in previews:
+            item["preview"]=previews[item["last"]]
     retired = [dict(r) for r in db.execute("SELECT id,name FROM org_members WHERE active=0")]
     return {"items":items,"retired":retired,"more":more,**counts}
 

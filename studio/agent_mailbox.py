@@ -23,16 +23,32 @@ def _require(ok):
         raise ValueError(_ERROR)
 
 
-def _seat(db,agent):
+def _seat(db,identity):
     row=agent_arrival._link(db)
     _require(row and row["state"]=="placed" and row["member"] and row["reference"])
-    return store.digest([agent.identity,row["workspace"],row["reference"],row["member"],agent_arrival.seed(db)])
+    return store.digest([identity,row["workspace"],row["reference"],row["member"],agent_arrival.seed(db)])
 
 
 def _epoch(db):
     row=db.execute("SELECT epoch,paused FROM person").fetchone()
     _require(not row["paused"])
     return row["epoch"]
+
+
+_OBSERVATION_ORDER = ("json_extract(payload,'$.at')",
+                      "coalesce(json_extract(payload,'$.observed'),json_extract(payload,'$.at'))","id")
+
+
+def _observation_index(db):
+    # Same current-generation, source-local time order as recent recall.
+    # Existing mailboxes acquire it only with an ordinary authorized writer.
+    # Once installed, avoid issuing even a no-op schema statement per poll.
+    if db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+        AND name='personal_mail_observations_recent' AND tbl_name='personal_mail_observations'""").fetchone():
+        return
+    db.execute(f"""CREATE INDEX IF NOT EXISTS personal_mail_observations_recent
+        ON personal_mail_observations(mailbox,generation,{",".join(_OBSERVATION_ORDER)})
+        WHERE payload IS NOT NULL""")
 
 
 def _install(db):
@@ -50,6 +66,7 @@ def _install(db):
         id INTEGER PRIMARY KEY AUTOINCREMENT, mailbox TEXT NOT NULL, source TEXT NOT NULL,
         generation TEXT NOT NULL, payload TEXT, stamp TEXT NOT NULL, pending INTEGER NOT NULL,
         UNIQUE(mailbox,source))""")
+    _observation_index(db)
     db.execute("""CREATE TABLE IF NOT EXISTS personal_mail_replies(
         operation TEXT PRIMARY KEY, goal TEXT NOT NULL, decision TEXT NOT NULL,
         observation INTEGER NOT NULL UNIQUE, stamp TEXT NOT NULL, permission TEXT NOT NULL,
@@ -64,9 +81,13 @@ def _policy(db):
 
 
 def _current(db,agent,p=None):
+    return _current_identity(db,agent.identity,p)
+
+
+def _current_identity(db,identity,p=None):
     current=_policy(db)
     _require(p is None or p==current)
-    _require(current["seat"] is None or current["seat"]==_seat(db,agent))
+    _require(current["seat"] is None or current["seat"]==_seat(db,identity))
     epoch=_epoch(db)
     value=agent_cloud._read(db,current["label"],_PROVIDER)
     _require(value and current["generation"]==agent_cloud.connection_generation(db,current["label"],_PROVIDER))
@@ -152,12 +173,10 @@ def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=Fa
         return db.execute("SELECT count(*) FROM personal_mail_observations WHERE "+where,args).fetchone()[0]
     if recent is not None and all_rows and not pending and event is None:
         # Exact source-local chronological rank, before Python projection.
-        order=(" ORDER BY json_extract(payload,'$.at') DESC,"
-               "coalesce(json_extract(payload,'$.observed'),json_extract(payload,'$.at')) DESC,id DESC LIMIT ?")
+        order=" ORDER BY "+" DESC,".join(_OBSERVATION_ORDER)+" DESC LIMIT ?"
         args.append(recent)
     elif chronological:
-        order=(" ORDER BY json_extract(payload,'$.at'),"
-               "coalesce(json_extract(payload,'$.observed'),json_extract(payload,'$.at')),id")
+        order=" ORDER BY "+",".join(_OBSERVATION_ORDER)
     else:
         order=" ORDER BY id"+("" if all_rows else " LIMIT 257")
     rows=db.execute("SELECT id,payload,pending FROM personal_mail_observations WHERE "+where+order,args)
@@ -276,14 +295,27 @@ class SocketSettings:
     inbox: str
     permission: str
     key: str
+    identity: str
+    epoch: int
+
+
+def _socket_settings(db,identity):
+    p,key,epoch=_current_identity(db,identity)
+    return SocketSettings(p["inbox"],p["permission"],key,identity,epoch)
 
 
 def socket_settings(agent):
     """Actor-local connection only; it carries no observation body or Studio token."""
     agent_cloud._sealed(agent)
     with agent.store() as db:
-        p,key,_=_current(db,agent)
-        return SocketSettings(p["inbox"],p["permission"],key)
+        return _socket_settings(db,agent.identity)
+
+
+def socket_snapshot(handle):
+    """Optional push admission must never wait on a personal slot's writer."""
+    with handle.transaction(nowait=True) as db:
+        identity,=db.execute("SELECT identity FROM person").fetchone()
+        return _socket_settings(db,identity)
 
 
 def configure(agent,label,*,inbox,key_id=None,address,value,purpose,recipients=(),daily=0,
@@ -320,7 +352,7 @@ def configure(agent,label,*,inbox,key_id=None,address,value,purpose,recipients=(
              "SELECT 1 FROM sqlite_master WHERE name='personal_mailbox'").fetchone() else None)
         raw=row[0] if row else None
         labels={label} | ({json.loads(raw)["label"]} if raw else set())
-        return ((_seat(db,agent) if placement_bound else None),_epoch(db),raw,
+        return ((_seat(db,agent.identity) if placement_bound else None),_epoch(db),raw,
                 {name:agent_cloud.connection_generation(db,name,_PROVIDER) for name in labels})
     with agent.store() as db:
         original=setup(db)
@@ -453,6 +485,7 @@ class Tools:
             self._guard(db,p,key,epoch)
             _require(db.execute("SELECT 1 FROM personal_mail_poll WHERE mailbox=? AND observed=? AND next_at=?",
                                 (mailbox,prior["observed"],now+120)).fetchone())
+            _observation_index(db)
             self._suppress(db,p,items)
             fresh=[]
             for item in items:

@@ -264,6 +264,59 @@ class Cases:
             self.assertEqual(self.agent.run()["state"],"completed")
             model.assert_called_once()
 
+    def test_ambiguous_contacts_loss_does_not_starve_authorized_replay(self):
+        first=self.post("A pending ordinary colleague update.","partial-mute-pending")
+        self.f.catch()
+        attempts=[]
+        def lose(packet):
+            result=self.f.transport(packet)
+            if packet["action"]=="chat" and packet["data"].get("action") in ("contacts","preference"):
+                attempts.append(packet["data"]["action"])
+                raise OSError("Lost signed response.")
+            return result
+        lose.studio_origin=self.f.transport.studio_origin
+        with self.assertRaises(OSError):
+            agent_chat.Client(self.agent,lose).preference(self.contact,"muted",operation="partial-mute")
+        self.agent=Agent(self.agent.path)
+        second=self.post("A newly muted direct update.","partial-mute-new")
+        self.assertEqual(agent_messages.catch_up(self.agent,lose),"caught_up")
+        self.assertEqual(set(self.pending()),{first,second})
+        self.assertEqual(attention.wake(self.agent),"idle")
+        owner=self.f.owner("message",member_id="coordinator",body="Independent owner cue.")["event_id"]
+        for _ in range(2):
+            self.assertEqual(agent_messages.catch_up(self.agent,lose),"caught_up")
+        self.assertEqual(attempts,["preference","contacts","contacts","contacts"])
+        self.assertEqual(set(self.pending()),{first,second,owner})
+        self.assertTrue(self.pending()[second]["quiet"])
+        with self.agent.store() as db:
+            self.assertIn(self.member,agent_messages._quiet_intents(db,agent_messages._scope(db)))
+        self.assertEqual(attention.wake(self.agent),"ready")
+        self.assertEqual(agent_messages.catch_up(self.agent,self.f.transport),"caught_up")
+        with self.agent.store() as db:
+            self.assertFalse(agent_messages._quiet_intents(db,agent_messages._scope(db)))
+        self.assertTrue(self.pending()[first]["quiet"])
+        self.assertNotIn("quiet",self.pending()[owner])
+
+    def test_definite_contacts_rejection_does_not_bypass_replay_guard(self):
+        def unknown(packet):
+            result=self.f.transport(packet)
+            if packet["action"]=="chat" and packet["data"].get("action")=="preference":
+                raise OSError("Lost signed preference response.")
+            return result
+        unknown.studio_origin=self.f.transport.studio_origin
+        with self.assertRaises(OSError):
+            agent_chat.Client(self.agent,unknown).preference(self.contact,"muted",operation="definite-mute")
+        for failure in (agent_arrival.ResponseRejected("Definite protocol rejection."),
+                        ValueError("Current authority rejected.")):
+            calls=[]
+            def reject(packet):
+                calls.append(packet["action"])
+                raise failure
+            reject.studio_origin=self.f.transport.studio_origin
+            with self.assertRaises(type(failure)):
+                agent_messages.catch_up(self.agent,reject)
+            self.assertEqual(calls,["chat"])
+
     def test_authored_and_preference_receipts_reconcile_independently(self):
         incoming=self.post("A pending direct update.", "both-receipts-incoming")
         self.f.catch()

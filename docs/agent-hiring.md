@@ -66,6 +66,8 @@ A service offer expires after three minutes. An expired offer stops new work. Th
 
 With the default one-minute schedule, the host checks for work without renewing an unchanged offer while more than 90 seconds remain. This signed check returns only whether the host can stay idle. A work notification starts the ordinary pickup immediately. Reconnecting checks for missed jobs, and scheduled checks continue while the socket is offline. Schedules over one minute renew on every sweep. Keep the interval short enough to renew before expiry.
 
+An unconfirmed idle check or renewal discards the matching local offer cache, not any job or receipt. Even if another sweep has confirmed the same offer in the meantime, the next sweep renews it before pickup. The failed request is not retried immediately.
+
 If a reply is lost, keep the same operation ID. The provider holds its exact result locally. On a later sweep it can send that result for a still-pending authorized job. If the job has left the queue it confirms the receipt with a digest alone. Neither case runs the operation again.
 
 A launch can return a `partial` answer. Check each name before taking further action. An application number confirms submission. An `expired` position was never claimed, and that slot's capacity is available again. An `unavailable` position has no confirmed outcome in this answer. Check the original records before requesting another worker. If every position expired, the answer says `expired`.

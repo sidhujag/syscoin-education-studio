@@ -36,6 +36,9 @@ def _description(client, cfg):
 
 
 def _forget(client, stamp, host):
+    # The cache has no receipt generation. A later renewal of these identical
+    # terms may be discarded too, requiring a fresh offer on the next sweep.
+    # Never discard a distinct offer or repeat the uncertain request now.
     with client.agent.store(write=True) as db:
         db.execute("DELETE FROM operator_host WHERE stamp=? AND host=?", (stamp, host))
 

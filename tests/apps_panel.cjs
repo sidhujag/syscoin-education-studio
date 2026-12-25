@@ -1147,6 +1147,31 @@ for(const width of [320,1180])test("Interactive message privately submits exact 
   assert.equal(await p.getByText("A private response",{exact:true}).count(),0);
 });
 
+for(const width of [320,1180])for(const mode of ["same","equivalent","suffix collision","case distinct IDs"])test("Signed card actions distinguish only colliding authored labels at "+width+" "+mode,async t=>{
+ const p=await mount(t,width,760,{guest:width===320});
+ const selected=mode==="case distinct IDs"?"Staging":"production";
+ const labels=mode==="equivalent"?["Approve  ","approve"]:["Approve","Approve"];
+ const actions=[{id:"staging",label:labels[0]},{id:selected,label:labels[1]},
+   {id:"cancel",label:"Cancel review"},...(mode==="suffix collision"?[{id:"future",label:"Approve · staging"}]:[])];
+ await p.evaluate(actions=>{
+   const schema={type:"object",properties:{},required:[],additionalProperties:false};
+   const card={event:72,app:"",mode:"interactive",revision:"fixed",name:"Release choice",summary:"Choose a release target.",data:{staging:"Ready",production:"Ready"},author:"Ada",receiver:"ada",
+     actions:actions.map(action=>({...action,inputSchema:schema})),can_respond:true,audience:"Release · 2 members",stamp:"s1",destination:fx.ctx.destination};
+   fx.shared=[card];const slot=document.createElement("div");document.querySelector("#chat").append(slot);fx.panel.card(slot,card);
+   fx.hook=data=>{if(data.action==="respond"){fx.writes.set(data.request_id,{event:card.event,submitted:true});return fx.writes.get(data.request_id);}};
+ },actions);
+ const choices=p.locator("#chat .ap-choice"),names=await choices.allTextContents();
+ const normalized=name=>name.normalize("NFC").replace(/\s+/g," ").trim().toLowerCase();
+ assert.equal(new Set(names.map(normalized)).size,actions.length,JSON.stringify(names));
+ assert.ok(names[0].includes("staging")&&names[1].includes(selected),JSON.stringify(names));assert.equal(names[2],"Cancel review");
+ const chosen=choices.nth(1);assert.equal(await p.getByRole("button",{name:names[1].replace(/\s+/g," ").trim(),exact:true}).count(),1);
+ await chosen.focus();await p.keyboard.press("Enter");await p.getByText("Your answers go privately to Ada. Do not enter passwords or secrets.").waitFor();
+ assert.equal(await p.locator(".ap-form .ap-title").textContent(),names[1]);
+ assert.equal((await calls(p,"respond")).length,0);await click(p,"Send privately");await p.getByText("Sent privately.").waitFor();
+ const sent=await calls(p,"respond");assert.equal(sent.length,1);assert.equal(sent[0].button,selected);assert.equal(sent[0].event,72);assert.equal(sent[0].stamp,"s1");
+ assert.equal(await p.evaluate(()=>fx.writes.size),1);assert.equal((await calls(p,"call")).length,0);assert.equal((await calls(p,"describe")).length,0);
+});
+
 for(const width of [320,1180])test("Interactive required blank strings follow the signed schema at "+width,async t=>{
   const p=await mount(t,width,844);
   await p.evaluate(()=>{

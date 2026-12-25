@@ -2697,7 +2697,22 @@ export function createApps(host){
   // A generic attachment submits one answer to its signed author. No app
   // lookup, tool execution, provider view, or room-visible form result.
   function interactiveCard(slot,c,full,entry,view){
-    const interactive=!!c.actions?.length;
+    const choices=c.actions||[],interactive=!!choices.length;
+    // The signed IDs select the responses. Keep authored labels unless two
+    // choices look alike; then make their exact IDs visible in both places.
+    const names=choices.map(a=>a.label),marked=new Set();
+    const visible=name=>name.normalize("NFC").replace(/\s+/g," ").trim().toLowerCase();
+    for(;;){
+      const keys=names.map(visible),collisions=keys.map((key,i)=>keys.indexOf(key)!==keys.lastIndexOf(key)?i:-1).filter(i=>i>=0);
+      if(!collisions.length)break;
+      for(const i of collisions){
+        // An authored label can also collide with a new suffix, or two
+        // exact IDs differ only by case. Distinguish those too.
+        names[i]=line(names[i],marked.has(i)?"Option "+(i+1):choices[i].id);
+        marked.add(i);
+      }
+    }
+    const actionLabel=action=>names[choices.indexOf(action)];
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),
       node("small","",c.author)),node("span","ap-snapshot",interactive?"Interactive":"Read-only"));
     const box=div("card",header,resultBody(c),hint(c.audience));
@@ -2712,8 +2727,8 @@ export function createApps(host){
     slot.replaceChildren(box);
     const bound=host.origin(slot);
     const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&valid(bound);
-    for(const action of c.actions||[]){
-      const b=button(action.label,()=>choose(action,b),"ap-choice");
+    for(const action of choices){
+      const b=button(actionLabel(action),()=>choose(action,b),"ap-choice");
       b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
     }
     cards.set(slot,render);
@@ -2746,7 +2761,7 @@ export function createApps(host){
       if(job?.done)votes.delete(c.event);
       notice.textContent="";
       if(!restoredDraft)dropResponse(view);
-      const draft=restoredDraft||new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
+      const draft=restoredDraft||new Map(),fields=operationForm(null,{title:actionLabel(action),inputSchema:action.inputSchema},
         draft,values=>{
           if(!fields.form.isConnected||!mounted())return;
           // Match the signed response bound before removing the editable form.

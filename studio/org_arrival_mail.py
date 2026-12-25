@@ -60,8 +60,7 @@ def _leave(db, now, applicant):
     if not applicant["sponsor"]:
         who = store.member(db, applicant["member"], active=False)
         if who["active"]:
-            if (who["parent_id"] == org_roster.coordinator(db) and who["sector"] != "studio"
-                    or db.execute("SELECT 1 FROM org_members WHERE active AND parent_id=?", (who["id"],)).fetchone()):
+            if db.execute("SELECT 1 FROM org_members WHERE active AND parent_id=?", (who["id"],)).fetchone():
                 raise store.Conflict("Transfer the team and its reports before leaving Studio.")
             store.retire(db, now, who, "The independent member left Studio.", False)
     return {"state": "left"}

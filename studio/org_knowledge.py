@@ -405,9 +405,6 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
             similar = org_semantic.notes(db,active,args,vector,breadth)
         if not terms and not (similar or wanted):
             return []
-        # Don't return every Syscoin note for a more specific project question.
-        if len(terms)>1 and "Syscoin" in terms:
-            terms.remove("Syscoin")
         marks = ",".join("?" for _ in terms) or "NULL"
         # Signed reference searches rank whole titles before cutting the
         # lexical shortlist. No score or matching reason changes.

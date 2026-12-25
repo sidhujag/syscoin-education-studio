@@ -216,8 +216,6 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
 
     topic = title_key(query[:knowledge.MAX_QUERY])
     terms = set(islice(dict.fromkeys(knowledge._terms(query[:knowledge.MAX_QUERY])), knowledge.MAX_TERMS))
-    if len(terms) > 1:
-        terms.discard("Syscoin")
     words = _query_words(terms)
     count = limit + 1
     by_title, by_score = [], []

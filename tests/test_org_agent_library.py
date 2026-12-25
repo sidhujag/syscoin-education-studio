@@ -1,6 +1,7 @@
 """Shared reference lookup on disposable signed placements. No external providers."""
+import os
 import sqlite3
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, agent_wasm, org_agent_library as library, org_knowledge as knowledge
@@ -699,3 +700,39 @@ class Credit(TestCase):
         self.assertEqual(status(), (1, 1, True))
         f.b.withdraw(key, grant=b["grant"], operation="retract-check")
         self.assertEqual(status(), (0, 0, False))
+
+
+class LiteralNames(TestCase):
+    def test_query_preserves_literal_project_name(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_query_preserves_literal_project_name_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from studio.agent_resources import Client
+        f = peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w = f.w
+        actor, private_actor = w.members
+        with w.db(write=True) as db:
+            def note(title, **fields):
+                return knowledge.remember(db, now=w.now, sector="engineering", kind="note",
+                                          title=title, body="Review notes.", source=DOCS, **fields)
+            related = note("Syscoin observer", shared=True)
+            other = note("Quartz incident", shared=True)
+            private = note("Syscoin confidential budget", member_id=private_actor)
+            db.execute("UPDATE org_members SET role='Syscoin observer' WHERE id=?", (actor,))
+            db.execute("UPDATE org_members SET role='Quartz incident' WHERE id=?", (private_actor,))
+        client=Client(f.a.agent,w.transport)
+        args=dict(grant=client.catalog()["resources"]["knowledge"], purpose="Find records.")
+        got=client.knowledge(query="Syscoin incident", **args)["notes"]
+        self.assertEqual({n["id"] for n in got}, {related, other})
+        with w.db() as db:
+            got=knowledge.search(db,"Syscoin incident",only_scope="shared")
+            self.assertEqual({n["id"] for n in got},{related,other})
+            self.assertNotIn(private,{n["id"] for n in got})
+            self.assertEqual([p["id"] for p in org_semantic.people(db,"Syscoin",None,visible=[actor])],[actor])
+            self.assertEqual(org_semantic.people(db,"Syscoin",None,visible=[private_actor]),[])

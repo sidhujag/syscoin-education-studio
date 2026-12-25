@@ -186,6 +186,90 @@ class MeteredContinuation(TestCase):
         self.assertEqual(self.model.call_count,3)
         self.f.transport.assert_called_once()
 
+    def test_metadata_transport_loss_retries_exact_read_without_new_inference(self):
+        goal=self.goal()
+        for name in ("services","preview_service"):
+            self.assertEqual(self.step(goal,name)["state"],"ready")
+            count=self.model.call_count
+            def missing(packet):
+                self.wire(packet)  # The original signed read was processed.
+                raise TimeoutError("Lost metadata response.")
+            missing.studio_origin=ORIGIN
+            self.transport.return_value=missing
+            now=agent_local.now()
+            with patch.object(agent_local,"now",return_value=now):
+                waiting=self.step(goal)
+            self.assertEqual((waiting["state"],waiting.get("retry_at")),("ready",now+30))
+            self.transport.return_value=self.wire
+            with patch.object(agent_local,"now",return_value=now+31):
+                self.assertEqual(self.step(goal)["state"],"ready")
+            self.assertEqual(self.model.call_count,count)
+            self.assertEqual(self.f.usage(),(0,0,0))
+        self.assertFalse([p for p in self.sent if p["data"]["action"]=="request"])
+        self.f.transport.assert_not_called()
+
+    def test_definitive_metadata_rejection_is_not_retried(self):
+        from studio.agent_arrival import ResponseRejected
+        for name in ("services","preview_service"):
+            goal=self.goal()
+            if name=="preview_service":
+                self.assertEqual(self.step(goal,"services")["state"],"ready")
+                self.assertEqual(self.step(goal)["state"],"ready")
+            self.assertEqual(self.step(goal,name)["state"],"ready")
+            count=self.model.call_count
+            def refused(packet):
+                raise ResponseRejected("Definite unavailable response.")
+            refused.studio_origin=ORIGIN
+            self.transport.return_value=refused
+            self.assertEqual(self.step(goal)["state"],"held")
+            self.transport.return_value=self.wire
+            self.assertEqual(self.model.call_count,count)
+            self.assertEqual(self.f.usage(),(0,0,0))
+        self.f.transport.assert_not_called()
+
+    def test_pending_preview_rechecks_current_grant_before_retry(self):
+        goal=self.goal()
+        self.assertEqual(self.step(goal,"services")["state"],"ready")
+        self.assertEqual(self.step(goal)["state"],"ready")
+        self.assertEqual(self.step(goal,"preview_service")["state"],"ready")
+        def missing(packet):
+            self.wire(packet)
+            raise TimeoutError("Lost preview response.")
+        missing.studio_origin=ORIGIN
+        self.transport.return_value=missing
+        now=agent_local.now()
+        with patch.object(agent_local,"now",return_value=now):
+            waiting=self.step(goal)
+        self.assertEqual((waiting["state"],waiting.get("retry_at")),("ready",now+30))
+        self.f.revoke()
+        from studio.agent_arrival import ResponseRejected
+        def current(packet):
+            try:
+                return self.f.w.transport(packet)
+            except fixture.HTTPStatusError as error:
+                self.assertIn(error.response.status_code,(403,409))
+                raise ResponseRejected("Current grant denied.") from error
+        current.studio_origin=ORIGIN
+        self.transport.return_value=current
+        with patch.object(agent_local,"now",return_value=now+31):
+            self.assertEqual(self.step(goal)["state"],"held")
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(self.f.usage(),(0,0,0))
+        self.f.transport.assert_not_called()
+
+    def test_service_call_preflight_loss_does_not_retry_as_metadata(self):
+        goal=self.goal()
+        self.preview(goal)
+        self.assertEqual(self.step(goal,"call_service")["state"],"ready")
+        def unavailable(packet):
+            raise TimeoutError("Lost preflight response.")
+        unavailable.studio_origin=ORIGIN
+        self.transport.return_value=unavailable
+        self.assertEqual(self.step(goal)["state"],"held")
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(self.f.usage(),(0,0,0))
+        self.f.transport.assert_not_called()
+
     def test_local_cap_below_signed_price_does_not_offer_an_operation(self):
         goal=self.goal(cap=79)
         self.assertEqual(self.step(goal,"services")["state"],"ready")

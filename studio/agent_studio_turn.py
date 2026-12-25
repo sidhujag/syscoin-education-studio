@@ -18,7 +18,8 @@ ACTIONS = ("apps", "channels", "changes", "services")
 NATIVE_READS = ("catalog", "tools", "describe", "call")
 PREFERENCE_MODES = ("normal", "muted", "blocked")
 _MAX_RESULT = 24000
-_METADATA = {"catalog", "tools", "describe", "channels", "invitations", "channel", "contacts", "card"}
+_METADATA = {"catalog", "tools", "describe", "channels", "invitations", "channel", "contacts", "card",
+             "services", "service_preview"}
 
 
 def capabilities(spec):

@@ -1,4 +1,4 @@
-import { $, node, button, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, button, elementPlacement, ownedReader, watchReaderScroll } from "./ui.js";
 
 const checks={observe:"Observe results",equal_output:"Match outputs",target:"Numeric target",
   meet_target:"Meet benchmark",miss_target:"Miss benchmark"};
@@ -153,7 +153,8 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
     const control=field==="criterion"&&amend?fields.elements.namedItem(field):
       field==="benchmark_minimums"&&minima.length?minima[0][1]:minimum?count:check;
     control.after(warning);
-    if(reveal){control.focus();control.parentElement.scrollIntoView({block:"nearest"});}
+    if(typeof reveal==="function")reveal(control);
+    else if(reveal){control.focus();control.parentElement.scrollIntoView({block:"nearest"});}
     return false;
   }
   return {group,explain,apply(body){
@@ -335,8 +336,9 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     const caption={confirm:"Confirm subjects",amend:"Save new version",decline:"Close assignment",verify:"Confirm original terms"}[decision];
     const modal=dialog=node("dialog","learn review-editor research-editor"),form=node("form"),fields=node("fieldset");
     const body=node("div","review-body"),title=node("h2","",caption);
+    let correcting=false;
     body.addEventListener("focusin",e=>{
-      if(e.target.matches("input,select,textarea"))e.target.scrollIntoView({block:"nearest"});
+      if(!correcting&&e.target.matches("input,select,textarea"))e.target.scrollIntoView({block:"nearest"});
     });
     if(item){title.tabIndex=-1;title.autofocus=true;}
     modal.setAttribute("aria-label",caption);
@@ -376,11 +378,11 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     const cancel=button("Cancel",()=>modal.close());
     body.append(fields);buttons.append(save,cancel);form.append(body,status,buttons);modal.append(form);
     let waiting=false,pending;
-    function invalid(field,message){
+    function invalid(field,message,focus=control=>{
+      control.focus();control.scrollIntoView({block:"center"});
+    }){
       status.textContent=message;
-      const control=form.elements.namedItem(field);
-      control.focus();
-      control.scrollIntoView({block:"center"});
+      focus(form.elements.namedItem(field));
     }
     fields.addEventListener("input",()=>{if(!pending)status.textContent="";});
     modal.onclose=()=>{
@@ -436,8 +438,35 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         pending={...body,decision,version:at,request_id:crypto.randomUUID()};
         receiptDialog=modal;
       }
-      waiting=fields.disabled=save.disabled=cancel.disabled=true;
+      const origin=document.activeElement;
+      const reader=origin===save||fields.contains(origin)?ownedReader(origin,{port:body,current:()=>dialog===modal&&modal.open}):null;
       status.textContent="Saving…";
+      const lock=()=>{waiting=fields.disabled=save.disabled=cancel.disabled=true;};
+      if(reader)reader.park(status,lock);else lock();
+      status.tabIndex=0;
+      let preservedControl;
+      const correctionAnchor=()=>{
+        const pane=elementPlacement(body);
+        if(!pane)return null;
+        const top=Math.max(pane.rect.top,pane.clip.top),bottom=Math.min(pane.rect.bottom,pane.clip.bottom);
+        let partial;
+        for(const label of fields.querySelectorAll("label")){
+          const r=label.getBoundingClientRect();
+          if(!r.height||r.bottom<=top||r.top>=bottom)continue;
+          const mark={label,offset:r.top-pane.rect.top};
+          if(r.top>=top&&r.bottom<=bottom)return mark;
+          partial??=mark;
+        }
+        return partial;
+      };
+      const correct=(control,container=control,block="center")=>{
+        // The owned handoff, not the native input-focus handler, decides
+        // whether a submitted correction may reveal its field.
+        correcting=true;
+        try{reader?.handoff(control,()=>{preservedControl=control;});}
+        finally{correcting=false;}
+        if(!preservedControl&&document.activeElement===control)container.scrollIntoView({block});
+      };
       try{
         const result=await api("research-scope",pending);
         if(dialog!==modal)return;
@@ -445,14 +474,18 @@ export function researchPanel({api,refresh,ready,version,memberName}){
            (item&&result.scope_id!==item.scope_id)||result.scope_revision!==(item?.scope_revision||0)+(verify?0:1)||
            (verify&&(result.job!==item.job||typeof result.accepted!=="boolean")))
           throw Error("Unconfirmed");
+        reader?.beforeApply();
         if(verify){
           status.textContent=result.accepted?"The saved receipts meet the confirmed terms.":
             "The saved receipts do not meet the confirmed terms. This work remains uncredited.";
-          waiting=cancel.disabled=false;save.hidden=true;cancel.textContent="Done";cancel.focus();
+          waiting=cancel.disabled=false;save.hidden=true;cancel.textContent="Done";reader?.handoff(cancel);
         }else modal.close();
         refresh();
       }catch(error){
         if(dialog!==modal)return;
+        reader?.beforeApply();
+        const anchor=error.status===400&&["trial_rule","research_subjects"].includes(error.code)&&
+          reader&&document.activeElement===status?correctionAnchor():null;
         if(error.status===409||error.status===403){
           save.textContent=caption;
           status.textContent=error.status===403?"Only the owner can edit research. Close this form and check your access.":
@@ -461,18 +494,28 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         }else if(error.status===400){
           pending=null;receiptDialog=null;fields.disabled=save.disabled=false;save.textContent=caption;
           if(evidence&&error.code==="trial_rule"){
-            status.textContent="";
-            evidence.explain(error.message,error.field);
+            evidence.explain(error.message,error.field,control=>correct(control,control.parentElement,"nearest"));
+            // A deliberately refocused status is still a reader's control.
+            // Do not hide it merely because the detailed warning is inline.
+            status.textContent=document.activeElement===status?error.message:"";
           }else if(error.code==="research_subjects"&&["subjects","criterion"].includes(error.field)&&form.elements.namedItem(error.field)){
-            invalid(error.field,error.message);
+            invalid(error.field,error.message,correct);
           }else status.textContent="Check the fields and limits, then try again.";
         }else{
           status.textContent="Save unconfirmed. Retry to check the same request.";
           save.textContent="Check save";save.disabled=false;
         }
         waiting=cancel.disabled=false;
-        if(save.disabled)cancel.focus();
-        else if(pending)save.focus();
+        reader?.handoff(save.disabled?cancel:save);
+        // An inline warning can shift a later visible field even when the
+        // browser elects not to anchor it. Preserve that semantic position
+        // only for the same nonrevealing owned correction.
+        if(anchor&&preservedControl&&preservedControl===document.activeElement&&body.contains(anchor.label)&&anchor.label.getClientRects().length){
+          const delta=anchor.label.getBoundingClientRect().top-body.getBoundingClientRect().top-anchor.offset;
+          if(Math.abs(delta)>1)body.scrollTop+=delta;
+        }
+      }finally{
+        reader?.close();status.tabIndex=-1;
       }
     };
     document.body.append(modal);modal.showModal();

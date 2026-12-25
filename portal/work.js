@@ -17,9 +17,19 @@ const waitHistoryProjection=new WeakMap();
 export function decisionWait(info,now,memberName){
   const panel=$("owner-wait");
   if(!info||!(info.open||info.history.length)){
+    // Explicit teardown supplies no clock. Only a current passive read
+    // transfers focus from the retired summary to its neutral Work heading.
+    const summary=now!=null&&focusedDecisionSummary();
+    const reveal=summary&&visibleWorkRead(summary)&&watchWorkReader().focused()!==summary;
     waitHistoryProjection.delete(panel);
-    panel.hidden=true;panel.open=false;panel.replaceChildren();return;
+    panel.hidden=true;panel.open=false;panel.replaceChildren();
+    if(summary&&document.activeElement===document.body){
+      const heading=$("initiatives-title");heading.tabIndex=-1;
+      focusWorkRead(heading,reveal);
+    }
+    return;
   }
+  watchWorkReader();
   panel.hidden=false;
   const stats=[info.answered_30d+" answered"];
   if(info.mean_seconds_30d!=null)stats.push(waitTime(info.mean_seconds_30d)+" average wait");
@@ -207,6 +217,15 @@ function focusedInitiativeAction(){
   return initiativeActions.has(active)&&active.closest("#initiatives")?active:null;
 }
 let initiativeReader;
+function focusedDecisionSummary(){
+  const active=document.activeElement;
+  return active.matches("#owner-wait > summary")?active:null;
+}
+function watchWorkReader(){
+  return initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,
+    focused:()=>focusedInitiativeAction()||focusedDecisionSummary(),
+    position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+}
 
 function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard,coordinator}){
   const card=node("article","initiative");
@@ -292,8 +311,7 @@ export function reconcileWorkContacts(available,root=$("initiatives")){
 }
 export function drawWork(items,actions,previous=expandedWork()){
   const root=$("initiatives"),active=document.activeElement,action=focusedInitiativeAction();
-  initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,focused:focusedInitiativeAction,
-    position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+  watchWorkReader();
   const prior=root.contains(active)&&(action||active.matches(".initiative > details > summary"))&&active.closest("article.initiative");
   const uniqueAction=action&&prior&&[...root.children].filter(card=>card.dataset.key===prior.dataset.key).length===1;
   const moved=carriedActionMotion.has(active)||action&&initiativeReader.focused()===action;

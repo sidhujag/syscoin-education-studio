@@ -1855,6 +1855,67 @@ for(const width of [320,1180])test("Review keyboard · changed record does not m
   assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180]){
+  test("Review keyboard · empty heading follows visible restored archive at "+width,async t=>{
+    const {p,open,data,job,requests,posts}=await engineering(t,{width});
+    await open("/#engineering");await p.focus("#job-list button");
+    data.jobs=[];await p.clock.fastForward(5100);await p.waitForSelector("#review-empty:visible");
+    assert.ok(await p.isVisible("#review-empty:focus"));
+    data.jobs=[job];await p.clock.fastForward(5100);await p.waitForSelector("#job-list button:visible");
+    assert.ok(await p.isVisible("#engineering-board h2:focus"));
+    assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+  });
+  test("Review keyboard · archive heading follows visible empty state at "+width,async t=>{
+    const {p,open,data,job,requests,posts}=await engineering(t,{width});
+    data.jobs.push({...job,id:18,case_id:9,title:"Other job"});
+    await open("/#engineering");await p.focus("#job-list button:first-child");
+    data.jobs.shift();await p.clock.fastForward(5100);
+    await p.waitForSelector("#job-list button:only-child:has-text('Other job')");
+    assert.ok(await p.isVisible("#engineering-board h2:focus"));
+    data.jobs=[];await p.clock.fastForward(5100);await p.waitForSelector("#review-empty:visible");
+    assert.ok(await p.isVisible("#review-empty:focus"));
+    assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+  });
+  test("Review keyboard · explicit earlier page keeps safe focus at "+width,async t=>{
+    const {p,open,data,job,handlers,requests,posts}=await engineering(t,{width});
+    data.before=12;const original=handlers.engineering;
+    handlers.engineering=(_,before,id)=>{
+      const base=original(_,before,id);return before?{...base,jobs:[{...job,id:8}],before:null}:base;
+    };
+    await open("/#engineering");await p.focus("#older-jobs");await p.keyboard.press("Enter");
+    await p.waitForSelector("#job-list button:has-text('#8')");
+    assert.ok(await p.isVisible("#engineering-board h2:focus"));
+    assert.equal(await p.isVisible("#older-jobs"),false);
+    assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+  });
+}
+for(const width of [320,1180]){
+  test("Review keyboard · delayed earlier page preserves deliberately moved focus at "+width,async t=>{
+    const {p,open,data,job,handlers,requests,posts}=await engineering(t,{width});
+    data.before=12;const original=handlers.engineering,pending=Promise.withResolvers(),started=Promise.withResolvers();
+    handlers.engineering=(_,before,id)=>{
+      const base=original(_,before,id);
+      if(before){started.resolve();return pending.promise;}
+      return base;
+    };
+    await open("/#engineering");await p.focus("#older-jobs");await p.keyboard.press("Enter");await started.promise;
+    assert.ok(await p.isVisible("#engineering-board h2:focus"));
+    await p.focus("#workspace-work");
+    pending.resolve({...data,jobs:[{...job,id:8}],before:null});
+    await p.waitForSelector("#job-list button:has-text('#8')");
+    assert.ok(await p.isVisible("#workspace-work:focus"));
+    assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+  });
+  test("Review keyboard · background poll removing pager returns safe heading at "+width,async t=>{
+    const {p,open,data,requests,posts}=await engineering(t,{width});
+    data.before=12;await open("/#engineering");await p.focus("#older-jobs");
+    data.before=null;
+    await p.clock.fastForward(5100);await p.waitForSelector("#older-jobs",{state:"hidden"});
+    assert.ok(await p.isVisible("#engineering-board h2:focus"));
+    assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+  });
+}
+
 async function resourcesPage(t,options={}){
   const scope=await portal(t,options);
   const {handlers,p,open,reads}=scope;

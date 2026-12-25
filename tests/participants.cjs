@@ -777,7 +777,7 @@ for(const width of [320,1280])test("Pass28 passive public task labels distinguis
     {key:"peer:14",title:"Earlier reference",state:"held",workers:[],label:"Held",names:"No listed members"},
     {key:"peer:15",title:"Another comparison",state:"revise",workers:["kai"],label:"Revision requested",names:"Kai Lee"},
     {key:"peer:16",title:"Reading invitation",state:"offered",workers:[],label:"Invited",names:"No listed members"},
-    {key:"peer:17",title:"Current reading",state:"working",workers:["ana","kai"],label:"Working",names:"Ana Cruz, Kai Lee"},
+    {key:"peer:17",title:"Current reading",state:"working",workers:["ana","kai"],label:"Accepted",names:"Ana Cruz, Kai Lee"},
     {key:"peer:18",title:"Unlisted contributor",state:"open",workers:["unlisted"],label:"Open",names:"No listed members"}
   ];
   // A participant task exposes its state and currently visible associated
@@ -801,13 +801,13 @@ for(const width of [320,1280])test("Pass28 passive public task labels distinguis
   }
   await menu(p,width);
   const search=p.getByRole("searchbox"),result=p.locator(".ph-list .ph-task");
-  const queries=["Changes requested","changes","Needs clarification","question","Revision requested","revise","Invited","offered"];
+  const queries=["Changes requested","changes","Needs clarification","question","Revision requested","revise","Invited","offered","Accepted","working"];
   const matches=[];
   for(const q of queries){await search.fill(q);matches.push(await result.locator("strong").allInnerTexts());}
   assert.deepEqual(await p.evaluate(()=>fixture.calls),[],"local task reading and filtering need no extra requests");
   assert.deepEqual(found,rows.map(r=>({cardLabel:r.label,cardNames:r.names,detailLabel:r.label,heading:"Task members",detailNames:r.names})));
   assert.deepEqual(matches,["Amend the summary","Amend the summary","Read the notes","Read the notes",
-    "Another comparison","Another comparison","Reading invitation","Reading invitation"].map(title=>[title]));
+    "Another comparison","Another comparison","Reading invitation","Reading invitation","Current reading","Current reading"].map(title=>[title]));
 });
 
 test("Mobile viewer navigation, channel people and explicit zero states",async t=>{

@@ -14279,6 +14279,70 @@ async function inspectionScrollFixture(t,width,height){
  const before=await position();assert.ok(before.focus&&before.top>=before.clipTop-1&&before.bottom<=before.clipBottom+1,JSON.stringify(before));
  return {...page,pane,refresh,status,report,position};
 }
+for(const [width,height,scale,modes] of [
+ [320,600,2,["wheel edge","raw edge","wheel return","raw return","key","touch","prior clipped","stationary","resize stationary","resize wheel","newer","refocus"]],
+ [1180,340,2,["wheel edge","raw edge","wheel return","raw return","key","touch","prior clipped","stationary","resize stationary","resize wheel","newer","refocus"]],
+ [320,340,1,["stationary","success","prior clipped","key","raw return","newer","refocus"]],
+ [1180,280,1,["stationary","success","prior clipped","key","raw return","newer","refocus"]],
+ [320,520,2,["wheel edge","raw edge"]]
+])for(const mode of modes)test("Member inspection reader context · "+width+"x"+height+" text="+scale+" "+mode,async t=>{
+ const {p,pane,refresh,status,report,handlers,posts,reads}=await inspectionScrollFixture(t,width,height);await p.fill("#draft","Keep this exact draft.");
+ if(scale===2)await pane.evaluate(el=>{for(const n of el.querySelectorAll("#inspection-refresh,#inspection-status"))n.style.setProperty("font-size",parseFloat(getComputedStyle(n).fontSize)*2+"px","important");});
+ await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geo=()=>pane.evaluate(el=>{const b=el.getBoundingClientRect(),top=Math.max(0,b.top+el.clientTop),bottom=Math.min(innerHeight,b.top+el.clientTop+el.clientHeight);
+  const g=id=>{const x=document.querySelector(id),r=x.getBoundingClientRect();return {top:r.top,bottom:r.bottom,full:r.top>=top-.5&&r.bottom<=bottom+.5};};return {y:el.scrollTop,max:el.scrollHeight-el.clientHeight,clipTop:top,clipBottom:bottom,refresh:g("#inspection-refresh"),status:g("#inspection-status"),focus:document.activeElement.id,summary:document.querySelector("#member-inspection > summary").getBoundingClientRect().top-top};});
+ if(mode==="prior clipped")await refresh.evaluate(el=>{const pane=document.querySelector("#person-more"),b=pane.getBoundingClientRect(),r=el.getBoundingClientRect();pane.scrollTop+=Math.ceil(r.bottom-(b.top+pane.clientTop+pane.clientHeight)-8);});
+ const before=await geo();assert.ok(mode==="prior clipped"?!before.refresh.full:before.refresh.full,JSON.stringify(before));
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;t.after(()=>pending.resolve({status:503,error:"Synthetic unavailable"}));handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
+ const count=reads.filter(op=>op==="member-inspection").length;
+ await p.evaluate(()=>{window.inspectionReveals=[];const old=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest("#member-inspection"))inspectionReveals.push(this.id);return old.apply(this,args);};});
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));const parked=await geo();
+ if(mode==="prior clipped")assert.deepEqual(await p.evaluate(()=>inspectionReveals),[]);
+ if(mode.startsWith("resize")){await p.setViewportSize({width:width===320?568:1100,height:width===320?520:300});await p.waitForTimeout(180);}
+ const resized=await geo();
+ const settle=()=>pane.evaluate(async el=>{let last=el.scrollTop,stable=0;for(let i=0;i<120&&stable<5;i++){await new Promise(requestAnimationFrame);const y=el.scrollTop;stable=y===last?stable+1:0;last=y;}return stable===5;});
+ if(mode.includes("wheel")||mode.startsWith("raw")){
+   const desired=Math.max(8,Math.floor(resized.clipBottom-Math.max(resized.refresh.bottom,resized.status.bottom))-3),delta=-Math.min(desired,resized.y);
+   assert.ok(delta<0,JSON.stringify({resized,delta}));
+   if(mode.startsWith("raw"))await pane.evaluate((el,d)=>el.scrollTop+=d,delta);
+   else{const b=await pane.boundingBox();await p.mouse.move(b.x+Math.min(15,b.width/2),b.y+b.height/2);await p.mouse.wheel(0,delta);}
+   await p.waitForFunction(y=>document.querySelector("#person-more").scrollTop<y,resized.y);assert.ok(await settle());
+   if(mode.endsWith("return")){
+     const moved=await geo();if(mode.startsWith("raw"))await pane.evaluate((el,d)=>el.scrollTop+=d,resized.y-moved.y);else await p.mouse.wheel(0,resized.y-moved.y+(resized.y===resized.max?3:0));
+     await p.waitForFunction(y=>document.querySelector("#person-more").scrollTop>y,moved.y);assert.ok(await settle());
+     // The native compositor can round the fractional maximum by one pixel.
+     // Raw return stays exact; the response must preserve the actual chosen anchor.
+     const returned=await geo();assert.ok(Math.abs(returned.y-resized.y)<=(mode==="wheel return"?1:0),JSON.stringify({resized,returned}));
+   }
+ }
+ if(mode==="key"){await p.keyboard.press("PageUp");await p.waitForFunction(y=>document.querySelector("#person-more").scrollTop<y,resized.y);await p.waitForTimeout(180);}
+ if(mode==="touch"){
+   const cdp=await p.context().newCDPSession(p);if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+   await p.waitForTimeout(120);const touchStart=await geo(),b=await pane.boundingBox(),start=touchStart.clipTop+8,end=Math.min(touchStart.clipBottom-8,start+140);
+   assert.ok(end-start>=25);const dispatch=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:b.x+b.width/2,y}]});
+   await dispatch("touchStart",start);for(let i=1;i<=5;i++){await dispatch("touchMove",Math.round(start+(end-start)*i/5));await p.waitForTimeout(60);}await dispatch("touchEnd");await cdp.detach();
+   await p.waitForFunction(y=>document.querySelector("#person-more").scrollTop<y,touchStart.y);assert.ok(await settle());
+ }
+ let newer;
+ if(mode==="newer"||mode==="refocus"){newer=p.locator("#member-inspection > summary");await newer.focus();assert.ok(await newer.evaluate(el=>el===document.activeElement));if(mode==="refocus"){await status.focus();assert.ok(await status.evaluate(el=>el===document.activeElement));}}
+ const chosen=await geo();if(mode.endsWith("edge"))assert.ok(chosen.refresh.full&&chosen.status.full,JSON.stringify(chosen));
+ await p.evaluate(()=>inspectionReveals.length=0);
+ pending.resolve(mode==="success"?inspectionReceipt(actor,"lab:updated"):{status:503,error:"Synthetic unavailable"});
+ if(mode==="success")await report.getByText(/#7 · lab:updated/).waitFor({state:"attached"});else await status.getByText(/Refresh to retry/).waitFor();
+ await p.waitForSelector("#inspection-refresh:enabled",{state:"attached"});const after=await geo(),reveals=await p.evaluate(()=>inspectionReveals);
+ console.log("INSPECTION_READER_CONTEXT",JSON.stringify({width,height,scale,mode,before,parked,resized,chosen,after,reveals,actor}));
+ if(mode==="newer")assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ else if(mode==="refocus")assert.ok(await status.evaluate(el=>el===document.activeElement));
+ else assert.ok(await refresh.evaluate(el=>el===document.activeElement));
+ if(["wheel edge","raw edge","wheel return","raw return","key","touch","prior clipped","resize wheel"].includes(mode)){
+   assert.deepEqual(reveals,[]);
+   // Native anchoring can compensate for changed status height; the same
+   // retained disclosure should stay at exactly the chosen visual offset.
+   assert.ok(Math.abs(after.summary-chosen.summary)<=1,JSON.stringify({chosen,after}));
+ }else if(["stationary","success","resize stationary"].includes(mode))assert.ok(after.refresh.full,JSON.stringify(after));
+ assert.equal(reads.filter(op=>op==="member-inspection").length,count+1);assert.equal(actor,"eng");assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this exact draft.");
+});
+
 // Keep the desktop out-of-view case short enough to establish the strict geometry precondition.
 for(const [width,height,mode] of [[320,340,"out of view"],[320,340,"partly clipped"],[1180,260,"out of view"],[1180,280,"partly clipped"]])test("Member inspection · deliberate "+mode+" scroll while refresh pending stays in place at "+width+"x"+height,async t=>{
  const {p,pane,refresh,status,report,handlers,posts,position}=await inspectionScrollFixture(t,width,height);

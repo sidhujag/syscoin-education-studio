@@ -81,10 +81,21 @@ def _capacity(db, now, batch, grant, active):
     # A submitted application replaces its invitation. Claimed email rows are
     # counted only through the corresponding application or active seat.
     bindings = "org_recruitment" if org_peer_access.installed(db, "org_recruitment") else "(SELECT NULL reference,NULL grant)"
-    pending = db.execute(f"""SELECT count(*) FROM org_arrivals a
-        LEFT JOIN {bindings} r USING(reference) WHERE a.batch=? AND (a.state='submitted'
-        OR (a.state='invited' AND a.expires>? AND (r.grant IS NULL OR r.grant=?)))""",
-        (batch, now, grant)).fetchone()[0]
+    if db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+        AND name='org_arrival_pending' AND tbl_name='org_arrivals'""").fetchone():
+        # Submitted seats count regardless of invitation expiry or original
+        # delegation. Only unclaimed invitations require a current grant.
+        pending = db.execute("""SELECT count(*) FROM org_arrivals INDEXED BY org_arrival_pending
+            WHERE batch=? AND state='submitted'""", (batch,)).fetchone()[0]
+        pending += db.execute(f"""SELECT count(*) FROM org_arrivals a INDEXED BY org_arrival_pending
+            LEFT JOIN {bindings} r USING(reference) WHERE a.batch=? AND a.state='invited'
+            AND a.expires>? AND (r.grant IS NULL OR r.grant=?)""", (batch, now, grant)).fetchone()[0]
+    else:
+        # Older stores still answer read-only without changing their schema.
+        pending = db.execute(f"""SELECT count(*) FROM org_arrivals a
+            LEFT JOIN {bindings} r USING(reference) WHERE a.batch=? AND (a.state='submitted'
+            OR (a.state='invited' AND a.expires>? AND (r.grant IS NULL OR r.grant=?)))""",
+            (batch, now, grant)).fetchone()[0]
     if email._installed(db):
         pending += db.execute(f"""SELECT count(*) FROM org_email_invites i
             LEFT JOIN {bindings} r USING(reference) WHERE i.batch=? AND i.state='pending'

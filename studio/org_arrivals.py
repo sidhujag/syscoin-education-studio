@@ -39,6 +39,12 @@ def install(db):
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS org_arrival_active
         ON org_arrivals(identity) WHERE identity!='' AND state IN ('submitted','placed')""")
     index_placements(db)
+    # Current recruitment capacity needs only submitted and unexpired invited
+    # applications. Keep terminal history out of this writer-installed index.
+    if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+        AND name='org_arrival_pending' AND tbl_name='org_arrivals'""").fetchone():
+        db.execute("""CREATE INDEX org_arrival_pending ON org_arrivals(batch,state,expires)
+            WHERE state='submitted' OR state='invited'""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_signer(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), signer BLOB NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_receipts(

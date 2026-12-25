@@ -1,7 +1,7 @@
 import { $, node, button, localTimestamp as stamp } from "./ui.js";
 import { dollars, operations } from "./learning.js";
 
-const names={...operations,private_patch:"Prepare a private patch",ordinary:"Model calls",helper:"Child calls",
+const names={...operations,private_patch:"Prepare a private patch",ordinary:"Historical hosted model calls",helper:"Historical hosted child calls",
   tasks:"Reviewed tasks",unscored:"Other tasks",tools:"Tool adoptions",tool_runs:"Tool runs",
   voice:"Voice",studies:"Studies",compute:"Compute",rentals:"Rentals"};
 const state={active:"Granted",daily_limit:"Daily limit reached",budget_limit:"Budget limited",
@@ -17,11 +17,10 @@ function line(heading,...fields){
   item.append(node("strong","",heading),node("small","",fields.filter(Boolean).join(" · ")));
   return item;
 }
-function group(label,rows,empty){
+function group(label,rows){
   const area=node("details");
   area.append(node("summary","",label+" · "+rows.length));
-  if(!rows.length)area.append(node("p","",empty));
-  else area.append(...rows);
+  area.append(...rows);
   return area;
 }
 function version(t){
@@ -231,9 +230,11 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
 }
 
 function report(data){
-  const m=data.model,s=data.settings;
+  const m=data.model;
   const head=node("section","inspection-head");
-  head.append(node("strong","","Agent-managed model"),node("small","",m.reason||"The agent chooses its own model and provider account."));
+  head.append(node("strong","","Agent-managed model"),
+    node("small","",m.reason||"The agent chooses its own model and provider account."),
+    node("small","","Private tools, inference history and costs stay with the agent. This owner view shows Studio-recorded activity and access."));
   const permissions=data.permissions.map(permission);
   const usage=data.usage.map(r=>line(names[r.kind]||r.kind,
     r.attempts+(r.attempts===1?" attempt":" attempts"),r.outcomes>0&&r.outcomes+(r.outcomes===1?" outcome":" outcomes"),
@@ -244,16 +245,19 @@ function report(data){
     r.held_micros>0&&dollars(r.held_micros)+" held",
     r.per_outcome_micros!=null&&(r.reported_micros>0&&!Number(r.per_outcome_micros)?
       "Under $0.000001 per outcome":dollars(r.per_outcome_micros)+" per outcome")));
-  const costs=group("Usage and outcomes",usage,"No recorded usage.");
-  if(usage.length)costs.querySelector("summary").after(node("p","","All recorded attempts. Categories can overlap."));
+  const costs=usage.length?group("Recorded usage and outcomes",usage):null;
+  if(costs)costs.querySelector("summary").after(node("p","","Studio-recorded attempts only. Categories can overlap."));
   const calls=m.recent.map(r=>line("#"+r.turn+" · "+r.route,r.at&&stamp(r.at),r.step,r.status,r.effort+" effort",
     r.input_tokens==null||r.output_tokens==null?"Token count unknown":r.input_tokens+" in / "+r.output_tokens+" out",
     r.elapsed_ms!=null&&r.elapsed_ms+" ms",money(r.cost_micros)));
-  return [head,...data.attention.map(note=>node("p","inspection-note",note)),
-    group("Recent calls",calls,"No model receipts yet."),
-    group("Recent decisions",data.decisions.map(choice),"No recorded choices yet."),
-    group("Executable tools",data.tools.map(version),"No executable tools."),
-    group("Permissions",permissions,"No current operation grants."),costs];
+  const sections=[head,...data.attention.map(note=>node("p","inspection-note",note))];
+  if(calls.length)sections.push(group("Historical hosted model receipts",calls));
+  if(data.decisions.length)sections.push(group("Recorded decisions",data.decisions.map(choice)));
+  if(data.tools.length)sections.push(group("Studio tool records",data.tools.map(version)));
+  sections.push(permissions.length?group("Studio operation grants",permissions):
+    line("Studio operation grants","No current operation grants."));
+  if(costs)sections.push(costs);
+  return sections;
 }
 
 // Deliberate read only. Closing, signing out and switching identities invalidate

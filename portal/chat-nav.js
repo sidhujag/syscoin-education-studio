@@ -77,7 +77,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     // A hidden contact can keep focus for one frame. A quick Escape
     // belongs to the conversation that has just opened.
     if(moveFocus)toggle.focus({preventScroll:true});
-    if(!start.hidden&&(!open||!narrow))tools.board();
+    if(!start.hidden&&(!open||!narrow)&&$("rail-board").hasChildNodes())tools.board();
     if(open&&(!page||Date.now()-loaded>12000)&&!request)load();
   }
   function focusList(keyboard){
@@ -153,7 +153,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       if(thread()===b.dataset.thread)b.setAttribute("aria-current","true");
       else b.removeAttribute("aria-current");
     }
-    $("rail-tasks").classList.toggle("current",!thread()&&!phone.matches);
+    $("rail-tasks").classList.toggle("current",!thread()&&$("rail-board").hasChildNodes());
   }
   function draw(){
     if(!visible())return;
@@ -271,13 +271,16 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   shortcut.title="Search Knowledge ("+key+")";
   shortcut.onclick=()=>{if(current())library.find();};
   $("rail-inbox").onclick=()=>{if(current())$("open-inbox").click();};
-  $("rail-history").onclick=()=>{if(current()&&!blocked(switchReason))history();};
+  $("rail-history").onclick=()=>{if(current())history();};
   $("rail-new").onclick=()=>{if(current()&&!blocked(createReason))create();};
   $("rail-tasks").onclick=()=>{
     if(!current())return;
     if(phone.matches)toggleList(false);
     if(thread())tools.tasks();
-    else if(!phone.matches)tools.board(true);
+    else{
+      text("rail-board-title","Tasks");
+      $("rail-tasks").classList.add("current");tools.board(true);
+    }
   };
   exit.onclick=()=>thread()?toggleList(false):close();
   $("rail-back").onclick=e=>toggleList(true,!e.detail);
@@ -303,7 +306,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     resetSearch();
     restore=null;showList=hidden=false;
     query.value="";
-    tools.clearBoard();
+    tools.clearBoard();text("rail-board-title","Chats");
     text("rail-channels","");text("rail-dms","");blocked(null);
     more.hidden=true;more.textContent="";
     modal.classList.remove("with-rail","rail-only","board-only");
@@ -317,7 +320,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       if(!allowed())return clear();
       library.chatChanged();
       showList=false;restore=null;
-      tools.clearBoard();blocked(null);
+      tools.clearBoard();text("rail-board-title","Chats");blocked(null);
       if(fresh||!page)resetSearch();
       else {cancelRead();failed=null;}
       if(fresh)query.value="";

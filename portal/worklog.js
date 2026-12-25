@@ -746,7 +746,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
         tabs[key]?.setAttribute("aria-expanded",String(key===panel));
       }
       text("side-title",({profile:identity.startsWith("group:")?"Channel details":identity.startsWith("pair:")?"Participants":"Profile",
-        work:"Work",shared:"Shared",discussion:"Thread",knowledge:"Knowledge"})[panel]||"");
+        work:"Tasks",shared:"Shared",discussion:"Thread",knowledge:"Knowledge"})[panel]||"");
     });
     if(panel==="profile")loadStanding(person);
     if(panel==="work")work.show(member,item,message,back);
@@ -835,7 +835,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
         setPanel("work",item,null,person,back);
       }else{
         if($("rail-start").hidden||board.linking())return false;
-        board.show("",item,null,back);
+        text("rail-board-title","Tasks");board.show("",item,null,back);
       }
     }else{
       if(directory.hidden||all.linking())return false;

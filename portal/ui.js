@@ -112,7 +112,12 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     ["touchend",endTouch],["touchcancel",endTouch],["focusin",moved],["focusout",left]])
     events.addEventListener(type,fn,options);
   scrollEvents.addEventListener("scroll",confirm,options);
-  return {focused(){confirm();return focused()===motion?motion:null;},close(){guard.abort();}};
+  const currentMotion=()=>{confirm();return focused()===motion?motion:null;};
+  return {focused:currentMotion,
+    // A response may reflow the page. Confirm real input before rendering,
+    // then discard its transient intent without erasing the focus lifetime.
+    snapshot(){const row=currentMotion();intent=null;if(touch)touch.scroll=viewport;return row;},
+    reset(){intent=motion=touch=null;viewport=position();},close(){guard.abort();}};
 }
 
 export function avatarInitials(name){

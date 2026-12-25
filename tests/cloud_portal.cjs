@@ -4687,6 +4687,111 @@ test("Resources · explicit Refresh closed read cannot reclaim reopened keyboard
   assert.equal(reads.filter(op=>op==="resources").length,count+2);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["unchanged","unavailable","ssh replacement","newer focus","wheel unavailable","wheel ssh replacement",
+  width===320?"clipped unavailable":"clipped ssh replacement",width===320?"pre-read wheel unavailable":"pre-read wheel ssh replacement",
+  width===320?"pre-read wheel unchanged unavailable":"untrusted wheel ssh replacement"])test("Resources · passive Help preserves "+mode+" reader context at "+width,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const help=p.locator("#report-help > summary"),outside=p.locator("#resources > summary"),failed=mode.includes("unavailable")||mode==="newer focus",ssh=mode.includes("ssh replacement");
+  const wheel=mode.startsWith("wheel"),clipped=mode.startsWith("clipped"),preRead=mode.startsWith("pre-read wheel"),unchangedPoll=mode.includes("unchanged unavailable"),untrusted=mode.startsWith("untrusted wheel");
+  await help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  await p.keyboard.press("Enter");await p.waitForSelector("#report-help[open]");
+  const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect(),help=document.querySelector("#report-help > summary");return {active:a.id||a.tagName,helpFocused:a===help,helpOpen:help.parentElement.open,helpVisible:!!help.getClientRects().length,y:scrollY,top:r.top,bottom:r.bottom,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  const before=await geometry();assert.ok(before.helpFocused&&before.helpOpen&&before.helpVisible&&before.full&&before.hit,JSON.stringify(before));
+  const count=reads.filter(op=>op==="resources").length;
+  if(preRead||untrusted){
+    if(preRead){
+      await p.evaluate(()=>{window.helpPreWheel=null;document.addEventListener("wheel",e=>window.helpPreWheel=e.isTrusted,{capture:true,passive:true,once:true});});
+      const b=await help.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);
+      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y-35);assert.equal(await p.evaluate(()=>helpPreWheel),true);
+    }else assert.equal(await help.evaluate(el=>{const e=new WheelEvent("wheel",{deltaY:-35,bubbles:true});el.dispatchEvent(e);scrollBy({top:-35,behavior:"instant"});return e.isTrusted;}),false);
+    const moved=await geometry();assert.ok(moved.helpFocused&&moved.full&&moved.hit&&Math.abs(moved.y-(before.y-35))<=1,JSON.stringify({before,moved}));
+    assert.equal(reads.filter(op=>op==="resources").length,count,"Scroll occurred before the report read");
+    if(unchangedPoll){
+      const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");await p.clock.fastForward(31000);await (await response).finished();await p.waitForSelector("#resource-refresh:enabled");
+      assert.deepEqual(await geometry(),moved);assert.equal(reads.filter(op=>op==="resources").length,count+1);
+    }
+  }
+  if(clipped){
+    const b=await help.boundingBox(),delta=Math.round(before.bottom-8);
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,delta);
+    await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y+delta);
+    const origin=await geometry();assert.ok(origin.helpFocused&&origin.top<0&&origin.bottom>0,JSON.stringify(origin));
+  }
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;
+    if(failed)return {status:503,error:"Synthetic report unavailable"};
+    if(ssh)return {...inventory,servers:{...inventory.servers,sequencer:{...inventory.servers.sequencer,mode:"ssh",revision:2,hostname:"Fixture SSH",jobs:false}}};
+    return inventory;
+  };
+  await p.clock.fastForward(31000);await entered.promise;
+  const pending=await geometry();assert.ok(pending.helpFocused&&pending.helpOpen&&pending.helpVisible,JSON.stringify(pending));
+  if(mode==="newer focus"){await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));}
+  if(wheel||clipped||preRead)await p.evaluate(()=>{window.helpReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh"||this.id==="server")window.helpReveals.push(this.id);return original.apply(this,args);};});
+  if(wheel){
+    await p.evaluate(()=>{window.helpWheel=null;document.addEventListener("wheel",e=>window.helpWheel=e.isTrusted,{capture:true,passive:true,once:true});});
+    const b=await help.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);
+    await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,pending.y-35);
+    assert.ok((await geometry()).full&&(await geometry()).helpFocused);assert.equal(await p.evaluate(()=>helpWheel),true);
+  }
+  const chosen=await geometry();release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  if(failed)await p.waitForSelector("#resource-body",{state:"hidden"});
+  if(ssh)await p.waitForSelector("#report-mode",{state:"hidden"});
+  const after=await geometry();console.log("RESOURCE_HELP_CONTEXT",width,mode,JSON.stringify({before,pending,chosen,after}));
+  if(mode==="unchanged")assert.ok(after.helpFocused&&after.helpOpen&&after.helpVisible&&after.full&&after.hit,JSON.stringify(after));
+  else if(mode==="newer focus")assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  else{
+    assert.equal(after.active,failed?"resource-refresh":"server");assert.equal(after.helpVisible,false);
+    if(wheel||clipped||preRead){
+      assert.deepEqual(await p.evaluate(()=>helpReveals),[]);assert.ok(after.top<0&&after.y>100,JSON.stringify({chosen,after}));
+      if(wheel||preRead)assert.ok(Math.abs(after.y-chosen.y)<=1,JSON.stringify({chosen,after}));
+    }else assert.ok(after.full&&after.hit,JSON.stringify(after));
+  }
+  assert.equal(reads.filter(op=>op==="resources").length,count+(unchangedPoll?2:1));assert.deepEqual(posts,[]);
+});
+
+for(const mode of ["moved","unchanged report","boundary"])test("Resources · passive Help modified End retains only actual reader motion · "+mode,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width:1180});await p.setViewportSize({width:1180,height:900});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const help=p.locator("#report-help > summary"),count=reads.filter(op=>op==="resources").length;
+  await help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
+  const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,help:a===document.querySelector("#report-help > summary"),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  if(mode==="boundary")await p.evaluate(()=>scrollTo({top:document.scrollingElement.scrollHeight,behavior:"instant"}));
+  const before=await geometry();assert.ok(before.help&&before.full&&before.hit,JSON.stringify(before));
+  await p.evaluate(()=>{window.helpEnd=null;document.addEventListener("keydown",e=>{if(e.key==="End")window.helpEnd={trusted:e.isTrusted,ctrl:e.ctrlKey};},{capture:true});});
+  await p.keyboard.press("Control+End");await p.waitForFunction(()=>scrollY===document.scrollingElement.scrollHeight-innerHeight);
+  const chosen=await geometry();assert.ok(chosen.help&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+  assert.deepEqual(await p.evaluate(()=>helpEnd),{trusted:true,ctrl:true});assert.equal(chosen.y>before.y,mode!=="boundary");
+  assert.equal(reads.filter(op=>op==="resources").length,count);
+  if(mode==="unchanged report"){
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");await p.clock.fastForward(31000);await (await response).finished();await p.waitForSelector("#resource-refresh:enabled");
+    assert.deepEqual(await geometry(),chosen);assert.equal(reads.filter(op=>op==="resources").length,count+1);
+  }
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());handlers.resources=async()=>{entered.resolve();await release.promise;return {status:503,error:"Synthetic report unavailable"};};
+  await p.clock.fastForward(31000);await entered.promise;assert.deepEqual(await geometry(),chosen);
+  await p.evaluate(()=>{window.helpEndReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh")window.helpEndReveals.push(this.id);return original.apply(this,args);};});
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");await p.waitForSelector("#resource-body",{state:"hidden"});
+  const after=await geometry(),reveals=await p.evaluate(()=>helpEndReveals);console.log("RESOURCE_HELP_MODIFIED_END",mode,JSON.stringify({before,chosen,after,reveals}));
+  assert.equal(after.active,"resource-refresh");assert.ok(after.full&&after.hit);assert.equal(after.y,Math.min(chosen.y,after.max));
+  assert.deepEqual(reveals,mode==="boundary"?["resource-refresh"]:[]);assert.equal(reads.filter(op=>op==="resources").length,count+(mode==="unchanged report"?2:1));assert.deepEqual(posts,[]);
+});
+
+test("Shared reader watcher · snapshot drops transient intent and keeps actual focus lifetime until reset",async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width:320});await p.setViewportSize({width:320,height:340});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const help=p.locator("#report-help > summary");await help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
+  await help.evaluate(async el=>{const {watchReaderScroll}=await import("/ui.js");window.fixtureWatcher=watchReaderScroll({events:document,scrollEvents:window,focused:()=>document.activeElement===el?el:null,position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});window.fixtureTrusted=null;document.addEventListener("wheel",e=>{window.fixtureTrusted=e.isTrusted;e.preventDefault();},{capture:true,once:true,passive:false});});
+  const b=await help.boundingBox(),start=await p.evaluate(()=>scrollY);await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);await p.waitForFunction(()=>fixtureTrusted===true);assert.equal(await p.evaluate(()=>scrollY),start);
+  // The report's own layout movement after this read boundary is not a gesture.
+  assert.ok(await p.evaluate(()=>{const before=fixtureWatcher.snapshot();scrollBy({top:-35,behavior:"instant"});return before===null&&fixtureWatcher.snapshot()===null;}));
+  await p.mouse.wheel(0,-35);await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,start-70);
+  assert.ok(await help.evaluate(el=>fixtureWatcher.snapshot()===el&&fixtureWatcher.snapshot()===el));
+  assert.ok(await help.evaluate(el=>{fixtureWatcher.reset();const clean=fixtureWatcher.focused()===null;fixtureWatcher.close();return clean&&document.activeElement===el;}));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});

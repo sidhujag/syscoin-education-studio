@@ -1,6 +1,7 @@
 """Exact managed session recovery after SDK setup. No live network."""
 import os
 from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
 from studio import agent_cloud, agent_inference as ai, agent_managed as managed
 from studio.agent import Agent
@@ -104,6 +105,117 @@ class Recovery:
         self.assertEqual([v for v, _, _ in s.wire], ["POST", "GET"])
         self.assertEqual(s.window(), (1, 30000, 0))
         self.assertEqual(s.use(), {"state": "held"})
+
+
+    def _change(self, kind):
+        s = self.s
+        if kind=="revoke":
+            with self.agent.store(write=True) as db:
+                ai.revoke(db,self.agent.actor,MODEL)
+        elif kind=="lease":
+            s.now += 91
+            return managed._claim(self.agent)
+        elif kind=="pause":
+            self.agent.pause()
+        else:
+            self.assertTrue(managed.cancel(self.agent,"sample")["cancel"])
+
+    def _result_boundary(self, kind, *, paginate=False):
+        s = self.s
+        self.assertEqual(s.use()["state"], "waiting")
+        receive = s.handle
+        changed = []
+
+        def after_page(request):
+            response = receive(request)
+            if request.url.path.endswith("/turns") and not changed:
+                changed.append(self._change(kind))
+                if paginate:
+                    # The next GET would carry a real cursor in this response.
+                    body = response.json()
+                    body["has_more"] = True
+                    return fixture.httpx2.Response(200,json=body)
+            return response
+
+        with patch.object(s,"handle",side_effect=after_page):
+            state=s.settle()
+        self.assertEqual(len(changed),1)
+        self.assertEqual([(verb,path) for verb,path,_ in s.wire],
+                         [("POST",""),("GET","/sess_1"),("GET","/sess_1/turns")])
+        if kind=="lease":
+            self.assertEqual(state,"unknown")
+            self.assertEqual(s.window(),(1,80000,1))
+            self.assertIsNotNone(changed[0])
+            managed._step(self.agent,changed[0])
+            self.assertEqual(managed.status(self.agent,"sample")["state"],"completed")
+            self.assertEqual(s.use()["response"],s.answer)
+        else:
+            self.assertEqual(state,"failed")
+            self.assertEqual(s.use(),{"state":"held"})
+            with self.agent.store() as db:
+                row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
+                self.assertEqual(row["text"],"")
+        self.assertEqual(s.window(),(1,30000,0))
+        self.assertEqual(sum(verb=="POST" for verb,_,_ in s.wire),1)
+
+    def test_revoked_key_between_result_collections_stops_next_read(self):
+        self._result_boundary("revoke")
+
+    def test_revoked_key_between_cursor_pages_stops_next_read(self):
+        self._result_boundary("revoke",paginate=True)
+
+    def test_replaced_lease_between_result_pages_stops_old_reader(self):
+        self._result_boundary("lease")
+
+    def test_paused_result_reader_keeps_terminal_cost_without_more_data(self):
+        self._result_boundary("pause")
+
+    def test_cancelled_result_reader_keeps_terminal_cost_without_more_data(self):
+        self._result_boundary("cancel")
+
+    def _stop_boundary(self, kind):
+        from studio import agent_session_tools
+        s = self.s
+        self.assertEqual(s.use()["state"],"waiting")
+        changed = []
+        validate = agent_session_tools._calls
+
+        def after_poll(*args):
+            changed.append(self._change(kind))
+            return validate(*args)
+
+        # An actual requires-action receipt without authorized tools causes the
+        # normal stop decision. Change authority after polling, before stop.
+        with patch.object(agent_session_tools,"_calls",side_effect=after_poll):
+            self.assertEqual(s.settle(2,"requires_action"),"unknown")
+        self.assertEqual(len(changed),1)
+        if kind in ("pause","cancel"):
+            self.assertEqual(len(s.cancels),1)
+            self.assertEqual(s.settle(),"failed")
+            self.assertEqual(s.window(),(1,30000,0))
+        else:
+            self.assertFalse(s.cancels)
+            self.assertEqual(s.window(),(1,80000,1))
+            if kind=="lease":
+                # The replacement lease may reconcile the original session.
+                s.records[0]["status"]="idle"
+                s.records[0]["spend_control"]["consumed"]=3
+                managed._step(self.agent,changed[0])
+                self.assertEqual(managed.status(self.agent,"sample")["state"],"completed")
+                self.assertEqual(s.window(),(1,30000,0))
+        self.assertEqual(sum(verb=="POST" and not path for verb,path,_ in s.wire),1)
+
+    def test_revoked_key_after_poll_cannot_send_stop(self):
+        self._stop_boundary("revoke")
+
+    def test_replaced_lease_after_poll_cannot_send_stop(self):
+        self._stop_boundary("lease")
+
+    def test_pause_after_poll_can_send_exact_original_stop(self):
+        self._stop_boundary("pause")
+
+    def test_cancel_after_poll_can_send_exact_original_stop(self):
+        self._stop_boundary("cancel")
 
 
 @skipUnless(fixture.openai, "Requires the installed OpenAI SDK.")

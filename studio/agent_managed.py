@@ -290,6 +290,12 @@ def _step(agent, job, *, brief=None, current=None):
                                (agent_local.now()+seconds,agent.actor,job["request"]))
         pools.throttle(response.status_code,response.headers,slow)
 
+    def original(db):
+        live = db.execute(_QUERY,(agent.actor,job["request"])).fetchone()
+        if (live and live["lease"]==job["lease"] and live["state"]=="unknown"
+                and live["due"]>agent_local.now() and _credentials(db,live)==keys):
+            return live
+
     receipt = {}
     creating = brief is not None
     try:
@@ -307,14 +313,11 @@ def _step(agent, job, *, brief=None, current=None):
             client.organization = client.project = None
             api = client.beta.agents.sessions
             with agent.store() as db:
-                live = db.execute(_QUERY,(agent.actor,job["request"])).fetchone()
-                # Client setup can outlive the original lease or credential.
-                # An admitted receipt can be reconciled after pause/cancel,
-                # but never by a replaced lease or retired provider key.
-                if (not live or live["lease"]!=job["lease"] or live["state"]!="unknown"
-                        or live["due"]<=agent_local.now() or _credentials(db,live)!=keys
-                        or creating and (not _live(db,live) or not current(db)
-                                         or _cooling(db,live,agent_local.now()))):
+                # Receipt recovery survives a pause/cancel but not a replaced
+                # lease or retired provider key. Creation needs live authority.
+                live = original(db)
+                if not live or creating and (not _live(db,live) or not current(db)
+                                             or _cooling(db,live,agent_local.now())):
                     if creating:
                         receipt.update(state="failed",spent=0)
                     return
@@ -353,10 +356,13 @@ def _step(agent, job, *, brief=None, current=None):
                 if db is None:
                     with agent.store() as store:
                         return authorized(store)
-                active = db.execute(_QUERY,(agent.actor,job["request"])).fetchone()
-                return bool(active and active["state"]=="unknown" and active["lease"]==job["lease"]
-                            and active["due"]>agent_local.now() and active["session"]==session
-                            and _live(db,active) and _credentials(db,active)==keys)
+                active = original(db)
+                return bool(active and active["session"]==session and _live(db,active))
+
+            def receipt_current():
+                with agent.store() as db:
+                    active = original(db)
+                    return bool(active and active["session"]==session)
 
             def cooling_now():
                 with agent.store() as db:
@@ -372,7 +378,8 @@ def _step(agent, job, *, brief=None, current=None):
                     return
                 expected = controls.expected(agent,job)
                 report = client_agents._result(api,remote,directions=len(expected),expected=expected,
-                    brief=settings["brief"],helpers=settings["helpers"],web=settings["kind"]=="research")
+                    brief=settings["brief"],helpers=settings["helpers"],web=settings["kind"]=="research",
+                    read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=authorized,**kw))
                 if report:
                     receipt["report"] = report
                     answer = report.get("text","")
@@ -400,7 +407,7 @@ def _step(agent, job, *, brief=None, current=None):
                     receipt["confirmed"] = agent_local.now()
             if stop and remote.status not in ("budget_reached","failed"):
                 receipt["cancel"] = _STOPPING
-                if matched and job["cancel"] != _ACKNOWLEDGED:
+                if matched and job["cancel"] != _ACKNOWLEDGED and receipt_current():
                     client_agents.cancel(api,dict(nonce=job["nonce"]),client_agents.Observation("running",session))
                     receipt["cancel"] = _ACKNOWLEDGED
     except Exception:

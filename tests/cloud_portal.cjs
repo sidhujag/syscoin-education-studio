@@ -19868,3 +19868,92 @@ for(const width of [320,1180])test("Member profile · manager changes retire exa
   assert.equal(await p.locator("#person").innerText(),"Aster");
   assert.deepEqual(posts,[]);
 });
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const outcome of ["success","failure","invalidated"])test("Knowledge · paging a deliberately refocused status stays current "+outcome+" at "+width,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width);
+  await p.setViewportSize({width,height});
+  const pending=Promise.withResolvers(),started=Promise.withResolvers(),pages=[];
+  t.after(()=>pending.resolve({items:[],before:"",total:0,disputed:0}));
+  const previous=Array.from({length:5},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Retained result "+(i+1)}));
+  handlers.knowledge=(_member,before)=>{
+    pages.push(before||"first");
+    if(!before)return {items:previous,before:"next:tool:5",total:6,disputed:0};
+    started.resolve();return pending.promise;
+  };
+  await p.fill("#draft","Keep this draft.");
+  await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more"),status=p.locator("#knowledge-status"),results=p.locator("#knowledge-results");
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await started.promise;
+  await p.waitForSelector("#knowledge-status:focus");
+  const loading=await status.innerText();assert.match(loading,/searching/i);
+  await p.keyboard.press("Shift+Tab");
+  assert.ok(!await status.evaluate(el=>el===document.activeElement));
+  await status.click();
+  assert.ok(await status.evaluate(el=>el===document.activeElement));
+  // Move the viewport deliberately after choosing the status again. A late
+  // read must not act as a second activation of the old Show more button.
+  const bounds=await results.boundingBox();
+  await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+  const prior=await results.evaluate(el=>el.scrollTop);
+  await p.mouse.wheel(0,-140);
+  await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,prior);
+  const y=await results.evaluate(el=>el.scrollTop);
+  if(outcome==="success"){
+    pending.resolve({items:[item],before:"",total:6,disputed:0});
+    await p.locator('[data-item="method:2"]').waitFor({state:"attached"});
+  }else if(outcome==="failure"){
+    pending.resolve({status:503,error:"Knowledge unavailable."});
+    await p.getByRole("button",{name:"Try again",exact:true}).waitFor({state:"attached"});
+  }else{
+    pending.resolve({status:409,error:"Library changed."});
+    await p.waitForSelector("#knowledge-status:has-text('The library changed')");
+  }
+  const after=await results.evaluate(el=>({scroll:el.scrollTop,active:document.activeElement.id||document.activeElement.dataset.item||document.activeElement.textContent,status:document.querySelector("#knowledge-status").textContent}));
+  console.log("KNOWLEDGE_REFOCUS",width,outcome,JSON.stringify({y,...after,pages,posts}));
+  assert.equal(after.active,"knowledge-status");
+  assert.match(after.status,outcome==="success"?/More results loaded/:outcome==="failure"?/Couldn’t load results.*Try again/:/The library changed.*Refresh/);
+  if(outcome!=="invalidated")assert.ok(Math.abs(after.scroll-y)<2,JSON.stringify(after));
+  assert.deepEqual(pages,["first","next:tool:5"]);assert.deepEqual(posts,[]);
+  if(outcome==="failure"){
+    // A new explicit retry acquires its own handoff, even though the old
+    // one was permanently released by the reader’s earlier move.
+    handlers.knowledge=(_member,before)=>{pages.push(before||"first");return {items:[item],before:"",total:6,disputed:0};};
+    await p.keyboard.press("Tab");
+    const retry=p.getByRole("button",{name:"Try again",exact:true});
+    assert.ok(await retry.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");
+    await p.waitForSelector('[data-item="method:2"]:focus');
+    assert.deepEqual(pages,["first","next:tool:5","next:tool:5"]);
+  }
+  await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});
+
+for(const width of [320,1180])test("Knowledge · paging close and reopen isolates old focus ownership at "+width,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width);
+  const old=Promise.withResolvers(),current=Promise.withResolvers();
+  const oldRead=Promise.withResolvers(),newRead=Promise.withResolvers();
+  const pages=[];let opened=0;
+  t.after(()=>{old.resolve({items:[],before:"",total:0,disputed:0});current.resolve({items:[],before:"",total:0,disputed:0});});
+  handlers.knowledge=(_member,before)=>{
+    pages.push(before||"first");
+    if(!before){opened++;return {items:[{...item,key:"tool:"+opened,kind:"tool",title:"Current first result "+opened}],before:"next:tool:"+opened,total:2,disputed:0};}
+    if(opened===1){oldRead.resolve();return old.promise;}
+    newRead.resolve();return current.promise;
+  };
+  await p.fill("#draft","Keep this draft.");await p.click("#top-knowledge");
+  const more=p.locator("#knowledge-more"),status=p.locator("#knowledge-status");
+  await more.waitFor();await more.focus();await p.keyboard.press("Enter");await oldRead.promise;
+  await p.waitForSelector("#knowledge-status:focus");
+  await p.keyboard.press("Shift+Tab");await status.click();assert.ok(await status.evaluate(el=>el===document.activeElement));
+  await p.click("#knowledge-close");await p.click("#top-knowledge");
+  await p.locator('[data-item="tool:2"]').waitFor();await more.focus();await p.keyboard.press("Enter");await newRead.promise;
+  await p.waitForSelector("#knowledge-status:focus");
+  old.resolve({items:[{...item,key:"method:7",title:"Old delayed result"}],before:"",total:2,disputed:0});
+  await p.clock.fastForward(100);
+  assert.equal(await p.locator('[data-item="method:7"]').count(),0);
+  assert.ok(await status.evaluate(el=>el===document.activeElement));
+  current.resolve({items:[item],before:"",total:2,disputed:0});
+  await p.waitForSelector('[data-item="method:2"]:focus');
+  assert.equal(await p.locator('[data-item="method:7"]').count(),0);
+  assert.deepEqual(pages,["first","next:tool:1","first","next:tool:2"]);assert.deepEqual(posts,[]);
+  await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});

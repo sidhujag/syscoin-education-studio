@@ -93,15 +93,17 @@ class Personas(unittest.TestCase):
 
     def test_ended_session_must_match(self):
         base=dict(id="current",sessionLengthMs=74123,endTime="2026-01-01T12:00:00Z")
+        def approved():
+            return True
         with patch.object(personas,"_read",return_value=base) as read:
-            self.assertIsNone(personas.duration("../",key="synthetic-slot-key"))
+            self.assertIsNone(personas.duration("../",key="synthetic-slot-key",before_send=approved))
             read.assert_not_called()
-            self.assertEqual(personas.duration("current",key="synthetic-slot-key"),74)
-            read.assert_called_once_with("sessions/current",key="synthetic-slot-key")
+            self.assertEqual(personas.duration("current",key="synthetic-slot-key",before_send=approved),74)
+            read.assert_called_once_with("sessions/current",key="synthetic-slot-key",before_send=approved)
             for wrong in (dict(endTime=None),dict(sessionLengthMs=None),dict(sessionLengthMs=True),
                           dict(sessionLengthMs=-1),dict(id="other")):
                 read.return_value=dict(base,**wrong)
-                self.assertIsNone(personas.duration("current",key="synthetic-slot-key"))
+                self.assertIsNone(personas.duration("current",key="synthetic-slot-key",before_send=approved))
 
     def test_provider_qualified_rendering_identity(self):
         from hashlib import sha256

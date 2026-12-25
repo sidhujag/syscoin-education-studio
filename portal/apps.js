@@ -48,7 +48,9 @@ function factNames(entries){
   // produce indistinguishable labels. Keep the raw keys in the data and
   // use visible JSON escapes only when an exact quoted label is needed.
   const visible=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
-  const exactName=key=>JSON.stringify(key).replace(/[^\x20-\x7e]/g,ch=>
+  // Space is escaped in exact labels too: accessible names collapse
+  // repeated spaces even when the visible quoted text differs.
+  const exactName=key=>JSON.stringify(key).replace(/[^\x21-\x7e]/g,ch=>
     "\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"));
   const counts=new Map(),quoted=new Set(),used=new Set();
   for(const [,name] of names){

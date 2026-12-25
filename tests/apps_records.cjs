@@ -312,8 +312,8 @@ for(const width of [320,1180])test("Pass31 passive saved receipt retains visibly
     filter(el=>!el.matches(".ap-articles-label:not(.ap-exact-key)")&&el.clientWidth&&el.scrollWidth>el.clientWidth+1).
     map(el=>el.className||el.tagName)),[]);
   assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
-  assert.deepEqual(keys,['"first_name"','"first name"','"First name"','""','" "','"  "',
-    "Ordinary field",'"Label"','"label "','"label"',"Nested details",'"comparison_set"','"comparison set"',JSON.stringify('"first name"'),
+  assert.deepEqual(keys,['"first_name"','"first\\u0020name"','"First\\u0020name"','""','"\\u0020"','"\\u0020\\u0020"',
+    "Ordinary field",'"Label"','"label\\u0020"','"label"',"Nested details",'"comparison_set"','"comparison\\u0020set"','"first name"',
     '"items"','"Items"',"Article list"]);
   // The compact Items heading is normally visually hidden for a titled list.
   // A collision must not hide which of two distinct field keys is being read.
@@ -325,9 +325,9 @@ for(const width of [320,1180])test("Pass31 passive saved receipt retains visibly
   assert.equal(await dd.nth(16).locator(".ap-values > dt").getAttribute("class"),"ap-articles-label");
   assert.deepEqual(await dd.nth(14).locator("h4").allTextContents(),["First report"]);
   assert.deepEqual(await dd.nth(15).locator("h4").allTextContents(),["Other report"]);
-  assert.deepEqual(nestedKeys,['"sample_id"','"sample id"',"Other field"]);
+  assert.deepEqual(nestedKeys,['"sample_id"','"sample\\u0020id"',"Other field"]);
   assert.deepEqual(tables,[{label:'"comparison_set"',region:'"comparison_set" scroll area',cells:["First","1"]},
-    {label:'"comparison set"',region:'"comparison set" scroll area',cells:["Second","2"]}]);
+    {label:'"comparison\\u0020set"',region:'"comparison\\u0020set" scroll area',cells:["Second","2"]}]);
 });
 
 for(const width of [320,1180])test("Independent passive saved receipt Unicode keys have visible labels at "+width,async t=>{
@@ -364,6 +364,31 @@ for(const width of [320,1180])test("Pass184 passive report Unicode quotes distin
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
   assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
   await check(p,"pass184-unicode-keys-"+width);
+});
+
+for(const width of [320,1180])test("Pass184 passive exact table names distinguish repeated ASCII spaces in accessibility at "+width,async t=>{
+  const data={"A B":{columns:["Name","Count"],rows:[["First",1]]},
+    "A  B":{columns:["Name","Count"],rows:[["Second",2]]},
+    '"A\\u0020B"':"Literal escape-looking key", "ordinary label":"Ordinary label"};
+  const p=await mount(t,width,{summary:"Saved comparison",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const facts=p.locator(".ap-result>.ap-values");await facts.waitFor();
+  const collapsed=await p.getByRole("table",{name:'"A B"',exact:true}).count();
+  const snapshots=await Promise.all((await facts.locator("table").all()).map(table=>table.ariaSnapshot()));
+  console.log(JSON.stringify({width,collapsed,snapshots}));
+  assert.equal(collapsed,0,"A whitespace-collapsed accessibility name must not match either exact escaped table");
+  const names=['"A\\u0020B"','"A\\u0020\\u0020B"'];
+  for(const [i,name] of names.entries()){
+    const table=p.getByRole("table",{name,exact:true});
+    assert.equal(await table.count(),1);
+    assert.equal(await p.getByRole("region",{name:name+" scroll area",exact:true}).count(),1);
+    assert.deepEqual(await table.getByRole("cell").allTextContents(),i?["Second","2"]:["First","1"]);
+  }
+  assert.deepEqual(await facts.locator(":scope>dt").allTextContents(),[...names,JSON.stringify('"A\\u0020B"'),"Ordinary label"]);
+  await p.locator(".ap-json summary").press("Enter");
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+  await check(p,"pass184-ax-keys-"+width);
 });
 
 test("Unknown and mismatched table shapes stay ordinary exact data",async t=>{

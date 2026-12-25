@@ -586,10 +586,12 @@ class _Relay:
         """One exact fresh input boundary for ambient and private tool data."""
         from .agent_studio_turn import read_current
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
-        if not context and not ids:
-            return "",set()
+        # Even a new response with no private lookup/context is an actual
+        # provider request under this call's current local consent.
         if self.draining or not self.grant.current():
             raise ValueError("Check the current call authority.")
+        if not context and not ids:
+            return "",set()
         recall=self.recall_results.copy()
         native=ids-recall.keys()
         # Identical ordered pages and exact source/body pins share checks
@@ -936,6 +938,8 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         if transport is not None:
             from . import client_turn
             client_turn.grant_current(packet["turn"])
+        # Media preparation can outlive local voice or account consent.
+        _require(await asyncio.to_thread(grant.current))
         live=await stack.enter_async_context(agent_anam.connect(
             grant.api_key,grant.media,account=grant.anam_account,speaker=speaker))
         async with asyncio.timeout(10):
@@ -946,8 +950,9 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         _require(first.type=="session.started")
         sid = _id(first.session.id)
         relay = _Relay(grant,live,speaker.send if private else send,names,sid,worker=speaker if private else None,native=native)
-        if private or native is not None:
-            live.private_input_context=relay.current_renderer_context
+        # Every renderer response, including a Meet without native tools,
+        # uses the same current call boundary before its model request.
+        live.private_input_context=relay.current_renderer_context
         attached=False
         try:
             await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
@@ -1013,6 +1018,7 @@ async def _worker_audio(grant,config,packet,names,receive,send,dispatch,*,transp
     config["audio"]=dict(config["audio"],format={"type":"audio/pcm","rate":24000})
     async with agent_camera.answer(packet["sdp"],transport=transport,camera=False) as (speaker,answer):
         client_turn.grant_current(packet["turn"])
+        _require(await asyncio.to_thread(grant.current))
         async with client_live.meeting_sdk(grant.api_key) as live:
             async with asyncio.timeout(10):
                 await grant.confirm(receive,send)

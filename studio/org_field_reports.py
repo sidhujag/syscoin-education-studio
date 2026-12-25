@@ -20,6 +20,8 @@ def install(db):
         PRIMARY KEY(term,entry)) WITHOUT ROWID""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_report_title
         ON org_field_reports(title COLLATE NOCASE,id DESC) WHERE withdrawn IS NULL""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_report_active
+        ON org_field_reports(id DESC) WHERE withdrawn IS NULL""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS org_report_once
         ON org_field_reports(identity,title,body) WHERE withdrawn IS NULL""")
 

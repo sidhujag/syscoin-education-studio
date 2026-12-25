@@ -1554,10 +1554,19 @@ for(const width of [320,1180])for(const mode of ["stationary","wheel","wheel ret
  if(mode==="newer"||mode==="blur refocus"){
    await panel.getByLabel("Find in Studio").focus();if(mode==="blur refocus")await handle.evaluate(el=>el.focus({preventScroll:true}));
  }
- const chosen=await placement();state.members.push({...first,id:"education-curriculum-research-002"});state.snapshotHook=null;release.resolve();await button("Message Sam Ray · "+first.id).waitFor();
+ const readerMarker=()=>pane.evaluate(el=>{const b=el.getBoundingClientRect(),top=b.top+el.clientTop,bottom=top+el.clientHeight;
+   const rows=[...el.querySelectorAll(".ap-row:not(.ap-person-result>.ap-row)")];
+   const row=rows.find(r=>{const q=r.getBoundingClientRect();return q.top>=top-.5&&q.top<bottom;})||rows.find(r=>{const q=r.getBoundingClientRect();return q.bottom>top&&q.top<bottom;});
+   return row&&{key:row.dataset.returnKey,offset:row.getBoundingClientRect().top-top};});
+ const chosen=await placement(),marker=await readerMarker();state.members.push({...first,id:"education-curriculum-research-002"});state.snapshotHook=null;release.resolve();await button("Message Sam Ray · "+first.id).waitFor();
  const after=await handle.evaluate(el=>{const r=el.getBoundingClientRect(),pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect();return {top:r.top,bottom:r.bottom,clipTop:b.top+pane.clientTop,clipBottom:b.top+pane.clientTop+pane.clientHeight,focused:el===document.activeElement,y:pane.scrollTop};});
  console.log("FIND_PASSIVE_COLLISION",JSON.stringify({width,mode,before,chosen,after}));
  if(mode==="stationary")assert.ok(after.focused&&after.top>=after.clipTop-.5&&after.bottom<=after.clipBottom+.5,JSON.stringify({before,after}));
- else{assert.equal(after.y,chosen.y,JSON.stringify({before,chosen,after}));if(mode==="newer")assert.ok(await panel.getByLabel("Find in Studio").evaluate(el=>el===document.activeElement));else assert.ok(after.focused);}
+ else if(mode==="clipped"){
+   // Native scroll anchoring may move the raw coordinate when the changed
+   // row lies above the reader. Preserve the actual retained reading row.
+   const settled=await readerMarker();assert.ok(marker&&settled&&settled.key===marker.key&&Math.abs(settled.offset-marker.offset)<=1,JSON.stringify({marker,settled,before,chosen,after}));
+   assert.ok(after.focused&&after.top<after.clipTop);
+ }else{assert.equal(after.y,chosen.y,JSON.stringify({before,chosen,after}));if(mode==="newer")assert.ok(await panel.getByLabel("Find in Studio").evaluate(el=>el===document.activeElement));else assert.ok(after.focused);}
  assert.equal(calls.length,prior);
 });

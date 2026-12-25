@@ -42,6 +42,14 @@ def voice_note(db,call,who,now,request,body,feeling="",*,work=False):
     return note
 
 
+def seed_trait(db, member, turn, at, habit, why, outlook):
+    """Explicit historical private trait/outlook records, never a hosted decision."""
+    db.execute("INSERT INTO org_traits(id,member_id,kind,text,why,at) VALUES(?,?,'habit',?,?,?)",
+               (turn,member,habit,why,at))
+    db.execute("INSERT INTO org_outlooks(id,member_id,body,created_at) VALUES(?,?,?,?)",
+               (turn,member,outlook,at))
+
+
 class History(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "test.db"

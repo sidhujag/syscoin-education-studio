@@ -44,7 +44,7 @@ class OrganizationKnowledge(TestCase):
             self.note("Bridge repeated ID", sector="community", member_id="alex"),
             self.note("Bridge repeated group", sector="community", group_id="lead"),
         }
-        for query in ("", "puente"):
+        for query in ("", "bridge"):
             def ids(**kw):
                 return {r["id"] for r in self.find(query, **kw)}
             base = {team, global_note}
@@ -71,7 +71,7 @@ class OrganizationKnowledge(TestCase):
                 expected[audience,kind] = self.note("Pali",kind=kind,**{"sector":"marketing",**attributes})
         for i in range(20):
             self.note(f"Pali {i}",sector="marketing",member_id="other",kind="core",now=200+i)
-        for query in ("", "wallet"):
+        for query in ("", "Pali"):
             for (audience,kind), ident in expected.items():
                 with self.subTest(query=query, audience=audience,kind=kind):
                     result, = self.find(query,only_scope=audience,kind=kind,**caller)
@@ -85,7 +85,7 @@ class OrganizationKnowledge(TestCase):
         self.note("Bridge other sector", group_id="former", sector="developers", kind="core", now=300)
         self.db.executemany("INSERT INTO org_inherited_groups VALUES ('engineering',?,'former',?)",
                             (("parent", 0), ("worker", 0), ("branch", 1)))
-        for query in ("", "puente"):
+        for query in ("", "bridge"):
             def hits(actor, groups, sector="engineering", **options):
                 return [n["id"] for n in self.find(query, sector=sector, member_id=actor,
                                                    group_ids=groups, **options)]
@@ -120,23 +120,11 @@ class OrganizationKnowledge(TestCase):
                 self.note(**options)
         self.assertEqual(len(self.find()), 1)
 
-    def test_spanish_phrases_syscoin_names_and_keywords_work_after_restart(self):
-        examples = (
-            ("Bitcoin AuxPoW", "¿Cómo funciona la minería fusionada con BTC?"),
-            ("ChainLocks", "bloqueos de cadena"),
-            ("Proof of data availability", "PoDA"),
-            ("Pali recovery", "recuperación de la billetera"),
-            ("zkSYS sequencer", "secuenciador de zk-SYS"),
-            ("Bridge withdrawals", "retiros del puente"),
-            ("Comisiones de transacción", "transaction fees"),
-            ("Tanenbaum", "red de pruebas"),
-            ("Master node quorum", "LLMQ"),
-            ("Community roadmap", "hoja de ruta de la comunidad"),
-            ("Remote procedure calls", "JSON-RPC"),
-            ("Smart contracts", "contrato inteligente"),
-            ("Social media campaign", "campaña en redes sociales"),
-            ("Test marker", "marker"),
-        )
+    def test_literal_words_names_and_unicode_work_after_restart(self):
+        examples = (("Bitcoin AuxPoW", "AUXPOW"), ("ChainLocks","chainlocks"),
+                    ("Distrito jurídico","JURIDICO"), ("São Paulo","SAO"),
+                    ("Data availability","availability"), ("DA meeting","da"),
+                    ("Minería combinada","MINERIA"), ("Test marker","marker"))
         for title, _ in examples:
             self.note(title)
         self.db.commit()
@@ -149,6 +137,22 @@ class OrganizationKnowledge(TestCase):
                     self.assertIn("Matched", hit["reason"])
                     self.assertGreater(hit["score"], 0)
                     self.assertEqual(json.loads(json.dumps(hit)), hit)
+            self.assertEqual(knowledge.search(db,"secuenciador"),[])
+
+    def test_cold_literal_index_read_does_not_change_original_file(self):
+        literal=self.note("DA hearing")
+        wrong=self.note("Data availability")
+        self.db.execute("PRAGMA user_version=0")
+        self.db.execute("DELETE FROM org_note_terms WHERE term='da'")
+        self.db.execute("INSERT INTO org_note_terms VALUES('da',?,12)",(wrong,))
+        self.db.commit()
+        image=self.path.read_bytes()
+        with org_store.database(self.path) as db:
+            self.assertEqual([r["id"] for r in knowledge.search(db,"DA")],[literal])
+        self.assertEqual(self.path.read_bytes(),image)
+        org_store.init(self.path,now=0)
+        self.assertEqual([r["id"] for r in self.find("DA")],[literal])
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0],1)
 
     def test_relevance_provenance_and_review_bonus_are_explainable(self):
         self.note("Bridge", kind="core", now=1)
@@ -221,8 +225,8 @@ class OrganizationKnowledge(TestCase):
         original = self.note("Unique calibration", body="Merge mining", now=1)
         for i in range(2000):
             self.note(f"Release candidate {i}", now=i+2)
-        self.assertEqual(self.find("AuxPoW", sector="engineering")[0]["id"], original)
-        for query in ("", "lanzamiento"):
+        self.assertEqual(self.find("Merge mining", sector="engineering")[0]["id"], original)
+        for query in ("", "release"):
             rows = self.find(query, limit=10000)
             self.assertEqual(len(rows), knowledge.MAX_RESULTS)
             self.assertEqual(rows[0]["title"], "Release candidate 1999")

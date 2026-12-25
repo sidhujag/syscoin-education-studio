@@ -29,23 +29,23 @@ def method(target, **kw):
 
 
 class PublicScore(TestCase):
-    def test_projected_score_matches_full_index_weights_for_aliases_and_related_terms(self):
+    def test_projected_score_matches_full_index_weights_for_literal_terms(self):
         from random import Random
         from studio import client_terms
         rng = Random(623)
-        samples = [" ".join(phrase) for phrase in client_terms._ALIASES]
+        samples = ["Syscoin", "DA", "data availability", "district attorney", "SYS", "minería"]
         samples += ["Proof https://intranet.local/hidden of work", "compiler omitted",
                     "Código y documentación", "Ｃａｆｅ́", "℉", "℃", "㏋", "𝕸", "ᴬ", "🄰",
                     "a" * 80, "proof\0of work", ""]
-        # Exercise every known alias as a query, then mix repeated locations,
-        # overlapping aliases, related concepts and redaction separators.
+        # Exercise literal terms and mixed repeated locations,
+        # Unicode compatibility and redaction separators.
         for query in (*samples, "merge mining finality recovery", "compiler docs"):
             terms = set(knowledge._terms(query))
             for fields in ([query, "", ""], ["", query, ""], ["", "", query],
                            rng.sample(samples, 3), [query + "\0" + rng.choice(samples), rng.choice(samples), query]):
                 fields = [library._search_field(field) for field in fields]
                 expected = knowledge._weights(*fields, terms=library._projected_terms)
-                self.assertEqual(library._visible_score(fields, terms, library._query_words(terms)),
+                self.assertEqual(library._visible_score(fields, terms),
                                  sum(expected.get(term, 0) for term in terms), (query, fields))
 
 
@@ -197,13 +197,13 @@ class Library(TestCase):
             self.assertEqual([row["id"] for row in history], expected)
             self.assertEqual(history, legacy)
 
-        # Only the actual exact title matches the multiword alias. A hidden
-        # URL must not join its neighboring words into that exact title.
-        check("Proof of work", [exact])
+        # Exact title leads, but both visible words are legitimate lexical hits.
+        # A hidden URL never manufactures an exact title.
+        check("Proof of work", [exact,masked])
         check("work", [masked, exact])
         with self.p.db() as db:
             knowledge.withdraw(db, exact, now=self.p.now)
-        check("Proof of work", [])
+        check("Proof of work", [masked])
         check("work", [masked])
         check(f"knowledge:{masked}", [masked])
         item, = reader.knowledge(query="", ids=[masked], **args)["notes"]
@@ -736,6 +736,60 @@ class LiteralNames(TestCase):
             self.assertNotIn(private,{n["id"] for n in got})
             self.assertEqual([p["id"] for p in org_semantic.people(db,"Syscoin",None,visible=[actor])],[actor])
             self.assertEqual(org_semantic.people(db,"Syscoin",None,visible=[private_actor]),[])
+
+
+class LiteralIndex(TestCase):
+    def test_current_index_uses_original_literal_words(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_current_index_uses_original_literal_words_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from studio.agent_resources import Client
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        caller=Client(f.a.agent,w.transport)
+        resource=caller.catalog()["resources"]["knowledge"]
+        with w.db(write=True) as db:
+            def note(title, body, **fields):
+                return knowledge.remember(db, sector="engineering",kind="note",title=title,body=body,
+                                          source=DOCS, now=w.now, **fields)
+            correct=note("DA hearing","The court administrator approved the warrant.",shared=True)
+            wrong=note("Availability","The rollup data availability committee met.",shared=True)
+            hidden=note("DA private","Private docket.",member_id=w.members[1])
+            retired=note("DA withdrawn","Former docket.",shared=True)
+            knowledge.withdraw(db,retired,now=w.now)
+        report=caller.lesson("DA hearing","Court clerk verified the schedule.",grant=f.grant_a,
+                             knowledge=resource,operation="field-da")["id"]
+        with w.db(write=True) as db:
+            # Old derived index: an alias manufactured a hit, the original DA
+            # word was not indexed, and even a withdrawn row has stale terms.
+            db.execute("PRAGMA user_version=0")
+            db.execute("DELETE FROM org_note_terms WHERE term='da'")
+            db.executemany("INSERT OR REPLACE INTO org_note_terms VALUES('da',?,12)",[(wrong,),(retired,)])
+            db.execute("DELETE FROM org_field_terms WHERE term='da'")
+            db.execute("INSERT OR REPLACE INTO org_field_terms VALUES('data availability',?,3)",(report,))
+            original=[tuple(r) for r in db.execute("SELECT * FROM org_notes ORDER BY id")]
+            reports=[tuple(r) for r in db.execute("SELECT * FROM org_field_reports ORDER BY id")]
+        if not postgres:
+            # Offline local fixture loads its existing workspace with the
+            # same canonical rebuild before any read.
+            with w.db(write=True) as db:
+                knowledge.refresh_terms(db)
+        reader=Client(f.b.agent,w.transport)
+        args=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Review hearing.")
+        self.assertEqual([r["id"] for r in reader.knowledge(query="DA", **args)["notes"]],[correct])
+        with w.db() as db:
+            self.assertEqual([r["id"] for r in knowledge.search(db,"DA",only_scope="shared")],[correct])
+            self.assertNotIn(hidden,{r["id"] for r in knowledge.search(db,"DA",only_scope="shared")})
+            self.assertEqual([tuple(r) for r in db.execute("SELECT * FROM org_notes ORDER BY id")],original)
+            self.assertEqual([tuple(r) for r in db.execute("SELECT * FROM org_field_reports ORDER BY id")],reports)
+            self.assertEqual([r[0] for r in db.execute("SELECT entry FROM org_field_terms WHERE term='da'")],[report])
+            self.assertFalse(db.execute("SELECT 1 FROM org_field_terms WHERE term='data availability'").fetchone())
 
 
 class QueryCoverage(TestCase):

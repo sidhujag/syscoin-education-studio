@@ -104,6 +104,19 @@ def database(path, write=False):
     with closing(connect(path)) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        if write:
+            knowledge.refresh_terms(db)
+        elif knowledge.terms_stale(db):
+            # Read an old offline image without mutating its original file.
+            # Normal initialized stores already have the current derived index.
+            with closing(sqlite3.connect(":memory:")) as view:
+                view.deserialize(db.serialize())
+                view.row_factory = sqlite3.Row
+                with view:
+                    knowledge.refresh_terms(view)
+                view.execute("PRAGMA query_only=ON")
+                yield view
+            return
         yield db
 
 
@@ -131,6 +144,7 @@ def init(path, now=None):
             org_improve.SCHEMA)))
         org_departments.upgrade(db)
         roster.upgrade(db)
+        knowledge.refresh_terms(db)
         org_app_forms.install(db)
         org_guide_catalog.upgrade(db)
         org_coordination.upgrade(db)

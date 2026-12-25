@@ -217,6 +217,11 @@ class Workspace:
                 from . import org_roster
                 org_roster.upgrade(db)
             db.execute("PRAGMA foreign_keys=ON")
+            from . import org_knowledge
+            # This is a disposable private snapshot; only a writer persists the rebuilt index.
+            if org_knowledge.terms_stale(db):
+                with db:
+                    org_knowledge.refresh_terms(db)
             if not write:
                 db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")

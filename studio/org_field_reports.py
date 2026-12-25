@@ -70,13 +70,25 @@ def append(scope, item, reference, knowledge):
         (scope.actor,seat.key,seat.name,scope.now)).lastrowid
     db.execute("INSERT INTO org_field_reports VALUES(?,?,?,?,?,?,?,NULL)",
                (entry,topic,title,body,scope.actor,identity,scope.now))
+    _index(db, entry, topic, title, body)
+    return dict(id=entry,state="active")
+
+
+def _index(db, entry, topic, title, body):
     scores = {}
     for text, weight in ((body,1),(topic,2),(title,3)):
-        for term in org_knowledge._terms(text,index=True,subphrases=True):
+        for term in org_knowledge._terms(text):
             scores[term]=weight
     db.executemany("INSERT INTO org_field_terms VALUES(?,?,?)",
                    [(term,entry,n) for term,n in scores.items()])
-    return dict(id=entry,state="active")
+
+
+def refresh_terms(db):
+    if not org_peer_access.installed(db,"org_field_reports"):
+        return
+    db.execute("DELETE FROM org_field_terms")
+    for row in db.execute("SELECT id,topic,title,body FROM org_field_reports WHERE withdrawn IS NULL"):
+        _index(db, *row)
 
 
 def withdraw(scope, target, reason):

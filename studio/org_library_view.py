@@ -157,7 +157,7 @@ def _rank(entries, query):
             for field, weight in (("title", 4), ("byline", 3), ("source", 2), ("body", 1), ("example", 1)):
                 text = item[field]
                 if text:
-                    score += weight * len(terms.intersection(knowledge._terms(text, index=True, subphrases=True)))
+                    score += weight * len(terms.intersection(knowledge._terms(text)))
             if not exact and not score and query not in title:
                 continue
         yield (exact, score, item["timestamp"], item["key"]), item

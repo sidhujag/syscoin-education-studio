@@ -201,34 +201,33 @@ class Personal(TestCase):
         self.assertEqual([s["receipt"]["tool"]["version"] for s in observed], [2])
 
 
-    def test_recall_matches_words_inside_concepts_without_splitting_the_query(self):
+    def test_recall_matches_literal_words_without_domain_aliases(self):
         core = self.person.remember("Syscoin Core release checklist.")
         generic = self.person.remember("Syscoin wallet notes.")
         english = self.person.remember("Merge mining trial.")
         spanish = self.person.remember("Minería combinada en la red de pruebas.")
         plain = self.person.remember("Mining costs.")
+        attorney = self.person.remember("DA approved the warrant.")
+        self.person.remember("The rollup data availability committee met.")
         reopened = Agent(self.file)
-        for query, expected in (("Syscoin", [generic, core]), ("syscoind", [core]),
-                                ("Syscoin Core", [core]), ("lanzamiento", [core]),
-                                ("MINERÍA", [plain, spanish, english]),
-                                ("mining", [plain, spanish, english]),
-                                ("AuxPow", [spanish, english]),
-                                ("mineria combinada", [spanish, english]),
-                                ("testnet", [spanish]), ("minin", [])):
+        for query, expected in (("Syscoin", [generic, core]), ("syscoind", []),
+                                ("Syscoin Core", [core,generic]), ("lanzamiento", []),
+                                ("MINERÍA", [spanish]), ("mining", [plain,english]),
+                                ("AuxPow", []), ("mineria combinada", [spanish]),
+                                ("testnet", []), ("minin", []), ("DA",[attorney])):
             with self.subTest(query=query):
                 self.assertEqual([m["id"] for m in reopened.recall(query)], expected)
 
-    def test_recall_finds_a_nested_concept_only_when_its_words_are_together(self):
+    def test_recall_uses_regular_word_overlap_for_multiword_query(self):
         english = self.person.remember("Explain auxiliary proof of work.")
         spanish = self.person.remember("Explica la prueba de trabajo auxiliar.")
-        self.person.remember("Prepare a proof for the slides and finish the other work.")
+        scattered = self.person.remember("Prepare a proof for the slides and finish the other work.")
         self.person.remember("Merge mining was discussed.")
         generic = self.person.remember("Explain proof of work separately.")
         reopened = Agent(self.file)
-        for query in ("proof of work", "prueba de trabajo", "PoW"):
-            with self.subTest(query=query):
-                self.assertEqual([m["id"] for m in reopened.recall(query)], [generic, spanish, english])
-        self.assertNotIn(generic, [m["id"] for m in reopened.recall("AuxPoW")])
+        for query, expected in (("proof of work",[generic,scattered,english]),
+                                ("prueba de trabajo",[spanish]),("PoW",[]),("AuxPoW",[])):
+            self.assertEqual([m["id"] for m in reopened.recall(query)], expected)
 
     def test_notes_require_explicit_selection_and_allow_a_local_limit(self):
         for n in range(7):

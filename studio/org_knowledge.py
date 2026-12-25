@@ -1,7 +1,7 @@
 """Local organization memory. The caller decides who may review and read notes.
 
 Only explicit, reviewed writes should use 'core'. Recurrence never promotes a
-note. A normal SQLite index stores normalized keywords and bilingual concepts.
+note. A normal SQLite index stores normalized literal keywords.
 Ranking uses only the visible note, so private documents cannot change the
 order or score of an unrelated team's results.
 """
@@ -13,7 +13,7 @@ import math
 import re
 
 from . import org_roster
-from .client_terms import _CONCEPTS, _RELATED, _terms, _words
+from .client_terms import _terms, _words
 
 
 KINDS = ("note", "lesson", "core")
@@ -75,18 +75,15 @@ CREATE TABLE IF NOT EXISTS org_inherited_groups (
 """
 
 
-_LOCATION = {12:"title", 8:"body", 4:"source", 2:"related concept"}
+_LOCATION = {12:"title", 8:"body", 4:"source"}
 
 
 def _weights(title, body, source, *, terms=_terms):
-    # Each concept counts once, at its strongest location. Repetition adds no points.
+    # Each word counts once, at its strongest location. Repetition adds no points.
     weights = {}
     for value, weight in ((title, 12), (body, 8), (source, 4)):
-        for term in terms(value, index=True):
+        for term in terms(value):
             weights.setdefault(term, weight)
-    for term in tuple(weights):
-        for related in _RELATED.get(term, ()):
-            weights.setdefault(related, 2)
     return weights
 
 
@@ -94,6 +91,24 @@ def _index(db, ident, title, body, source):
     weights = _weights(title, body, source)
     db.executemany("INSERT INTO org_note_terms(term,note_id,weight) VALUES(?,?,?)",
                    ((term, ident, weight) for term, weight in weights.items()))
+
+
+def terms_stale(db):
+    return (db.execute("PRAGMA user_version").fetchone()[0] < 1
+            and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_note_terms'").fetchone())
+
+
+def refresh_terms(db):
+    """Rebuild disposable search indexes from current original records once."""
+    if not terms_stale(db):
+        return
+    db.execute("DELETE FROM org_note_terms")
+    for row in db.execute("""SELECT id,title,body,source FROM org_notes
+                             WHERE withdrawn_at IS NULL AND superseded_by IS NULL"""):
+        _index(db, *row)
+    from . import org_field_reports
+    org_field_reports.refresh_terms(db)
+    db.execute("PRAGMA user_version=1")
 
 
 def _identity(value):
@@ -383,10 +398,10 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
            only_scope="", kind=None, limit=12, vector=None, ids=None, own_notes=None, rank_titles=False):
     """Search only the supplied audience. An entirely unscoped search is owner-only.
 
-    Empty searches return newest first. Otherwise sum title/body/source/related
-    weights (12/8/4/2) once per concept, add 2 for core or 1 for a lesson, and
-    rank greater lexical coverage first, then break ties by newest revision.
-    Blend the strongest visible semantic matches
+    Empty searches return newest first. Otherwise sum title/body/source weights
+    (12/8/4) once per word, add 2 for core or 1 for a lesson, rank greater
+    lexical coverage first, then break ties by newest revision. Blend the
+    strongest visible semantic matches
     with the broad lexical shortlist before applying the caller's limit.
     Signed title searches give the best exact title first place in that blend.
     """

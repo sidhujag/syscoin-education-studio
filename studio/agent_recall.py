@@ -279,7 +279,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
 
 
 def _terms(text):
-    return set(client_terms._terms(text, index=True, subphrases=True))
+    return set(client_terms._terms(text))
 
 
 def _snippet(text, terms):

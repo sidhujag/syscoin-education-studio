@@ -33,14 +33,15 @@ class Recall(TestCase):
         self.assertEqual(agent.run(goal=goal, steps=5, route="local:extractive")["state"], "completed")
         return goal
 
-    def test_word_inside_concept_and_contiguous_nested_concept(self):
+    def test_literal_whole_words_and_no_domain_aliases(self):
         a = self.agent
         core = a.remember("Syscoin Core release checklist.")
         aux = a.remember("Explica la prueba de trabajo auxiliar.")
         a.remember("Separate the proof from unrelated work.")
         a.remember("Merge mining.")
-        for value, expected in (("Syscoin", core), ("lanzamiento", core), ("proof of work", aux)):
+        for value, expected in (("Syscoin", core), ("release", core), ("TRABAJO", aux)):
             self.assertEqual([i["id"] for i in self.lookup(value)["items"]], [expected])
+        self.assertFalse(self.lookup("lanzamiento")["items"])
         self.assertEqual(self.lookup("minin"), {"items": [], "truncated": False})
         self.assertFalse(self.lookup("the")["items"])
 

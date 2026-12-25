@@ -734,7 +734,8 @@ def catch_up(agent,transport=None,*,expected=None):
     if unresolved:
         from . import agent_chat
         try:
-            agent_chat.Client(agent,transport).contacts(ids=sorted(unresolved)[:agent_chat._CONTACT_LIMIT])
+            agent_chat.Client(agent,transport,before_dispatch=current).contacts(
+                ids=sorted(unresolved)[:agent_chat._CONTACT_LIMIT],before_apply=current)
         except agent_arrival.ResponseRejected:
             raise
         except OSError:

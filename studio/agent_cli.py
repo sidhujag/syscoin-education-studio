@@ -239,10 +239,13 @@ def _dispatch(factory, a):
     if command == "consume-observations":
         return agent.consume_observations(a.ids,retain=not a.discard)
     if command == "goal":
-        return {"goal": agent.goal(a.objective, text=_read(a.input) if a.input else a.text,
+        text = _read(a.input) if a.input else a.text
+        examples = json.loads(_read(a.examples)) if a.examples else None
+        if a.examples is not None and examples is None:
+            raise ValueError("Provide two to five different text examples.")
+        return {"goal": agent.goal(a.objective, text=text,
                                    tool=a.tool, args=a.args, memories=a.memory, context=a.context, selection=a.selection,
-                                   examples=json.loads(_read(a.examples)) if a.examples else None,
-                                   local_only=a.local_only, loop=a.loop)}
+                                   examples=examples, local_only=a.local_only, loop=a.loop)}
     if command == "reply-policy":
         return agent.reply_policy(a.goal, recover=a.policy == "once")
     if command == "run":

@@ -177,7 +177,8 @@ export function watchFocusedReader(focused,{port=document.scrollingElement,curre
 
 // Own one pending keyboard handoff, not the operation or its authority.
 // Capture before disabling the launcher; sample before applying the response.
-export function ownedReader(origin,{port=document.scrollingElement,current=()=>true}={}){
+export function ownedReader(origin,{port=document.scrollingElement,current=()=>true,
+  revealHeight=(_el,placement)=>placement.clip.bottom-placement.clip.top}={}){
   if(document.activeElement!==origin)return null;
   const placement=elementPlacement(origin);
   if(!placement)return null;
@@ -191,7 +192,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   const sample=()=>({position:position(),layout:layout(),x:window.visualViewport?.offsetLeft,y:window.visualViewport?.offsetTop});
   function show(el){
     const before=elementPlacement(el);
-    if(!before||before.rect.height>before.clip.bottom-before.clip.top)return;
+    if(!before||before.rect.height>revealHeight(el,before))return;
     el.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     const next=elementPlacement(el);
     if(!next)return;

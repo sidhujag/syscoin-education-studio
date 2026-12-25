@@ -51,7 +51,7 @@ def _members(fleet, args, slots, host):
     return eligible, host
 
 
-def _answer(fleet, name, row, area, args, host, *, links=None):
+def _answer(fleet, name, row, area, args, host, *, links=None, replay=None, continued=None):
     """A hint can accelerate a signed delivery, never start an unrelated personal goal."""
     if row is not None:
         from . import agent_hiring as team
@@ -72,11 +72,15 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
             return "idle"
         if row is not None:
             transport, agent.path._sponsored = team._sponsored(db, host, row, transport)
+        from . import agent_messages
+        stamp = agent_messages.replay_binding(db,agent)
+        if replay is not None and replay != stamp:
+            return "idle"
     if row is not None:
         # Same read-only first-placement check as a scheduled turn. An old
         # operator grant does not follow a new application by the same key.
         team._start(agent, host, row)
-    if area != "chat" and host and name == host.parent:
+    if area not in ("chat", "replay") and host and name == host.parent:
         from . import agent_host
         agent_host.serve(fleet, host, wake=area == "work")
     answer = None
@@ -84,6 +88,19 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
     with agent.store() as db:
         observation_wake=agent_observation_turn.enabled(db,shared=True)
         natural_memory=bool(agent_memory.settings(db))
+
+    def observe():
+        outcome = (agent_cloud._observe_mail(agent,transport,expected=replay) if replay is not None
+                   else agent_cloud._observe_mail(agent,transport))
+        if continued is not None:
+            continued(stamp,outcome)
+
+    # A bounded signed replay backlog is not another ordinary decision or
+    # mailbox turn. Reopen its original current seat and opt-in only.
+    if area == "replay":
+        if replay is not None and (mail or observation_wake or natural_memory):
+            observe()
+        return "idle"
     pushed = None
     if mail and links and area in ("chat", "all"):
         pushed = links.take_mail(name, agent)
@@ -103,7 +120,7 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
         defer_replay=(len(messages)==1 and messages[0]["can_reply"] and
                       not messages[0].get("manual_only") and not messages[0].get("media"))
     if not defer_replay and ((mail and area=="all") or ((observation_wake or natural_memory) and area in ("all","chat"))):
-        agent_cloud._observe_mail(agent,transport)
+        observe()
     if mail:
         answer = partial(agent_arrival_mail.idle, agent, transport, mail_tools=tools, resources=resources,
                          distinguish_wait=True, pushed=pushed,
@@ -124,7 +141,7 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
         return state
     finally:
         if defer_replay:
-            agent_cloud._observe_mail(agent,transport)
+            observe()
         status.finish(state)
 
 
@@ -135,6 +152,17 @@ class Inbox:
         self.lock = threading.Lock()
         self.event = threading.Event()
         self.pending = {}
+        self.replay = {}
+
+    def continue_replay(self,name,stamp,outcome):
+        with self.lock:
+            if outcome == "more":
+                self.replay[name] = stamp
+                self.event.set()
+            elif self.replay.get(name) == stamp:
+                self.replay.pop(name)
+                if not (self.pending or self.replay):
+                    self.event.clear()
 
     def wake(self, name, area):
         with self.lock:
@@ -149,6 +177,14 @@ class Inbox:
         with self.lock:
             self.event.clear()
             pending, self.pending = self.pending, {}
+            # A genuine new hint keeps its ordinary meaning. Replay-only
+            # work stays separate and bounded, not a synthetic chat wake.
+            for name, stamp in list(self.replay.items()):
+                if name not in pending:
+                    pending[name] = ("replay", stamp)
+                    del self.replay[name]
+            if self.replay:
+                self.event.set()
             return pending
 
     def sync(self, fleet, args, slots, host):
@@ -213,6 +249,9 @@ class Inbox:
             def advance(name):
                 try:
                     area=changes[name]
+                    replay=None
+                    if isinstance(area,tuple):
+                        area,replay=area
                     if area in ("personal-mail","all-personal"):
                         from . import agent_mailbox, agent_observation_turn
                         shared_due=area=="all-personal" and name in seats
@@ -243,7 +282,8 @@ class Inbox:
                             if shared_due:
                                 self.wake(name,"all")
                     state = _answer(fleet, name, seats[name], area, args, host,
-                                    links=getattr(self, "links", None))
+                                    links=getattr(self, "links", None), replay=replay,
+                                    continued=partial(self.continue_replay,name))
                     # Ready means the current private answer needs a follow-up
                     # (for instance after a lookup). Completed may leave a second
                     # message pending when a burst produced just one notification.

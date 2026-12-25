@@ -20675,10 +20675,36 @@ for(const mode of ["outer raw","outer wheel","inner wheel","inner raw","inner to
  assert.deepEqual(pages,["first","next:tool:8"]);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,568])for(const mode of ["stationary","failure","wheel","raw","wheel return","raw return","clipped origin","retry","refocus","newer","key","touch","post wheel","post raw","post wheel return","post raw return","post blur refocus","post newer"])test("Knowledge dock paging transfer · "+width+" "+mode,async t=>{
+// A responsive native relocation can wrap the same retained card differently.
+// On unchanged flow keep the original strict raw offset and exact marker;
+// otherwise keep that precise row at its old relative offset (native scroll
+// rounds fractional pixels), clamped only if the new extent makes it impossible.
+async function assertRelocatedKnowledgeReader(box,chosen,relocated,field="results",reflow=false){
+  const raw=Math.min(chosen[field],relocated.max),marker=chosen.marker;
+  if(!marker){assert.equal(relocated[field],raw);assert.deepEqual(relocated.marker,marker);return;}
+  const desired=await box.evaluate((el,{marker,clipTop})=>{
+    const row=Array.from(el.querySelectorAll("[data-item]")).find(b=>b.dataset.item===marker.key).closest(".kb-entry");
+    return el.querySelector("#knowledge-results").scrollTop+row.getBoundingClientRect().top-clipTop-marker.offset;
+  },{marker,clipTop:relocated.clipTop});
+  const changed=Math.abs(desired-chosen[field])>.5;
+  if(reflow)assert.ok(changed,JSON.stringify({chosen,relocated,desired}));
+  if(!changed){
+    assert.equal(relocated[field],raw,JSON.stringify({chosen,relocated}));
+    assert.deepEqual(relocated.marker,marker);
+  }else{
+    const expected=Math.max(0,Math.min(desired,relocated.max));
+    assert.ok(Math.abs(relocated[field]-expected)<=1,JSON.stringify({chosen,relocated,desired}));
+    if(Math.abs(expected-desired)<=1){
+      assert.equal(relocated.marker?.key,marker.key,JSON.stringify({chosen,relocated}));
+      assert.ok(Math.abs(relocated.marker.offset-marker.offset)<=1,JSON.stringify({chosen,relocated}));
+    }
+  }
+}
+
+for(const width of [320,568])for(const reflow of [false,true])for(const mode of reflow?(width===320?["wheel","raw","wheel return","raw return","clipped origin","key","touch","wheel failure","raw failure","stationary","failure","refocus","newer"]:[]):["stationary","failure","wheel","raw","wheel return","raw return","clipped origin","retry","refocus","newer","key","touch","post wheel","post raw","post wheel return","post raw return","post blur refocus","post newer"])test("Knowledge dock paging transfer · "+width+" "+mode+(reflow?" long reflow":""),async t=>{
  const {p,item,handlers,posts}=await libraryDesk(t,1180);await p.setViewportSize({width:1180,height:420});
  const pending=Promise.withResolvers(),started=Promise.withResolvers(),pages=[];t.after(()=>pending.resolve({items:[],before:"",total:0,disputed:0}));
- const previous=Array.from({length:12},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Retained result "+(i+1),summary:"Read the prior exact evidence."}));
+ const previous=Array.from({length:12},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Retained result "+(i+1)+(reflow?" verifies the curriculum reference and source receipts":""),summary:reflow?"Compare the retained independently checked evidence against the exact current release notes. Review source provenance before approving this method.":"Read the prior exact evidence."}));
  let first=true;handlers.knowledge=(_m,before)=>{pages.push(before||"first");if(!before)return {items:previous,before:"next:tool:12",total:13,disputed:0};if(mode==="retry"&&first){first=false;return {status:503,error:"Synthetic unavailable"};}started.resolve();return pending.promise;};
  await p.fill("#draft","Keep exact draft.");await p.click("#top-knowledge");
  const box=p.locator("#knowledge"),more=p.locator("#knowledge-more"),status=p.locator("#knowledge-status"),results=p.locator("#knowledge-results"),retry=p.getByRole("button",{name:"Try again",exact:true}),search=p.locator("#knowledge-search");
@@ -20732,8 +20758,8 @@ for(const width of [320,568])for(const mode of ["stationary","failure","wheel","
    if(mode==="post blur refocus"||mode==="post newer"){await search.focus();assert.ok(await search.evaluate(el=>el===document.activeElement));if(mode==="post blur refocus")await status.focus();}
  }
  const settledChoice=await geo();
- pending.resolve(mode==="failure"?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:13,disputed:0});
- const target=mode==="failure"?retry:box.locator('[data-item="method:2"]');await target.waitFor({state:"attached"});const after=await geo();
+ pending.resolve(mode.endsWith("failure")?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:13,disputed:0});
+ const target=mode.endsWith("failure")?retry:box.locator('[data-item="method:2"]');await target.waitFor({state:"attached"});const after=await geo();
  console.log("KNOWLEDGE_DOCK_PAGING_TRANSFER",JSON.stringify({width,mode,origin,parked,chosen,relocated,settledChoice,after,trace,pages}));
  if(mode==="newer"||mode==="post newer")assert.ok(await search.evaluate(el=>el===document.activeElement));
  else if(mode==="refocus"||mode==="post blur refocus")assert.ok(await status.evaluate(el=>el===document.activeElement));
@@ -20742,8 +20768,7 @@ for(const width of [320,568])for(const mode of ["stationary","failure","wheel","
    if(["stationary","failure","retry"].includes(mode)){assert.ok(relocated.statusFull,JSON.stringify(relocated));assert.ok(after.full,JSON.stringify(after));}
    else {
      if(!mode.startsWith("post ")){
-       assert.equal(relocated.results,Math.min(chosen.results,relocated.max),JSON.stringify({chosen,relocated}));
-       assert.deepEqual(relocated.marker,chosen.marker);
+       await assertRelocatedKnowledgeReader(box,chosen,relocated,"results",reflow);
      }
      assert.equal(after.results,Math.min(settledChoice.results,after.max),JSON.stringify({settledChoice,after}));
      assert.deepEqual(after.marker,settledChoice.marker);
@@ -20775,7 +20800,9 @@ for(const width of [320,568])for(const mode of ["stationary","wheel"])test("Know
  await p.click("#top-knowledge");const box=p.locator("#knowledge"),more=p.locator("#knowledge-more"),status=p.locator("#knowledge-status"),results=p.locator("#knowledge-results");await more.waitFor();
  await box.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
  await more.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
- const geo=target=>target.evaluate(el=>{const b=document.querySelector("#knowledge .kb-browser"),p=document.querySelector("#knowledge-results"),c=p.getBoundingClientRect(),r=el.getBoundingClientRect(),top=Math.max(0,c.top+p.clientTop),bottom=Math.min(innerHeight,c.top+p.clientTop+p.clientHeight);return {focus:el===document.activeElement,browser:b.scrollTop,y:p.scrollTop,max:p.scrollHeight-p.clientHeight,full:r.top>=top-.5&&r.bottom<=bottom+.5,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,clipTop:top,clipBottom:bottom};});
+ const geo=target=>target.evaluate(el=>{const b=document.querySelector("#knowledge .kb-browser"),p=document.querySelector("#knowledge-results"),c=p.getBoundingClientRect(),r=el.getBoundingClientRect(),bounds=b.getBoundingClientRect(),top=Math.max(0,c.top+p.clientTop,bounds.top+b.clientTop),bottom=Math.min(innerHeight,c.top+p.clientTop+p.clientHeight,bounds.top+b.clientTop+b.clientHeight);
+  let marker;for(const card of p.querySelectorAll(".kb-entry")){const q=card.getBoundingClientRect();if(q.bottom>top&&q.top<bottom){marker={key:card.querySelector("[data-item]").dataset.item,offset:q.top-top};break;}}
+  return {focus:el===document.activeElement,browser:b.scrollTop,y:p.scrollTop,max:p.scrollHeight-p.clientHeight,full:r.top>=top-.5&&r.bottom<=bottom+.5,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,clipTop:top,clipBottom:bottom,marker};});
  const origin=await geo(more);assert.ok(origin.focus&&origin.hit,JSON.stringify(origin));
  await p.keyboard.press("Enter");await started.promise;const parked=await geo(status);assert.ok(parked.focus);
  if(mode==="wheel"){const b=await results.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-180);await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,parked.y);await p.waitForTimeout(180);}
@@ -20786,7 +20813,7 @@ for(const width of [320,568])for(const mode of ["stationary","wheel"])test("Know
  console.log("KNOWLEDGE_DOCK_PAGING_ENLARGED",JSON.stringify({width,mode,origin,parked,chosen,relocated,after}));
  assert.ok(after.focus);
  if(mode==="stationary"){assert.ok(relocated.hit,JSON.stringify(relocated));assert.ok(after.hit,JSON.stringify(after));}
- else{assert.equal(relocated.y,Math.min(chosen.y,relocated.max));assert.equal(after.y,Math.min(relocated.y,after.max));assert.equal(after.browser,relocated.browser);}
+ else{await assertRelocatedKnowledgeReader(box,chosen,relocated,"y");assert.equal(after.y,Math.min(relocated.y,after.max));assert.equal(after.browser,relocated.browser);assert.deepEqual(after.marker,relocated.marker);}
  assert.deepEqual(pages,["first","next:tool:10"]);assert.deepEqual(posts,[]);
 });
 

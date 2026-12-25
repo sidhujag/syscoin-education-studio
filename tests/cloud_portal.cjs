@@ -10756,6 +10756,43 @@ for(const width of [320,1180])test("Member discovery · Team, Group and Chats ag
   assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Member initials · Team, Work and Chats share complete Unicode characters at "+width,async t=>{
+  const {p,open,user,handlers,reads,posts}=await chatDesk(t,width);
+  const [_,lead,developer]=handlers.snapshot().members;
+  lead.name="𠮷田";developer.name="𠀋子 𡿨花";
+  const people=[[lead,"𠮷田"],[developer,"𠀋𡿨"]];
+  user.briefing=false;
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=()=>({...snapshot(),
+    activity:people.map(([person],i)=>({id:i+1,member_id:person.id,kind:"work",at:now-50-i})),
+    cases:[{id:5,lead_id:lead.id,title:"Case #5",status:"in_review",updated_at:now-55}],
+    projects:[{id:5,lead_id:developer.id,title:"Project #5",status:"active",updated_at:now-60}]});
+  async function avatar(card,selector,initials,accessibleStart){
+    const mark=card.locator(selector);
+    assert.equal(await mark.textContent(),initials);
+    assert.equal(await mark.getAttribute("aria-hidden"),"true");
+    assert.ok((await card.ariaSnapshot()).includes('button "'+accessibleStart));
+  }
+  await open();
+  for(const [person,initials] of people)await avatar(p.locator(`#people [data-member="${person.id}"]`),".avatar",initials,person.name+" ");
+  await p.click("#workspace-work");await p.waitForSelector("#shared-activity #jobs button");
+  for(const [person,initials] of people){
+    const row=p.locator(`#timeline [data-member="${person.id}"]`);
+    await avatar(row,".avatar",initials,(await row.locator("strong").textContent())+" "+person.name);
+    const work=p.locator(`#jobs [data-member="${person.id}"]`);
+    await avatar(work,".avatar",initials,(await work.locator("strong").textContent())+" "+person.name);
+  }
+  await p.click("#show-chats");await p.waitForSelector("#rail-dms .rail-face");
+  for(const [person,initials] of people)await avatar(p.locator(`#rail-dms [data-thread="dm:${person.id}"]`),".rail-face",initials,person.name+'"');
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+  await p.click(`#rail-dms [data-thread="dm:${lead.id}"]`);
+  await p.waitForSelector("#messages article");
+  assert.equal(await p.textContent("#person"),lead.name);
+  assert.equal(await p.textContent("#chat-avatar"),"𠮷田");
+  assert.equal(await p.getAttribute("#chat-avatar","aria-hidden"),"true");
+  assert.deepEqual(posts,[]);
+});
+
 async function deskActions(p,...selectors){
   for(const selector of selectors){
     const item=p.locator(selector);await item.scrollIntoViewIfNeeded();

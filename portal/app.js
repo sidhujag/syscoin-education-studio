@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, departmentName, memberRole, matchesMember, rememberPosition } from "./ui.js";
+import { $, node, text, showProgress, departmentName, memberRole, matchesMember, avatarInitials, rememberPosition } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -630,7 +630,7 @@ function elapsed(t){
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":Math.floor(s/86400)+"d ago";
 }
 function avatar(p){
-  const face=node("span","avatar",p.name.split(/\s+/u).slice(0,2).map(s=>s[0]).join(""));
+  const face=node("span","avatar",avatarInitials(p.name));
   // The name is already part of the card. Initials and portraits are decorative.
   face.ariaHidden="true";
   return paintPortrait(face,p.portrait);

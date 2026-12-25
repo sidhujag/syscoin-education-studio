@@ -256,6 +256,7 @@ class _Relay:
         self._context_read=None
         self.recall_sources=set()
         self.recalled=False
+        self.recall_results={}  # Only exact source pins, not a second copy of call history.
         self.closed = False
         self.authority_lost = False
         self.caption_writer=False
@@ -494,7 +495,16 @@ class _Relay:
                         response=dict(type="function_call_output",call_id=call,output=output)
                         _result(response,item["name"]=="view_screen")
                         _bounded(response,_keys(self.grant),256*1024 if item["name"]=="view_screen" else 32768)
-                        await self.live.send(dict(type="response.item.create",item=response))
+                        event=dict(type="response.item.create",item=response)
+                        if (item["name"]=="local_recall" and isinstance(value,dict) and value.get("items")
+                                and (send_current:=getattr(self.live,"send_current_tool",None))):
+                            # Anam sends fresh Responses requests. Retain only the exact
+                            # admitted source pins, so its raw prior result can be qualified.
+                            if await send_current(event) is False:
+                                continue
+                            self.remember_recall(call,value,result)
+                        else:
+                            await self.live.send(event)
                         await self.live.send(dict(type="response.create"))
                     continue  # Tool args/results/response events stay worker-local.
                 data["event"] = nested
@@ -557,6 +567,30 @@ class _Relay:
             if final:
                 return
         raise RuntimeError("Missing Live receipt.")
+
+    def remember_recall(self,call,value,result):
+        page={"items":[{key:item[key] for key in ("id","source")} for item in value["items"]]}
+        ids={item["id"] for item in page["items"]}
+        self.recall_results[call]=(page,{key:pin for key,pin in result["pins"].items() if key in ids},
+                                   {key:pin for key,pin in result["shared"].items() if key in ids})
+        # The renderer's bounded conversation holds at most 96 groups.
+        if len(self.recall_results)>96:
+            self.recall_results.pop(next(iter(self.recall_results)))
+
+    def current_tool_results(self,ids):
+        """Fresh private renderer requests cannot resend withdrawn raw tool results."""
+        _require(self.grant.current())
+        recall=self.recall_results.copy()
+        native=ids-recall.keys()
+        visible=self.native.current_results(native) if self.native and native else set()
+        for call in ids & recall.keys():
+            page,pins,shared=recall[call]
+            current=self.grant.current_recall(page,pins,shared)
+            _require(current is not None)
+            if current==page:
+                visible.add(call)
+        _require(self.grant.current())
+        return visible
 
     async def _native_read(self,item):
         import json
@@ -894,8 +928,8 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         _require(first.type=="session.started")
         sid = _id(first.session.id)
         relay = _Relay(grant,live,speaker.send if private else send,names,sid,worker=speaker if private else None,native=native)
-        if native:
-            live.private_tool_context=native.current_results
+        if private:
+            live.private_tool_context=relay.current_tool_results
         attached=False
         try:
             await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)

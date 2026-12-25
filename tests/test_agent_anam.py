@@ -334,6 +334,73 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Check the native catalog.",str(self.requests[2]["input"]))
         self.assertEqual(checked,[{"t0"},{"t0"}])
 
+    async def test_signed_recall_reopens_source_before_each_fresh_renderer_request(self):
+        from tests.test_live_context_private import Context, accounts
+        from studio import agent_live, agent_messages
+        from unittest.mock import AsyncMock
+        f=Context(); f.setUp(); self.addCleanup(f.doCleanups)
+        room=f.f.room()
+        text="Unique Birch signed source content."
+        f.f.post(room,text)
+        retained="Another Birch source in the private owner DM."
+        f.f.dm(retained)
+        agent_messages.catch_up(f.agent,f.f.team.exchange)
+        grant=agent_live.Grant(accounts.KEYS[0],"model","","private","ticket",f.agent,f.agent,
+                               f.grant._cfg,f.grant._record,_media_json=json.dumps(MEDIA))
+        self.enterContext(patch.object(agent_live.Grant,"observer_current",return_value=True))
+        self.enterContext(patch.object(agent_live.Grant,"current",return_value=True))
+        self.enterContext(patch.object(agent_live.Grant,"settle"))
+        args=json.dumps(dict(query="Birch",cursor="",open=[]))
+        raw=grant.local_recall(args)
+        self.assertIn(text,str(raw))
+        self.assertIn(retained,str(raw))
+        self.assertEqual(grant.current_recall(raw["result"],raw["pins"],raw["shared"]),raw["result"])
+        await self.start()
+        self.replies.extend([[dict(tool(),name="local_recall",arguments=args)],["I checked Birch."],[],[]])
+        browser=AsyncMock()
+        relay=agent_live_sdk._Relay(grant,self.live,browser,{"local_recall"},self.session.session_id,
+                                   worker=NS(output_pcm=AsyncMock()))
+        self.live.private_tool_context=relay.current_tool_results
+        task=asyncio.create_task(relay.outgoing())
+        async def stop():
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+        self.addAsyncCleanup(stop)
+        async def request_count(count):
+            await until(lambda:task.done() or len(self.requests)==count and self.live.reply.done())
+            if task.done(): await task
+        await self.hear("Check Birch.")
+        await request_count(2)
+        self.assertIn(text,str(self.requests[1]["input"]))
+        self.assertNotIn(text,str(relay.recall_results))
+        # Actual renderer-emitted prior speech remains private call history;
+        # a revoked raw lookup is not mistaken for already spoken words.
+        self.session.tone()
+        await until(lambda:self.live.said)
+        await self.session.words("spoken","I checked Birch.",role="persona")
+        self.session.tone(25,silent=True)
+        await until(lambda:any(row.get("role")=="assistant" for group in self.live.history for row in group))
+        await self.hear("What else?",key="second")
+        await request_count(3)
+        self.assertIn(text,str(self.requests[2]["input"]))
+        # Remove the original signed audience, not just a mocked cache bit.
+        f.f.act("remove_group",members=[f.f.actor],group_id=room,revision=1)
+        current=grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+        self.assertNotIn(text,str(current))
+        self.assertIn(retained,str(current))
+        await self.hear("A new question.",key="third")
+        await request_count(4)
+        self.assertNotIn(text,str(self.requests[3]["input"]))
+        self.assertNotIn(retained,str(self.requests[3]["input"]))
+        # The exact still-current source remains independently available;
+        # withholding an old raw result does not delete any valid observation.
+        self.assertIn(retained,str(grant.current_recall(raw["result"],raw["pins"],raw["shared"])))
+        self.assertIn("Check Birch.",str(self.requests[3]["input"]))
+        self.assertIn("I checked Birch.",str(self.requests[3]["input"]))
+        self.assertIn("Original private tool result is no longer available.",str(self.requests[3]["input"]))
+        self.assertNotIn(text,str(browser.await_args_list))
+        self.assertEqual(len(self.requests),4)
+
     async def test_optional_private_tool_result_cannot_cross_interrupted_turn(self):
         await self.start()
         action=dict(tool(),name="studio_native",arguments='{"choice":"catalog"}')

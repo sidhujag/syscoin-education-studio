@@ -413,6 +413,45 @@ class Context(TestCase):
             self.assertFalse(grant.context_access({"studio_chat"}))
             self.assertIsInstance(grant.live_tool("local_recall","denied",json.dumps(dict(query="Atlas",cursor="",open=[])))["result"],str)
 
+    def test_recall_source_withdrawn_during_observer_does_not_return_raw_item(self):
+        import json
+        room=self.f.room()
+        self.f.post(room,"Birch source removed during voice observer.")
+        agent_messages.catch_up(self.agent,self.f.team.exchange)
+        grant=agent_live.Grant(accounts.KEYS[0],"model","","private","ticket",self.agent,self.agent,
+                               self.grant._cfg,self.grant._record)
+        with patch.object(agent_live.Grant,"observer_current",return_value=True),patch.object(agent_live.Grant,"current",return_value=True):
+            raw=grant.local_recall(json.dumps(dict(query="Birch",cursor="",open=[])))
+            self.assertTrue(raw["result"]["items"])
+            def observer():
+                self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+                return True
+            with patch.object(agent_live.Grant,"observer_current",side_effect=observer):
+                value=grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+            self.assertEqual(value["items"],[])
+
+    def test_recall_result_pins_reopen_current_local_source_without_copying_body(self):
+        import json
+        from studio import agent_live_sdk
+        self.f.dm("A retained Cedar source.")
+        agent_messages.catch_up(self.agent,self.f.team.exchange)
+        grant=agent_live.Grant(accounts.KEYS[0],"model","","private","ticket",self.agent,self.agent,
+                               self.grant._cfg,self.grant._record)
+        with patch.object(agent_live.Grant,"observer_current",return_value=True),patch.object(agent_live.Grant,"current",return_value=True):
+            raw=grant.local_recall(json.dumps(dict(query="Cedar",cursor="",open=[])))
+            value=grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+            self.assertEqual(len(value["items"]),1)
+            relay=agent_live_sdk._Relay(grant,None,None,set(),"fixture",worker=object())
+            relay.remember_recall("r1",value,raw)
+            self.assertEqual(relay.current_tool_results({"r1"}),{"r1"})
+            self.assertNotIn("A retained Cedar source.",str(relay.recall_results))
+            self.agent.consume_observations([value["items"][0]["id"]],retain=False)
+            self.assertEqual(relay.current_tool_results({"r1"}),set())
+            # A current provider grant alone cannot restore a discarded raw source.
+            with patch.object(agent_live.Grant,"current",return_value=False):
+                with self.assertRaises(ValueError):
+                    relay.current_tool_results({"r1"})
+
 
 from unittest import IsolatedAsyncioTestCase
 

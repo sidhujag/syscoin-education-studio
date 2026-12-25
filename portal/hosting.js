@@ -52,7 +52,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   const recent=()=>active()&&fresh()&&Date.now()<freshUntil();
   const canView=()=>recent()&&settings();
   const cpu=peerCompute({freshUntil,settings,canView,followFocus,ready:()=>!inFlight&&canView(),
-    send:fields=>{hideInvitation();return request("assembly",{batch:team.batch,...fields});}});
+    send:(fields,beforeInspect)=>{hideInvitation();return request("assembly",{batch:team.batch,...fields},beforeInspect);}});
   const say=message=>text("assembly-message",message);
   const address=$("invite-address"), suggestion=$("invite-proposal"), invitations=$("email-invitations");
   const message=$("invite-message"), send=$("email-send");
@@ -556,7 +556,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       target?.focus({preventScroll:true});
     });
   }
-  async function request(kind="read",body=null){
+  async function request(kind="read",body=null,beforeInspect){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
     const restore=captureInvitationFocus(kind,body);
@@ -612,6 +612,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
           const {inspection,...updated}=result||{};
           if(!recent()||!settings()||updated.state!=="active"||updated.batch!==body.batch||
              !updated.compute||body.action==="compute_inspect"&&!inspection)throw Error();
+          if(body.action==="compute_inspect")beforeInspect?.();
           showTeam(updated);
           return inspection;
         }else if(body?.founder||body?.action.startsWith("succession_")){
@@ -638,6 +639,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }catch(err){
       if(call!==generation||!active())return;
       reader?.beforeApply();
+      if(cpuAction&&body.action==="compute_inspect")beforeInspect?.();
       if(sharedAction){
         text("shared-notice",err.status===409?"Shared work changed. Refresh to review it.":
           "No confirmation received. Refresh before trying again.");

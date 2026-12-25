@@ -588,6 +588,30 @@ def _live_receipt(scope, prior):
     return prior
 
 
+def _publish_roots(scope, item, signed):
+    if not signed or not isinstance(item,dict):
+        return None
+    if item.get("kind")=="opportunity" and "target" not in item:
+        return []
+    if item.get("kind")!="contribution":
+        return None
+    # A contribution uses its own opportunity and that branch's prior
+    # versions. Keep malformed or cross-branch references on the original
+    # validation path, including the original conflict/error distinction.
+    target = item.get("target")
+    related = [item[k] for k in ("fork","replaces") if k in item]
+    if any(type(k) is not int or not 0<k<2**63 for k in (target,*related)):
+        return None
+    if not scope.db.execute("""SELECT 1 FROM org_peer_entries
+        WHERE id=? AND goal=? AND kind='opportunity'""",(target,scope.goal)).fetchone():
+        return None
+    if any(not scope.db.execute("""SELECT 1 FROM org_peer_entries
+        WHERE id=? AND goal=? AND kind='contribution' AND target=?""",
+        (key,scope.goal,target)).fetchone() for key in related):
+        return None
+    return [target]
+
+
 def _write(scope, principal, data, *, signed=False):
     if data.get("grant")!=scope.grant:
         raise store.Conflict("Refresh the current goal and role before contributing.")
@@ -614,10 +638,7 @@ def _write(scope, principal, data, *, signed=False):
         if (not signed and isinstance(item,dict)
                 and (item.get("kind")=="evidence" or item.get("format")=="tool")):
             raise ValueError("Use the method's personal runner for this receipt.")
-        # A new root has no existing task, contribution or receipt to
-        # project. Keep targeted or malformed records on their original path.
-        roots = [] if signed and isinstance(item,dict) and item.get("kind")=="opportunity" and "target" not in item else None
-        result = Board(scope,opportunities=roots).add(item)
+        result = Board(scope,opportunities=_publish_roots(scope,item,signed)).add(item)
     elif signed and data.get("action")=="review_tool":
         base = ("action","grant","operation","target","stamp","decision")
         value = data.get("decision")

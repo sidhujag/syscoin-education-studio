@@ -226,6 +226,7 @@ def _notes(db, actor, query, vector, limit, *, ids=None, search=None):
         return (exact, len(hits), score, created, ident), (score, created, ident, exact)
 
     def retain(item, exact, score, hits, semantic=None):
+        item["_exact_title"] = exact
         title_rank, score_rank = ranks(item, exact, score, hits, semantic)
         entry = (title_rank, item, hits)
         keep(by_title, entry)
@@ -309,8 +310,9 @@ def _notes(db, actor, query, vector, limit, *, ids=None, search=None):
     representatives = best_weighted if hybrid else best_terms
     candidates = [(item,hits) for _,item,hits in sorted(representatives.values(),reverse=True)]
     page = knowledge.covered_page(ordered,candidates,limit,
-                                  exact=lambda item: title_key(item["title"]) == topic)
+                                  exact=lambda item: item["_exact_title"])
     def projected(item):
+        item.pop("_exact_title",None)
         if search is not None and (fields:=item.pop("_search",{})):
             search[item["id"]]=fields
         return item

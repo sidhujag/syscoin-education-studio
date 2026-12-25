@@ -275,9 +275,10 @@ class Recovery(Workers):
 
 @skipUnless(agent_wasm.engine_path(), "Requires the tools extra.")
 class Collaboration(Workers):
-    def _tested_own_method(self, *, postgres):
+    def _tested_own_method(self, *, postgres, cases=None):
         self.start(postgres=postgres)
-        self.approve(0,"offline-own",[diagnostic("offlineCase")],examples=TRAIN)
+        cases=cases or [diagnostic("offlineCase")]
+        self.approve(0,"offline-own",cases,examples=TRAIN,batches=len(cases)+1)
         self.assertEqual([self.tick(0),self.tick(0)],["ready","ready"])
         before=self.report(0,"offline-own")
         self.assertEqual(kinds(before),["model","create"])
@@ -320,6 +321,45 @@ class Collaboration(Workers):
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
     def test_own_tested_method_continues_offline_then_shares_once_postgres(self):
         self._offline_own(postgres=True)
+
+    def _remaining_offline_cases(self, *, postgres):
+        names=("firstCase","offlineCase","thirdCase")
+        self._tested_own_method(postgres=postgres,cases=[diagnostic(n) for n in names])
+        def offline(packet):
+            if packet["action"]!="presence":
+                self.fail("An already-authorized private case needs no board request.")
+            raise TimeoutError("No Studio connection.")
+        before=len(self.packets)
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as sandbox:
+            self.assertEqual([self.tick(0),self.tick(0,offline),self.tick(0)],["ready"]*3)
+            mid=self.report(0,"offline-own")
+            self.assertEqual(mid["answers"],{str(i):name for i,name in enumerate(names)})
+            self.assertEqual((mid["model_calls"],mid["tool_calls"],sandbox.call_count),(1,4,3))
+            self.assertEqual(len(self.packets),before)
+            final=self.finish(0,"offline-own")
+            self.assertEqual(kinds(final),["model","create","own","own","own"])
+            self.assertEqual(sandbox.call_count,3)
+            self.assertGreater(final["posted"],0)
+        self.assertEqual([r["kind"] for r in self.published()],["opportunity","contribution"])
+        self.assertEqual(self.tick(0),"idle")
+        pilot._reconcile(self.team,0,final["attempts"])
+
+    def test_remaining_private_cases_precede_optional_publication(self):
+        self._remaining_offline_cases(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_remaining_private_cases_precede_optional_publication_postgres(self):
+        self._remaining_offline_cases(postgres=True)
+
+    def test_later_private_case_failure_does_not_publish_a_disproved_method(self):
+        cases=[diagnostic("firstCase"),dict(diagnostic("secondCase"),output="Different result")]
+        self._tested_own_method(postgres=False,cases=cases)
+        result=self.finish(0,"offline-own")
+        self.assertEqual(kinds(result),["model","create","own","own"])
+        self.assertEqual(result["answers"],{"0":"firstCase"})
+        self.assertFalse(result["attempts"][-1]["ok"])
+        self.assertEqual((result["model_calls"],result["tool_calls"],result["posted"]),(1,3,0))
+        self.assertFalse(self.published())
 
     def _offline_own_rollback(self, *, postgres):
         author=self._tested_own_method(postgres=postgres)

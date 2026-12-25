@@ -539,18 +539,6 @@ def request(db,actor,now,reference,action,*,owner,through=None):
     return {"accepted":True,"status":text}
 
 
-def with_answer(receipt, separate, *, limit=2000):
-    """Append only the independent answer. A generated report cannot override a receipt."""
-    if separate and isinstance(separate,str):
-        try:
-            extra=store.clean(separate[:max(0,limit-len(receipt)-2)],limit,"additional answer",optional=True)
-            if extra and extra!=receipt:
-                return receipt+"\n\n"+extra
-        except ValueError:
-            pass
-    return receipt
-
-
 def _checks(context):
     checks={m["id"]:m["sender"] for m in context.get("messages",())
             if m.get("kind")=="handoff" and m.get("body") and not m.get("held_event")}
@@ -566,31 +554,6 @@ def _status(db,actor,now,info,*,deciding=False):
     if state=="decide":
         state="out" if deciding else "disconnected"
     return "My current Meet status is "+state+"."
-
-
-def private_answer(db,actor,now,context,result,mail,receipt):
-    """A status answer belongs to the check it answers, never the entire outgoing batch."""
-    ref=mail.get("attendance_for")
-    text=store.clean(mail["body"],1200,"message",optional=ref is not None)
-    if ref is not None:
-        checks=_checks(context)
-        if (not context.get("meet") or checks.get(ref)!=mail["to"]
-                or ref not in mail.get("answering",[ref])):
-            raise ValueError("Choose the attendance question from this colleague.")
-        status=_status(db,actor,now,context["meet"])
-        return with_answer(status,text,limit=1200)
-    # A status flag without a check ID can only answer a single colleague
-    # on an exclusive turn. Never infer a destination in a mixed batch.
-    if (not receipt or not result.get("meet_status") or context.get("group_request")
-            or context.get("owner_followups") or context.get("voice_request")
-            or any(m.get("sender")=="owner" for m in context.get("messages",()))
-            or sum(m.get("to")==mail["to"] for m in result["messages"])!=1
-            or any("attendance_for" in m for m in result["messages"])):
-        return text
-    checks=_checks(context)
-    if set(checks.values())=={mail["to"]} and checks.keys() & set(mail.get("answering",checks)):
-        return with_answer(receipt,result.get("other_answer"),limit=1200)
-    return text
 
 
 def apply(db,actor,now,context,result):

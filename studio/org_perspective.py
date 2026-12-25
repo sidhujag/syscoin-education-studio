@@ -1,41 +1,5 @@
-"""An individual's changing interpretation of events. History stays at the source.
-
-One private, versioned note holds each thought. The extra row links it to a
-particular experience, its prior interpretation, and the person's priorities.
-"""
-import re
-import unicodedata
-
+"""Read archived personal interpretations and their exact evidence links."""
 from . import org_knowledge, org_store as store
-
-KINDS = ("belief", "goal", "relationship", "place", "interest", "insight", "question")
-ATTENTION = ("core", "active", "background")
-CONFIDENCE = ("tentative", "likely", "confident")
-INSTRUCTIONS = """
-Choose what stays in your private memory. Use "" to skip, a short string for a lesson
-(≤900), or an object for a new or changed perspective. Give a stable subject (≤90),
-thought (≤450), why (≤260) and replaces (your prior note ID or 0). Use core for a lasting
-principle, active for a current priority, background for later recall. Cite this turn's
-message:ID, post:ID, work:ID, milestone:ID, task:ID or voice:NOTE from recent_dialogue
-as evidence, or "" for personal reflection. Impressions can change and never establish
-another person's testimony. Include no private quotes or access details."""
-
-_SCHEMA = """CREATE TABLE IF NOT EXISTS org_perspectives(
-    note_id INTEGER PRIMARY KEY REFERENCES org_notes(id),
-    member_id TEXT NOT NULL REFERENCES org_members(id),
-    turn_id INTEGER UNIQUE NOT NULL REFERENCES org_turns(id),
-    category TEXT NOT NULL, topic TEXT NOT NULL, attention TEXT NOT NULL,
-    confidence TEXT NOT NULL, evidence TEXT NOT NULL, changed_from INTEGER REFERENCES org_notes(id)
-)"""
-
-
-def schema():
-    from .org_brain import _choice, _object
-    text = {"type": "string"}
-    return {"anyOf": [text, _object(
-        kind=_choice(*KINDS), subject=text, thought=text, why=text,
-        attention=_choice(*ATTENTION), confidence=_choice(*CONFIDENCE),
-        evidence=text, replaces={"type":"integer"})]}
 
 
 def installed(db):
@@ -89,7 +53,7 @@ def link_results(db,context,result,after,reflection,lesson,origin):
                                (store.compact(notes),)):
         jobs=set(org_review_links.copied(db,context,body))
         jobs.update(org_review_links.copied(db,context,title))
-        # record() already linked an explicit citation. A different finding
+        # The historical explicit citation was already linked. A different finding
         # copied verbatim still has its own source, even in a mixed note.
         if key!=cited:
             jobs.update(set(org_sessions._numbers(body)) & (returned|offered|shared))
@@ -100,109 +64,6 @@ def link_results(db,context,result,after,reflection,lesson,origin):
                        AND note IS NOT NULL AND id IN (SELECT value FROM json_each(?))""",
                        (store.compact(sorted(jobs)),)))
         org_knowledge.depends_on(db,key,sources)
-
-
-def _evidence(context, value):
-    if value == "":
-        return ""
-    match = re.fullmatch(r"(message|post|work|milestone|task|voice):([1-9]\d{0,16})",value)
-    if not match:
-        return None
-    kind, ident = match[1],int(match[2])
-    if kind=="voice":
-        return value if any(m.get("note")==ident and m.get("text")
-                            for m in context.get("recent_dialogue",())) else None
-    if kind=="task":
-        returned,offered=_task_ids(context)
-        return value if ident in returned or ident in offered else None
-    work = context.get("my_work",{})
-    groups = context.get("group_chats",())
-    choices = {
-        "message": [*context.get("messages",()),*context.get("direct_history",())],
-        "post": [p for group in groups for k in ("posts","earlier") for p in group[k]],
-        "work": [*work.get("mine",()),*work.get("also_attached",()),work.get("inspect")],
-        "milestone": context.get("practice",()),
-    }
-    for item in choices[kind]:
-        if not item or item.get("id") != ident:
-            continue
-        if kind in ("post","message") and not item.get("body"):
-            continue
-        return value
-    return None
-
-
-def record(db, who, turn, now, value, context, trace, *, reader=False):
-    """Only change one's own current thought, and only on evidence actually seen."""
-    member = who["id"]
-    kind, attention, confidence = value["kind"], value["attention"], value["confidence"]
-    if kind not in KINDS or attention not in ATTENTION or confidence not in CONFIDENCE:
-        return None
-    subject = store.clean(value["subject"],100,"thought subject")
-    thought = store.clean(value["thought"],500,"thought")
-    why = store.clean(value["why"],280,"reason for change")
-    evidence = _evidence(context,value["evidence"])
-    if evidence is None:
-        return None
-    source_ids=[]
-    if evidence.startswith("voice:"):
-        ident=int(evidence.split(":")[1])
-        if (not any(family=="note" and key==ident for family,key,*_ in trace)
-                or not db.execute("""SELECT 1 FROM org_notes WHERE id=? AND member_id=?
-                    AND withdrawn_at IS NULL AND superseded_by IS NULL""",(ident,member)).fetchone()):
-            return None
-        source_ids.append(ident)
-    elif evidence.startswith("work:"):
-        from . import org_review_links
-        events=org_review_links.work_events(db,[int(evidence.split(":")[1])])
-        source_ids.extend(source for _,_,source in org_review_links.links(db,events))
-    elif evidence.startswith(("message:","post:")):
-        from . import org_review_links
-        source_ids.extend(source for _,_,source in org_review_links.links(db,[int(evidence.split(":")[1])]))
-    elif evidence.startswith(("task:","milestone:")):
-        task=int(evidence.split(":")[1])
-        if evidence.startswith("milestone:"):
-            row=db.execute("SELECT reference FROM org_milestones WHERE id=? AND member_id=? AND kind='verified'",
-                           (task,member)).fetchone()
-            task=row[0] if row else None
-        if task:
-            row=db.execute("""SELECT n.id FROM org_sessions s JOIN org_notes n ON n.id=s.note
-                WHERE s.id=? AND s.state='completed' AND n.superseded_by IS NULL AND n.withdrawn_at IS NULL""",
-                (task,)).fetchone()
-            if not row:
-                return None
-            source_ids.append(row[0])
-    if reader:
-        from .org_readers import _neutral
-        if not all(_neutral(part) for part in (subject,thought,why)):
-            return None
-    replaces = store.integer(value["replaces"],0,2**63-1,"prior memory")
-    topic = " ".join(unicodedata.normalize("NFKC",subject).casefold().split())
-    db.execute(_SCHEMA)
-    db.execute("""CREATE INDEX IF NOT EXISTS org_perspective_member
-        ON org_perspectives(member_id,category,topic,note_id DESC)""")
-    prior = db.execute("""SELECT p.note_id,n.body,p.confidence,p.attention FROM org_perspectives p
-        JOIN org_notes n ON n.id=p.note_id WHERE p.member_id=? AND p.category=? AND p.topic=?
-        AND n.superseded_by IS NULL AND n.withdrawn_at IS NULL ORDER BY p.note_id DESC LIMIT 1""",
-        (member,kind,topic)).fetchone()
-    if replaces != (prior[0] if prior else 0):
-        return None
-    if replaces and not any(family=="note" and key==replaces for family,key,*_ in trace):
-        return None
-    title = f"{kind.capitalize()} · {subject}"
-    label = "My impression" if kind=="relationship" else "My view"
-    body = f"{label} ({confidence}) · {thought}\n{why}"
-    if prior and (body,confidence,attention)==tuple(prior)[1:]:
-        return prior[0]
-    source = f"Personal reflection · {turn}"
-    if replaces:
-        note = org_knowledge.supersede(db,replaces,title=title,body=body,source=source,now=now)
-    else:
-        note = store.remember(db,now,member,"personal",who,"note",title,body,source)
-    db.execute("INSERT INTO org_perspectives VALUES(?,?,?,?,?,?,?,?,?)",
-               (note,member,turn,kind,topic,attention,confidence,evidence,replaces or None))
-    org_knowledge.depends_on(db,note,source_ids)
-    return note
 
 
 def foreground(db, member):

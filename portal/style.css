@@ -791,7 +791,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-work button{padding:6px 10px;font-size:13px}
 .shelf-list[data-category=media]{display:grid;gap:6px;grid-template-columns:repeat(auto-fill,minmax(min(100%,88px),1fr));margin-top:10px}
 .shelf-list[data-category=media] .shelf-entry{padding:0;border:0}
-.shelf-list[data-category=media] .shelf-jump{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-align:center}
+.shelf-list[data-category=media] .shelf-jump{white-space:normal;overflow-wrap:anywhere;text-overflow:clip;overflow:hidden;text-align:center}
 .shelf-list[data-category=media] .shelf-save{flex:none;width:30px;font-size:18px;color:var(--mint)}
 @media(any-pointer:coarse){
   .shelf-list[data-category=media]{grid-template-columns:repeat(auto-fill,minmax(min(100%,96px),1fr))}

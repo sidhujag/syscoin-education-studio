@@ -28,17 +28,14 @@ class PublicEvidence(TestCase):
         self.f.update("UPDATE org_control SET enabled=1")  # historical data only
         p.ready("x")
 
-    def draft(self,copy=QUOTE,*,context=None,prior=0,expected="review"):
+    def draft(self,copy=QUOTE,*,context=None,prior=0):
         with store.database(self.f.path,write=True) as db:
-            who=store.member(db,"marketing")
             c=dict(self.context if context is None else context)
-            org_public.offer(db,who,c,{"properties":{},"required":[]},self.f.now)
-            result=org_public.apply(db,who,c,dict(public_post=dict(
-                action="correct" if prior else "draft",post_id=prior,stage="guide",provider="x",
-                source=social.SOURCE,copy=copy,digest="")),self.f.now)
-            self.assertIn(expected,result)
+            previous=db.execute("SELECT * FROM org_public_posts WHERE id=?",(prior,)).fetchone() if prior else None
+            citations=org_reference_sources.quotations(db,c,previous,copy=copy,source=social.SOURCE)
+            ident=social.historical_post(db,self.f.now,prior=prior,body=copy,citations=citations)
         self.public.http.request.assert_not_called()
-        return self.public.view()["posts"][0]
+        return next(post for post in self.public.view()["posts"] if post["id"]==ident)
 
     def correct(self):
         with store.database(self.f.path,write=True) as db:
@@ -58,16 +55,10 @@ class PublicEvidence(TestCase):
 
     def test_superseded_during_review_blocks_exact_approval(self):
         post=self.draft()
-        with store.database(self.f.path,write=True) as db:
-            who=store.member(db,"coordinator")
-            context={}
-            org_public.offer(db,who,context,{"properties":{},"required":[]},self.f.now)
-            self.assertEqual(context["post_reviews"][0]["digest"],post["digest"])
+        self.assertIsNotNone(self.public.authorized(post))
         self.correct()
-        with store.database(self.f.path,write=True) as db:
-            result=org_public.apply(db,who,context,dict(public_post=dict(action="approve",post_id=post["id"],
-                stage="guide",provider="x",source=social.SOURCE,copy="",digest=post["digest"])),self.f.now+2)
-            self.assertIn("held",result.lower())
+        self.assertIsNone(self.public.authorized(post))
+        self.assertEqual(self.public.view()["posts"][0]["state"],"held")
         self.public.http.request.assert_not_called()
 
     def test_approved_historical_copy_is_held_but_independent_sentence_remains_current(self):
@@ -116,7 +107,9 @@ class PublicEvidence(TestCase):
         self.f.restart()
         current,=self.public.view()["posts"]
         self.assertEqual((current["state"],current["digest"]),("unknown",post["digest"]))
-        self.draft("A different educational idea.",context={},expected="held")
+        from studio import cloud_public
+        with self.assertRaises(ValueError):
+            cloud_public.edit(self.public.s,dict(action="draft",copy="A different educational idea."))
         self.assertEqual(len(self.public.view()["posts"]),1)
         self.public.http.request.assert_not_called()
 

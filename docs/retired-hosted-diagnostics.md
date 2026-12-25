@@ -189,3 +189,27 @@ purged or migrated. Current shared DMs/groups, signed event replay, generic
 archive selection and restore remain covered. The old keyword and staged
 poll-deletion tests now check non-selection, no cue change, exact historical
 restore, and the actual authenticated owner route and browser controls.
+
+The uncalled centrally generated publication and support-classification turns
+(`org_public.offer/apply/collect`, `org_public_support` generation and topic
+matching, `org_support_references`, and distribution/media authoring helpers)
+are retired. No current signed SDK, HTTP route, worker export, or scheduler
+calls those writers. Historical publication authorization, source/version and
+measurement reads, owner media export/withdrawal, manual Community reply
+identity/confirmation, account disconnect, and reconciliation of existing
+unknown delivery receipts remain.
+
+`test_org_public`, `test_org_public_evidence`, and `test_org_public_media`
+retain their 27 former test cases as explicit archived receipts and actual
+current authorization, render, source withdrawal, correction and budget
+checks; obsolete prompt-selection assertions no longer exercise nonexistent
+central authoring. `test_org_public_support`, `test_org_support_history`,
+`test_org_public_references`, `test_org_public_refresh`,
+`test_org_public_safeguards`, and `test_org_question_versions` preserve 12
+current manual/history cases (exact native reply and feedback, held records,
+account revisions, paging and old card references). The other 24 former
+support tests, including `test_org_support_language`, exercised the retired
+central keyword classifier, provider polling, offered copy, or generation
+of a new central brief. No stored records or database schemas are removed.
+Current actor-local external tools and signed Community remain independent;
+no provider is called by the historical test fixtures.

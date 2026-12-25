@@ -1,4 +1,4 @@
-import { $, node, button, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, button, elementPlacement, ownedReader, watchReaderScroll } from "./ui.js";
 
 const checks={observe:"Observe results",equal_output:"Match outputs",target:"Numeric target",
   meet_target:"Meet benchmark",miss_target:"Miss benchmark"};
@@ -436,8 +436,12 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         pending={...body,decision,version:at,request_id:crypto.randomUUID()};
         receiptDialog=modal;
       }
-      waiting=fields.disabled=save.disabled=cancel.disabled=true;
+      const origin=document.activeElement;
+      const reader=origin===save||fields.contains(origin)?ownedReader(origin,{port:body,current:()=>dialog===modal&&modal.open}):null;
       status.textContent="Saving…";
+      const lock=()=>{waiting=fields.disabled=save.disabled=cancel.disabled=true;};
+      if(reader)reader.park(status,lock);else lock();
+      status.tabIndex=0;
       try{
         const result=await api("research-scope",pending);
         if(dialog!==modal)return;
@@ -445,14 +449,16 @@ export function researchPanel({api,refresh,ready,version,memberName}){
            (item&&result.scope_id!==item.scope_id)||result.scope_revision!==(item?.scope_revision||0)+(verify?0:1)||
            (verify&&(result.job!==item.job||typeof result.accepted!=="boolean")))
           throw Error("Unconfirmed");
+        reader?.beforeApply();
         if(verify){
           status.textContent=result.accepted?"The saved receipts meet the confirmed terms.":
             "The saved receipts do not meet the confirmed terms. This work remains uncredited.";
-          waiting=cancel.disabled=false;save.hidden=true;cancel.textContent="Done";cancel.focus();
+          waiting=cancel.disabled=false;save.hidden=true;cancel.textContent="Done";reader?.handoff(cancel);
         }else modal.close();
         refresh();
       }catch(error){
         if(dialog!==modal)return;
+        reader?.beforeApply();
         if(error.status===409||error.status===403){
           save.textContent=caption;
           status.textContent=error.status===403?"Only the owner can edit research. Close this form and check your access.":
@@ -471,8 +477,9 @@ export function researchPanel({api,refresh,ready,version,memberName}){
           save.textContent="Check save";save.disabled=false;
         }
         waiting=cancel.disabled=false;
-        if(save.disabled)cancel.focus();
-        else if(pending)save.focus();
+        reader?.handoff(save.disabled?cancel:save);
+      }finally{
+        reader?.close();status.tabIndex=-1;
       }
     };
     document.body.append(modal);modal.showModal();

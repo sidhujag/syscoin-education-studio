@@ -29521,3 +29521,72 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+
+for(const width of [320,1180])for(const mode of ["generic correction","success","lost receipt","targeted refusal","conflict","newer reader","newer status","reader wheel","pending tab","amend correction"])test("Research final submit · current keyboard status "+mode+" at "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});await p.setViewportSize({width,height:340});user.briefing=true;
+ const verify=mode!=="amend correction",item={decision:verify?"verify":"assign",trial_rule:verify?{trial_check:"observe",minimum_executions:1}:null,
+   job:47,scope_id:4,scope_revision:3,author:"dev-1",title:"Measure reliability",brief:"Compare both systems",criterion:"Three runs of each must meet the target.",subjects:["Performance"],reviewer:"owner"};
+ let done=false;handlers.briefing=()=>({items:[],threads:[],retired:[],research:done?[]:[item],benchmarks:["sample one","sample two"]});
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),receipt={ok:true,scope_id:4,scope_revision:3,job:47,decision:"verify",accepted:width===320};
+ t.after(()=>held.resolve({status:400,error:"Synthetic validation"}));
+ handlers["research-scope"]=body=>{if(posts.length===1){started.resolve();return held.promise;}done=true;return receipt;};
+ await open("/#activity");await p.locator("#research-scopes > summary").click();await p.getByText(verify?"Review earlier evidence":"Amend scope",{exact:true}).click();
+ const modal=p.locator(".research-editor"),save=modal.locator("form > .buttons button[type=submit]"),cancel=modal.locator("form > .buttons button").last(),reason=modal.getByLabel("Reason for this decision"),status=modal.locator("form > .learn-message"),body=modal.locator(".review-body"),title=body.locator("h2");
+ if(verify){await modal.getByLabel("Compute evidence").selectOption("meet_target");await modal.getByLabel("sample one").selectOption("3");await modal.getByLabel("sample two").selectOption("3");}
+ await reason.fill("Original approval.");await reason.focus();await p.keyboard.press("Tab");
+ // Amend has an inline preview before the final action; use native sequential focus.
+ for(let i=0;i<6&&!await save.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+ const focus=target=>target.evaluate(el=>el===document.activeElement);
+ const hit=target=>target.evaluate(async el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&!!(await import("/ui.js")).elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+ assert.ok(await hit(save));
+ if(width===320&&mode==="success")await save.tap();else await p.keyboard.press("Enter");
+ await started.promise;await status.filter({hasText:"Saving"}).waitFor();
+ assert.ok(await hit(status));assert.equal(await status.getAttribute("tabindex"),"0");
+ assert.ok(await save.isDisabled()&&await cancel.isDisabled());assert.ok(await modal.locator("fieldset").evaluate(el=>el.disabled)&&await reason.isDisabled());
+ await p.keyboard.press("Escape");await p.keyboard.press("Enter");assert.ok(await modal.isVisible());assert.equal(posts.length,1);
+ let chosen;
+ if(mode==="newer reader"||mode==="newer status"){
+   await title[width===320?"tap":"click"]();assert.ok(await focus(title));
+   if(mode==="newer status"){await status[width===320?"tap":"click"]();assert.ok(await focus(status));}
+ }else if(mode==="pending tab"){
+   let left=false;for(let i=0;i<8;i++){
+     await p.keyboard.press("Tab");if(!await focus(status))left=true;else if(left)break;
+   }
+   assert.ok(left&&await hit(status),"The current pending status remains reachable by native Tab after a deliberate first blur");
+ }else if(mode==="reader wheel"){
+   const initial=await body.evaluate(el=>el.scrollTop),box=await body.boundingBox();assert.ok(initial>100);
+   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,-100);
+   await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop<=y-99,initial);
+   await p.waitForTimeout(100);chosen=await body.evaluate(el=>el.scrollTop);assert.ok(chosen<initial&&await focus(status));
+ }
+ if(mode==="success"){done=true;held.resolve(receipt);}
+ else if(mode==="lost receipt")held.resolve("drop");
+ else if(mode==="targeted refusal")held.resolve({status:400,code:"trial_rule",field:"benchmark_minimums",error:"Review the benchmark split."});
+ else if(mode==="conflict")held.resolve({status:409,error:"Assignment changed"});
+ else held.resolve({status:400,error:"Synthetic validation"});
+ if(mode==="success"){
+   await status.filter({hasText:/saved receipts/}).waitFor();assert.ok(await hit(cancel));assert.equal(await cancel.textContent(),"Done");assert.ok(await save.isHidden());
+ }else if(mode==="lost receipt"){
+   await status.filter({hasText:"Save unconfirmed"}).waitFor();assert.ok(await hit(save));assert.equal(await save.textContent(),"Check save");assert.ok(await reason.isDisabled());
+   await p.keyboard.press("Enter");await status.filter({hasText:/saved receipts/}).waitFor();assert.ok(await hit(cancel));assert.deepEqual(posts[0],posts[1]);
+ }else if(mode==="targeted refusal"){
+   await modal.getByText("Review the benchmark split.",{exact:true}).waitFor();assert.ok(await focus(modal.getByLabel("sample one")));assert.ok(await reason.isEnabled());
+ }else if(mode==="conflict"){
+   await status.filter({hasText:"assignment changed"}).waitFor();assert.ok(await hit(cancel));assert.ok(await save.isDisabled());
+ }else{
+   await status.filter({hasText:"Check the fields"}).waitFor();assert.ok(await reason.isEnabled()&&await save.isEnabled());
+   if(mode==="newer reader")assert.ok(await focus(title));else if(mode==="newer status"||mode==="pending tab")assert.ok(await focus(status));else assert.ok(await hit(save));
+   if(chosen!==undefined)assert.equal(await body.evaluate(el=>el.scrollTop),chosen);
+   if(mode==="generic correction"){
+     await reason.fill("Corrected approval.");await reason.focus();await p.keyboard.press("Tab");assert.ok(await hit(save));
+     await p.keyboard.press("Enter");await status.filter({hasText:/saved receipts/}).waitFor();assert.ok(await hit(cancel));
+     assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);assert.deepEqual(posts[1].body,{...posts[0].body,request_id:posts[1].body.request_id,reason:"Corrected approval."});
+   }
+ }
+ assert.equal(await status.getAttribute("tabindex"),"-1");assert.equal(await reason.inputValue(),mode==="generic correction"?"Corrected approval.":"Original approval.");
+ assert.equal(posts.length,["generic correction","lost receipt"].includes(mode)?2:1);
+ const first=posts[0];assert.equal(first.op,"research-scope");assert.equal(first.body.scope_revision,3);assert.equal(first.body.scope_id,4);assert.equal(first.body.member_id,"dev-1");assert.equal(first.body.reason,"Original approval.");
+ if(verify){assert.equal(first.body.decision,"verify");assert.equal(first.body.job,47);assert.deepEqual(first.body.trial_rule,{trial_check:"meet_target",minimum_executions:6,benchmark_minimums:{"sample one":3,"sample two":3}});}
+ else{assert.equal(first.body.decision,"amend");assert.deepEqual(first.body.subjects,["Performance"]);}
+});

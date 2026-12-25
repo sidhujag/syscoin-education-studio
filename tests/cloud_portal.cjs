@@ -7202,6 +7202,38 @@ for(const width of [320,1180])for(const mode of ["failure","mixed","newer row"])
 });
 
 
+for(const width of [320,1180])test("Pass20 passive Outcomes selection · unchanged detail stays connected beside revised study at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    board.studies=[{...board.studies[1],id:7,status:"inconclusive",title:"Archived lesson"}];
+    board.actions=[];board.targets=[];board.grants=[];
+    board.outcomes=Array.from({length:40},(_,i)=>({title:outcomeTitle(i),status:"verified",source:"receipt",detail:"Read-only educational outcome "+i}));
+  });
+  await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),summary=outcomeSummary(section,20);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;await ownOutcome(p,summary);
+  const selection=await summary.evaluate(el=>{
+    const row=el.parentElement,detail=row.querySelector("p"),selected=window.getSelection(),range=document.createRange();
+    range.selectNodeContents(detail);selected.removeAllRanges();selected.addRange(range);
+    window.outcomeOwned=row;window.outcomeDetail=detail;window.outcomeDetach=0;
+    const observer=new MutationObserver(records=>{
+      for(const entry of records)for(const removed of entry.removedNodes)
+        if(removed===row||removed.contains?.(row))window.outcomeDetach++;
+    });
+    observer.observe(row.parentElement,{childList:true,subtree:true});window.outcomeObserver=observer;
+    return selected.toString();
+  });
+  assert.equal(selection,"Read-only educational outcome 20");
+  late.resolve({...data,studies:data.studies.map(study=>({...study,title:"Updated archived lesson"}))});await waitOutcomeRefresh(p);
+  await section.getByText(/Updated archived lesson/).waitFor({state:"attached"});
+  const after=await summary.evaluate(el=>({same:el.parentElement===window.outcomeOwned,
+    detail:el.parentElement.querySelector("p")===window.outcomeDetail,open:el.parentElement.open,
+    selection:window.getSelection().toString(),detached:window.outcomeDetach}));
+  assert.deepEqual(after,{same:true,detail:true,open:true,selection,detached:0});
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="learning").length,beforeReads+1);
+});
+
 test("Learning · viewer never fetches owner data or sees the controls",async t=>{
   const {p,open,reads,posts}=await portal(t,{width:320,role:"viewer"});
   await open("/#activity");await p.clock.fastForward(5100);

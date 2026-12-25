@@ -416,6 +416,22 @@ function staticOutcomes(body,data,plan){
     !data.objectives?.length&&!(data.costs&&Object.keys(data.costs).length)&&body.childElementCount===plan.rows.length+1&&
     body.firstElementChild?.tagName==="H3"&&body.firstElementChild.textContent==="Outcomes";
 }
+// Keep an unchanged ordered outcome block physically attached while replacing
+// its surrounding report. Moving a selected row even to a temporary fragment
+// collapses the browser's actual text selection.
+function refreshOutcomeNeighbors(body,plan,next){
+  const first=plan.rows[0];
+  const rows=[...next.children],start=rows.findIndex(row=>outcomeKeys.has(row));
+  const end=start+plan.rows.length;
+  if(start<0||end>rows.length||rows.slice(start,end).some((row,i)=>outcomeKeys.get(row)!==outcomeKeys.get(plan.rows[i]))||
+     rows.slice(end).some(row=>outcomeKeys.has(row))||plan.rows.some((row,i)=>row.parentElement!==body||
+       (i>0&&plan.rows[i-1].nextElementSibling!==row)))return false;
+  const keep=new Set(plan.rows);
+  for(const row of [...body.children])if(!keep.has(row))row.remove();
+  for(const row of rows.slice(0,start))body.insertBefore(row,first);
+  for(const row of rows.slice(end))body.append(row);
+  return true;
+}
 function studies(body,data,people,commit,now,ask,previousOutcomes=[]){
   const current=[],history=[];
   for(const item of data.studies){
@@ -779,8 +795,16 @@ function section(box,draw,{api,expires,members,owner,ask}){
     const outcomes=reading?outcomePlan(body,data.outcomes):null;
     stale=false;dirty=false;
     if(!staticOutcomes(body,data,outcomes)){
-      body.replaceChildren();
-      draw(body,data,people,commit,now,ask,outcomes?.rows);
+      let retained=false;
+      if(outcomes?.same&&outcomes.rows.length){
+        const next=node("div");
+        draw(next,data,people,commit,now,ask);
+        retained=refreshOutcomeNeighbors(body,outcomes,next);
+      }
+      if(!retained){
+        body.replaceChildren();
+        draw(body,data,people,commit,now,ask,outcomes?.rows);
+      }
     }
     if(openStudies){
       let studySummary=null;
@@ -799,9 +823,9 @@ function section(box,draw,{api,expires,members,owner,ask}){
         }
       }
     }
-    if(focusedOutcome&&document.activeElement===document.body){
+    if(focusedOutcome&&(document.activeElement===document.body||document.activeElement===focused)){
       const target=focusedOutcome.isConnected?focusedOutcome.querySelector(":scope > summary"):box.querySelector(":scope > summary");
-      target.focus({preventScroll:true});
+      if(document.activeElement!==target)target.focus({preventScroll:true});
       if(revealOutcome&&document.activeElement===target){
         const prior=target.getBoundingClientRect();
         if(prior.top<0||prior.bottom>innerHeight||prior.left<0||prior.right>innerWidth){

@@ -498,12 +498,20 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(id)$("profile-toggle").setAttribute("aria-describedby","chat-member-key");
     else $("profile-toggle").removeAttribute("aria-describedby");
   }
-  function begin({title,sub,group=false,person=false,owner=true,independent=false,channel=false}){
-    active={title,group,owner,independent,channel};
+  function channelIdentity(title,identity){
+    if(!active?.group)return;
+    // A known collision belongs to this exact opened title, not a later
+    // rename or conversation. Paging the directory does not erase that fact.
+    if(active.title!==title){active.title=title;active.identity="";}
+    if(identity)active.identity=identity;
+    identifyContact(active.identity||"");
+  }
+  function begin({title,sub,group=false,person=false,owner=true,independent=false,channel=false,identity=""}){
+    active={title,group,owner,independent,channel,identity};
     media.setMode(channel?"channel":"none");
     $("attach").hidden=!media.available();
     text("person",title);text("sector",sub);$("sector").removeAttribute("title");
-    identifyContact("");
+    identifyContact(identity);
     paintPortrait($("chat-avatar"),null);
     text("chat-avatar",group?"#":avatarInitials(title));
     $("detail").classList.toggle("channel-chat",group);
@@ -895,7 +903,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
         phase||(!p.live&&p.working?"Working now":memberRole(p));
       text("sector",status);$("sector").title=status;
     }else if(active.independent){text("sector","Former member");$("sector").removeAttribute("title");}
-    identifyContact(detail?p.id:"");
+    identifyContact(active.group?active.identity||"":detail?p.id:"");
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);
     const activity=$("typing");
@@ -905,6 +913,6 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
         (focused.length===1?" is ":" are ")+action:"";
     if(activity.textContent!==line)activity.textContent=line;
   }
-  return {reset,begin,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,
+  return {reset,begin,channelIdentity,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,
           speaker:id=>{speaking=id;}};
 }

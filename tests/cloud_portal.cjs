@@ -29521,3 +29521,64 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+for(const width of [320,1180])test("Independent duplicate current channels identify exact destination "+width,async t=>{
+ const {p,start,handlers,rail,posts,reads}=await chatDesk(t,width);
+ const channels=[{id:7,title:"Release discussion",updated_at:now},{id:25,title:"Release discussion",updated_at:now-1},
+   {id:31,title:"Ordinary channel",updated_at:now-2}];
+ handlers.conversations=(_member,_before,_job,q)=>({channels:channels.filter(c=>c.title.toLowerCase().includes((q.get("search")||"").toLowerCase())),recent:["eng","coordinator"],before:null});
+ const seen=[];
+ handlers.conversation=thread=>{
+   seen.push(thread);const id=Number(thread.split(":")[1]);
+   return {thread,group:{id,title:channels.find(c=>c.id===id).title,revision:2,members:["eng","dev-1"]},
+      items:[{id:44+id,member_id:"eng",title:"Release discussion",thread,body:"Exact channel "+id,created_at:now-50}]};
+ };
+ await start();
+ assert.equal(await p.getByRole("button",{name:"Ordinary channel",exact:true}).count(),1);
+ const rows=channels.slice(0,2).map(c=>p.locator("#rail-channels [data-thread='group:"+c.id+"']"));
+ const names=[];for(const [i,r] of rows.entries()){await r.waitFor();names.push({text:await r.innerText(),ax:await r.ariaSnapshot(),title:await r.getAttribute("title")});assert.match(names[i].text,new RegExp("Channel #"+channels[i].id));assert.match(names[i].ax,new RegExp("Channel #"+channels[i].id));}
+ const headers=[];
+ for(const [i,r] of rows.entries()){
+   await r.press("Enter");await p.locator("#messages").getByText("Exact channel "+channels[i].id,{exact:true}).waitFor();
+   headers.push({title:await p.textContent("#person"),sub:await p.textContent("#sector"),identity:await p.locator("#chat-member-key").innerText()});
+   await p.fill("#draft","Exact draft "+channels[i].id);await rail();
+ }
+ console.log("CHANNEL_COLLISION",JSON.stringify({width,names,headers,seen}));
+ assert.equal(seen.length,2);assert.deepEqual(seen,["group:7","group:25"]);assert.deepEqual(posts,[]);
+ assert.notEqual(names[0].text,names[1].text);
+ assert.notEqual(names[0].ax,names[1].ax);
+ assert.notDeepEqual(headers[0],headers[1]);
+ assert.deepEqual(headers.map(h=>h.identity),["Channel #7","Channel #25"]);
+ await rows[0].press("Enter");await p.waitForFunction(()=>document.querySelector("#draft").value==="Exact draft 7");
+ assert.equal(await p.textContent("#chat-member-key"),"Channel #7");
+ await rail();await p.fill("#rail-search","Ordinary channel");await p.getByRole("button",{name:"Ordinary channel",exact:true}).waitFor();
+ await rows[0].waitFor({state:"detached"});
+ assert.equal(await p.textContent("#chat-member-key"),"Channel #7");
+ await p.fill("#rail-search","");await rows[0].waitFor();
+ channels[0].title="Revised release discussion";
+ await p.clock.fastForward(5200);await p.waitForFunction(()=>document.getElementById("person").textContent==="Revised release discussion");
+ assert.ok(await p.isHidden("#chat-member-key"));assert.equal(await p.inputValue("#draft"),"Exact draft 7");
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,568,1180])test("Chats channel collision · long current titles leave exact identity and composer reachable "+width,async t=>{
+ const {p,start,handlers,posts}=await chatDesk(t,width);
+ await p.setViewportSize({width,height:340});await p.emulateMedia({forcedColors:"active"});
+ const title="Cross-team curriculum research and source validation for the next release";
+ const channels=[{id:7,title,updated_at:now},{id:25,title:title.toUpperCase(),updated_at:now-1}];
+ handlers.conversations=()=>({channels,recent:["eng","coordinator"],before:null});
+ handlers.conversation=thread=>{
+   const id=Number(thread.split(":")[1]);return {thread,group:{id,title:channels.find(c=>c.id===id).title,revision:2,members:["eng","dev-1"]},items:[{id:44+id,member_id:"eng",body:"Exact "+id,created_at:now}]};
+ };
+ await start();
+ await p.locator("#rail-channels .rail-name,#rail-channels .rail-contact-detail,#person,#sector,#chat-member-key").evaluateAll(els=>els.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
+ const row=p.locator("#rail-channels [data-thread='group:25']"),label=row.locator(".rail-contact-detail");await row.focus();await label.scrollIntoViewIfNeeded();
+ const hit=el=>el.evaluate(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e;});
+ assert.equal(await label.innerText(),"Channel #25");assert.ok(await hit(label));
+ await row.press("Enter");await p.getByText("Exact 25",{exact:true}).waitFor();
+ const marker=p.locator("#chat-member-key");assert.equal(await marker.innerText(),"Channel #25");
+ assert.ok(await hit(marker));
+ assert.ok(await p.locator("#draft").evaluate(e=>{const r=e.getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight;}));
+ assert.ok(await p.locator("#messages").evaluate(e=>e.clientHeight>25));
+ assert.deepEqual(posts,[]);
+});

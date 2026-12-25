@@ -291,17 +291,22 @@ export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]
 export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).join(" · ");
 // Current roster presentation only: names can collide even after a search.
 // Show the existing role label, and the exact ID only if that also collides.
-export function memberDisambiguators(people){
+function labelDisambiguators(items,nameOf,detailOf,identityOf){
   const names=new Map(),roles=new Map(),key=s=>s.normalize("NFC").toLowerCase();
-  const roleKey=p=>JSON.stringify([key(p.name),key(memberRole(p))]);
-  const members=[...people];
-  for(const p of members){
-    const name=key(p.name),role=roleKey(p);
+  const roleKey=p=>JSON.stringify([key(nameOf(p)),key(detailOf(p))]);
+  const current=[...items];
+  for(const p of current){
+    const name=key(nameOf(p)),role=roleKey(p);
     names.set(name,(names.get(name)||0)+1);roles.set(role,(roles.get(role)||0)+1);
   }
-  return new Map(members.filter(p=>names.get(key(p.name))>1).map(p=>[p.id,
-    [memberRole(p),roles.get(roleKey(p))>1?p.id:""].filter(Boolean).join(" · ")||p.id]));
+  return new Map(current.filter(p=>names.get(key(nameOf(p)))>1).map(p=>[p.id,
+    [detailOf(p),roles.get(roleKey(p))>1?identityOf(p):""].filter(Boolean).join(" · ")||identityOf(p)]));
 }
+export const memberDisambiguators=people=>labelDisambiguators(people,p=>p.name,memberRole,p=>p.id);
+// Only the currently authorized title list is available, not its hidden or
+// off-page channels. A visible collision gets the exact existing room ID.
+export const channelDisambiguators=channels=>labelDisambiguators(channels,
+  c=>c.title.trim().replace(/\s+/gu," "),()=>"",c=>"Channel #"+c.id);
 // Display labels stay unchanged. Discovery tolerates accent, apostrophe and
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.

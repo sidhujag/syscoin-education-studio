@@ -9571,20 +9571,33 @@ for(const width of [320,1180]){
     assert.ok(await inspect.evaluate(el=>el===document.activeElement),await p.evaluate(()=>({focus:document.activeElement.textContent?.slice(0,80),tag:document.activeElement.tagName})));
   });
 }
-for(const width of [320,1180])test("Independent CPU expiry pressure · authority expiry during passive receipt read "+width,async t=>{
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of ["visible","deliberate scroll","deliberate focus"])test("Independent CPU expiry pressure · authority expiry during passive receipt read · "+mode+" "+width+"x"+height,async t=>{
  const f=await independentCPU(t,{width,existing:true,fresh:25}),{p,box,team,posts,reads}=f;
+ await p.setViewportSize({width,height});
  team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
- const inspect=box.getByText("Inspect #41",{exact:true});await inspect.focus();
- assert.ok(await inspect.isEnabled());
+ const inspect=box.getByText("Inspect #41",{exact:true});
+ await inspect.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const bounds=el=>{const r=el.getBoundingClientRect();return {id:el.id,text:el.textContent,top:r.top,bottom:r.bottom,left:r.left,right:r.right,y:scrollY,w:innerWidth,h:innerHeight,focus:el===document.activeElement,hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};};
+ const before=await inspect.evaluate(bounds);assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
  const count=reads.filter(r=>r==="assembly").length;
- const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve(team));
+ f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
  const tick=p.clock.fastForward(16100);await started.promise;
+ const locked=await inspect.evaluate(bounds);
+ if(mode==="deliberate scroll")await p.evaluate(()=>scrollTo(0,0));
+ if(mode==="deliberate focus")await p.locator("#sharing-title").focus();
  await p.clock.setSystemTime(new Date((now+30)*1000));team.email.invites[0].delivery="sent";
+ const priorApply=await inspect.evaluate(bounds);
+ if(mode==="deliberate scroll")assert.ok(priorApply.y<before.y-10&&priorApply.top>priorApply.h,JSON.stringify({before,priorApply}));
+ if(mode==="deliberate focus")assert.ok(await p.isVisible("#sharing-title:focus"));
  pending.resolve(team);await tick;await p.waitForSelector("#hosting-refresh:enabled");
  assert.ok(await inspect.isDisabled());assert.deepEqual(posts,[]);assert.equal(reads.filter(r=>r==="assembly").length,count+1);
- const focus=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,text:document.activeElement.textContent?.slice(0,100)}));
- assert.ok(await p.isVisible("#hosting-confirm a:focus"),JSON.stringify(focus));
+ const safe=p.locator("#hosting-confirm a");const after=await safe.evaluate(bounds);
+ const trace={before,locked,priorApply,after};
+ if(mode==="visible")assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.h&&after.left>=0&&after.right<=after.w,JSON.stringify(trace));
+ else if(mode==="deliberate scroll")assert.ok(after.focus&&Math.abs(after.y-priorApply.y)<4,JSON.stringify(trace));
+ else assert.ok(await p.isVisible("#sharing-title:focus"),JSON.stringify(trace));
 });
 for(const width of [320,1180])test("Independent CPU pressure · late failed inspection respects deliberate scroll "+width,async t=>{
  const f=await independentCPU(t,{width,existing:true}),{p,box,posts,reads}=f;

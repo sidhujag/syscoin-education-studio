@@ -69,11 +69,11 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   function captureFocus(){
     const prior=document.activeElement,key=actions.get(prior);
     const field=form.contains(prior)&&prior.matches("input,select,button");
-    if(!key&&!field)return ()=>{};
-    const bounds=prior.getBoundingClientRect(),at=field&&selectedField(prior),y=scrollY,stayed=followFocus(prior);
-    return current=>{
+    if(!key&&!field)return null;
+    const bounds=prior.getBoundingClientRect(),at=field&&selectedField(prior),stayed=followFocus(prior);
+    return (current,unchangedScroll)=>{
       if(!stayed()||!current||!owns(prior))return;
-      const reveal=inView(bounds)&&Math.abs(scrollY-y)<2;
+      const reveal=inView(bounds)&&unchangedScroll;
       // Freshness may expire while the control is disabled. Hand off only
       // to safe visible navigation, never an action that lost authority.
       if(!canView()){fallback($("hosting-confirm").querySelector("a"),reveal);return;}

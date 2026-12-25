@@ -479,6 +479,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     // itself already cleared the old view before capturing its request ID.
     if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
     inFlight=true;clearTimeout(timer);lock();
+    const cpuScroll=restoreCPU&&scrollY;let cpuUnmoved=false;
     const sharedAction=kind==="assembly"&&body.action==="access";
     const emailAction=kind==="assembly"&&body.action.startsWith("email_");
     const cpuAction=kind==="assembly"&&body.action.startsWith("compute_");
@@ -494,6 +495,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
           checkHost&&api("meet-host"),checkTeam&&api("assembly")
         ]);
         if(call!==generation||!active())return;
+        // Sample before applying the result. Scroll anchoring from a newly
+        // shown confirmation or reordered receipt is not a user scroll.
+        if(restoreCPU)cpuUnmoved=Math.abs(scrollY-cpuScroll)<2;
         if(checkHost){
           host=h.value;
           if(!host){toggle.hidden=true;pick.replaceChildren();text("host-summary","Refresh to check the Meet host.");}
@@ -569,7 +573,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
         if(active()&&(host?.slot||watching()))timer=setTimeout(()=>request("pulse"),15000);
       }
       const current=call===generation&&active();
-      restore?.(current);restoreCPU?.(current);restoreRead?.(current);
+      restore?.(current);restoreCPU?.(current,cpuUnmoved);restoreRead?.(current);
     }
   }
   toggle.onclick=()=>{

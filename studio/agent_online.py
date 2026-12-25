@@ -43,7 +43,9 @@ def _members(fleet, args, slots, host):
                 with agent.store() as db:
                     if agent_observation_turn.enabled(db,shared=True) or agent_memory.settings(db):
                         eligible[name]=None
-            except (OSError,ValueError,agent_cloud.StoreError):
+            except Exception:
+                # A damaged or unreadable slot cannot authorize a passive
+                # listener, but other slots keep their independent streams.
                 continue
     eligible.update(children)
     return eligible, host

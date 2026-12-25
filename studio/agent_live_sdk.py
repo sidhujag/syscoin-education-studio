@@ -12,7 +12,7 @@ import re
 import secrets
 import time
 
-from . import agent_model_pool, agent_store, client_dialogue, client_live, client_media
+from . import agent_model_pool, agent_store, client_dialogue, client_live, client_media, agent_call_memory
 
 MAX_PACKET = 2**20
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
@@ -247,19 +247,33 @@ class _Relay:
         self.recalled=False
         self.closed = False
         self.authority_lost = False
+        self.caption_writer=False
         self.captions=(asyncio.Queue(maxsize=64) if hasattr(grant,"remember_captions") and (
                        worker is not None or grant.context=="meet" or grant.context=="private"
                        and getattr(grant,"anam_account",None)) else None)
 
-    async def _caption(self,data):
+    async def _caption(self,data,*,renderer=False):
         if self.captions is None:
             return
         observed=int(time.time())
-        if self.draining or self.authority_lost or not await asyncio.to_thread(self.grant.current):
+        if (self.draining and not (renderer and self.caption_writer) or self.authority_lost
+                or not await asyncio.to_thread(self.grant.current)):
             return
         # Bound only the in-flight buffer; never evict an already received
         # caption merely because the encrypted local writer is slower.
         await self.captions.put((observed,data.copy()))
+
+    async def _renderer_caption(self,event):
+        # Only the local Anam adapter emits these observations. Never put
+        # provider-generated provisional text on the Meet or browser wire.
+        _require(event.type in (*agent_call_memory.RENDERER_OUTPUTS,client_live.OUTPUT_DRAFT)
+                 and bool(getattr(self.grant,"media",None))
+                 and type(event.start_ms) is type(event.end_ms) is int
+                 and 0<=event.start_ms<=event.end_ms<=86400000)
+        data=dict(type=event.type,event_id=_id(event.event_id),start_ms=event.start_ms,end_ms=event.end_ms,
+                  delta=agent_store.text(event.delta,8192,empty=True))
+        _bounded(data,_keys(self.grant))
+        await self._caption(data,renderer=True)
 
     async def _remember(self):
         while True:
@@ -382,6 +396,9 @@ class _Relay:
         if event.reason=="connection_lost" or getattr(event,"local_terminal",True) is not True:
             # A local adapter teardown is not evidence of a confirmed call end.
             self.authority_lost=True
+        if (not self.authority_lost and (output:=getattr(event,"local_output",None)) is not None):
+            _require(output.type in (agent_call_memory.OUTPUT_PARTIAL,agent_call_memory.OUTPUT_PROVIDER))
+            await self._renderer_caption(output)
         seconds = _seconds(event)
         await asyncio.to_thread(self.grant.settle,{"seconds":seconds} if seconds is not None else {"closed":True},final=True)
         self.closed = True
@@ -454,6 +471,10 @@ class _Relay:
                         await self.live.send(dict(type="response.create"))
                     continue  # Tool args/results/response events stay worker-local.
                 data["event"] = nested
+            elif kind in agent_call_memory.RENDERER_OUTPUTS or (
+                    kind==client_live.OUTPUT_DRAFT and self.draining and getattr(self.grant,"media",None)):
+                await self._renderer_caption(event)
+                continue
             elif self.draining:
                 continue
             elif kind=="session.output_video.delta":
@@ -475,7 +496,6 @@ class _Relay:
                 data.update(event_id=_id(event.event_id),start_ms=event.start_ms,end_ms=event.end_ms,
                             delta=agent_store.text(event.delta,8192,empty=True))
                 _bounded(data,_keys(self.grant))
-                from . import agent_call_memory
                 if kind in (agent_call_memory.INPUT_COMPLETE,agent_call_memory.INPUT_PARTIAL):
                     _require(bool(getattr(self.grant,"media",None)))
                 if kind=="session.input_transcript.delta" and event.start_ms==event.end_ms:
@@ -720,6 +740,7 @@ class _Relay:
         authority = asyncio.create_task(self.authorized())
         tasks = (reader,writer,authority)
         notes=asyncio.create_task(self._remember()) if self.captions is not None else None
+        self.caption_writer=notes is not None
         try:
             done,_ = await asyncio.wait((*tasks,*((notes,) if notes else ())),return_when=asyncio.FIRST_COMPLETED)
             if notes in done:
@@ -740,6 +761,7 @@ class _Relay:
                 task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
             await self._discard_context()
+            self.caption_writer=False
             if notes:
                 if not notes.done():
                     # Final bounded batch can finish after provider receipt

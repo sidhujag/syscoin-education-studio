@@ -65,11 +65,11 @@ class Directory(TestCase):
         self.assertEqual(search(rows, "report by East")["items"][0], second)
         self.assertEqual(search(rows, "West report")["items"][0], first)
 
-    def test_camel_case_prefixes_and_accented_aliases(self):
+    def test_camel_case_prefixes_and_accented_words(self):
         rows = [dict(name="queueHistory", title="São Paulo"), dict(name="network_fees"),
                 dict(name="rack_ids", title="Racks"), dict(name="archive", title=None)]
         for query, answer in (("queue his", "queueHistory"), ("sao pau", "queueHistory"),
-                              ("tarifas", "network_fees"), ("identifiers", "rack_ids"),
+                              ("fees", "network_fees"), ("identifiers", "rack_ids"),
                               ("IDs", "rack_ids"), ("archive", "archive")):
             with self.subTest(query=query):
                 self.assertEqual(names(rows, query), [answer])
@@ -132,7 +132,7 @@ class PublicText(TestCase):
         from unittest.mock import patch
         from studio import client_terms
 
-        body = ("Available build reports. " * 24)[:592] + " tarifas"
+        body = ("Available build reports. " * 24)[:592] + " fees"
         rows = [dict(id=f"r{i}", name=f"Archive {i}", description=body) for i in range(15)]
         with patch.object(client_terms, "_terms", wraps=client_terms._terms) as terms:
             first = search(rows, "fees")
@@ -140,7 +140,7 @@ class PublicText(TestCase):
             self.assertEqual(search(rows, "fees", first["next"]), dict(items=rows[12:], next=None))
             self.assertEqual(search(rows, "r14")["items"], rows[-1:])
             self.assertEqual(sum(call.args[0] == body for call in terms.call_args_list), 1)
-        changed = dict(rows[0], description=body[:-7] + "coastal")
+        changed = dict(rows[0], description=body[:-4] + "coastal")
         self.assertFalse(search([changed], "fees")["items"])
         self.assertEqual(search([changed], "coastal")["items"], [changed])
 

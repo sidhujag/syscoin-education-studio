@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress, button, facts, localTimestamp as date } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts, elementPlacement, localTimestamp as date } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -36,7 +36,12 @@ function detail(title,subtitle){
 }
 function quantity(data){
   if(!data||!data.denominator)return "No sample";
-  const rate=(data.numerator*100/data.denominator).toLocaleString(undefined,{maximumFractionDigits:2});
+  const percent=data.numerator*100/data.denominator;
+  const format=value=>value.toLocaleString(undefined,{maximumFractionDigits:2});
+  // Preserve the distinction between a measured endpoint and a rare outcome
+  // that would otherwise round to it in a two-decimal display.
+  const rate=percent>0&&percent<0.01?"<"+format(0.01):
+    percent<100&&percent>99.99?">"+format(99.99):format(percent);
   return data.numerator+" of "+data.denominator+" ("+rate+"%)";
 }
 function comparison(box,data){
@@ -727,14 +732,14 @@ function section(box,draw,{api,expires,members,owner,ask}){
   const retry=button("Retry same request",()=>send(pending));
   const forget=button("Clear retry",()=>{
     if(!pending||saving||!confirm("Forget the retry? This cannot undo a change that already went through."))return;
-    pending=null;read();
+    pending=null;read(false,forget);
   },"quiet");
   const toolbar=node("div","buttons"),asOf=note(""),message=node("p","learn-message"),auth=node("p");
   const signIn=node("a","","Confirm with Google");
   signIn.href="/signin.html?confirm=1"+(box.id==="experiments"?"#activity":"");
   auth.append("Recent confirmation is required for changes. ",signIn);
   message.setAttribute("role","status");
-  const body=node("div"),actions=node("div","buttons");actions.append(retry,forget);
+  const body=node("div"),actions=node("div","buttons"),access=box.id==="permissions";actions.append(retry,forget);
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,message,actions);
   let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false;
   let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false;
@@ -757,9 +762,43 @@ function section(box,draw,{api,expires,members,owner,ask}){
     return board.targets.some(t=>t.target===b.target&&t.action===b.operation)&&
       (b.scope===board.scope||board.grants.some(g=>matchesGrant(g,intent)));
   }
-  function feedback(copy){
+  function feedback(copy,progress){
     message.textContent=copy;
-    if(copy&&here())message.scrollIntoView({block:"nearest"});
+    if(copy&&here()&&!progress)message.scrollIntoView({block:"nearest"});
+  }
+  // Access requests keep the exact confirmation/receipt path. Only the
+  // explicit launcher being disabled may park focus on the visible status.
+  function accessProgress(action,reading,initial,slow){
+    const active=document.activeElement,owned=active===action;
+    let follow=owned,show=owned?elementPlacement(active)?.full:true;
+    const location=reading?auth:actions;
+    if(message.nextElementSibling!==location)box.insertBefore(message,location);
+    showProgress(message,initial,slow,{announce:false});
+    function reveal(target){
+      if(!show||!target.getClientRects().length)return;
+      target.scrollIntoView({block:"nearest",behavior:"instant"});
+      const r=target.getBoundingClientRect();
+      const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+      if(delta&&r.height<=innerHeight)scrollBy({top:delta,behavior:"instant"});
+    }
+    const moved=()=>{follow=show=false;};
+    if(owned){
+      message.tabIndex=-1;message.focus({preventScroll:true});
+      follow=document.activeElement===message;
+      if(follow){reveal(message);message.addEventListener("blur",moved);}
+    }
+    const scroll=scrollY,park=document.activeElement;
+    return {
+      placeholder:message.firstChild,
+      beforeApply(){show=show&&document.activeElement===park&&scrollY===scroll;},
+      finish(target=message){
+        const current=follow&&document.activeElement===message;
+        message.removeEventListener("blur",moved);
+        if(!target||!here())return;
+        if(current&&target!==message){target.focus({preventScroll:true});if(document.activeElement===target)reveal(target);}
+        else if(current||!owned&&document.activeElement===park)reveal(target);
+      }
+    };
   }
   function controls(){
     clearTimeout(timer);
@@ -897,7 +936,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
     }
     if(mailOpen&&$("correspondence"))$("correspondence").open=true;
   }
-  async function read(manual=false){
+  async function read(manual=false,action=manual?refresh:null){
     if(!here()||loading||saving)return;
     if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
     const seq=++serial;
@@ -950,20 +989,34 @@ function section(box,draw,{api,expires,members,owner,ask}){
       window.addEventListener("touchcancel",event=>{if(event.isTrusted)touchStart=null;},options);
       window.addEventListener("scroll",rememberMotion,options);
     }
-    loading=true;controls();showProgress(message,"Loading…","Still loading experiments…");
+    loading=true;
+    const progress=access&&action?accessProgress(action,true,"Loading…","Still loading access…"):null;
+    controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
+    let clearMessage=false;
     try{
       const data=await api("learning");
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      rememberMotion();show(data,null,scrollOwner);
-      message.textContent=pending?"Still awaiting confirmation. Check the list before retrying.":"";
+      rememberMotion();progress?.beforeApply();show(data,null,scrollOwner);
+      // A successful read hides the empty status. Hand focus back before
+      // hiding it so a disabled Refresh never loses the keyboard to BODY.
+      clearMessage=!!progress&&!pending;
+      if(!clearMessage)message.textContent=pending?"Still awaiting confirmation. Check the list before retrying.":"";
     }catch{
       if(seq!==serial)return;
-      stale=true;
+      progress?.beforeApply();stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
       scrollGuard.abort();
-      if(seq===serial){loading=false;controls();}
+      if(seq===serial){
+        loading=false;controls();progress?.finish(refresh);
+        if(clearMessage&&message.firstChild===progress.placeholder){
+          // A newer deliberate focus on the status itself still needs a
+          // safe launcher when that particular status is about to disappear.
+          if(document.activeElement===message)refresh.focus({preventScroll:true});
+          message.textContent="";
+        }
+      }else progress?.finish(null);
     }
   }
   function commit(payload,question,withdraw=false,source=null){
@@ -976,7 +1029,10 @@ function section(box,draw,{api,expires,members,owner,ask}){
   async function send(intent){
     if(!intent||!available()||!sameScope(intent)||!confirm(intent.question)||!available())return;
     const seq=++serial,request=intent.body,wasUnknown=!!pending;
-    pending=intent;saving=true;controls();showProgress(message,"Saving…","Still saving…");
+    pending=intent;saving=true;
+    const active=document.activeElement,action=active===retry||body.contains(active)&&active.matches("form button,.learn-change")?active:null;
+    const progress=access?accessProgress(action,false,"Saving…","Still saving…"):null;
+    controls();if(!progress)showProgress(message,"Saving…","Still saving…");
     try{
       const data=await api("learning_action",request);
       if(!valid(data))throw Error();
@@ -985,20 +1041,20 @@ function section(box,draw,{api,expires,members,owner,ask}){
       pending=null;
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      show(data,request);
-      feedback(copy);
+      progress?.beforeApply();show(data,request);
+      feedback(copy,progress);
     }catch(error){
       if(pending!==intent)return;
       const certain=!wasUnknown&&error.status>=400&&error.status<500&&error.status!==408;
       if(certain)pending=null;
       if(seq!==serial||!here())return;
-      stale=error.status===409||error.status===428;
+      progress?.beforeApply();stale=error.status===409||error.status===428;
       feedback(!certain?"No confirmation. Retry sends the same request.":stale?
-        "Access or the record changed. Refresh and review it again.":"Could not save. Check the selected scope and values.");
+        "Access or the record changed. Refresh and review it again.":"Could not save. Check the selected scope and values.",progress);
     }finally{
       saving=false;
       if(seq!==serial&&here())read();
-      controls();
+      controls();progress?.finish(seq===serial?message:null);
     }
   }
   function reset(){

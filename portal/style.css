@@ -473,6 +473,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 }
 #messages .read-retry{display:grid;justify-items:center;gap:8px}
 #messages article{width:fit-content;max-width:min(90%,52ch);margin:9px 0 10px}
+@media(any-pointer:coarse){#messages .unsent button{min-width:44px;min-height:44px}}
 .message-head{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);min-height:27px}
 .mine .message-head{justify-content:flex-end}
 .message-head strong{color:#b3d4c5;font-weight:550}
@@ -838,7 +839,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-card>strong{font-size:15px;font-weight:550;line-height:1.35;flex:1}
 .task-card .task-state,.task-state{font-size:12px;color:#bcf8d8;padding:3px 8px;border-radius:12px;background:#24493b}
 .task-state.closed{color:#c5c9c3;background:#293832}
-.task-team{flex:1;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Keep the exact assignee readable. The existing wrapping byline gives
+   names their own row only when the state and full identity cannot fit. */
+.task-team{flex:1 1 max-content;text-align:right;white-space:normal;overflow-wrap:anywhere}
 .task-team:only-child{text-align:left}
 .task-choose,.task-kicker{font-size:12px;color:var(--mint)}
 .task-caption,.task-empty,.task-warning{margin:12px 0;font-size:13px}

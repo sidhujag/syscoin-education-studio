@@ -1,6 +1,6 @@
 # Check a local calculation repair
 
-A repair can change who gets the next assignment. In the member’s **Profile → Reviews and credit**, open **Calculation** and check the work numbers, the original failed input and the additional examples. **Actual** is the revised calculation’s result on that input. **Expected** is the independent reference. A missing value appears as **Unavailable**. The JSON value `null` means no value. Use **Older calculations** to see earlier repairs and **Latest calculations** to return.
+A repair can change who gets the next assignment. In the member’s **Profile → Reviews and credit**, open **Calculation** and check the work numbers, the original failed input and the additional examples. **Actual** is the revised calculation’s result on that input. **Derived** means the result was calculated from the saved formula without running it again; it is not a new execution. **Expected** is the independent reference. A missing value appears as **Unavailable**. The JSON value `null` means no value. Use **Older calculations** to see earlier repairs and **Latest calculations** to return.
 
 - **Checked** means every required result matched. The manager still needs to judge whether the calculation fits the task. These checks cover the displayed cases only.
 - **Mismatch** means at least one case failed to run or gave a different answer.

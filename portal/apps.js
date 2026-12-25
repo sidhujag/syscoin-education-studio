@@ -104,7 +104,7 @@ function resultBody(result,choose){
   // Native Knowledge's status codes describe evidence, not absolute proof.
   // Other apps own their own status meanings, even with similar row shapes.
   const knownEvidence=item=>result.native===true&&result.app==="studio.knowledge"&&
-    (item?.kind==="method"||item?.kind==="tool")?evidenceLabel(item):null;
+    (item?.kind==="method"||item?.kind==="tool"||item?.kind==="note")?evidenceLabel(item):null;
   const named=knownEvidence(data)&&result.summary===data.title+" · "+data.status;
   const body=div("result",node("p","ap-answer",named?data.title:result.summary));
   if(data==null)return body;

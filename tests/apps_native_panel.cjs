@@ -1508,17 +1508,19 @@ async function readReply(p,data,actions=[]){
   await p.locator(".ap-result").waitFor();
 }
 
-for(const width of [320,1180])for(const status of ["untested","proven"])test("Knowledge evidence wording matches the dedicated reference view · "+status+" "+width,async t=>{
+for(const width of [320,1180])for(const [kind,status] of [["tool","untested"],["method","proven"],["note","proven"],["note","local"]])test("Knowledge evidence wording matches the dedicated reference view · "+kind+" "+status+" "+width,async t=>{
   const p=await mount(t,width,width===320?568:844);
-  const published=status==="untested",expected=published?"Tests passed":"Used by another operator";
-  await p.evaluate(({published,status})=>{
+  const published=status==="untested",independent=status==="proven",expected=published?"Tests passed":
+    independent?"Used by another operator":"Operator independence unconfirmed";
+  await p.evaluate(({kind,published,status,independent})=>{
     const {app,read}=fx;app.id="studio.knowledge";app.name="Knowledge";
     read.inputSchema.properties.ref={type:"string"};
-    const item={key:published?"tool:2":"method:2",kind:published?"tool":"method",title:"Check the build",
+    const item={key:kind+":2",kind,title:"Check the build",
       summary:"Check the missing target.",source:"Original procedure",scope:"Studio",byline:"Member",status,published};
     fx.items=[item];fx.detail={...item,body:item.summary,version:"1",revision:1,checked:"",example:"",
-      evidence:published?[]:[{result:"used",independent:true,body:"Reused the method."}],
-      checks:published?0:1,uses:published?0:1,local_checks:0,local_uses:0};
+      evidence:published?[]:[independent?{result:"used",independent:true,body:"Reused the method."}:
+        {result:"pass",independent:false,body:"Reported a check."}],
+      checks:independent?1:0,uses:independent?1:0,local_checks:status==="local"?1:0,local_uses:0};
     fx.hook=d=>{
       if(d.action!=="call")return;
       const record={app:app.id,revision:app.revision,request_id:d.request_id,native:true,present:false,
@@ -1529,7 +1531,7 @@ for(const width of [320,1180])for(const status of ["untested","proven"])test("Kn
       return {item:{...record,summary:"References found · 1",data:{items:fx.items},actions:[action]}};
     };
     fx.open();
-  },{published,status});
+  },{kind,published,status,independent});
   await text(p,"Check availability").click();await click(p,"View privately");
   const row=p.locator(".ap-records>li");await row.waitFor();
   assert.match(await row.innerText(),new RegExp(expected));
@@ -1540,10 +1542,23 @@ for(const width of [320,1180])for(const status of ["untested","proven"])test("Kn
   const article=p.locator(".ap-article");await article.waitFor();
   assert.equal(await p.locator(".ap-answer").innerText(),"Check the build");
   assert.match(await article.innerText(),new RegExp(expected));
-  assert.match(await article.innerText(),new RegExp("Checks\\s+"+(published?0:1)+"\\s+Uses\\s+"+(published?0:1)));
+  assert.match(await article.innerText(),new RegExp("Checks\\s+"+(independent?1:0)+"\\s+Uses\\s+"+(independent?1:0)));
   await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
   assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),await p.evaluate(()=>fx.detail));
-  assert.equal((await calls(p,"call")).length,2);await check(p,"knowledge-evidence-"+status+"-"+width);
+  assert.equal((await calls(p,"call")).length,2);await check(p,"knowledge-evidence-"+kind+"-"+status+"-"+width);
+});
+test("An ordinary native Knowledge note remains a reference without an evidence verdict",async t=>{
+  const p=await mount(t,320,568),data={title:"Public instructions",summary:"Read the checklist.",body:"Read the checklist.",
+    kind:"note",key:"knowledge:2",scope:"Studio",status:"reference",published:false,
+    evidence:[],revision:0,checks:0,uses:0,local_checks:0,local_uses:0};
+  await p.evaluate(()=>{fx.app.id="studio.knowledge";});await readReply(p,data);
+  const article=p.locator(".ap-article");
+  assert.doesNotMatch(await article.innerText(),/Tests passed|Used by another operator|Checked by another operator|Disputed|Team reports only|Operator independence unconfirmed|No reported checks/);
+  await article.locator("summary").focus();await p.keyboard.press("Enter");
+  const status=article.locator("dt").filter({hasText:/^Status$/});
+  assert.equal(await status.evaluate(el=>el.nextElementSibling.innerText),"reference");
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
 });
 test("A different native app keeps its own literal status value",async t=>{
   const p=await mount(t,320,568),data={title:"Method report",summary:"Read field measurements.",body:"Read field measurements.",

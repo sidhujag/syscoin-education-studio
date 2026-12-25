@@ -26041,6 +26041,64 @@ for(const width of [320,1180])test("Photo pending reader · boundary key after u
  assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,1);
 });
 
+for(const width of [320,1180])test("Chats rail · same-name current colleagues are visibly distinguishable at "+width,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Reviewer",sector:"engineering",portrait:null});
+ Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"community",portrait:null});
+ await start();
+ const rowA=p.locator('#rail-dms [data-thread="dm:eng"]'),rowB=p.locator('#rail-dms [data-thread="dm:dev-1"]');await rowA.waitFor();await rowB.waitFor();
+ const labels=await Promise.all([rowA,rowB].map(r=>r.evaluate(el=>({visible:el.innerText,title:el.title,name:el.ariaLabel,full:el.scrollWidth<=el.clientWidth}))));
+ assert.notEqual(labels[0].visible,labels[1].visible,JSON.stringify(labels));
+ assert.match(labels[0].visible,/Reviewer/);assert.match(labels[1].visible,/Researcher/);
+ assert.ok(labels.every(label=>label.full));assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ assert.ok(await rowA.getAttribute("aria-label").then(text=>text.includes("Reviewer")));
+ assert.ok(await rowB.getAttribute("aria-label").then(text=>text.includes("Researcher")));
+ await rowB.click();await p.waitForSelector("#messages:has-text('Hello from dev-1')");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats rail · same-role collision follows current roster and preserves exact focused unread identity at "+width,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Élodie Researcher",role:"Independent curriculum researcher",sector:"engineering",portrait:null});
+ Object.assign(dev,{name:"Second Researcher",role:eng.role,sector:eng.sector,portrait:null});
+ handlers.inbox=()=>({unread:1,latest:[{thread:"dm:eng",id:102,title:eng.name,sender:"eng",count:1,kind:"dm"}]});
+ await start();
+ const rowA=p.locator('#rail-dms [data-thread="dm:eng"]'),rowB=p.locator('#rail-dms [data-thread="dm:dev-1"]');
+ await rowA.waitFor();await rowA.scrollIntoViewIfNeeded();await rowA.focus();
+ assert.equal(await rowA.locator(".rail-contact-detail").count(),0);
+ assert.equal(await rowA.getAttribute("aria-label"),"Élodie Researcher, 1 unread");
+ dev.name="E\u0301lodie Researcher"; // Canonically equivalent visible name.
+ await p.clock.fastForward(5200);await rowA.locator(".rail-contact-detail").waitFor();
+ assert.ok(await rowA.evaluate(el=>el===document.activeElement));
+ assert.match(await rowA.locator(".rail-contact-detail").innerText(),/Engineering · eng$/);
+ assert.match(await rowB.locator(".rail-contact-detail").innerText(),/Engineering · dev-1$/);
+ assert.match(await rowA.getAttribute("aria-label"),/Engineering · eng, 1 unread$/);
+ await p.locator("#rail-dms").evaluate(el=>{
+  for(const n of el.querySelectorAll(".rail-contact-name .rail-name,.rail-contact-detail"))
+   n.style.setProperty("font-size",parseFloat(getComputedStyle(n).fontSize)*2+"px","important");
+ });
+ for(const row of [rowA,rowB]){
+  await row.scrollIntoViewIfNeeded();
+  const info=await row.evaluate(el=>{
+   const r=el.getBoundingClientRect(),detail=el.querySelector(".rail-contact-detail"),d=detail.getBoundingClientRect(),
+    text=detail.firstChild,last=document.createRange();last.setStart(text,text.length-3);last.setEnd(text,text.length);const g=last.getBoundingClientRect();
+   return {rowWidth:el.clientWidth,scroll:el.scrollWidth,rowBottom:r.bottom,detailBottom:d.bottom,
+    glyphBottom:g.bottom,glyphHit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))};
+  });
+  assert.ok(info.scroll<=info.rowWidth&&info.detailBottom<=info.rowBottom&&info.glyphBottom<=info.rowBottom&&info.glyphHit,JSON.stringify(info));
+ }
+ // Search the exact current ID: its disambiguation survives even though the
+ // other same-name row is no longer in the visible page.
+ await p.fill("#rail-search","dev-1");await rowB.waitFor();assert.equal(await rowA.count(),0);
+ assert.match(await rowB.locator(".rail-contact-detail").innerText(),/Engineering · dev-1$/);
+ await p.fill("#rail-search","");await rowB.waitFor();await rowA.scrollIntoViewIfNeeded();await rowA.focus();
+ dev.name="Second Researcher";await p.clock.fastForward(5200);
+ await rowA.locator(".rail-contact-detail").waitFor({state:"detached"});
+ assert.ok(await rowA.evaluate(el=>el===document.activeElement));assert.equal(await rowA.getAttribute("aria-label"),"Élodie Researcher, 1 unread");
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,568,1180])for(const scale of [1,2])for(const key of ["Enter","Escape"])test("Agent permissions · keyboard selection returns the exact focused field "+key+" at "+width+"x240 text="+scale,async t=>{
  const {p,inspect,posts,reads,data}=await learningPage(t,width,"settings",data=>{
   for(let i=0;i<8;i++){const id="lookup-"+i;data.roster.push({id,name:"Rivera "+i,role:"Researcher",rank:"staff",manager_id:"eng",simulated:false});data.service_members.push(id);}
@@ -26192,6 +26250,100 @@ test("Shared download · coarse paired tile controls stay hittable at 320",async
  assert.equal(count(),1);assert.ok(posts.every(r=>r.op==="media"));
  assert.ok(await p.locator("#side-shared").evaluate(el=>el.scrollWidth<=el.clientWidth));
 });
+
+for(const width of [320,1180])for(const sameRole of [false,true])test("New channel · same-name current agents have distinct visible and accessible selection at "+width+" sameRole="+sameRole,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,dev=people.find(p=>p.id==="dev-1");
+ Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"engineering"});
+ const other={...dev,id:"dev-2",role:sameRole?dev.role:"Reviewer"};people.push(other);
+ const room={id:4,title:"Independent review",revision:1,members:["dev-2"]};
+ handlers.group=()=>({group_id:room.id});handlers.conversation=thread=>({thread,group:room,items:[]});
+ await open();await enterNewChannel(p);await p.locator("#group-people .contact").first().waitFor();
+ await p.fill("#group-find","Alex Reed");
+ const rows=p.locator("#group-people .contact");assert.equal(await rows.count(),2);
+ const labels=await rows.evaluateAll(els=>els.map(el=>({visible:el.innerText,accessible:el.querySelector("input").ariaLabel})));
+ assert.notEqual(labels[0].visible,labels[1].visible,JSON.stringify(labels));
+ assert.notEqual(labels[0].accessible,labels[1].accessible,JSON.stringify(labels));
+ const exact=sameRole?"Alex Reed, Researcher · Engineering · dev-2":"Alex Reed, Reviewer · Engineering";
+ await p.fill("#group-find","dev-2");assert.equal(await rows.count(),1);
+ const recipient=p.getByRole("checkbox",{name:exact,exact:true});await recipient.check();
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ await p.fill("#group-name",room.title);await p.click("#group-save");
+ await p.waitForSelector("#person:has-text('Independent review')");
+ assert.equal(posts.length,1);assert.equal(posts[0].op,"group");
+ assert.equal(posts[0].body.action,"create_group");assert.deepEqual(posts[0].body.members,["dev-2"]);assert.deepEqual(posts[0].body.teams,[]);
+});
+
+for(const width of [320,1180])test("Team directory · same-name same-role peers under one manager are visibly distinguishable at "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,dev=people.find(p=>p.id==="dev-1");
+ Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"engineering",portrait:null,last_at:null});
+ people.push({...dev,id:"dev-2"});
+ await open();await p.fill("#find","Alex Reed");
+ const rows=p.locator("#people .person");assert.equal(await rows.count(),2);
+ const labels=await rows.evaluateAll(els=>els.map(el=>({visible:el.innerText,name:el.dataset.member})));
+ assert.notEqual(labels[0].visible,labels[1].visible,JSON.stringify(labels));
+ assert.ok(labels.every(label=>label.visible.includes(label.name)));
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ const target=p.locator('#people [data-member="dev-2"]');await target.click();
+ await p.waitForSelector("#messages:has-text('Hello from dev-2')");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team profile · duplicate direct reports remain distinguishable through the resulting DM at "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,dev=people.find(p=>p.id==="dev-1");
+ Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"engineering",portrait:null});
+ people.push({...dev,id:"dev-2"});
+ await open();await p.locator('#branches [data-member="eng"]').click();await p.waitForSelector("#messages:has-text('Hello from eng')");
+ await p.click("#profile-toggle");const reports=p.locator("#reports button");await reports.first().waitFor();assert.equal(await reports.count(),2);
+ const names=await reports.allTextContents();assert.notEqual(names[0],names[1],JSON.stringify(names));
+ await reports.filter({hasText:"dev-2"}).click();await p.waitForSelector("#messages:has-text('Hello from dev-2')");
+ assert.equal(await p.locator("#chat-member-key").innerText(),"dev-2");assert.match(await p.locator("#sector").innerText(),/Researcher · Engineering/);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const sameRole of [false,true])test("Chats header · current same-name identity survives hidden rail and exact draft switch at "+width+" sameRole="+sameRole,async t=>{
+ const {p,start,rail,handlers,posts}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,eng=people.find(m=>m.id==="eng"),dev=people.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Researcher",sector:"engineering",independent:true,portrait:null});
+ Object.assign(dev,{name:"Alex Reed",role:sameRole?eng.role:"Reviewer",sector:eng.sector,independent:true,portrait:null});
+ await start();const rowA='#rail-dms [data-thread="dm:eng"]',rowB='#rail-dms [data-thread="dm:dev-1"]';
+ await p.click(rowA);await p.waitForSelector("#messages:has-text('Hello from eng')");
+ const hideRail=async()=>{if(await p.isVisible("#rail-search"))await p.click("#rail-toggle");};
+ await hideRail();const sector=p.locator("#chat-member-key");
+ await p.waitForFunction(label=>document.getElementById("chat-member-key").textContent===label,"eng");
+ const first=await sector.innerText();assert.match(await p.locator("#sector").innerText(),/Independent worker/);
+ await sector.evaluate(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important"));
+ const geometry=()=>sector.evaluate(el=>({scroll:el.scrollWidth,width:el.clientWidth,space:getComputedStyle(el).whiteSpace}));
+ const firstSize=await geometry();assert.ok(firstSize.scroll<=firstSize.width&&firstSize.space==="normal",JSON.stringify(firstSize));
+ await p.fill("#draft","Keep the earlier private note");await p.locator("#draft").evaluate(e=>e.setSelectionRange(2,7));
+ await rail();await p.click(rowB);await p.waitForSelector("#messages:has-text('Hello from dev-1')");await hideRail();
+ await p.waitForFunction(label=>document.getElementById("chat-member-key").textContent===label,"dev-1");
+ assert.notEqual(await sector.innerText(),first);assert.equal(await p.inputValue("#draft"),"");
+ const secondSize=await geometry();assert.ok(secondSize.scroll<=secondSize.width&&secondSize.space==="normal",JSON.stringify(secondSize));
+ await rail();await p.click(rowA);await p.waitForSelector("#messages:has-text('Hello from eng')");await hideRail();
+ await p.waitForFunction(()=>document.getElementById("draft").value==="Keep the earlier private note");
+ assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,7]);
+ assert.equal(await sector.innerText(),first);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats header · long duplicate identity keeps distinct exact member and usable composer at "+width,async t=>{
+ const {p,start,rail,handlers,posts}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,eng=people.find(m=>m.id==="eng"),dev=people.find(m=>m.id==="dev-1");
+ const first="education-curriculum-research-001",second="education-curriculum-research-002";
+ Object.assign(eng,{id:first,name:"Cristina Alexandra Fernández de la Vega",role:"Independent curriculum researcher for source validation",sector:"engineering",independent:true,portrait:null});
+ Object.assign(dev,{id:second,name:eng.name,role:eng.role,sector:eng.sector,independent:true,portrait:null});
+ await start();await p.click(`#rail-dms [data-thread="dm:${first}"]`);await p.waitForSelector(`#messages:has-text('Hello from ${first}')`);
+ if(await p.isVisible("#rail-search"))await p.click("#rail-toggle");
+ await p.setViewportSize({width,height:340});
+ await p.locator("#person,#sector,#chat-member-key").evaluateAll(els=>els.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
+ const geometry=()=>p.evaluate(()=>{const box=id=>{const r=document.getElementById(id).getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height};};return {head:document.querySelector(".chat-head").getBoundingClientRect().height,messages:box("messages"),draft:box("draft"),view:innerHeight,text:document.getElementById("chat-member-key")?.textContent||document.getElementById("sector").textContent};});
+ const exactVisible=()=>p.locator("#chat-member-key").evaluate(el=>{const t=el.firstChild,r=new Range();r.setStart(t,t.length-3);r.setEnd(t,t.length);return [...r.getClientRects()].every(b=>b.top>=0&&b.bottom<=innerHeight&&b.left>=0&&b.right<=innerWidth&&document.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2)===el);});
+ const result=await geometry();assert.equal(await exactVisible(),true);assert.ok(result.messages.height>20&&result.draft.height>0&&result.draft.bottom<=result.view,JSON.stringify(result));
+ assert.equal(result.text,first);await p.fill("#draft","Private draft");
+ await rail();await p.click(`#rail-dms [data-thread="dm:${second}"]`);await p.waitForSelector(`#messages:has-text('Hello from ${second}')`);if(await p.isVisible("#rail-search"))await p.click("#rail-toggle");
+ const other=await geometry();assert.equal(await exactVisible(),true);assert.ok(other.messages.height>20&&other.draft.bottom<=other.view,JSON.stringify(other));assert.equal(other.text,second);assert.equal(await p.inputValue("#draft"),"");assert.deepEqual(posts,[]);
+});
+
 async function projectReceiptFocusPage(t,width){
  const scope=await resourcesPage(t,{width}),{p,inventory,reads}=scope;
  inventory.servers.sequencer.configured=true;

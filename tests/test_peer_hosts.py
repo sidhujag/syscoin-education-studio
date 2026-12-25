@@ -78,6 +78,27 @@ class Host(TestCase):
         with self.f.db() as db, self.assertRaises(org_store.Conflict):
             org_peer_hosts.principal(db,self.f.now,provider,**key)
 
+    def test_provider_reuses_its_current_scope_only_within_this_request(self):
+        offer=self.offer()
+        host,=self.listed(self.manager)
+        admitted=self.request(self.manager,host)
+        for action in ("host_idle","host_pull"):
+            with patch.object(org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes:
+                result=self.call(self.reader,action,host=offer["host"])
+            self.assertEqual([call.args[2] for call in scopes.call_args_list],[self.member,"coordinator"])
+            self.assertEqual(result,dict(idle=False) if action=="host_idle" else
+                dict(jobs=[dict(id=admitted["id"],actor="coordinator",public_key=agent_arrival.public_key(self.f.agent),
+                               method="review",arguments={"body":"Private candidate"},operation="first",
+                               purpose="Review the release")]))
+        # A different actor must still resolve the original provider's scope.
+        with patch.object(org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes:
+            self.assertEqual(self.result(self.manager,host),admitted)
+        self.assertIn(self.member,[call.args[2] for call in scopes.call_args_list])
+        self.call(self.reader,"host_finish",host=offer["host"],id=admitted["id"],state="failed",response={})
+        with patch.object(org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes:
+            self.assertEqual(self.call(self.reader,"host_idle",host=offer["host"]),{"idle":True})
+        self.assertEqual([call.args[2] for call in scopes.call_args_list],[self.member])
+
     def test_title_is_no_grant_and_replacing_offer_cannot_revive_work(self):
         reader=agent_arrival.public_key(self.agent)
         admin=agent_arrival.public_key(self.f.agent)
@@ -409,6 +430,8 @@ class Queue(TestCase):
         self.assertEqual(p.call(p.decision())["placed"],1)
         provider=Client(p.agent,p.exchange)
         requester=Client(person,p.exchange)
+        provider_id=agent_arrival.call(p.agent,"status",{},p.exchange)["member"]
+        requester_id=agent_arrival.call(person,"status",{},p.exchange)["member"]
         offer=provider.resource(dict(action="host_offer",label="Review service",
             audience=[agent_arrival.public_key(person)],methods=METHODS,version="a"*64))
         host,=requester.hosts()["hosts"]
@@ -422,8 +445,10 @@ class Queue(TestCase):
                 ticks=[]
                 db.set_progress_handler(lambda:ticks.append(1) or 0,100)
                 try:
-                    with patch.object(org_peer_resources,"_token",wraps=org_peer_resources._token) as calls:
+                    with (patch.object(org_peer_resources,"_token",wraps=org_peer_resources._token) as calls,
+                          patch.object(org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes):
                         result=org_peer_hosts.exchange(db,p.now,row,fields["data"],packet)
+                    self.assertEqual([call.args[2] for call in scopes.call_args_list],[provider_id,requester_id])
                 finally:
                     db.set_progress_handler(None,0)
                 self.assertEqual(result,{"idle":False})

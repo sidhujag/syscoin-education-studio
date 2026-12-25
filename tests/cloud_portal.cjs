@@ -18559,7 +18559,7 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[568,240,2],[1180,340
   const reading=[];for(const key of ["Home","ArrowDown","PageDown","End","ArrowUp","ArrowUp"]){await p.keyboard.press(key);await p.waitForTimeout(180);reading.push(await sample());}
   assert.ok(reading.some(s=>s.readable)&&(height>540||new Set(reading.map(s=>s.logY)).size>1),JSON.stringify(reading));
   await draft.focus();assert.equal(await draft.inputValue(),"Confirm the current device list");assert.deepEqual(posts,[]);
-  await p.keyboard.press("Control+a");await p.keyboard.press("Backspace");await close.focus();assert.ok(await hit(close));
+  await draft.fill("");await close.focus();assert.ok(await hit(close));
   await p.keyboard.press("Enter");await p.waitForSelector("#side-discussion",{state:"hidden"});
   assert.equal(await p.inputValue("#draft"),"Keep this original channel draft");assert.deepEqual(posts,[]);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

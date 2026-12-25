@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,ownedReader} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -1318,7 +1318,7 @@ export function createApps(host){
       if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
         node("small","",operatorGroupEvidence(hit.checks,hit.uses)));
       if(kind!=="person")return result;
-      const contact=contactAction(id,token,{ref});
+      const contact=contactAction(id,token,{ref,labelNode:result.querySelector("strong")});
       return contact.length?div("person-result",result,...contact):result;
     }
     const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published references found.":"No apps available here."});
@@ -1375,9 +1375,9 @@ export function createApps(host){
   // still have published evidence after leaving the Team. The same current
   // roster and exact identity check serve search, profiles and source authors.
   const contactMember=id=>host.owner&&host.openPerson&&host.members?.()?.get(id);
-  function contactAction(id,token,{ref={kind:"person",id},source,profile=false,cls="ap-link",title}={}){
+  function contactAction(id,token,{ref={kind:"person",id},source,profile=false,cls="ap-link",title,labelNode}={}){
     const member=contactMember(id);
-    if(!member)return [];
+    if(!member||labelNode&&labelNode.textContent!==member.name)return [];
     const eligible=()=>contactMember(id)?.name===member.name;
     const info=status(),direct=button(title||(profile?"Open profile":"Message"),async()=>{
       if(!live(token)||!direct.isConnected||direct.disabled||direct.hidden)return;
@@ -1426,7 +1426,12 @@ export function createApps(host){
         else if(current()&&!focused)recoverFocus(direct);
       }
     },cls);
-    if(!profile)direct.ariaLabel="Message "+member.name;
+    function updateLabel(){
+      const label=host.memberLabel?.(id,member.name)||member.name;
+      if(labelNode&&labelNode.textContent!==label)labelNode.textContent=label;
+      if(!profile)direct.ariaLabel="Message "+label;
+    }
+    updateLabel();
     direct.dataset.returnKey=(profile?"profile:":"message:")+id;
     direct.dataset.contact=id;
     // The status may fall below a short pane even when the original
@@ -1439,7 +1444,8 @@ export function createApps(host){
       else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
     }
     function check(){
-      if(eligible()||direct.hidden)return;
+      if(direct.hidden)return;
+      if(eligible()){updateLabel();return;}
       const focused=document.activeElement===direct;
       const reveal=focused&&elementPlacement(direct)?.full&&contactScroll.focused()!==direct;
       const pane=direct.closest(".ap-scroll,.ap-bar");
@@ -1565,7 +1571,8 @@ export function createApps(host){
     }
     const hit=await exact();
     if(!live(token))return;
-    main.append(node("span","ap-kind",sourceLabel(hit)),heading(hit.title));
+    const label=heading(hit.title);
+    main.append(node("span","ap-kind",sourceLabel(hit)),label);
     if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
       main.append(node("p","ap-reading",hit.description));
     if(kind==="person"&&host.owner&&host.openPerson){
@@ -1573,7 +1580,7 @@ export function createApps(host){
         row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
           ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
       main.append(button("Published references",()=>push({kind:"directory",title:"Published by "+hit.title,author:id}),"ap-link"));
-      const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary"});
+      const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary",labelNode:label});
       if(contact.length)bar.append(...contact);
       else main.append(hint("This published contributor is not currently in the Team."));
     }
@@ -2828,8 +2835,17 @@ export function createApps(host){
     relocateReceipt(focus,setup){
       return receiptReader&&receiptReader.notice===focus?receiptReader.reader.relocate(setup):setup();
     },
-    refreshMembers(){
+    watchContacts(){
+      const focused=document.activeElement;
+      if(!frame.contains(focused)||!focused.matches(".ap-person-result>.ap-row,button[data-contact]")||!elementPlacement(focused)?.full)return;
+      const port=focused.closest(".ap-scroll,.ap-bar");
+      if(port)return watchFocusedReader(focused,{port,current:()=>focused.isConnected&&!!current()});
+    },
+    refreshMembers(reader){
+      const focused=document.activeElement,reveal=reader?.reveal()&&elementPlacement(focused)?.full;
       for(const input of host.root.querySelectorAll('input[role="combobox"]'))refreshMemberLookup(input);
       for(const control of host.root.querySelectorAll("button[data-contact]"))contactChecks.get(control)?.();
+      if(reveal&&document.activeElement===focused&&!elementPlacement(focused)?.full)
+        focused.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }};
 }

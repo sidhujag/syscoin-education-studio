@@ -219,6 +219,11 @@ class Grant:
     def anam_account(self):
         return self._anam
 
+    def anam_account_current(self):
+        """A final provider receipt may settle an admitted call, not revive a retired key."""
+        with self._agent.store() as db:
+            return self._anam is not None and agent_anam_account.current(db)==self._anam
+
     @property
     def references(self):
         return self._plan.recall if self._plan else ()

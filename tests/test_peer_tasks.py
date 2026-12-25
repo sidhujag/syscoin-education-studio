@@ -159,6 +159,112 @@ class Tasks(TestCase):
             self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
         self.test_new_signed_opportunity_does_not_project_existing_tasks()
 
+    def test_signed_contribution_publish_ignores_unrelated_task_archive(self):
+        target=self.key
+        grant=self.dan.sync()["grant"]
+        self.act(self.dan,"volunteer")
+        self.act(self.dan,"update")
+        database=store.database
+        def publish(item,operation):
+            work=[]
+            @contextmanager
+            def counted(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:
+                        yield db
+                    finally:
+                        db.set_progress_handler(None,0)
+            with patch.object(store,"database",counted), patch.object(
+                    org_peer_tasks,"_project",wraps=org_peer_tasks._project) as projection:
+                result=self.dan.publish(item,grant=grant,operation=operation)
+            return result,len(work),[call.args[1]["id"] for call in projection.call_args_list]
+
+        def use_rows():
+            with store.database(self.p.path) as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_use'").fetchone():
+                    return [tuple(row) for row in db.execute("SELECT * FROM org_peer_use ORDER BY id")]
+                return []
+
+        uses=use_rows()
+        original,small,first_roots=publish(recipe(target),"first-output")
+        self.archive_tasks()
+        replacement=dict(recipe(target),title="Revised current method",replaces=original["id"])
+        current,large,second_roots=publish(replacement,"current-output")
+        self.assertEqual((original["state"],current["state"]),("active","active"))
+        self.assertEqual((first_roots,second_roots),([target],[target]))
+        self.assertLessEqual(large,small+40,(small,large))
+        print(f"signed contribution work: {small} -> {large}")
+        self.assertEqual(self.dan.publish(replacement,grant=grant,operation="current-output"),current)
+        self.assertEqual(self.dan.reconcile("first-output"),original)
+        self.assertEqual(self.dan.reconcile("current-output"),current)
+        self.assertEqual(use_rows(),uses)
+        actor=self.dan.sync()["actor"]
+        with store.database(self.p.path) as db:
+            scope=org_peer_access.Scope(db,self.p.now,actor)
+            full=org_peers.Board(scope)
+            exact=org_peers.Board(scope,opportunities=[target])
+            self.assertEqual(org_peer_tasks.history(exact,target),org_peer_tasks.history(full,target))
+            self.assertEqual(full.records[original["id"]]["state"],"superseded")
+            self.assertEqual(full.records[current["id"]]["version"],2)
+        # A genuine fork stays within the selected root. Cross-root references
+        # and non-opportunity targets keep their earlier rejection path.
+        fork=self.bob.publish(dict(recipe(target),fork=current["id"]),grant=self.bob.sync()["grant"],
+                              operation="same-root-fork")
+        self.assertEqual(fork["state"],"active")
+        other=self.post(self.bob,need())
+        other_output=self.dan.publish(recipe(other),grant=grant,operation="other-output")
+        for i,item in enumerate((dict(recipe(target),fork=other_output["id"]),
+                     dict(recipe(target),replaces=other_output["id"]),recipe(other_output["id"]),
+                     recipe(True),recipe(2**63))):
+            with self.assertRaises(ValueError):
+                self.dan.publish(item,grant=grant,operation=f"invalid-target-{i}")
+        private=self.post(self.bob,need(audience="team"))
+        with self.assertRaises(ValueError):
+            self.dan.publish(recipe(private),grant=grant,operation="wrong-team-output")
+        allowed=self.ada.publish(recipe(private),grant=self.ada.sync()["grant"],operation="team-output")
+        self.assertEqual(allowed["state"],"active")
+        # An exclusive root honors only its exact current holder and lease.
+        exclusive=self.post(self.bob,need(exclusive=True))
+        reserved=self.dan.claim(exclusive,grant=grant,operation="reserve-output")
+        with self.assertRaises(ValueError):
+            self.bob.publish(dict(recipe(exclusive),lease=reserved["lease"]),grant=self.bob.sync()["grant"],
+                             operation="wrong-holder")
+        output=dict(recipe(exclusive),lease=reserved["lease"])
+        def lost(packet):
+            self.p.exchange(packet)
+            raise TimeoutError("Contribution committed without acknowledgement.")
+        with self.assertRaises(TimeoutError):
+            Client(Agent(self.dan.agent.path),lost).publish(output,grant=grant,operation="lost-output")
+        cold=Client(Agent(self.dan.agent.path),self.p.exchange)
+        recovered=cold.resume("lost-output")
+        self.assertEqual(recovered["state"],"active")
+        self.assertEqual(cold.publish(output,grant=grant,operation="lost-output"),recovered)
+        self.assertNotIn("lease",cold.reconcile("reserve-output"))
+        with self.assertRaises(ValueError):
+            cold.publish(output,grant=grant,operation="spent-lease")
+        with store.database(self.p.path) as db:
+            self.assertEqual([r[0] for r in db.execute("""SELECT id FROM org_peer_entries
+                WHERE kind='contribution' AND target=? ORDER BY id""",(target,))],
+                [original["id"],current["id"],fork["id"]])
+            self.assertEqual([r[0] for r in db.execute("""SELECT id FROM org_peer_entries
+                WHERE kind='contribution' AND target=?""",(exclusive,))],[recovered["id"]])
+        self.assertEqual(use_rows(),uses)
+        self.p.share(False)
+        self.assertEqual(cold.reconcile("lost-output"),recovered)
+        self.p.share(True)
+        with self.assertRaises(ValueError):
+            cold.publish(recipe(target),grant=grant,operation="stale-contribution")
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_signed_contribution_publish_ignores_unrelated_task_archive_postgres(self):
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+            self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        self.test_signed_contribution_publish_ignores_unrelated_task_archive()
+
     def test_exact_signed_task_history_ignores_unrelated_goal_archive(self):
         self.act(self.ada,"offer",self.dan)
         self.act(self.dan,"accept")

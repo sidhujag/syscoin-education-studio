@@ -153,7 +153,14 @@ export function storyboardPanel(work,send,ask){
     }));
   }
   transcript();
-  languages.onchange=transcript;
+  languages.onchange=()=>{
+    const reveal=document.activeElement===languages&&elementPlacement(languages)?.full;
+    transcript();
+    // Translation can change the height of the local transcript above the
+    // still-focused chooser; preserve its visible caption and selection.
+    if(reveal&&document.activeElement===languages&&!elementPlacement(captionLanguage)?.full)
+      captionLanguage.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  };
   const actions=node("div","buttons");
   const approve=node("button","","Review rights and claims"),hold=node("button","","Hold for correction");
   const release=node("button","","Clear hold");

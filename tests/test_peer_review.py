@@ -327,6 +327,25 @@ class Review(TestCase):
             self.assertEqual(new,0)
             self.assertEqual(len(dense[0][0]["events"]),3)
             self.assertEqual(len(dense[1]["events"]),16)
+            # The exact current scope reads every relevant stored category
+            # limit once, rather than one schema probe and query per member.
+            scalar_limit=resources._limit
+            def scalar(db,actor,resource,*,current=None):
+                return scalar_limit(db,actor,resource)
+            def limits_read():
+                statements=[]
+                db.set_trace_callback(statements.append)
+                try:
+                    value=review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
+                finally:
+                    db.set_trace_callback(None)
+                return value,sum("SELECT * FROM org_peer_limits" in sql for sql in statements)
+            with patch.object(resources,"_limit",scalar):
+                prior,queries=limits_read()
+            current,batched=limits_read()
+            self.assertEqual(current,prior)
+            self.assertGreater(queries,200)
+            self.assertEqual(batched,1)
             leaf=leaves[-1]
             def path():
                 scope=org_peer_access.Scope(db,self.p.now,self.lead)
@@ -373,6 +392,64 @@ class Review(TestCase):
                 resources.inspect(db,self.p.now,self.lead,old_use)
         signed=self.notice()["page"]
         self.assertEqual(signed,final[0][0])
+
+    def test_current_limit_snapshot_preserves_categories_and_legacy_scalar_read(self):
+        from contextlib import closing
+        import sqlite3
+        from studio import org_peer_access
+
+        def record(resource, operation):
+            if resource=="knowledge":
+                return self.search()["use"]
+            # Preserve the actual receipt binding without invoking a service
+            # or tool. The manager sees only typed use metadata.
+            with self.p.db() as db:
+                scope=org_peer_access.Scope(db,self.p.now,self.actor)
+                return resources._record(db,scope,resource,dict(action="fixture"),
+                    "Check current references.","Review summary",[],operation=operation)
+
+        def snapshot():
+            with store.database(self.p.path) as db:
+                return review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
+
+        ids={resource:record(resource,"initial-"+resource) for resource in resources._RESOURCES}
+        first=snapshot()
+        self.assertEqual(set(first[1]),{f"event:{i}" for i in ids.values()})
+        with store.database(self.p.path) as db:
+            image=db.serialize()
+        # A restored pre-limit snapshot and a direct autocommit reader
+        # both preserve the original revision-zero receipt scope.
+        for legacy in (False,True):
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.row_factory=sqlite3.Row
+                db.deserialize(image)
+                if legacy:
+                    db.execute("DROP TABLE org_peer_limits")
+                schema=db.execute("PRAGMA schema_version").fetchone()[0]
+                db.execute("PRAGMA query_only=ON")
+                self.assertFalse(db.in_transaction)
+                self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
+                db.execute("BEGIN")
+                self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
+                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+                self.assertEqual(resources.seats.installed(db,"org_peer_limits"),not legacy)
+
+        for resource in resources._RESOURCES:
+            event=ids[resource]
+            decision=self.choice(f"event:{event}",operation="hold-"+resource)
+            self.assertEqual(self.restrict(decision),{"state":"restricted"})
+            self.assertEqual(set(snapshot()[1]),{f"event:{i}" for r,i in ids.items() if r!=resource})
+            with self.p.db() as db:
+                resources.restrict(db,None,self.p.now,event,"restore-"+resource,"Ready for another check.",restore=True)
+            # Restore rotates the resource binding, not the historic receipt.
+            self.assertNotIn(f"event:{event}",snapshot()[1])
+            ids[resource]=record(resource,"fresh-"+resource)
+            current=snapshot()
+            self.assertEqual(set(current[1]),{f"event:{i}" for i in ids.values()})
+            self.assertEqual(self.notice()["page"],current[0])
+        with self.p.db() as db:
+            db.execute("UPDATE org_members SET role='Changed reviewer role' WHERE id=?",(self.actor,))
+        self.assertFalse(snapshot()[1])
 
     def test_current_category_latest_id_seek_and_time_fallback(self):
         first = self.search("Current category use.")["use"]

@@ -30284,7 +30284,8 @@ for(const width of [320,1180])for(const mode of ["stationary","wheel","raw","fir
  await p.waitForFunction(id=>document.querySelector("#peer-records .peer-contact:focus")?.textContent.includes(id),item.actor);
  const after=await geometry(),reveals=await p.evaluate(()=>peerContactReveals);console.log("PEER_CONTACT_PASSIVE",JSON.stringify({width,mode,before,chosen,after,reveals}));
  assert.ok(await original.evaluate(el=>el.isConnected));assert.ok(after.focus);
- if(mode==="stationary")assert.ok(after.top>=0&&after.bottom<=after.height&&after.glyphs.every(g=>g.hit&&g.top>=0&&g.bottom<=after.height),JSON.stringify(after));
+ // Match elementPlacement.full: the border may be a fractional pixel outside.
+ if(mode==="stationary")assert.ok(after.top>=-.5&&after.bottom<=after.height+.5&&after.glyphs.every(g=>g.hit&&g.top>=0&&g.bottom<=after.height),JSON.stringify(after));
  else assert.deepEqual(reveals,[]);
  assert.equal(reads.filter(op=>op==="messages").length,n);assert.equal(reads.filter(op=>op==="peers").length,peerReads);assert.deepEqual(posts,[]);
 });

@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue, graphemePrefix, showProgress, rememberPosition, pageListOption } from "./ui.js";
+import { $, node, text, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, showProgress, rememberPosition, pageListOption } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
 // This belongs to the appointment, including independent workers whose
@@ -895,7 +895,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
         phase||(!p.live&&p.working?"Working now":memberRole(p));
       text("sector",status);$("sector").title=status;
     }else if(active.independent){text("sector","Former member");$("sector").removeAttribute("title");}
-    identifyContact(detail?p.id:"");
+    identifyContact(detail?memberIdentity(p,detail)||p.id:"");
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);
     const activity=$("typing");

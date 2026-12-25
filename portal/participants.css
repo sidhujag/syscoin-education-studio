@@ -88,6 +88,14 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-hash{font-size:20px;line-height:1;color:var(--muted);width:19px;text-align:center}
 #participant-home .ph-nav[aria-current],#participant-home .ph-people{color:var(--mint);background:#1c3029}
 #participant-home .ph-nav[aria-current] .ph-hash{color:inherit}
+@media(forced-colors:active){
+ /* The native system palette can erase the filled current-page row. Use
+    an inset logical marker, independent of the existing focus outline. */
+ #participant-home .ph-nav[aria-current=page]{position:relative}
+ #participant-home .ph-nav[aria-current=page]::before{
+  content:"";position:absolute;inset-block:9px;inset-inline-start:4px;border-inline-start:3px solid ButtonText;pointer-events:none
+ }
+}
 #participant-home .ph-count{margin-left:auto;min-width:22px;border-radius:6px;text-align:center;background:#20362e;font-size:12px}
 #participant-home .ph-list .ph-face{height:26px;width:26px;border-radius:9px;font-size:10px}
 #participant-home .ph-member strong{font-size:15px;font-weight:500}

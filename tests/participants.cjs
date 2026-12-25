@@ -132,6 +132,57 @@ async function fits(page){
   assert.ok(boxes.every(n=>n<=1),JSON.stringify(boxes));
 }
 
+for(const [width,height] of [[320,340],[568,340],[1180,340]])for(const [scale,forced,scheme] of [[1,"none","dark"],[2,"none","dark"],[1,"active","light"],[2,"active","light"],[1,"active","dark"],[2,"active","dark"]])test("Pass53 passive participant page · native current indicator "+width+"x"+height+" text "+scale+" "+forced+" "+scheme,async t=>{
+ const p=await mount(t,width,undefined,{height,passiveDirectory:true});
+ await p.emulateMedia({forcedColors:forced,colorScheme:scheme,reducedMotion:"reduce"});
+ await menu(p,width); // local drawer disclosure only; no route/record opened
+ const row=p.locator('.ph-nav[data-anchor="tasks"]'),search=p.getByRole("searchbox");
+ await row.waitFor();
+ assert.equal(await row.getAttribute("aria-current"),"page");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+ if(scale===2)await row.evaluate(el=>{
+  const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ // Wait for native sidebar/drawer sizing and then establish readable geometry.
+ await p.waitForFunction(()=>{
+   const root=document.querySelector("#participant-home"),pane=document.querySelector(".ph-list"),side=document.querySelector(".ph-sidebar"),el=document.querySelector('.ph-nav[data-anchor="tasks"]');
+   const r=el.getBoundingClientRect(),m=pane.getBoundingClientRect(),s=side.getBoundingClientRect();
+   const mark=JSON.stringify([root.style.getPropertyValue("--ph-top"),r.top,r.bottom,m.top,m.bottom,s.top,s.bottom]);
+   const old=window.pass53Layout;window.pass53Layout={mark,n:old?.mark===mark?old.n+1:1};return window.pass53Layout.n>=3;
+ });
+ await row.scrollIntoViewIfNeeded();await p.waitForTimeout(200);
+ const measure=()=>row.evaluate(el=>{
+  const b=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
+  const r=b(el),list=b(el.closest(".ph-list")),side=b(el.closest(".ph-sidebar")),s=getComputedStyle(el),count=el.querySelector(".ph-count"), cs=getComputedStyle(count);
+  const label=[...el.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());const range=document.createRange();range.selectNodeContents(label);const g=range.getBoundingClientRect(),cb=b(count);
+  const textStyle=n=>({fg:n.color,bg:n.backgroundColor,fontWeight:n.fontWeight,border:n.borderColor,decoration:n.textDecorationLine,decorationColor:n.textDecorationColor,outline:n.outline,outlineOffset:n.outlineOffset});
+  const before=getComputedStyle(el,":before"),after=getComputedStyle(el,":after");
+  return {r,list,side,label:label.textContent,count:count.textContent,current:el.getAttribute("aria-current"),style:textStyle(s),countStyle:textStyle(cs),
+   labelRange:{left:g.left,right:g.right,top:g.top,bottom:g.bottom},countRect:cb,focus:document.activeElement===el,focusVisible:el.matches(":focus-visible"),
+   labelHit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)),countHit:el.contains(document.elementFromPoint(cb.left+cb.width/2,cb.top+cb.height/2)),
+   hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),root:document.documentElement.scrollWidth,viewport:innerWidth,
+   before:{content:before.content,width:before.width,border:before.border,position:before.position,background:before.backgroundColor,inlineStart:before.insetInlineStart,blockStart:before.insetBlockStart,blockEnd:before.insetBlockEnd,borderInlineStartWidth:before.borderInlineStartWidth,borderInlineStartColor:before.borderInlineStartColor,borderInlineStartStyle:before.borderInlineStartStyle,pointerEvents:before.pointerEvents},
+   after:{content:after.content,width:after.width,border:after.border,position:after.position,background:after.backgroundColor}};
+ });
+ const initial=await measure();assert.ok(!initial.focus);
+ await search.focus();await p.keyboard.press("Tab");const focused=await measure();
+ assert.ok(focused.focus&&focused.focusVisible&&focused.hit,JSON.stringify(focused));assert.equal(focused.current,"page");
+ if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"participant-current-"+width+"x"+height+"-text"+scale+"-"+forced+"-"+scheme+".png")});
+ await p.keyboard.press("Shift+Tab");assert.ok(await search.evaluate(e=>e===document.activeElement));
+ assert.equal(await row.getAttribute("aria-current"),"page");assert.equal(await p.locator("#ph-current").textContent(),"Tasks");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+ if(process.env.STUDIO_PASS53_GEOMETRY)console.log("PASS53-CURRENT "+JSON.stringify({width,height,scale,forced,scheme,initial,focused}));
+ assert.ok([initial,focused].every(m=>m.label==="Tasks"&&m.count==="1"&&m.hit&&m.labelHit&&m.countHit&&m.root===m.viewport&&m.r.left>=0&&m.r.right<=width&&m.r.top>=0&&m.r.bottom<=height&&m.r.top>=m.side.top&&m.r.bottom<=m.side.bottom&&m.labelRange.left>=m.r.left&&m.labelRange.right<=m.r.right&&m.countRect.right<=m.r.right),JSON.stringify({initial,focused}));
+ assert.deepEqual(initial.r,focused.r);
+ assert.match(focused.style.outline,/solid 2px$/);
+ if(forced==="active"){
+  const marker=m=>m.before.content==='""'&&m.before.position==="absolute"&&m.before.inlineStart==="4px"&&m.before.blockStart==="9px"&&m.before.blockEnd==="9px"&&m.before.borderInlineStartWidth==="3px"&&m.before.borderInlineStartStyle==="solid"&&m.before.borderInlineStartColor===(scheme==="light"?"rgb(0, 0, 0)":"rgb(255, 255, 255)")&&m.before.pointerEvents==="none";
+  assert.ok(marker(initial)&&marker(focused),"Current-page marker must remain visible separately from native focus in system colors");
+
+ }else assert.equal(initial.before.content,"none");
+});
+
 for(const width of [320,390,1280]){
   test("Tasks, people, thread and return to the same channel at "+width,async t=>{
     const p=await mount(t,width);

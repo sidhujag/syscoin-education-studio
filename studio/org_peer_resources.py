@@ -40,13 +40,15 @@ def _install(db):
             ON org_peer_rulings(event,id DESC)""")
 
 
-def _limit(db, actor, resource):
-    if seats.installed(db,"org_peer_limits"):
+def _limit(db, actor, resource, *, current=None):
+    if current is not None:
+        row = current.get((actor,resource))
+    elif seats.installed(db,"org_peer_limits"):
         row = db.execute("SELECT * FROM org_peer_limits WHERE actor=? AND resource=?",
                          (actor,resource)).fetchone()
-        if row:
-            return row
-    return dict(revision=0,blocked=False,event=0)
+    else:
+        row = None
+    return row if row else dict(revision=0,blocked=False,event=0)
 
 
 def _scope(db, now, actor):
@@ -255,17 +257,25 @@ def _current_overview(db, view, members):
     manager = view.seat(view.actor)
     if not manager or manager.reader:
         return dict(events=[], before=0)
+    members = [member for member in members if member!=view.actor and view.eligible_seat(member)
+               and any(p["id"]==view.actor for p in org_roster._lineage(db,member,members=view._members)[1:])]
+    if not members:
+        return dict(events=[], before=0)
+    # A single current reporting snapshot can read its exact resource limits
+    # together. Direct/nontransaction calls still use the fresh scalar lookup.
+    limits = None
+    if db.in_transaction:
+        limits = {}
+        if seats.installed(db,"org_peer_limits"):
+            limits = {(r["actor"],r["resource"]):r for r in db.execute("""SELECT * FROM org_peer_limits
+                WHERE actor IN (SELECT value FROM json_each(?))""",(store.compact(members),))}
     rows, active = [], {}
     indexes = {r[0] for r in db.execute("""SELECT name FROM sqlite_master WHERE type='index'
         AND name IN ('org_peer_use_latest','org_peer_use_current')""")}
     seek = " INDEXED BY org_peer_use_current" if "org_peer_use_current" in indexes else ""
     for member in members:
-        if member == view.actor or not view.eligible_seat(member):
-            continue
-        if not any(p["id"] == view.actor for p in org_roster._lineage(db, member,members=view._members)[1:]):
-            continue
         for resource in _RESOURCES:
-            limit = _limit(db, member, resource)
+            limit = _limit(db, member, resource, current=limits)
             if not (binding := _binding(view, member, resource, limit)):
                 continue
             # A small exact ID-head seek avoids scanning a busy current day.

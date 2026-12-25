@@ -77,10 +77,14 @@ def _candidates(scope, before, *, public):
             yield ref, (stamp, sort_key)
 
 
-def _visible_projects(db, actor):
+def _visible_projects(db, actor, refs=None):
     # Same predicate the member gets on an ordinary project turn.
+    if refs is not None and not refs:
+        return set()
+    selected = " AND p.id IN (SELECT value FROM json_each(:refs))" if refs is not None else ""
     return {row[0] for row in db.execute(org_projects._BRANCH +
-        f"SELECT p.id FROM org_projects p WHERE {org_projects._VISIBLE}", dict(who=actor))}
+        f"SELECT p.id FROM org_projects p WHERE {org_projects._VISIBLE}{selected}",
+        dict(who=actor,refs=store.compact(sorted(refs)) if refs is not None else None))}
 
 
 def annotate(db, now, thread, items):
@@ -167,9 +171,12 @@ class View:
         self.names.update(org_people.names(self.db, authors - self.names.keys()))
         return {k:self.names[k] for k in sorted(members & self.names.keys()) if k}
 
-    def _projects(self):
+    def _projects(self, refs=None):
         if self.projects is None:
-            self.projects = _visible_projects(self.db, self.actor)
+            projects = _visible_projects(self.db,self.actor,refs)
+            if refs is None:
+                self.projects = projects
+            return projects
         return self.projects
 
     def _peer(self, entry, board=None):
@@ -226,11 +233,11 @@ class View:
     def card(self, key):
         return self._card(key, self._selection([key]))
 
-    def _card(self, key, board):
+    def _card(self, key, board, *, projects=None):
         kind, ref = _parse(key)
         if kind == "peer":
             item = self._peer(board.records.get(ref), board) if board else None
-        elif self.owner or kind == "project" and ref in self._projects():
+        elif self.owner or kind == "project" and ref in (projects if projects is not None else self._projects({ref})):
             item = org_activity.card(self.db, self.now, key)
         else:
             item = None
@@ -348,11 +355,13 @@ class View:
     def _labels(self, ids):
         visible = {}
         result = {}
-        board = self._selection(key for keys in ids.values() for key in keys)
+        keys = {key for entries in ids.values() for key in entries}
+        board = self._selection(keys)
+        projects = None if self.owner else self._projects({ref for kind,ref in map(_parse,keys) if kind=="project"})
         for event, keys in ids.items():
             for key in keys:
                 if key not in visible:
-                    visible[key] = self._card(key, board)
+                    visible[key] = self._card(key, board, projects=projects)
                 if item := visible[key]:
                     result.setdefault(str(event), []).append(dict(key=key, title=item["title"]))
         return result

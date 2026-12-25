@@ -149,15 +149,15 @@ class _Audience:
         return self.checked[event] == root
 
 
-def signed_visible(db, now, actor, thread, ids, placed=None):
+def signed_visible(db, now, actor, thread, ids, placed=None, *, names=None):
     """The exact signed history predicate, also for a callback's receiving author."""
     if placed is None:
         placed=org_agent_history._placement(db,now,actor)
     params = dict(placed=placed, now=now, actor=actor, search=False, direct="dm:" + actor,
                   thread=thread, direction="both", author="", before=_MAX,
                   exclude=0, ids=store.compact(ids))
-    return set(ids) == {m["id"] for m in org_agent_history._items(
-        db, now, params, org_agent_history._names(db), ())}
+    names = org_agent_history._names(db) if names is None else names
+    return set(ids) == {m["id"] for m in org_agent_history._items(db, now, params, names, ())}
 
 
 class _View:
@@ -168,6 +168,8 @@ class _View:
         # Resolve one native page's precise events and ancestors together.
         self.page = {k for row in page for k in (row["event"], row["parent"]) if k}
         self.direct = {}
+        self._read_page = False
+        self._history_names = None
         self.agent = actor != "owner" and not actor.startswith("human-")
         if self.agent:
             self.placed = org_agent_history._placement(db, now, actor)
@@ -310,7 +312,12 @@ class _View:
 
     def in_history(self, audience, ids):
         """Signed members need the same visible parent for preview and delivery."""
-        return signed_visible(self.db,self.now,self.actor,audience.native,ids,self.placed)
+        # A read-only page has one current roster; each card still checks
+        # its exact messages and ancestry. Writes always reread the roster.
+        if self._read_page and self._history_names is None:
+            self._history_names = org_agent_history._names(self.db)
+        return signed_visible(self.db,self.now,self.actor,audience.native,ids,self.placed,
+                              names=self._history_names)
 
     def visible(self, audience, row):
         db, now, actor = self.db, self.now, self.actor
@@ -457,6 +464,7 @@ def _rows(db, condition, args, order="", *, installed=None, columns="c.*"):
 
 
 def _page(view, data):
+    view._read_page = True
     db = view.db
     updates = data["action"] == "updates"
     if updates:

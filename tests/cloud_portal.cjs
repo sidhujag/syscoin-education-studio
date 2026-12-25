@@ -13262,6 +13262,119 @@ for(const width of [320,1180])test("Earlier research amendment · explicit evide
   assert.equal(await counts[1].inputValue(),"1");
 });
 
+
+async function researchPreviewReaderFixture(t,width,height){
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
+ const item={scope_id:12,scope_revision:1,author:"dev-1",title:"Compare",brief:"Initial report",criterion:"All runs must meet their targets.",subjects:["Benchmarks"],trial_rule:null,decision:"assign",reviewer:"owner"};
+ const rule={trial_check:"meet_target",minimum_executions:4},split={"lookup-v1":3,"zksys-rpc-v1":1};
+ handlers.briefing=()=>({items:[],threads:[],benchmarks:Object.keys(split),retired:[],research:[item]});
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();
+ handlers["research-preview"]=body=>{started.resolve(body);return pending.promise;};
+ await open("/#activity");await p.setViewportSize({width,height});
+ const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form"),pane=form.locator(".review-body");
+ await board.locator("summary").click();await board.getByText("Amend scope").click();
+ const brief=form.getByLabel("Public brief"),reason=form.getByLabel("Reason"),check=form.getByRole("button",{name:"Check required runs"}),busy=form.getByRole("button",{name:"Checking…"});
+ await brief.fill("Compare current public records");await reason.fill("Private review note");
+ await form.getByLabel("Compute evidence").selectOption("meet_target");
+ await form.getByLabel("lookup-v1",{exact:true}).selectOption("3");await form.getByLabel("zksys-rpc-v1",{exact:true}).selectOption("1");
+ const geometry=()=>pane.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),b=el.getBoundingClientRect();
+   return {y:el.scrollTop,max:el.scrollHeight-el.clientHeight,active:a.name||a.textContent.trim().slice(0,50),top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,
+     hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=b.top&&r.bottom<=b.bottom};});
+ const begin=async mode=>{
+   await check.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+   if(mode==="offscreen")await pane.evaluate(el=>el.scrollTop=0);
+   if(mode==="boundary")await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
+   if(mode==="visual")await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
+   const initial=await geometry();assert.ok(mode==="offscreen"?!initial.hit:initial.hit&&initial.full,JSON.stringify(initial));
+   await p.keyboard.press("Enter");const request=await started.promise;
+   assert.deepEqual(request,{decision:"amend",brief:"Compare current public records",criterion:item.criterion,member_id:item.author,scope_id:12,scope_revision:1,trial_rule:{...rule,benchmark_minimums:split}});
+   assert.equal(posts.length,1);assert.ok(await busy.evaluate(el=>el===document.activeElement));
+   const parked=await geometry();assert.ok(mode==="offscreen"?!parked.hit:parked.hit&&parked.full,JSON.stringify(parked));
+   return {initial,parked};
+ };
+ const wheel=async(delta,move=true)=>{
+   const from=await geometry(),box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+   await p.mouse.wheel(0,delta);
+   if(move)await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop<y,from.y);
+   await p.waitForTimeout(150);
+ };
+ const complete=async mode=>{
+   const invalid=["newer invalid","owned invalid","wheel invalid"].includes(mode),refused=mode==="newer refusal";
+   const result=invalid?form.getByText(/Choose at least 4 distinct runs/):refused?form.getByText(/Only the owner can check/):form.getByText(/Required runs by benchmark/);
+   pending.resolve(invalid?{status:400,code:"trial_rule",field:"minimum_executions",error:"Choose at least 4 distinct runs to meet this assignment."}:
+     refused?{status:403,error:"Owner permission required."}:{trial_rule:rule,trial_approved:true,benchmark_minimums:split});
+   await result.waitFor();await check.waitFor();
+   assert.equal(await brief.inputValue(),"Compare current public records");assert.equal(await reason.inputValue(),"Private review note");
+   assert.equal(posts.length,1);assert.equal(posts[0].op,"research-preview");
+   return result;
+ };
+ const resultPlacement=result=>result.evaluate(el=>{const box=el.closest("[role=status]")||el,r=box.getBoundingClientRect(),b=el.closest(".review-body").getBoundingClientRect(),g=el.getBoundingClientRect();
+   return {top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,hit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))};});
+ return {p,posts,form,pane,brief,reason,check,busy,geometry,begin,wheel,complete,resultPlacement,pending,rule,split};
+}
+
+for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["stationary","newer success","newer refusal","newer invalid","wheel","offscreen","wheel return","first blur return","boundary","wheel invalid","close pending","owned invalid","visual"])test("Research preview keyboard reader · "+mode+" at "+width+"x"+height,async t=>{
+ const {p,posts,form,pane,brief,check,busy,geometry,begin,wheel,complete,resultPlacement,pending,rule,split}=await researchPreviewReaderFixture(t,width,height);
+ const {initial,parked}=await begin(mode);
+ if(mode==="close pending"){
+   const cancel=form.getByRole("button",{name:"Cancel"});await cancel.focus();await p.keyboard.press("Enter");await form.waitFor({state:"detached"});
+   pending.resolve({trial_rule:rule,trial_approved:true,benchmark_minimums:split});
+   await p.waitForTimeout(150);assert.equal(await p.locator(".research-editor").count(),0);assert.equal(posts.length,1);return;
+ }
+ if(mode.startsWith("newer"))await brief.focus();
+ if(mode==="wheel"||mode==="wheel invalid")await wheel(-10000);
+ if(mode==="wheel return"){
+   await wheel(-120);const y=(await geometry()).y,box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+   await p.mouse.wheel(0,parked.y-y);await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop===y,parked.y);await p.waitForTimeout(150);
+ }
+ if(mode==="boundary")await wheel(10000,false);
+ if(mode==="first blur return"){await brief.focus();await busy.evaluate(el=>el.focus({preventScroll:true}));await pane.evaluate((el,y)=>el.scrollTop=y,parked.y);}
+ const chosen=await geometry();if(["wheel return","boundary","first blur return"].includes(mode))assert.equal(chosen.y,parked.y);
+ if(mode.startsWith("newer"))assert.ok(chosen.active==="brief"&&chosen.hit,JSON.stringify(chosen));
+ const result=await complete(mode),after=await geometry();
+ console.log("RESEARCH_PREVIEW_READER",JSON.stringify({width,mode,initial,parked,chosen,after}));
+ if(["stationary","boundary","visual"].includes(mode)){
+   assert.ok(await check.evaluate(el=>el===document.activeElement));const shown=await resultPlacement(result);
+   assert.ok(shown.hit&&shown.top>=shown.paneTop&&shown.bottom<=shown.paneBottom,JSON.stringify(shown));
+ }else if(mode==="owned invalid"){
+   const count=form.getByLabel("Minimum distinct runs");assert.ok(await count.evaluate(el=>el===document.activeElement));assert.ok(after.hit&&after.full,JSON.stringify(after));
+ }else{
+   if(mode.startsWith("newer"))assert.ok(await brief.evaluate(el=>el===document.activeElement));
+   else assert.ok(await check.evaluate(el=>el===document.activeElement));
+   assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
+   if(mode.startsWith("newer"))assert.ok(after.hit,JSON.stringify(after));
+ }
+});
+
+for(const [width,height,nextWidth,nextHeight,mode="stationary"] of [[320,340,568,300],[1180,340,320,240],[1180,340,1180,240],[320,340,1180,240],
+ ...["wheel before","wheel after","raw before","raw after","resize return","newer"].map(mode=>[320,340,1180,240,mode]),[320,340,568,300,"boundary after"]])
+test("Research preview keyboard reader · resize "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
+ const {p,pane,brief,check,geometry,begin,wheel,complete,resultPlacement}=await researchPreviewReaderFixture(t,width,height);
+ const {initial,parked}=await begin(mode);
+ if(mode==="wheel before")await wheel(-40);
+ if(mode==="raw before"){await pane.evaluate(el=>el.scrollTop-=40);await p.waitForTimeout(150);assert.ok((await geometry()).y<parked.y);}
+ await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+ const rotated=await geometry();
+ if(mode==="wheel after")await wheel(-120);
+ if(mode==="raw after")await pane.evaluate(el=>el.scrollTop-=120);
+ if(mode==="boundary after"){assert.equal(rotated.y,rotated.max);await wheel(10000,false);assert.equal((await geometry()).y,rotated.y);}
+ if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);}
+ if(mode==="newer")await brief.focus();
+ const chosen=await geometry(),result=await complete(mode),after=await geometry(),shown=await resultPlacement(result);
+ console.log("RESEARCH_PREVIEW_RESIZE",JSON.stringify({width,nextWidth,mode,initial,parked,rotated,chosen,after,shown}));
+ if(["stationary","boundary after","resize return"].includes(mode)){
+   assert.ok(await check.evaluate(el=>el===document.activeElement));
+   assert.ok(shown.hit&&shown.top>=shown.paneTop&&shown.bottom<=shown.paneBottom,JSON.stringify(shown));
+   // If the complete current result and keyboard launcher fit, both are
+   // visible. Otherwise the requested result retains priority.
+   if(shown.bottom-after.top<=shown.paneBottom-shown.paneTop)assert.ok(after.full&&after.hit,JSON.stringify({after,shown}));
+ }else{
+   if(mode==="newer")assert.ok(await brief.evaluate(el=>el===document.activeElement));
+   else assert.ok(await check.evaluate(el=>el===document.activeElement));
+   assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
+ }
+});
+
 for(const width of [320,1180])test("Earlier research amendment · check required runs without approving anything at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
@@ -13400,6 +13513,65 @@ for(const width of [320,1180])test("Research assignment · stale edit stays read
   assert.equal(await criterion.inputValue(),latest.criterion);
   await form.getByRole("button",{name:"Cancel"}).click();
   assert.deepEqual(posts.map(r=>r.op),["research-preview"]);
+});
+
+
+for(const [width,height,nextWidth,nextHeight,scale,mode="stationary"] of [[1180,340,320,240,1],[320,340,1180,240,1],[320,340,568,300,2],
+ ...["wheel before","wheel after","raw before","raw after","offscreen","tab","resize return"].map(mode=>[320,340,1180,240,1,mode]),[320,340,568,300,1,"boundary after"],
+ [320,340,568,300,2,"wheel before"]])
+test("Research preview keyboard reader · pending native resize "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight+" text="+scale,async t=>{
+ const {p,posts,pane,reason,check,busy,geometry,begin,wheel,complete,resultPlacement}=await researchPreviewReaderFixture(t,width,height);
+ if(scale===2)await pane.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const {initial,parked}=await begin(mode);
+ await pane.evaluate(el=>{window.pendingCheckReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this))pendingCheckReveals.push(this.textContent.slice(0,40));return native.apply(this,args);};});
+ if(mode==="wheel before")await wheel(-120);
+ if(mode==="raw before"){await pane.evaluate(el=>el.scrollTop-=40);await p.waitForTimeout(150);assert.ok((await geometry()).y<parked.y);}
+ await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+ const rotated=await geometry();assert.ok(await busy.evaluate(el=>el===document.activeElement));assert.equal(await busy.evaluate(el=>el.tabIndex),0);
+ if(["wheel before","raw before","offscreen"].includes(mode))assert.deepEqual(await p.evaluate(()=>pendingCheckReveals),[]);
+ else assert.ok(rotated.full&&rotated.hit,JSON.stringify(rotated));
+ if(mode==="wheel after")await wheel(-120);
+ if(mode==="raw after")await pane.evaluate(el=>el.scrollTop-=120);
+ if(mode==="boundary after"){
+   assert.equal(rotated.y,rotated.max);await wheel(10000,false);
+   assert.equal((await geometry()).y,rotated.y);
+ }
+ let newer;
+ if(mode==="tab"){await p.keyboard.press("Tab");assert.ok(await busy.evaluate(el=>el!==document.activeElement));newer=await p.evaluateHandle(()=>document.activeElement);}
+ if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);const stayed=await geometry();assert.ok(stayed.full&&stayed.hit,JSON.stringify(stayed));}
+ if(mode!=="tab"){await p.keyboard.press("Enter");assert.equal(posts.length,1);}
+ const chosen=await geometry(),revealsAtChoice=await p.evaluate(()=>pendingCheckReveals.length);
+ const reasonBefore=await reason.boundingBox();
+ const result=await complete("stationary"),after=await geometry(),shown=await resultPlacement(result);
+ console.log("RESEARCH_PENDING_RESIZE",JSON.stringify({width,nextWidth,scale,mode,initial,parked,rotated,chosen,after,shown,revealsAtChoice,reveals:await p.evaluate(()=>pendingCheckReveals)}));
+ if(mode==="tab"){
+   assert.ok(await newer.evaluate(el=>el===document.activeElement));assert.equal(after.y,Math.min(chosen.y,after.max));
+   assert.equal(await p.evaluate(()=>pendingCheckReveals.length),revealsAtChoice);
+ }else if(["wheel before","wheel after","raw before","raw after","offscreen"].includes(mode)){
+   assert.ok(await check.evaluate(el=>el===document.activeElement));
+   if(mode==="wheel before"&&scale===2){
+     // After native resize clamped to the end, insertion above the
+     // unchanged Reason may retain its actual reading anchor at the new end.
+     const reasonAfter=await reason.boundingBox();assert.equal(after.y,after.max);assert.equal(chosen.y,chosen.max);
+     assert.ok(Math.abs(reasonAfter.y-reasonBefore.y)<=1,JSON.stringify({reasonBefore,reasonAfter}));
+   }else assert.equal(after.y,Math.min(chosen.y,after.max));
+   assert.equal(await p.evaluate(()=>pendingCheckReveals.length),revealsAtChoice);
+ }else{
+   assert.ok(await check.evaluate(el=>el===document.activeElement));assert.equal(await check.evaluate(el=>el.tabIndex),0);
+   if(shown.bottom-shown.top<=shown.paneBottom-shown.paneTop)assert.ok(shown.hit&&shown.top>=shown.paneTop&&shown.bottom<=shown.paneBottom,JSON.stringify(shown));
+   else{
+     // The expanded result can physically exceed the reading pane. Its
+     // first readable line must be exposed and native wheel reaches the tail.
+     const readable=await result.evaluate(el=>{const box=el.closest("[role=status]"),clip=el.closest(".review-body").getBoundingClientRect(),walk=document.createTreeWalker(box,NodeFilter.SHOW_TEXT),ranges=[];
+       for(let n=walk.nextNode();n;n=walk.nextNode()){const r=document.createRange();r.selectNodeContents(n);ranges.push(...r.getClientRects());}
+       return ranges.some(r=>r.width&&r.height&&r.top>=clip.top&&r.bottom<=clip.bottom&&box.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));});
+     assert.ok(readable,JSON.stringify(shown));
+     const b=await pane.boundingBox(),from=after.y;await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,Math.ceil(shown.bottom-shown.paneBottom)+8);
+     await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop>y,from);await p.waitForTimeout(150);
+     const tail=await resultPlacement(result);assert.ok(tail.hit&&tail.bottom<=tail.paneBottom+.5,JSON.stringify(tail));
+   }
+ }
+ assert.equal(posts.length,1);
 });
 
 for(const width of [320,1180])test("Earlier research amendment · clarify evidence, retry and retain target at "+width,async t=>{

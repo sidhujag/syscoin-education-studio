@@ -422,6 +422,104 @@ class Context(TestCase):
         self.assertEqual(signed()['summary'],'');self.assertRaises(ValueError,self.call,self.bob,'deliver',pending)
         fresh,reply=self.read(self.bob,source,dict(action='worklog',item=key));self.assertEqual(fresh['summary'],'');self.call(self.bob,'deliver',reply)
 
+    def test_exact_retained_project_links(self):
+        self._exact_retained_project_links()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_exact_retained_project_links_postgres(self):
+        self._exact_retained_project_links(postgres=True)
+
+    def _exact_retained_project_links(self, *, postgres=False):
+        from contextlib import contextmanager
+        from studio import org_work,org_worklog,org_task_threads as threads
+        if postgres:self.p._large_chart_backend()
+        p=self.p;actor=self.b;manager=self.ada.sync()['actor']
+        with p.db() as db:
+            work=org_work.save(db,p.now,store.member(db,manager),org_work.prepare(dict(kind='brief',title='Verified package',body='Check the archive.',revision_of=0,fixture='',code=''),{}),[])
+            project=org_projects.apply(db,store.member(db,manager),p.now,dict(action='create',id=0,title='Build project',body='Compile one target.',lead_id=actor,status='active'),work)
+            assignment=db.execute('SELECT assignment_id FROM org_projects WHERE id=?',(project,)).fetchone()[0]
+            reply=store.event(db,p.now,actor,'handoff','Assigned','The current build passed.',peer=manager,reply_to=assignment)
+            handoff=store.event(db,p.now,manager,'handoff','Build package','The package is ready.',peer=actor,work_id=work)
+            direct=store.event(db,p.now,'owner','message','Question','Review current project.',peer=actor)
+            key=f'project:{project}';thread=f'dm:{actor}'
+            threads.bind(db,p.now,'owner',key,thread,direct)
+        def signed():return self.bob.worklog(item=key)
+        def owner():
+            with store.database(p.path) as db:
+                db.execute('PRAGMA query_only=ON')
+                return org_worklog.View(db,p.now,'owner').detail(key)
+        def anchors():
+            with store.database(p.path) as db:
+                db.execute('PRAGMA query_only=ON')
+                return threads._anchors(db,threads._tables(db),key,None)
+        def measure(fn):
+            original=store.database;steps=[]
+            @contextmanager
+            def measured(path,write=False):
+                with original(path,write=write) as db:
+                    db.set_progress_handler(lambda:steps.append(1),100)
+                    try:yield db
+                    finally:db.set_progress_handler(None,0)
+            with patch.object(store,'database',measured):result=fn()
+            return result,len(steps)
+        small=measure(signed),measure(owner),measure(anchors)
+        self.assertEqual([r['id'] for r in small[0][0]['links']['items']],[direct,reply])
+        self.assertIn(handoff,[r['id'] for r in small[1][0]['links']['items']])
+        self.assertRaises(ValueError,self.dan.worklog,item=key)
+        with p.db() as db:
+            # Actual historical receipt shapes, not a new hosted execution.
+            def sample(table,key):return dict(db.execute('SELECT * FROM '+table+' WHERE id=?',(key,)).fetchone())
+            def maximum(table):return db.execute('SELECT coalesce(max(id),0) FROM '+table).fetchone()[0]
+            def insert(table,row,rows):
+                db.executemany('INSERT INTO '+table+'('+','.join(row)+') VALUES('+','.join(':'+k for k in row)+')',rows)
+            n=12000
+            pr=sample('org_projects',project)
+            up=dict(db.execute('SELECT * FROM org_project_updates WHERE project_id=?',(project,)).fetchone())
+            w,event,sent=sample('org_work',work),sample('org_events',assignment),sample('org_events',handoff)
+            a,b,c,d=(maximum(table) for table in ('org_projects','org_project_updates','org_work','org_events'))
+            ids=range(1,n+1)
+            insert('org_work',w,(dict(w,id=c+i,root=c+i,title=f'Retained work {a+i}') for i in ids))
+            insert('org_events',event,(dict(event,id=d+i,title=f'Retained notice {a+i}',work_id=c+i) for i in ids))
+            insert('org_events',sent,(dict(sent,id=d+n+i,title=f'Retained handoff {a+i}',work_id=c+i) for i in ids))
+            db.executemany('INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(?,?,0)',((d+n+i,org_chat.pair(manager,actor)) for i in ids))
+            insert('org_projects',pr,(dict(pr,id=a+i,title=f'Retained project {a+i}',assignment_id=d+i,last_update=b+i,work_id=c+i) for i in ids))
+            insert('org_project_updates',up,(dict(up,id=b+i,project_id=a+i,title=f'Retained project {a+i}',work_id=c+i) for i in ids))
+            db.executemany("INSERT INTO org_attachment_pins VALUES('update',?,?,1)",((b+i,c+i) for i in ids))
+            db.executemany("INSERT INTO org_attachment_pins VALUES('handoff',?,?,1)",((d+n+i,c+i) for i in ids))
+            db.execute('ANALYZE')
+            self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
+        for read,(expected,work),extra in zip((signed,owner,anchors),small,(2400,2400,800)):
+            page,cost=measure(read)
+            self.assertEqual(page,expected)
+            self.assertLess(cost,work+extra)
+        with store.database(p.path) as db:
+            db.execute('PRAGMA query_only=ON')
+            view=org_worklog.View(db,p.now,actor)
+            labels=view._labels({direct:[key,f'project:{a+1}',f'project:{a+n+1}']})
+            self.assertEqual([r['key'] for r in labels[str(direct)]],[key,f'project:{a+1}'])
+            self.assertIsNone(view.projects)
+        self.assertRaises(ValueError,self.dan.worklog,item=key)
+        _,pending=self.read(self.bob,self.ask(self.bob),dict(WORK,item=key))
+        with p.db() as db:db.execute('INSERT INTO org_held_events VALUES(?,?)',(assignment,p.now+10))
+        self.assertNotIn(reply,[r['id'] for r in signed()['links']['items']])
+        self.assertRaises(ValueError,self.call,self.bob,'deliver',pending)
+        with p.db() as db:
+            db.execute('DELETE FROM org_held_events WHERE event_id=?',(assignment,))
+            db.execute("UPDATE org_attachment_pins SET version=version+1 WHERE kind='update' AND ref=?",(pr['last_update'],))
+        self.assertNotIn(handoff,[r['id'] for r in owner()['links']['items']])
+        with p.db() as db:
+            db.execute("UPDATE org_attachment_pins SET version=version-1 WHERE kind='update' AND ref=?",(pr['last_update'],))
+            org_projects.apply(db,store.member(db,manager),p.now,dict(action='update',id=project,title='',body='Current lead may continue.',status='active',lead_id=manager))
+        self.assertRaises(ValueError,signed)
+        self.assertEqual(owner()['card']['assignees'],[manager])
+        self.assertEqual(self.bob.worklog(thread=thread,events=[direct])['tasks'],{})
+        with store.database(p.path) as db:
+            schema=db.execute('PRAGMA schema_version').fetchone()[0]
+            db.execute('PRAGMA query_only=ON');count=db.total_changes
+            self.assertTrue(org_worklog.View(db,p.now,'owner').detail(key))
+            self.assertEqual(db.total_changes,count)
+            self.assertEqual(db.execute('PRAGMA schema_version').fetchone()[0],schema)
+
     def test_project_body_withdrawal_holds_details_but_not_a_titles_only_reply(self):
         lead = self.ada.sync()["actor"]
         with self.p.db() as db:

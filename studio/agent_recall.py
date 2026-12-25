@@ -195,10 +195,14 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
         OR m.id IN (SELECT j.value FROM goals g,json_each(g.memories) j
                     WHERE g.id IN (SELECT value FROM json_each(?))))"""
     args=() if native is None else (agent_store.encode(native),)*2
+    # For a history search, load the withdrawn memory IDs once rather than
+    # scanning the selection ledger for every note. The stored refs are
+    # non-null. Keep exact opens on their short-circuiting receipt lookup.
+    withdrawn = "SELECT ref FROM selected WHERE kind='memory' AND state IN ('withdrawing','withdrawn')"
+    current = (f"m.id NOT IN ({withdrawn})" if native is None else
+               f"NOT EXISTS ({withdrawn} AND ref=m.id)")
     for order, key, text, origin, at in db.execute("""
-            SELECT rowid,id,text,provenance,created FROM memories m WHERE NOT EXISTS (
-            SELECT 1 FROM selected s WHERE s.kind='memory' AND s.ref=m.id
-            AND s.state IN ('withdrawing','withdrawn'))"""+note_filter,args):
+            SELECT rowid,id,text,provenance,created FROM memories m WHERE """+current+note_filter,args):
         if not _safe(key, text):
             continue
         if origin == "personal":

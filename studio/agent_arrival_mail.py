@@ -145,9 +145,6 @@ def _settled(db, stamp):
 
 def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False):
     """Pin one eligible source. A held answer must not block later requests."""
-    # Only this optional worker stores the local context for an unfinished reply.
-    if not any(c[1] == "reply_style" for c in db.execute("PRAGMA table_info(arrival_incoming)")):
-        db.execute("ALTER TABLE arrival_incoming ADD COLUMN reply_style TEXT")
     known = db.execute("SELECT 1 FROM sqlite_master WHERE name='goal_operations'").fetchone()
     reads = db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_reads'").fetchone()
     skipped = fallback

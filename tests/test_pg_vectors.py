@@ -112,6 +112,61 @@ class Vectors(TestCase):
             self.assertNotIn(hidden, hits)
         self.assertEqual(self.ids(), [visible])
 
+    def test_invalid_native_link_marker_or_ref_cannot_displace_valid_neighbor(self):
+        weak = self.note("Valid weak neighbor", "avalanche")
+        damaged = self.note("Damaged high match", "alpine")
+        self.index.update(self.site, 100)
+        query = self.index.query("iceberg")
+        pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+        with self.site.org_database() as db:
+            marker, doc = db.execute("SELECT part,vector FROM org_vectors WHERE family='note' AND ref=?", (damaged,)).fetchone()
+            self.assertEqual(marker, "@windows:2")
+            self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [damaged])
+        for ref, part in ((damaged, "restored-bad-marker"), (damaged, "@windows:02"),
+                          (damaged, "@windows:1"), (str(damaged), marker)):
+            with self.subTest(ref=ref, part=part):
+                with self.site.org_database(write=True) as db:
+                    db.execute("UPDATE org_vectors SET ref=?,part=? WHERE family='note' AND vector=?", (ref, part, doc))
+                with self.site.org_database() as db:
+                    hits = semantic.notes(db, pred, ("auxpow",), query, 1)
+                    self.assertEqual(list(hits), [weak])
+                    self.assertAlmostEqual(hits[weak][0], .6, places=5)
+                self.assertEqual(self.ids(limit=1), [weak])
+        # Reinstating the exact original link restores the original ranking.
+        with self.site.org_database(write=True) as db:
+            db.execute("UPDATE org_vectors SET ref=?,part=? WHERE family='note' AND vector=?", (damaged, marker, doc))
+        with self.site.org_database() as db:
+            self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [damaged])
+
+    def test_incomplete_or_mixed_native_document_cannot_displace_valid_neighbor(self):
+        weak = self.note("Valid weak neighbor", "avalanche")
+        damaged = self.note("Damaged high match", "alpine")
+        self.index.update(self.site, 100)
+        query = self.index.query("iceberg")
+        pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+        with self.site.org_database() as db:
+            doc, = db.execute("SELECT vector FROM org_vectors WHERE family='note' AND ref=?", (damaged,)).fetchone()
+        model = self.index.encoder.tag
+        # The strong body window remains. A mixed owner, family or model
+        # makes the whole opaque document ineligible *before* top-k ranking.
+        for family, source, tag in (("note", str(weak), model), ("guide", str(damaged), model),
+                                    ("note", str(damaged), "different-model")):
+            with self.subTest(family=family, source=source, tag=tag):
+                with self.pool.connection() as pg:
+                    pg.execute("UPDATE studio_vectors SET family=%s,source=%s,model=%s WHERE doc=%s AND part='title'",
+                               (family, source, tag, doc))
+                with self.site.org_database() as db:
+                    self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [weak])
+        # A partial restore with one missing native window also fails the
+        # original canonical part-count marker until repaired by the indexer.
+        with self.pool.connection() as pg:
+            pg.execute("DELETE FROM studio_vectors WHERE doc=%s AND part='title'", (doc,))
+        with self.site.org_database() as db:
+            self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [weak])
+        self.assertEqual(self.new_index().update(self.open()), 1)
+        with self.site.org_database() as db:
+            self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [damaged])
+
     def test_upgrade_and_rollback_rebuild_only_derived_embeddings(self):
         old = self.open(False)
         first = self.note("Old")

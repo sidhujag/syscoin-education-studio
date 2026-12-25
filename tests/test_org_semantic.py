@@ -90,9 +90,11 @@ class NativeRankScope(TestCase):
                             (3, "pgvector:" + model, 34)])
             db.vectors = pgvector
 
-            # Deliberately return an inconsistent native rank even after
-            # SQL filtering. Current-but-unauthorized (2,12) and a changed
-            # link (3,12) cannot influence hybrid rank or become results.
+            # The native metadata confirms exact owner and canonical count
+            # before ranking. Still simulate a faulty result from that scan:
+            # current-but-unauthorized (2,12) and a changed link (3,12)
+            # cannot influence hybrid rank or become results.
+            pg.execute.return_value = [(12, "note", "2", model, 1), (34, "note", "3", model, 1)]
             with patch.object(pgvector, "_rank", return_value=[
                 (12, "2", "0", binary), (12, "3", "0", binary), (34, "3", "0", weaker)
             ]):
@@ -106,11 +108,14 @@ class NativeRankScope(TestCase):
             # filtering contract, including the leading result limit.
             def executed(sql, params, **options):
                 response = Mock()
+                if "GROUP BY doc,family,source,model" in sql:
+                    self.assertEqual(params, ([12, 34],))
+                    return [(12, "note", "2", model, 1), (34, "note", "3", model, 1)]
                 if "ORDER BY d LIMIT" in sql:
                     candidates = [(12, "2", "0", -1.), (34, "3", "0", -.6)]
                     if "USING(doc,source)" in sql and isinstance(params[1], list):
                         pairs = set(zip(params[1], params[2]))
-                        self.assertEqual(pairs, {(12, "1"), (34, "3")})
+                        self.assertEqual(pairs, {(34, "3")})
                         rows = [c for c in candidates if c[:2] in pairs]
                     else:
                         # Model the prior doc-only query.
@@ -127,6 +132,13 @@ class NativeRankScope(TestCase):
             self.assertEqual(list(hits), [3])
             self.assertAlmostEqual(hits[3][0], .6, places=5)
 
+            # A final lookup must actually revalidate the exact marker rather
+            # than reuse the pre-rank SQLite authorization result.
+            def invalidated(*args):
+                db.execute("UPDATE org_vectors SET part='@windows:2' WHERE family='note' AND ref=3")
+                return [(34, "3", "0", weaker)]
+            with patch.object(pgvector, "_rank", side_effect=invalidated):
+                self.assertEqual(semantic.notes(db, "n.id IN (1,3)", (), vector, 1), {})
 
     def test_malformed_opaque_links_do_not_poison_valid_native_ranking(self):
         import sqlite3
@@ -150,6 +162,9 @@ class NativeRankScope(TestCase):
 
             def executed(sql, params, **options):
                 reply = Mock()
+                if "GROUP BY doc,family,source,model" in sql:
+                    self.assertEqual(params, ([12],))
+                    return [(12, "note", "1", model, 1)]
                 if "ORDER BY d LIMIT" in sql:
                     # Old group_concat emitted "12,not-a-bigint,...", a
                     # PostgreSQL bigint[] cast failure that dropped note 1.

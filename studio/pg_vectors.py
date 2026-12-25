@@ -70,20 +70,26 @@ class Store:
             # Repair a partial restore before declaring any source indexed.
             self._repair(db, db.execute("SELECT family,ref,vector,model,part FROM org_vectors"))
 
+    def _owners(self, docs=None):
+        """Exact document ownership and window count, including mixed-owner cache damage."""
+        saved = {}
+        query = "SELECT doc,family,source,model,count(*) FROM studio_vectors"
+        args = ()
+        if docs is not None:
+            if not docs:
+                return saved
+            query += " WHERE doc=ANY(%s)"
+            args = (sorted(docs),)
+        for doc, family, source, model, count in self.pg.execute(
+                query + " GROUP BY doc,family,source,model", args):
+            # A single opaque ID must never contain multiple owners or models.
+            saved[doc] = None if doc in saved else (family, source, PREFIX + model, PART + str(count))
+        return saved
+
     def _repair(self, db, links, pending=None):
         """Retain only complete, unambiguous native documents and their links."""
         links = list(links)
-        saved = {}
-        if pending is None or links:
-            query = "SELECT doc,family,source,model,count(*) FROM studio_vectors"
-            args = ()
-            if pending is not None:
-                query += " WHERE doc=ANY(%s)"
-                args = (list({row[2] for row in links}),)
-            for doc, family, source, model, count in self.pg.execute(
-                    query + " GROUP BY doc,family,source,model", args):
-                # A single opaque ID must never contain multiple owners or models.
-                saved[doc] = None if doc in saved else (family, source, PREFIX + model, PART + str(count))
+        saved = self._owners(None if pending is None else {row[2] for row in links})
         kept = set()
         for family, ref, doc, model, part in links:
             pair = _pair(ref, doc)
@@ -175,31 +181,51 @@ class Store:
             return {}
         model, raw = vector
         # A derived cache can have duplicate or misbound opaque links after
-        # partial recovery. The caller's SQLite selector authorizes an exact
-        # (document, source) pair, not every source sharing that document ID.
-        eligible = {pair for ref, _, doc in db.execute(select, (PREFIX + model, *args))
-                    if (pair := _pair(ref, doc))}
-        if not eligible:
-            return {}
-        # No ANN index. In particular, private near-neighbors cannot exhaust
-        # the candidate count. + 0 preserves an exact scan even if a DBA adds
-        # an approximate index. Fetch only the leading windows for re-scoring.
-        @lru_cache(maxsize=512)
-        def current(ref, doc):
+        # partial recovery. A typed source-table join may also admit a text
+        # alias of a numeric ID. Validate the exact canonical link before the
+        # document can spend any of the native ranking candidate budget.
+        def current(ref, doc, marker):
             return db.execute("""SELECT 1 FROM org_vectors WHERE family=? AND ref=?
-                AND part LIKE '@windows:%' AND model=? AND vector=?""",
-                (family, ref, PREFIX + model, doc)).fetchone()
+                AND typeof(ref)=? AND part=? AND model=? AND vector=? AND typeof(vector)='integer'""",
+                (family, ref, "text" if family == "person" else "integer", marker, PREFIX + model, doc)).fetchone()
+
+        candidates = {}
+        for ref, marker, doc in db.execute(select, (PREFIX + model, *args)):
+            if ((pair := _pair(ref, doc)) and type(ref) is (str if family == "person" else int)
+                    and isinstance(marker, str) and marker.startswith(PART) and current(ref, doc, marker)):
+                candidates.setdefault(pair, set()).add(marker)
+        if not candidates:
+            return {}
+
+        @lru_cache(maxsize=512)
+        def still_current(ref, doc, marker):
+            # A fresh final recheck, not the earlier eligibility lookup.
+            return current(ref, doc, marker)
 
         def checked(results):
             for doc, source, part, value in results:
-                if (doc, source) not in eligible:
+                marker = eligible.get((doc, source))
+                if marker is None:
                     continue
                 ref = source if family == "person" else int(source)
-                if current(ref, doc):
+                if still_current(ref, doc, marker):
                     yield ref, part, _binary(value)
 
         try:
             with self.pg.transaction(), ExitStack() as stack:
+                owners = self._owners({doc for doc, _ in candidates})
+                eligible = {}
+                for (doc, source), markers in candidates.items():
+                    owner = owners.get(doc)
+                    # Use the same exact family/source/model/window count as
+                    # cold repair. A malformed, incomplete or mixed-owner
+                    # document cannot crowd out a valid weaker neighbor.
+                    if owner and owner[:3] == (family, source, PREFIX + model) and owner[3] in markers:
+                        eligible[doc, source] = owner[3]
+                if not eligible:
+                    return {}
+                # No ANN index. Exact scans include only eligible documents.
+                # + 0 preserves exact ranking even if a DBA adds an ANN index.
                 results = self._rank(eligible, model, family, raw, limit, stack)
                 return _best(checked(results), vector, limit)
         except Exception:

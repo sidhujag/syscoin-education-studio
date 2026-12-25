@@ -880,6 +880,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px;container:task-facts / inline-size}
 .task-facts dt{color:var(--muted)}
 .task-facts dd{margin:0}
+.task-facts dt:has(+dd .task-contact){align-self:center}
+.task-facts .task-contact{display:inline;vertical-align:middle;min-height:24px;max-width:100%;padding:0;color:var(--mint);
+ font:inherit;text-decoration:underline;text-underline-offset:.14em;white-space:normal;overflow-wrap:anywhere}
+@media(any-pointer:coarse){.task-facts .task-contact{min-height:44px;min-width:44px}}
+.task-contact-status{display:block;color:#ffd4a5}.task-contact-status:empty{display:none}
 /* Task facts are also read in docked panes. Use their own text-relative
    width so ordinary names need not break just to keep two columns. */
 @container task-facts (max-width:18em){

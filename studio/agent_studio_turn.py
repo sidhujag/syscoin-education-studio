@@ -1,8 +1,9 @@
 """Existing signed Studio capabilities as optional, bounded personal Turn steps.
 
 The local grant authorizes discovery and use, not a generic URL, provider or
-data release. External provider invocation needs a separately metered payer
-contract and remains outside this adapter. Free native reads may receive
+data release. Metered services require a separately approved standing
+capability and their existing signed service allowance. Arbitrary external
+Apps invocation remains outside this adapter. Free native reads may receive
 explicitly supplied goal arguments; change actions need an exact locally
 authorized release and a current signed capability. Only a receipt pin enters
 the transferable checkpoint. A lost effect is reconciled, never dispatched
@@ -13,7 +14,7 @@ import json
 from . import agent_store
 from .agent_store import digest, encode
 
-ACTIONS = ("apps", "channels", "changes")
+ACTIONS = ("apps", "channels", "changes", "services")
 NATIVE_READS = ("catalog", "tools", "describe", "call")
 PREFERENCE_MODES = ("normal", "muted", "blocked")
 _MAX_RESULT = 24000
@@ -100,6 +101,36 @@ def _allowed_args(row,app,tool):
     return allowed
 
 
+def service_key(service,method):
+    """The exact separately granted service revision, not a model-generated selector."""
+    return digest(["service",service["grant_id"],service["revision"],service["target"],method])
+
+
+def _service_plan(row,grant,service,operation):
+    supplied=_inputs(row).get(service_key(service,operation["operation"]))
+    if (not isinstance(supplied,dict) or set(supplied)!={"arguments","purpose","max_micros"}
+            or type(supplied["max_micros"]) is not int or supplied["max_micros"]<0
+            or type(operation["max_micros"]) is not int
+            or not 0<=operation["max_micros"]<=min(supplied["max_micros"],service["available_micros"])
+            or service["remaining"]<=0 or not isinstance(supplied["arguments"],dict)):
+        return None
+    try:
+        agent_store._check(supplied)
+        agent_store.text(supplied["purpose"],240)
+        if len(encode(supplied["arguments"]).encode())>22000:
+            return None
+    except (ValueError,TypeError):
+        return None
+    return dict(studio="service_preview",request=dict(grant=grant,grant_id=service["grant_id"],
+        revision=service["revision"],target=service["target"],method=operation["operation"],
+        arguments=supplied["arguments"],purpose=supplied["purpose"]),
+        max_micros=supplied["max_micros"],label=service["connection"])
+
+
+class Waiting(Exception):
+    """A signed original service request is still queued; poll, don't infer."""
+
+
 def menu(db,row,config,records):
     if not _scope_matches(db,config):
         return {}
@@ -114,6 +145,8 @@ def menu(db,row,config,records):
     kinds={record["kind"] for record in records}
     if "apps" in caps and "catalog" not in kinds:
         _offer(methods,"catalog")
+    if "services" in caps and "services" not in kinds:
+        _offer(methods,"services")
     if "channels" in caps and "channels" not in kinds:
         _offer(methods,"channels")
     if "channels" in caps and "invitations" not in kinds:
@@ -135,7 +168,7 @@ def menu(db,row,config,records):
         elif kind in ("channels","invitations") and "channels" in caps:
             field="before"
             cursor=data.get("before")
-        elif kind=="contacts" and "channels" in caps:
+        elif (kind=="contacts" and "channels" in caps or kind=="services" and "services" in caps):
             field="after"
             cursor=data.get("after")
         else:
@@ -188,6 +221,15 @@ def menu(db,row,config,records):
                     plan=dict(studio="call",app=app,tool=tool,arguments=args)
                     if digest(plan) not in used:
                         _offer(methods,"call",app=app,tool=tool,arguments=args)
+        elif rec["kind"]=="services" and "services" in caps:
+            for service in data["services"]:
+                for op in service["operations"]:
+                    if (plan:=_service_plan(row,data["grant"],service,op)) and digest(plan) not in used:
+                        _offer(methods,"service_preview",**{k:v for k,v in plan.items() if k!="studio"})
+        elif rec["kind"]=="service_preview" and "services" in caps:
+            plan=dict(studio="service_call",preview=data,label=rec["plan"]["label"])
+            if digest(plan) not in used:
+                _offer(methods,"service_call",preview=data,label=plan["label"])
         elif rec["kind"]=="channels" and "channels" in caps:
             for channel in _tools(data):
                 plan=dict(studio="channel",group_id=channel["group_id"],label=channel.get("title",""))
@@ -325,9 +367,17 @@ def describe(plan):
     if kind=="tools":
         return dict(name="more_tools" if "cursor" in plan else "inspect_app",app=plan["app"]["id"],
                     purpose="Read the next native operation page." if "cursor" in plan else "Inspect available native operation contracts.")
+    if kind=="service_preview":
+        return dict(name="preview_service",service=plan["label"],operation=plan["request"]["method"],
+                    input_fields=list(plan["request"]["arguments"]),max_micros=plan["max_micros"],
+                    purpose="Read the exact price and plan for the locally approved service inputs. No reservation.")
+    if kind=="service_call":
+        return dict(name="call_service",service=plan["label"],operation=plan["preview"]["request"]["method"],
+                    max_micros=plan["preview"]["max_micros"],
+                    purpose="Reserve and submit this exact metered service plan. The original service grant pays.")
     if kind=="channel":
         return dict(name="inspect_channel",group_id=plan["group_id"],purpose="Inspect the current shared channel.")
-    if kind in ("catalog","channels","invitations","contacts","card"):
+    if kind in ("catalog","channels","invitations","contacts","card","services"):
         if "cursor" in plan or "before" in plan or "after" in plan:
             return dict(name="more_"+kind,purpose="Read the next signed Studio capability page.")
         return dict(name=kind,purpose="Read current signed Studio capability metadata.")
@@ -488,6 +538,8 @@ def _compact(plan,result):
         result={k:result[k] for k in ("name","title","description","version","inputSchema","effect","fresh","protocol","source_check") if k in result}
     elif kind=="call":
         result={k:result[k] for k in ("app","revision","tool","version","request_id","state","summary","data","timestamps","source_stamp") if k in result}
+    elif kind=="services":
+        result={k:result[k] for k in ("grant","services","after")}
     elif kind in ("channels","invitations"):
         result=dict(items=result["items"],before=result.get("before",0))
     elif kind=="contacts":
@@ -515,7 +567,14 @@ def superseded(records,index):
 
 
 def projection(records):
-    return [dict(kind=r["kind"],result={"state":"historical_source"} if superseded(records,i) else r["value"])
+    def visible(record):
+        value=record["value"]
+        if record["kind"]=="services":
+            return {k:v for k,v in value.items() if k!="grant"}
+        if record["kind"]=="service_preview":
+            return {k:v for k,v in value.items() if k!="request"}
+        return value
+    return [dict(kind=r["kind"],result={"state":"historical_source"} if superseded(records,i) else visible(r))
             for i,r in enumerate(records) if i>=len(records)-2]
 
 
@@ -528,7 +587,7 @@ def recheck(agent,records,*,current):
             continue
         plan=record["plan"]
         kind=record["kind"]
-        if kind not in ("call","card","channel","contacts"):
+        if kind not in ("call","card","channel","contacts","service_call"):
             continue
         if wire is None:
             wire=transport(agent)
@@ -542,6 +601,17 @@ def recheck(agent,records,*,current):
             if "data" in previous:
                 selector=plan["arguments"].get("query") if plan["tool"].get("protocol",{}).get("channel")=="reference-search" else None
                 client.check_source(plan["app"],previous["request_id"],previous["source_stamp"],query=selector)
+        elif kind=="service_call":
+            from . import agent_resources
+            prior=record["value"]
+            result=agent_resources.Client(agent,wire,before_dispatch=current).result(
+                grant=plan["preview"]["request"]["grant"],operation=prior["operation"])
+            try:
+                unchanged=_service_receipt(plan,prior["operation"],result)==prior
+            except Waiting:
+                unchanged=False
+            if not unchanged:
+                raise ValueError("The original service result changed or is no longer available.")
         elif kind=="card":
             reply=agent_chat.Client(agent,wire,before_dispatch=current).card(plan["event"])
             if reply["stamp"]!=record["value"]["stamp"]:
@@ -556,6 +626,21 @@ def recheck(agent,records,*,current):
             reply=agent_chat.Client(agent,wire,before_dispatch=current).get(plan["group_id"])
             if reply["audience"]!=record["value"]["audience"]:
                 raise ValueError("The original channel audience changed.")
+
+
+def _service_receipt(plan,operation,result):
+    preview=plan["preview"]
+    request=preview["request"]
+    if (any(result.get(k)!=request[k] for k in ("grant_id","revision","method"))
+            or any(result.get(k)!=preview[k] for k in ("digest","max_micros"))
+            or type(result.get("id")) is not int or result["id"]<1):
+        raise ValueError("Review the original service receipt.")
+    state=result.get("state")
+    if state in ("queued","running","claimed","dispatch","pending"):
+        raise Waiting()
+    if state not in ("succeeded","failed","held","withheld"):
+        raise ValueError("The original service request is unconfirmed.")
+    return dict(operation=operation,**result)
 
 
 def execute(agent,goal,step,plan,config,route,*,current):
@@ -585,7 +670,11 @@ def execute(agent,goal,step,plan,config,route,*,current):
     wire=transport(agent)
     kind=plan["studio"]
     apps=agent_apps.Client(agent,wire,before_dispatch=current) if kind in NATIVE_READS else None
-    chat=agent_chat.Client(agent,wire,before_dispatch=current) if not apps else None
+    resources=None
+    if kind in ("services","service_preview","service_call"):
+        from . import agent_resources
+        resources=agent_resources.Client(agent,wire,before_dispatch=current)
+    chat=agent_chat.Client(agent,wire,before_dispatch=current) if not apps and not resources else None
     # These are current metadata reads; repeating an interrupted read has no
     # provider execution. An interrupted action only reads the original
     # receipt. A native status-only receipt is not a recovered data page.
@@ -616,6 +705,23 @@ def execute(agent,goal,step,plan,config,route,*,current):
             raise ValueError("The original app result has no checkable source.")
         if "data" not in result:
             result=dict(result,state="confirmed_status_only",summary="Original invocation confirmed; its private result was not recovered.")
+    elif kind=="services":
+        result=resources.services(grant=plan.get("grant"),after=plan.get("after",""))
+    elif kind=="service_preview":
+        result=resources.preview(**plan["request"])
+        if (result.get("request")!=plan["request"] or type(result.get("max_micros")) is not int
+                or not 0<=result["max_micros"]<=plan["max_micros"]):
+            raise ValueError("The original service price changed.")
+    elif kind=="service_call":
+        preview=plan["preview"]
+        if attempted:
+            result=resources.result(grant=preview["request"]["grant"],operation=operation)
+        else:
+            if resources.preview(**preview["request"])!=preview:
+                raise ValueError("Review the current exact service plan and price.")
+            dispatch()
+            result=resources.submit(preview,operation=operation)
+        result=_service_receipt(plan,operation,result)
     elif kind=="channels":
         result=chat.list(before=plan.get("before",0))
     elif kind=="invitations":

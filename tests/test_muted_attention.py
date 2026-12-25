@@ -264,6 +264,70 @@ class Cases:
             self.assertEqual(self.agent.run()["state"],"completed")
             model.assert_called_once()
 
+    def test_large_contact_recovery_reopens_only_exact_unresolved_peer(self):
+        from studio import org_arrival_mail
+        first=self.post("Pending ordinary delivery.","large-pending")
+        self.f.catch()
+        requests=[]
+        def lost(packet):
+            requests.append(packet)
+            reply=self.f.transport(packet)
+            if packet["action"]=="chat" and packet["data"].get("action")=="preference":
+                raise OSError("Lost committed preference receipt.")
+            return reply
+        lost.studio_origin=self.f.transport.studio_origin
+        with self.assertRaises(OSError):
+            agent_chat.Client(self.agent,lost).preference(self.contact,"muted",operation="large-mute")
+        with self.f.team.db() as db:
+            sample=db.execute("SELECT batch,placed,expires FROM org_arrivals WHERE member=?",(self.member,)).fetchone()
+            n=1800
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,personality,interests,active,created_at)
+                VALUES(?,'coordinator','studio','staff',?,'Developer','Global','','',1,?)""",
+                ((f"scale-peer-{i:04}",f"Scale colleague {i:04}",sample["placed"]) for i in range(n)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires,identity,public_key,placed)
+                VALUES(?,'placed',?,?,?,?,?,?,?)""",
+                ((sample["batch"],f"scale-peer-{i:04}",f"scale-ref-{i:04}","synthetic",sample["expires"],
+                    f"{i+1:032x}",f"{i+1:064x}",sample["placed"]) for i in range(n)))
+        fresh=self.f.owner("message",member_id="coordinator",body="Independent owner cue after restart.")["event_id"]
+        self.agent=Agent(self.agent.path)
+        with patch.object(org_arrival_mail,"_contact_roster",wraps=org_arrival_mail._contact_roster) as roster:
+            self.assertEqual(agent_messages.catch_up(self.agent,lost),"caught_up")
+        self.assertEqual([call.kwargs.get("ids") for call in roster.call_args_list],[[self.member]])
+        selections=[p["data"] for p in requests if p["action"]=="chat" and p["data"].get("action")=="contacts"]
+        self.assertEqual(selections,[dict(action="contacts",ids=[self.member])])
+        self.assertEqual([p["data"]["operation"] for p in requests if p["action"]=="chat"
+                          and p["data"].get("action")=="preference"],["large-mute"])
+        self.assertTrue(self.pending()[first]["quiet"])
+        self.assertNotIn("quiet",self.pending()[fresh])
+        with self.agent.store() as db:
+            self.assertFalse(agent_messages._quiet_intents(db,agent_messages._scope(db)))
+        receipt=agent_chat.Client(self.agent,self.f.transport).receipt("large-mute")
+        self.assertEqual(receipt,dict(member=self.member,preference="muted"))
+
+    def test_exact_contact_absence_does_not_settle_other_unresolved_intent(self):
+        first=self.post("Pending ordinary delivery.","exact-pending")
+        self.f.catch()
+        def lost(packet):
+            if packet["action"]=="chat" and packet["data"].get("action")=="preference":
+                raise OSError("Unsubmitted preference intent.")
+            return self.f.transport(packet)
+        lost.studio_origin=self.f.transport.studio_origin
+        chat=agent_chat.Client(self.agent,lost)
+        with self.assertRaises(OSError):
+            chat.preference(self.contact,"muted",operation="exact-unsubmitted")
+        with self.assertRaises(OSError):
+            chat.preference(dict(id="missing-member",seat="0"*64),"muted",operation="missing-unsubmitted")
+        self.agent=Agent(self.agent.path)
+        chat=agent_chat.Client(self.agent,self.f.transport)
+        self.assertEqual(chat.contacts(ids=["missing-member"]),{"items":[]})
+        with self.agent.store() as db:
+            self.assertEqual(agent_messages._quiet_intents(db,agent_messages._scope(db)),{self.member})
+        self.assertNotIn("quiet",self.pending()[first])
+        self.assertEqual(chat.contacts(ids=[self.member]),{"items":[self.contact]})
+        with self.agent.store() as db:
+            self.assertFalse(agent_messages._quiet_intents(db,agent_messages._scope(db)))
+        self.assertNotIn("quiet",self.pending()[first])
+
     def test_ambiguous_contacts_loss_does_not_starve_authorized_replay(self):
         first=self.post("A pending ordinary colleague update.","partial-mute-pending")
         self.f.catch()

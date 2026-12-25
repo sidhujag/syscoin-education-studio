@@ -434,7 +434,7 @@ def _apply_preference(db,scope,peer,mode,through):
             AND member=? AND peer=?""",(*scope,peer))
 
 
-def observe_contact_preferences(db,reference,result):
+def observe_contact_preferences(db,reference,result,*,ids=None):
     """A newer signed contact read settles uncertain intent, never replays it."""
     if "current_preferences" not in result:
         return
@@ -448,6 +448,13 @@ def observe_contact_preferences(db,reference,result):
             or not cutoffs.keys()<={item["id"] for item in items}
             or any(type(v) is not int or not 0<=v<=_MAX_EVENT for v in cutoffs.values())):
         raise ValueError("Check the current private delivery preferences.")
+    if ids is not None:
+        from .agent_chat import contact_ids
+        requested=set(contact_ids(ids))
+        if not {item["id"] for item in items}<=requested or "after" in result:
+            raise ValueError("Check the exact current contact selection.")
+    else:
+        requested=None
     pending=_quiet_intents(db,scope)
     for item in items:
         peer=agent_store.identifier(item["id"])
@@ -459,7 +466,7 @@ def observe_contact_preferences(db,reference,result):
     if "after" not in result and pending:
         # A retired contact cannot confirm its old setting. The explicit
         # local mute still silences its captured backlog, not new contacts.
-        for peer in pending-{item["id"] for item in items}:
+        for peer in (pending if requested is None else pending&requested)-{item["id"] for item in items}:
             _apply_preference(db,scope,peer,"muted",0)
 
 
@@ -670,11 +677,11 @@ def catch_up(agent,transport=None):
     if origin!=getattr(transport,"studio_origin",""):
         raise ValueError("Use the original Studio HTTPS origin.")
     with agent.store() as db:
-        unresolved=bool(_quiet_intents(db,scope))
+        unresolved=_quiet_intents(db,scope)
     if unresolved:
         from . import agent_chat
         try:
-            agent_chat.Client(agent,transport).contacts()
+            agent_chat.Client(agent,transport).contacts(ids=sorted(unresolved)[:agent_chat._CONTACT_LIMIT])
         except agent_arrival.ResponseRejected:
             raise
         except OSError:

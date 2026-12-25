@@ -67,15 +67,24 @@ def _leave(db, now, applicant):
     return {"state": "left"}
 
 
-def _contact_roster(db):
+def _contact_roster(db, *, actor=None, ids=None):
     """Current signed directory facts, bounded by active members."""
     from . import org_founder
     head=org_roster.coordinator(db)
     # All currently placed colleagues are discoverable. Restrict the
     # historical arrival/reader probes to active roster IDs, not the archive.
+    source, where, args = org_roster.active_source(db,"m"), "", ()
+    if ids is not None:
+        # Include only the exact selected contacts, actor, coordinator and
+        # their managers needed for the unchanged relationship projection.
+        keys={actor,head,*ids}
+        keys.update(parent for parent, in db.execute("""SELECT parent_id FROM org_members WHERE active
+            AND id IN (SELECT value FROM json_each(?))""",(store.compact(list(keys)),)) if parent)
+        source, where, args = ("org_members m"," AND m.id IN (SELECT value FROM json_each(?))",
+                               (store.compact(list(keys)),))
     roster={r["id"]:dict(r) for r in db.execute(f"""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id,
         EXISTS(SELECT 1 FROM org_minds b WHERE b.id=m.id) AS mind
-        FROM {org_roster.active_source(db,"m")} WHERE m.active=1 ORDER BY m.rowid""")}
+        FROM {source} WHERE m.active=1{where} ORDER BY m.rowid""",args)}
     args=(store.compact(list(roster)),)
     readers={r[0] for r in db.execute("SELECT member_id FROM org_reading WHERE member_id IN (SELECT value FROM json_each(?))",args)}
     siblings=None
@@ -468,7 +477,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     groups = []
     archive_pins, native_rooms, card_audiences = {}, {}, {}
     participants = _installed(db, "org_people_channels")
-    routes = org_replies.pending(db, now, actor=actor, after=replay_after)
+    routes = org_replies.pending(db, now, actor=actor, after=replay_after, incoming_groups=True)
     if replay_after is not None:
         routes = sorted(routes,key=lambda r:r["event"])
     for route in routes:

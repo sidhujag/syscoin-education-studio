@@ -204,6 +204,56 @@ class ReplayScaleCases:
         rest=f.client.events(cursor=page["cursor"],limit=20)
         self.assertEqual(page["events"]+rest["events"],current["events"])
 
+    def test_replay_and_inbox_seek_only_the_recipient_open_room_routes(self):
+        from studio import org_arrival_mail, org_chat_sources, org_replies, org_shared_work, org_store
+        f=self.fixture()
+        room=f.room(["coordinator",f.member])
+        other=f.act("create_group",title="Unrelated workshop",members=["coordinator"])["group_id"]
+        old=f.post(room,"Original addressed request.")
+        with f.team.db() as db:
+            after=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+        current=f.post(room,"Current addressed request.")
+        amended=f.post(room,"Updated context.")
+        with f.team.db() as db:
+            for key in (old,current,amended):
+                if not org_replies._installed(db) or not db.execute("SELECT 1 FROM org_chat_routes WHERE event=? AND member=?",(key,f.member)).fetchone():
+                    org_replies._save(db,key,f.member,room,None)
+            org_chat_sources.add(db,f.team.now,"owner",amended,old)
+            who=org_store.member(db,f.member)
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(f.member,)).fetchone()
+            def replay():
+                return org_agent_history.events(db,f.team.now,applicant,dict(after=after,limit=20))
+            def inbox():
+                return list(org_arrival_mail._incoming(db,f.team.now,who,applicant,org_shared_work.access(db)))
+            pending=org_replies.pending
+            def prior(*args,**kwargs):
+                kwargs.pop("incoming_groups",None)
+                return pending(*args,**kwargs)
+            small=[instruction_count(db,reader) for reader in (replay,inbox)]
+            self.assertIn(current,[r["id"] for r in small[0][0]["events"]])
+            self.assertIn(current,[r["id"] for r in small[1][0]])
+            self.assertNotIn(old,[r["id"] for r in small[1][0]])
+            start=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            db.executemany("""INSERT INTO org_events(member_id,kind,title,body,created_at)
+                VALUES('owner','group','Unrelated addressed','Other request.',?)""",
+                ((f.team.now,) for _ in range(12000)))
+            db.execute("""INSERT INTO org_chat_log(event_id,thread)
+                SELECT id,? FROM org_events WHERE id>?""",(f"group:{other}",start))
+            db.execute("""INSERT INTO org_chat_routes(event,member,room)
+                SELECT id,'coordinator',? FROM org_events WHERE id>?""",(other,start))
+            with patch.object(org_replies,"pending",side_effect=prior):
+                baseline=[instruction_count(db,reader) for reader in (replay,inbox)]
+            scoped=[instruction_count(db,reader) for reader in (replay,inbox)]
+            for (expected,old_work),(actual,new_work),(original,small_work) in zip(baseline,scoped,small):
+                self.assertEqual(actual,expected)
+                self.assertEqual(actual,original)
+                self.assertLess(new_work,small_work+50)
+                self.assertGreater(old_work,new_work+1000)
+            # Other generic scheduling and return-route readers are untouched.
+            self.assertGreater(len(pending(db,f.team.now,actor="coordinator")),12000)
+        self.assertEqual(f.client.events(after=after),scoped[0][0])
+        self.assertEqual(f.client.inbox()["result"]["messages"],scoped[1][0])
+
     def test_exact_historical_names_remain_after_unrelated_archive_growth(self):
         from studio import org_store, org_task_threads
         f=self.fixture()

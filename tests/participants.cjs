@@ -65,7 +65,7 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false}={}){
     add(1,42,"kai","We can ship once both checks pass.");
     let signedIn=true,sequence=100;
     if(passiveDirectory)Object.assign(info,{name:"María Fernanda García de la Cruz",channels:[],
-      members:["Ana Cruz","Kai Lee","Mateo Soto","Amara Lewis","Hana Mori","Salma Hassan"].map((name,i)=>({
+      members:(Array.isArray(passiveDirectory)?passiveDirectory:["Ana Cruz","Kai Lee","Mateo Soto","Amara Lewis","Hana Mori","Salma Hassan"]).map((name,i)=>({
         id:"reader-"+i,name,role:"Educational reviewer"
       })),tasks:[{key:"reading-1",title:"Read the public educational notes",state:"open",workers:[],links:[]}]});
     window.fixture={info,messages,saved,calls,add,people:[me],joined,
@@ -131,6 +131,57 @@ async function fits(page){
   });
   assert.ok(boxes.every(n=>n<=1),JSON.stringify(boxes));
 }
+
+for(const [width,height] of [[320,340],[568,340],[1180,340]])for(const [scale,forced,scheme] of [[1,"none","dark"],[2,"none","dark"],[1,"active","light"],[2,"active","light"],[1,"active","dark"],[2,"active","dark"]])test("Pass53 passive participant page · native current indicator "+width+"x"+height+" text "+scale+" "+forced+" "+scheme,async t=>{
+ const p=await mount(t,width,undefined,{height,passiveDirectory:true});
+ await p.emulateMedia({forcedColors:forced,colorScheme:scheme,reducedMotion:"reduce"});
+ await menu(p,width); // local drawer disclosure only; no route/record opened
+ const row=p.locator('.ph-nav[data-anchor="tasks"]'),search=p.getByRole("searchbox");
+ await row.waitFor();
+ assert.equal(await row.getAttribute("aria-current"),"page");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+ if(scale===2)await row.evaluate(el=>{
+  const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ // Wait for native sidebar/drawer sizing and then establish readable geometry.
+ await p.waitForFunction(()=>{
+   const root=document.querySelector("#participant-home"),pane=document.querySelector(".ph-list"),side=document.querySelector(".ph-sidebar"),el=document.querySelector('.ph-nav[data-anchor="tasks"]');
+   const r=el.getBoundingClientRect(),m=pane.getBoundingClientRect(),s=side.getBoundingClientRect();
+   const mark=JSON.stringify([root.style.getPropertyValue("--ph-top"),r.top,r.bottom,m.top,m.bottom,s.top,s.bottom]);
+   const old=window.pass53Layout;window.pass53Layout={mark,n:old?.mark===mark?old.n+1:1};return window.pass53Layout.n>=3;
+ });
+ await row.scrollIntoViewIfNeeded();await p.waitForTimeout(200);
+ const measure=()=>row.evaluate(el=>{
+  const b=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
+  const r=b(el),list=b(el.closest(".ph-list")),side=b(el.closest(".ph-sidebar")),s=getComputedStyle(el),count=el.querySelector(".ph-count"), cs=getComputedStyle(count);
+  const label=[...el.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());const range=document.createRange();range.selectNodeContents(label);const g=range.getBoundingClientRect(),cb=b(count);
+  const textStyle=n=>({fg:n.color,bg:n.backgroundColor,fontWeight:n.fontWeight,border:n.borderColor,decoration:n.textDecorationLine,decorationColor:n.textDecorationColor,outline:n.outline,outlineOffset:n.outlineOffset});
+  const before=getComputedStyle(el,":before"),after=getComputedStyle(el,":after");
+  return {r,list,side,label:label.textContent,count:count.textContent,current:el.getAttribute("aria-current"),style:textStyle(s),countStyle:textStyle(cs),
+   labelRange:{left:g.left,right:g.right,top:g.top,bottom:g.bottom},countRect:cb,focus:document.activeElement===el,focusVisible:el.matches(":focus-visible"),
+   labelHit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)),countHit:el.contains(document.elementFromPoint(cb.left+cb.width/2,cb.top+cb.height/2)),
+   hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),root:document.documentElement.scrollWidth,viewport:innerWidth,
+   before:{content:before.content,width:before.width,border:before.border,position:before.position,background:before.backgroundColor,inlineStart:before.insetInlineStart,blockStart:before.insetBlockStart,blockEnd:before.insetBlockEnd,borderInlineStartWidth:before.borderInlineStartWidth,borderInlineStartColor:before.borderInlineStartColor,borderInlineStartStyle:before.borderInlineStartStyle,pointerEvents:before.pointerEvents},
+   after:{content:after.content,width:after.width,border:after.border,position:after.position,background:after.backgroundColor}};
+ });
+ const initial=await measure();assert.ok(!initial.focus);
+ await search.focus();await p.keyboard.press("Tab");const focused=await measure();
+ assert.ok(focused.focus&&focused.focusVisible&&focused.hit,JSON.stringify(focused));assert.equal(focused.current,"page");
+ if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"participant-current-"+width+"x"+height+"-text"+scale+"-"+forced+"-"+scheme+".png")});
+ await p.keyboard.press("Shift+Tab");assert.ok(await search.evaluate(e=>e===document.activeElement));
+ assert.equal(await row.getAttribute("aria-current"),"page");assert.equal(await p.locator("#ph-current").textContent(),"Tasks");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+ if(process.env.STUDIO_PASS53_GEOMETRY)console.log("PASS53-CURRENT "+JSON.stringify({width,height,scale,forced,scheme,initial,focused}));
+ assert.ok([initial,focused].every(m=>m.label==="Tasks"&&m.count==="1"&&m.hit&&m.labelHit&&m.countHit&&m.root===m.viewport&&m.r.left>=0&&m.r.right<=width&&m.r.top>=0&&m.r.bottom<=height&&m.r.top>=m.side.top&&m.r.bottom<=m.side.bottom&&m.labelRange.left>=m.r.left&&m.labelRange.right<=m.r.right&&m.countRect.right<=m.r.right),JSON.stringify({initial,focused}));
+ assert.deepEqual(initial.r,focused.r);
+ assert.match(focused.style.outline,/solid 2px$/);
+ if(forced==="active"){
+  const marker=m=>m.before.content==='""'&&m.before.position==="absolute"&&m.before.inlineStart==="4px"&&m.before.blockStart==="9px"&&m.before.blockEnd==="9px"&&m.before.borderInlineStartWidth==="3px"&&m.before.borderInlineStartStyle==="solid"&&m.before.borderInlineStartColor===(scheme==="light"?"rgb(0, 0, 0)":"rgb(255, 255, 255)")&&m.before.pointerEvents==="none";
+  assert.ok(marker(initial)&&marker(focused),"Current-page marker must remain visible separately from native focus in system colors");
+
+ }else assert.equal(initial.before.content,"none");
+});
 
 for(const width of [320,390,1280]){
   test("Tasks, people, thread and return to the same channel at "+width,async t=>{
@@ -805,6 +856,46 @@ test("Delayed channel read after changing identities cannot repaint the next vis
 });
 
 
+for(const width of [320,568,1180])for(const paged of [false,true])test("Content54 passive directory empty scope at "+width+" paged="+paged,async t=>{
+ const p=await mount(t,width,"UTC",{height:340,passiveDirectory:true});
+ await p.evaluate(async paged=>{
+   fixture.info.tasks=[{key:"reading-1",title:"Current public reading",state:"open",workers:[],links:[]}];
+   fixture.info.before=paged?"1800000000:42":null;
+   // Already supplied fictional older example, not retrieved or opened.
+   if(paged)fixture.pages={first:{tasks:fixture.info.tasks,before:"1800000000:42"},"1800000000:42":{tasks:[{key:"reading-2",title:"Older public notes",state:"open",workers:[],links:[]}],before:null}};
+   await home.refresh();
+ },paged);
+ await menu(p,width);
+ const list=p.locator(".ph-list"),field=p.locator(".ph-search input");
+ const prior=await p.evaluate(()=>fixture.calls.length);
+ await field.fill("Older public notes");
+ const empty=list.locator(".ph-empty");await empty.waitFor();
+ const older=list.getByRole("button",{name:"Older tasks",exact:true});
+ assert.equal(await older.isVisible(),paged);
+ await list.evaluate(root=>{const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");});
+ const observed=await empty.textContent();
+ const geometry=await empty.evaluate(el=>{
+  const parent=el.closest(".ph-list"),b=parent.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+  return {left:Math.max(0,b.left+parent.clientLeft),right:Math.min(innerWidth,b.left+parent.clientLeft+parent.clientWidth),top:Math.max(0,b.top+parent.clientTop),bottom:Math.min(innerHeight,b.top+parent.clientTop+parent.clientHeight),rects:[...range.getClientRects()].filter(x=>x.width&&x.height).map(x=>({l:x.left,r:x.right,t:x.top,b:x.bottom,hit:el.contains(document.elementFromPoint((x.left+x.right)/2,(x.top+x.bottom)/2))}))};
+ });
+ assert.ok(geometry.rects.length&&geometry.rects.every(x=>x.l>=geometry.left-.5&&x.r<=geometry.right+.5&&x.t>=geometry.top-.5&&x.b<=geometry.bottom+.5&&x.hit),JSON.stringify(geometry));
+ if(paged){
+   await field.focus();await p.keyboard.press("Tab");
+   assert.ok(await older.evaluate(el=>el===document.activeElement),"Older tasks native focus, no activation");
+ }
+ assert.equal(await p.evaluate(()=>fixture.calls.length),prior,"Local directory filter and focus never request data");
+ assert.ok(await p.evaluate(()=>fixture.calls.every(r=>r.op==="channel-list"&&r.body==null)));
+ console.log("CONTENT54_SCOPE",JSON.stringify({width,paged,observed,older:await older.isVisible()}));
+ assert.equal(observed,paged?"No matches on this page.":"No matches");
+ // A matching title and blank local filter still show the same controls.
+ // No task, person, or older/newer page is ever opened.
+ await field.fill("Current public reading");await list.getByText("Current public reading",{exact:true}).waitFor();
+ assert.equal(await empty.count(),0);
+ await field.fill("");await list.locator("[data-anchor=tasks]").waitFor();
+ assert.equal(await empty.count(),0);
+ assert.equal(await p.evaluate(()=>fixture.calls.length),prior);
+});
+
 for(const width of [320,1280])test("Pass17 diagnostic · filtered passive participant directory preserves visible projection at "+width,async t=>{
  const p=await mount(t,width);
  await p.evaluate(async()=>{
@@ -1411,6 +1502,64 @@ for(const width of [320,390,1320])test("Guest identity, audience and message con
   assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-read","channel-list"].includes(c.op))));
 });
 
+for(const [width,height,scale,forced] of [[320,340,1,false],[568,320,1,false],[1180,340,1,false],[320,340,2,false],[568,320,2,false],[1180,340,2,false],[320,220,2,true],[568,220,2,true],[1180,340,2,true]])test("Pass54 passive public channel names remain readable at "+width+"x"+height+" text="+scale+" forced="+forced,async t=>{
+  const p=await mount(t,width,undefined,{height,passiveDirectory:true});
+  if(forced)await p.emulateMedia({forcedColors:"active"});
+  const titles=["Fictional educational reading and comparison of public reference notes","Références éducatives et étude des exemples — María Fernández","公开教育参考资料的阅读和比较 — fictional reading notes","Reading room"];
+  await p.evaluate(async titles=>{
+    fixture.info.channels=titles.map((title,i)=>({id:20+i,title,revision:1,latest:0,updated_at:0}));
+    await home.refresh("work");
+  },titles);
+  await menu(p,width);
+  const sidebar=p.locator(".ph-sidebar"),list=sidebar.locator(".ph-list"),channels=list.locator("[data-anchor^='channel:']");
+  assert.equal(await channels.count(),titles.length);
+  if(scale===2)await sidebar.evaluate(el=>{const nodes=[el,...el.querySelectorAll(".ph-list,.ph-nav,.ph-nav *,.ph-label,.ph-identity,.ph-identity *")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+  const evidence=[];
+  await sidebar.getByRole("searchbox").focus();await p.keyboard.press("Tab");
+  assert.ok(await list.locator("[data-anchor=tasks]").evaluate(e=>e===document.activeElement));
+  for(const [i,title] of titles.entries()){
+    const row=channels.nth(i);await p.keyboard.press("Tab");
+    const actual=await row.evaluate(el=>{
+      const list=el.closest(".ph-list"),sidebar=list.closest(".ph-sidebar");
+      const bounds=n=>{const b=n.getBoundingClientRect(),top=b.top+n.clientTop;return {top,bottom:top+n.clientHeight}};
+      const visibleBounds=()=>{const a=bounds(list),b=bounds(sidebar);return {top:Math.max(0,a.top,b.top),bottom:Math.min(innerHeight,a.bottom,b.bottom)};};
+      const fields=[];
+      const [hash,title]=el.querySelectorAll(":scope>span");
+      const rects=target=>{const r=new Range();r.selectNodeContents(target);return [...r.getClientRects()];};
+      const hashBox=hash.getBoundingClientRect();
+      const titleBox=title.getBoundingClientRect();
+      const geometry={hashWidth:hashBox.width,hashGlyph:rects(hash).map(r=>[r.left,r.right,r.top,r.bottom]),titleGlyph:rects(title).map(r=>[r.left,r.right,r.top,r.bottom]),titleStart:titleBox.left};
+      const noOverlap=rects(hash).every(a=>rects(title).every(b=>a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top));
+      for(const target of el.querySelectorAll(":scope>span")){
+        const text=target.firstChild,range=new Range();range.selectNodeContents(target);const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height);
+        const within=pieces().every(r=>{const x=target.getBoundingClientRect();return r.left>=x.left-.5&&r.right<=x.right+.5&&r.top>=x.top-.5&&r.bottom<=x.bottom+.5;});
+        const splits=[...text.data.matchAll(/[A-Za-zÀ-ÿ]+/g)].filter(m=>{const r=new Range();r.setStart(text,m.index);r.setEnd(text,m.index+m[0].length);return r.getClientRects().length>1;}).map(m=>m[0]);
+        const hit=[];
+        for(let j=0;j<pieces().length;j++){
+          for(const pane of [list,sidebar]){
+            const q=pieces()[j],b=bounds(pane),d=q.top<b.top?Math.floor(q.top-b.top):q.bottom>b.bottom?Math.ceil(q.bottom-b.bottom):0;
+            if(d)pane.scrollBy({top:d,behavior:"instant"});
+          }
+          const q=pieces()[j],b=visibleBounds();if(q.top<b.top||q.bottom>b.bottom)window.scrollBy({top:q.top<b.top?Math.floor(q.top-b.top):Math.ceil(q.bottom-b.bottom),behavior:"instant"});
+          const r=pieces()[j],v=visibleBounds();hit.push(r.top>=v.top-.5&&r.bottom<=v.bottom+.5&&r.left>=0&&r.right<=innerWidth&&target.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)));
+        }
+        fields.push({text:target.textContent,within,splits,hit,color:getComputedStyle(target).color});
+      }
+      return {fields,noOverlap,geometry,focus:el===document.activeElement&&el.matches(":focus-visible"),horizontal:list.scrollWidth<=list.clientWidth+1&&sidebar.scrollWidth<=sidebar.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth};
+    });
+    assert.deepEqual(actual.fields.map(x=>x.text),["#",title]);evidence.push(actual);
+    assert.ok(Math.abs(actual.geometry.hashWidth-(scale===2?26:19))<.6,JSON.stringify(actual.geometry));
+    if(scale===1&&title==="Reading room"){
+      const [left]=actual.geometry.hashGlyph,[right]=actual.geometry.titleGlyph;
+      assert.ok(left[2]<right[3]&&right[2]<left[3]&&left[1]<right[0],"Short ordinary channel marker and title stay on the same row");
+    }
+    if(process.env.STUDIO_PASS54_CAPTURE&&i===0)await row.screenshot({path:"/tmp/studio-perf-pass54-fixed-"+width+"-"+height+"-text"+scale+"-"+forced+".png"});
+  }
+  if(process.env.STUDIO_PASS54_CAPTURE)console.log("PASS54 channel labels "+JSON.stringify({width,height,scale,forced,evidence}));
+  assert.ok(evidence.every(e=>e.focus&&e.horizontal&&e.noOverlap&&e.fields.every((f,i)=>(i===0||f.within)&&f.splits.length===0&&f.hit.every(Boolean))),JSON.stringify(evidence));
+  assert.ok((await p.evaluate(()=>fixture.calls)).every(c=>c.op==="channel-list"));
+});
+
 test("A long channel name keeps the full audience label and a single-line empty composer",async t=>{
   const p=await mount(t,320),room="Release engineering — mobile builds and cold start review";
   await p.evaluate(async title=>{fixture.info.channels[0].title=title;await home.refresh();},room);
@@ -1447,7 +1596,7 @@ for(const width of [320,1180])test("Public task detail never renders private com
  await menu(p,width);await p.locator(".ph-list .ph-nav").filter({hasText:"Tasks"}).click();
  await p.locator(".ph-main .ph-task").first().click();
  const detail=p.locator(".ph-side");
- await detail.getByText("Working on this",{exact:true}).waitFor();
+ await detail.getByText("Task members",{exact:true}).waitFor();
  assert.match(await detail.innerText(),/Ana Cruz/);
  assert.doesNotMatch(await detail.innerText(),/Reviewed by|Handoff from|Nonpublic reviewer note|Participation/);
  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"||c.op==="channel-read")));
@@ -1623,4 +1772,42 @@ test("Pass40 passive participant directory wheel reaches the last readable role 
   if(height<=340)assert.ok(actual.outer>0&&(!actual.pageMax||actual.page>0),JSON.stringify({initial,actual}));
   else assert.equal(actual.outer+actual.page,0);
   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+});
+
+for(const width of [320,1180])test("Pass50 passive avatar initials retain complete fictional graphemes at "+width,async t=>{
+  const cases=[
+    ["Ada Lovelace","AL"],["Longsingleword","LO"],["Élodie Martin","ÉM"],["E\u0301lodie Martin","E\u0301M"],
+    ["किरण शर्मा","किश"],["กำแพง ใจดี","กำใ"],["👩🏽‍🔬 Lab","👩🏽‍🔬L"],["🇨🇦 Reader","🇨🇦R"],
+    ["李小龍","李小"],["ß Example","SS"],["👩🏽‍🔬","👩🏽‍🔬"],["🇨🇦","🇨🇦"]
+  ];
+  const p=await mount(t,width,undefined,{height:760,passiveDirectory:cases.map(([name])=>name)});
+  await menu(p,width);
+  const members=p.locator(".ph-list .ph-member");assert.equal(await members.count(),cases.length);
+  const observed=[];
+  for(const [i,[name,expected]] of cases.entries()){
+    const row=members.nth(i),face=row.locator(".ph-face");
+    await row.scrollIntoViewIfNeeded();
+    const actual=await face.evaluate(el=>{
+      const range=new Range();range.selectNodeContents(el);
+      const box=el.getBoundingClientRect(),pieces=[...range.getClientRects()].filter(r=>r.width&&r.height);
+      return {text:el.textContent,within:pieces.length>0&&pieces.every(r=>r.left>=box.left-.5&&r.right<=box.right+.5&&r.top>=box.top-.5&&r.bottom<=box.bottom+.5&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))};
+    });
+    assert.equal(await row.locator("strong").textContent(),name);
+    observed.push({name,expected,...actual});
+  }
+  console.log("PASS50 initials "+JSON.stringify(observed));
+  assert.deepEqual(observed.map(x=>x.text),cases.map(x=>x[1]));
+  assert.ok(observed.every(x=>x.within),JSON.stringify(observed));
+  const legacy=await p.evaluate(async()=>{
+    const {avatarInitials}=await import("/ui.js");
+    const normal=[avatarInitials(""),avatarInitials("  "),avatarInitials("ß Example")];
+    const segmenter=Intl.Segmenter;
+    try{
+      Intl.Segmenter=undefined;
+      const old=await import("/ui.js?initials-fallback");
+      return {normal,fallback:["E\u0301lodie Martin","👩🏽‍🔬 Lab","Ada Lovelace","李小龍","","ß Example"].map(old.avatarInitials)};
+    }finally{Intl.Segmenter=segmenter;}
+  });
+  assert.deepEqual(legacy,{normal:["","","SS"],fallback:["EM","👩L","AL","李小","","SS"]});
+  assert.ok((await p.evaluate(()=>fixture.calls)).every(c=>c.op==="channel-list"));
 });

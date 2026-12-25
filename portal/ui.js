@@ -45,12 +45,9 @@ export function rememberPosition(box){
 export function elementPlacement(target){
   if(!target||!target.getClientRects().length)return null;
   const rect=target.getBoundingClientRect();
-  let {left,right,top,bottom}=rect;
   const vp=window.visualViewport;
-  left=Math.max(left,vp?.offsetLeft||0);
-  right=Math.min(right,vp?vp.offsetLeft+vp.width:innerWidth);
-  top=Math.max(top,vp?.offsetTop||0);
-  bottom=Math.min(bottom,vp?vp.offsetTop+vp.height:innerHeight);
+  let left=vp?.offsetLeft||0,right=vp?vp.offsetLeft+vp.width:innerWidth;
+  let top=vp?.offsetTop||0,bottom=vp?vp.offsetTop+vp.height:innerHeight;
   for(let parent=target.parentElement;parent;parent=parent.parentElement){
     if(!parent.getClientRects().length)continue; // e.g. display:contents
     const style=getComputedStyle(parent),box=parent.getBoundingClientRect();
@@ -63,7 +60,8 @@ export function elementPlacement(target){
       bottom=Math.min(bottom,box.top+parent.clientTop+parent.clientHeight);
     }
   }
-  return {rect,visible:left<right&&top<bottom,
+  return {rect,clip:{left,right,top,bottom},
+    visible:Math.max(left,rect.left)<Math.min(right,rect.right)&&Math.max(top,rect.top)<Math.min(bottom,rect.bottom),
     full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
 }
 
@@ -115,10 +113,23 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   return {focused(){confirm();return focused()===motion?motion:null;},close(){guard.abort();}};
 }
 
+// These are display-only fallback glyphs, not member identifiers.
+const initialsSegmenter=typeof Intl.Segmenter==="function"?new Intl.Segmenter(undefined,{granularity:"grapheme"}):null;
+export function graphemePrefix(text,count){
+  // Ordinary ASCII initials do not need grapheme segmentation.
+  if(/^[\x00-\x7f]*$/.test(text))return text.slice(0,count);
+  if(!initialsSegmenter)return [...text].slice(0,count).join("");
+  let result="";
+  for(const {segment} of initialsSegmenter.segment(text)){
+    result+=segment;
+    if(--count===0)break;
+  }
+  return result;
+}
 export function avatarInitials(name){
   const [first,second]=name.trim().split(/\s+/u,2);
-  const letters=second?[...first][0]+[...second][0]:[...first].slice(0,2).join("");
-  return [...letters.toUpperCase()].slice(0,2).join("");
+  const letters=second?graphemePrefix(first,1)+graphemePrefix(second,1):graphemePrefix(first,2);
+  return graphemePrefix(letters.toUpperCase(),2);
 }
 export function avatarHue(id){
   if(id==="coordinator")return 0;
@@ -138,6 +149,111 @@ export function matchesMember(p,term){
   const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
   return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
 }
+
+// Shared current Studio member selector. Callers supply only the locally
+// authorized roster; picking changes the exact input, never grants access.
+const memberFields=new WeakMap();
+export function memberLookup(input,members){
+  const selected=node("div","ap-member-selected");selected.id="app-member-"+crypto.randomUUID();selected.hidden=true;
+  selected.setAttribute("role","status");input.setAttribute("aria-describedby",selected.id);
+  const list=node("div","ap-member-options");list.id="app-members-"+crypto.randomUUID();list.hidden=true;
+  list.setAttribute("role","listbox");list.ariaLabel="Matching members";
+  input.setAttribute("role","combobox");input.setAttribute("aria-autocomplete","list");
+  input.setAttribute("aria-controls",list.id);input.setAttribute("aria-expanded","false");
+  input.placeholder="Name, role or member ID";
+  let options=[],index=-1,shown;
+  const people=()=>members()??null;
+  const validate=()=>{
+    const value=input.value,person=people()?.get(value);
+    const label=person?line("Selected",person.name,memberRole(person)):"";
+    if(selected.textContent!==label)selected.textContent=label;
+    selected.hidden=!label;
+    input.setCustomValidity(value&&!person?"Choose a current member from the matches.":"");
+    return input.validity.valid;
+  };
+  function close(){
+    list.hidden=true;input.setAttribute("aria-expanded","false");
+    input.removeAttribute("aria-activedescendant");index=-1;
+  }
+  function fitPopup(){
+    // Fit the same bounded list to its actual ancestor scrollport (which
+    // can be shorter than the visual viewport or the default CSS maximum).
+    const clip=elementPlacement(list)?.clip;
+    if(clip&&clip.bottom>clip.top)
+      list.style.setProperty("--member-viewport",Math.floor(clip.bottom-clip.top)+"px");
+  }
+  function highlight(next){
+    fitPopup();index=next;
+    options.forEach((option,i)=>option.setAttribute("aria-selected",String(i===index)));
+    if(index>=0){
+      input.setAttribute("aria-activedescendant",options[index].id);
+      options[index].scrollIntoView({block:"nearest"});
+    }
+  }
+  function select(person){
+    // Do not rebind an old result to another member, even with the same name.
+    if(input.matches(":disabled")){close();return;}
+    if(!people()?.has(person.id)){show();validate();return;}
+    input.value=person.id;input.dispatchEvent(new Event("input",{bubbles:true}));close();validate();
+  }
+  function show(keep=false){
+    if(input.matches(":disabled")){close();return;}
+    const previous=keep&&options[index]?.dataset.member;
+    const roster=people(),term=input.value.trim();
+    const matches=[...(roster?.values()||[])].filter(person=>
+      person.id.toLowerCase().includes(term.toLowerCase())||matchesMember(person,term))
+      .sort((a,b)=>Number(b.id===term)-Number(a.id===term)).slice(0,8);
+    const signature=JSON.stringify([!!roster,matches.map(person=>[person.id,person.name,memberRole(person)])]);
+    if(keep&&shown===signature)return;
+    shown=signature;
+    options=matches.map((person,i)=>{
+      const option=node("div","ap-member-option");
+      option.append(node("strong","",person.name),node("span","",line(memberRole(person),person.id)));
+      option.dataset.member=person.id;
+      option.id=list.id+"-"+i;option.setAttribute("role","option");option.setAttribute("aria-selected","false");
+      option.onpointerdown=e=>e.preventDefault();option.onclick=()=>select(person);
+      return option;
+    });
+    list.replaceChildren(...(options.length?options:[node("p","ap-hint",!roster?"Loading members…":"No matching members.")]));
+    list.hidden=false;fitPopup();input.setAttribute("aria-expanded","true");
+    input.removeAttribute("aria-activedescendant");index=-1;
+    const current=previous?options.findIndex(option=>option.dataset.member===previous):-1;
+    if(current>=0)highlight(current);
+  }
+  list.addEventListener("wheel",fitPopup,{passive:true});
+  list.addEventListener("touchstart",fitPopup,{passive:true});
+  input.addEventListener("focus",()=>{validate();show();});input.addEventListener("blur",close);
+  input.addEventListener("input",()=>{validate();if(document.activeElement===input)show();});
+  function revealField(){
+    // Keyboard traversal can scroll the focused field away while bringing an
+    // option into view. Only an explicit keyboard close owns its return.
+    const placement=elementPlacement(input);
+    if(list.hidden&&document.activeElement===input&&!input.matches(":disabled")&&placement&&!placement.full)
+      input.scrollIntoView({block:"nearest",inline:"nearest"});
+  }
+  input.addEventListener("keydown",e=>{
+    if(e.key==="Escape"&&!list.hidden){e.preventDefault();e.stopPropagation();close();revealField();}
+    else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+      e.preventDefault();if(list.hidden)show();
+      if(options.length)highlight(index<0?(e.key==="ArrowDown"?0:options.length-1):
+        (index+(e.key==="ArrowDown"?1:-1)+options.length)%options.length);
+    }else if((e.key==="PageDown"||e.key==="PageUp")&&!list.hidden){
+      // A single wrapped result may be taller than the popup; read it
+      // without changing the highlighted member or sending the form.
+      e.preventDefault();fitPopup();list.scrollIntoView({block:"nearest",inline:"nearest"});
+      const option=options[index],r=option?.getBoundingClientRect(),box=list.getBoundingClientRect();
+      const top=list.scrollTop+(r?r.top-box.top-list.clientTop:0);
+      const next=list.scrollTop+(e.key==="PageDown"?1:-1)*Math.max(1,Math.floor(list.clientHeight*.8));
+      const target=r&&r.height>list.clientHeight?Math.max(top,Math.min(next,top+r.height-list.clientHeight)):next;
+      list.scrollTo({top:target,behavior:"instant"});
+    }else if(e.key==="Enter"&&!list.hidden&&index>=0){
+      e.preventDefault();options[index].click();revealField();
+    }
+  });
+  memberFields.set(input,()=>{validate();if(!list.hidden&&document.activeElement===input)show(true);});
+  return {list,selected,validate};
+}
+export function refreshMemberLookup(input){memberFields.get(input)?.();}
 
 export function node(tag, cls, value) {
   const item=document.createElement(tag);

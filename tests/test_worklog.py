@@ -326,6 +326,88 @@ class Worklog(TestCase):
         self.assertEqual(actual[self.person]["key"],f"peer:{output_root}")
         self.assertEqual(actual[t.ada.sync()["actor"]]["key"],f"peer:{exclusive}")
 
+    def _headline_indexless(self, *, postgres):
+        from studio import org_peers
+        t=self.t
+        t.act(t.dan,"volunteer")
+        output=t.post(t.ada,need())
+        contribution=t.post(t.bob,recipe(output))
+        reservation=t.post(t.cam,need(exclusive=True))
+        t.ada.claim(reservation,grant=t.ada.sync()["grant"],operation="headline-reservation")
+        empty=t.post(t.cam,need())
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+                self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+
+        original=org_peers.Board
+        def read():
+            roots,work=[],[]
+            def selected(*args,**kw):
+                roots.extend(kw["opportunities"])
+                return original(*args,**kw)
+            with store.database(self.p.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                schema=db.execute("PRAGMA schema_version").fetchone()[0]
+                changes=db.total_changes
+                db.set_progress_handler(lambda:work.append(1) or 0,100)
+                try:
+                    with patch.object(org_peers,"Board",selected):
+                        result=log.headlines(db,self.p.now)
+                finally:
+                    db.set_progress_handler(None,0)
+                self.assertEqual(db.total_changes,changes)
+                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertCountEqual(roots,[t.key,output,reservation])
+            return result,len(work)
+
+        small,_=read()
+        self.assertEqual(small[self.other]["key"],self.key)
+        self.assertEqual(small[self.person]["key"],f"peer:{output}")
+        with self.p.db() as db:
+            def clone(key,count,**changes):
+                row=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(key,)).fetchone())
+                columns=[k for k in row if k!="id"]
+                db.executemany(f"INSERT INTO org_peer_entries({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
+                    [tuple(dict(row,**changes)[k] for k in columns)]*count)
+            # Many empty roots, a dense relevant contribution branch and
+            # old-goal roots are valid retained shapes, not new assignments.
+            clone(empty,1000)
+            clone(contribution,300)
+            other_goal="a"*64
+            clone(empty,1000,goal=other_goal)
+            old_root=db.execute("SELECT id FROM org_peer_entries WHERE goal=? LIMIT 1",(other_goal,)).fetchone()[0]
+            clone(contribution,300,goal=other_goal,target=old_root)
+            event=dict(db.execute("SELECT * FROM org_peer_task_events WHERE target=? LIMIT 1",(t.key,)).fetchone())
+            columns=[k for k in event if k!="id"]
+            db.executemany(f"INSERT INTO org_peer_task_events({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
+                [tuple(dict(event,target=key)[k] for k in columns) for key in [t.key]*500+[old_root]*1000])
+            db.execute("ANALYZE")
+
+        expected,indexed=read()
+        self.assertEqual(set(expected),set(small))
+        owner=cloud_view.snapshot(self.p.service.swarm,self.p.now,owner=True)
+        with self.p.db() as db:
+            db.execute("DROP INDEX org_peer_references")
+            db.execute("DROP INDEX org_peer_task")
+        legacy,work=read()
+        self.assertEqual(legacy,expected)
+        self.assertLess(work,indexed*2)
+        self.assertEqual(cloud_view.snapshot(self.p.service.swarm,self.p.now,owner=True),owner)
+        with store.database(self.p.path) as db:
+            self.assertFalse(db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+                AND name IN ('org_peer_references','org_peer_task')""").fetchone())
+        print(f"owner headline work VM100: indexed {indexed}, restored {work}")
+
+    def test_headline_candidates_stay_bounded_without_optional_target_indexes(self):
+        self._headline_indexless(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_headline_candidates_stay_bounded_without_optional_target_indexes_postgres(self):
+        self._headline_indexless(postgres=True)
+
     def test_exact_signed_worklog_projects_only_requested_branches(self):
         self._exact_branches(postgres=False)
 

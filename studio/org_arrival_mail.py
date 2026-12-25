@@ -761,7 +761,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         worklog = isinstance(data.get("lookup"),dict) and data["lookup"].get("action")=="worklog"
         allowed=(_REPLY,_REPLY|_RECALL,_REPLY|_LOOKUP,_REPLY|_LOOKUP|_RECALL) if worklog else (_REPLY,_REPLY|_RECALL)
         if not event or not card_fields<=data.keys() or fields not in allowed:
-            raise ValueError("Choose a read-only card and its exact offered reply audience.")
+            raise ValueError("Choose a card and its exact offered reply audience.")
     if "supersedes" in data and set(data)&{"lookup","recall","app_evidence"}:
         raise ValueError("Use a plain conversation message to amend an earlier message.")
     body = _text(data["body"], 1200, optional=bool(event))
@@ -812,7 +812,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 if msg["kind"]=="group" and set(data)&(_RECALL|_LOOKUP):
                     raise store.Conflict("Choose a current channel card reply.")
                 scope=org_peer_access.Scope(db,now,actor)
-                attachment=org_interactive.read_only(data["attachment"],actor,now)
+                attachment=(org_interactive.read_only if msg["kind"]=="group" else org_interactive.reply_attachment)(data["attachment"],actor,now)
             sent = _deliver(db, now, actor, msg, body, mirror=mirror)
             if attachment is not None:
                 org_interactive.add(db,now,applicant,scope,msg.get("group_id"),

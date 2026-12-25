@@ -108,6 +108,13 @@ def read_only(body, actor, now):
         raise ValueError("Choose a plain read-only card with title, text and data.")
     return descriptor(dict(body,receiver=actor,expires=now+7*86400,actions=[]),actor,now)
 
+def reply_attachment(body, actor, now):
+    """Derive routing for an exact owner DM reply; no supplied receiver or expiry."""
+    if isinstance(body,dict) and set(body)=={"title","text","data","actions"} and body["actions"]:
+        return descriptor(dict(body,receiver=actor,expires=now+7*86400),actor,now)
+    return read_only(body,actor,now)
+
+
 def display(body):
-    """Only the immutable authored display, not response routing or permissions."""
-    return {k:body[k] for k in ("title","text","data")}
+    """Only immutable authored content, not response routing or permissions."""
+    return {k:body[k] for k in ("title","text","data",*(["actions"] if body["actions"] else []))}

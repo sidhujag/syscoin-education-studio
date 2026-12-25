@@ -17541,3 +17541,54 @@ for(const width of [320,1180])test("Workspace history · Back and Forward retain
   assert.ok(await p.locator("#work-back").evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
   assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const mode of ["passive","return","same","moved","offscreen"])test("Team task identity · "+mode+" assignment update retains safe focus at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width);
+  const roster=handlers.snapshot().members,member=roster.find(m=>m.id==="eng");
+  for(let i=0;i<12;i++)roster.push({id:"extra-"+i,name:"Extra member "+i,sector:"engineering",role:"Contributor",manager_id:"eng"});
+  await p.setViewportSize({width,height:340});
+  await open();await p.click("#team-people");
+  const person=p.locator('#people [data-member="eng"]'),task=person.locator("xpath=following-sibling::button");
+  await task.waitFor();await pauseAfterSetup(p);
+  await person.focus();await p.keyboard.press("Tab");assert.ok(await task.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  await task.evaluate(el=>{
+    el.scrollIntoView({block:"start",behavior:"instant"});
+    // Start fully visible, several pixels below the viewport edge on each layout.
+    const top=el.getBoundingClientRect().top;if(top<8)scrollBy({top:Math.floor(top)-8,behavior:"instant"});
+  });
+  const before=await task.boundingBox();assert.ok(before.y>=0&&before.y+before.height<=340);
+  const old=await task.elementHandle(),reader=p.locator('#people [data-member="extra-11"]');
+  const reading=()=>reader.evaluate(el=>({bottom:el.getBoundingClientRect().bottom,y:scrollY}));
+  let chosen;
+  if(mode==="offscreen"){
+    await reader.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+    chosen=await reading();
+    assert.ok(await task.evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().bottom<=0));
+  }
+  if(mode==="return"){
+    await p.keyboard.press("Enter");await p.waitForSelector("#side-work .task-title");
+    assert.match(await p.textContent("#side-work .task-title"),/Check the wallet upgrade/);
+  }
+  const workReads=reads.filter(op=>op==="worklog").length;
+  const snap=handlers.snapshot,started=Promise.withResolvers(),held=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  if(mode==="moved")handlers.snapshot=async()=>{started.resolve();await held.promise;return snap();};
+  member.assignment={...member.assignment,key:mode==="same"?member.assignment.key:"peer:57",
+    title:mode==="same"?"Updated wallet upgrade":"Review a different release"};
+  const timing=p.clock.fastForward(5200);
+  if(mode==="moved"){await started.promise;await p.focus("#find");held.resolve();}
+  await timing;await p.waitForFunction(el=>!el.isConnected,old);
+  await task.filter({hasText:member.assignment.title}).waitFor();
+  if(mode==="return"){await p.locator("#close").press("Enter");await p.waitForSelector("#detail",{state:"hidden"});}
+  assert.equal(reads.filter(op=>op==="worklog").length,workReads);
+  const target=mode==="same"?task:mode==="moved"?p.locator("#find"):person;
+  const result=await target.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:document.activeElement===el,visible:el.matches(":focus-visible"),top:r.top,bottom:r.bottom,
+    hits:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  assert.ok(result.focus,JSON.stringify(result));
+  assert.ok(result.visible,JSON.stringify(result));
+  if(chosen){
+    const after=await reading();
+    assert.ok(result.bottom<=0&&Math.abs(after.y-chosen.y)<2&&Math.abs(after.bottom-chosen.bottom)<2);
+  }else assert.ok(result.top>=0&&result.bottom<=340&&result.hits,JSON.stringify(result));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});

@@ -18486,7 +18486,7 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const [scale,fo
  t.after(()=>p.close());await p.emulateMedia({forcedColors:forced,colorScheme:scheme,reducedMotion:"reduce"});
  const fs=require("node:fs"),css=["style","apps","knowledge"].map(name=>fs.readFileSync(path.join(__dirname,"../portal",name+".css"),"utf8")).join("\n");
  const groups={
-  roster:'<div class="roster-mode"><button id="roster" aria-pressed="true">Example A</button><button id="roster-other" aria-pressed="false">Example B</button></div>',
+  roster:'<div class="segments roster-mode"><button id="roster" aria-pressed="true">Example A</button><button id="roster-other" aria-pressed="false">Example B</button></div>',
   task:'<div class="task-filter"><button id="task" aria-pressed="true">Example A</button><button id="task-other" aria-pressed="false">Example B</button></div>',
   segment:'<div class="ap-panel" style="height:auto"><div class="ap-segments"><button id="segment" class="ap-btn ap-segment" aria-pressed="true">Example A</button><button id="segment-other" class="ap-btn ap-segment" aria-pressed="false">Example B</button></div></div>',
   library:'<div id="knowledge" open style="width:100%;height:auto"><div id="knowledge-filters"><button id="library" aria-pressed="true">Example A</button><button id="library-other" aria-pressed="false">Example B</button></div></div>',

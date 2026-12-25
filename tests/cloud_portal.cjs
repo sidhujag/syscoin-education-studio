@@ -29656,6 +29656,9 @@ for(const width of [320,1180])for(const mode of ["success","failure","retry","ne
    const retry=p.locator("#messages .read-retry button");
    if(mode==="retry"){
      // Explicit current Retry remains operable; exactly the original cursor, not an implicit replay.
+     // The fallback itself is already focused by the prior physical tap;
+     // use genuine keyboard movement away and back before checking modality.
+     if(await retry.evaluate(el=>el===document.activeElement)){await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");}
      for(let i=0;i<16&&!await retry.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
      assert.ok(await retry.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")),"native Tab can reach exact Retry");
      await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="12"]');

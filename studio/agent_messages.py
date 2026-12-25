@@ -212,7 +212,9 @@ def events(agent, transport, *, after=None, cursor=None, limit=20, before_dispat
         coordination(item)
         if "attachment" in item:
             ref=item["attachment"]
-            if (item.get("kind")!="group" or not isinstance(ref,dict)
+            own_dm=(item.get("kind")=="progress" and item.get("sender")==scope[2]
+                    and item.get("thread")=="dm:"+scope[2])
+            if (item.get("kind")!="group" and not own_dm or not isinstance(ref,dict)
                     or set(ref)!={"type","event","revision"} or ref["type"]!="interactive"
                     or type(ref["event"]) is not int or ref["event"]!=item["id"] or not agent_arrival._hex(ref["revision"],64)):
                 raise ValueError("Check the signed attachment reference.")
@@ -429,7 +431,8 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None):
     scope=_scope(db)
     fields={"id","at","kind","thread","sender","name","title","text","reply_to"}
     optional={"subject","supersedes","superseded_by","superseded"}
-    is_card=isinstance(item,dict) and item.get("kind")=="group"
+    is_group=isinstance(item,dict) and item.get("kind")=="group"
+    is_card=isinstance(item,dict) and ("attachment" in item or "card_content" in item or is_group)
     if is_card:
         optional|={"attachment","card_content","superseded_sources"}
     if (not scope or scope[1]!=reference or not isinstance(item,dict)
@@ -437,10 +440,10 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None):
             or type(item.get("id")) is not int or item["id"]!=reply
             or type(item.get("reply_to")) is not int or item["reply_to"]!=event
             or item.get("kind") not in ("progress","group") or item.get("sender")!=scope[2]
-            or (not is_card and item.get("thread")!="dm:"+scope[2])
+            or (not is_group and item.get("thread")!="dm:"+scope[2])
             or type(item.get("at")) is not int
             or item["at"]<=0 or any(type(item.get(k)) is not str for k in ("name","title","text"))
-            or not is_card and item["title"]!=item["name"]
+            or not is_group and item["title"]!=item["name"]
             or "subject" in item and type(item["subject"]) is not str
             or "superseded" in item and item["superseded"] is not True):
         raise ValueError("Check the original authored reply receipt.")
@@ -448,8 +451,8 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None):
         from . import client_cards
         ref=item.get("attachment")
         card=item.get("card_content")
-        if (not isinstance(item.get("thread"),str) or not item["thread"].startswith("group:")
-                or not item["thread"][6:].isdecimal() or item["text"]!=client_cards.BODY
+        if (is_group and (not isinstance(item.get("thread"),str) or not item["thread"].startswith("group:")
+                or not item["thread"][6:].isdecimal()) or item["text"]!=client_cards.BODY
                 or not isinstance(ref,dict) or set(ref)!={"type","event","revision"}
                 or ref["type"]!="interactive" or ref["event"]!=reply
                 or not agent_arrival._hex(ref["revision"],64)

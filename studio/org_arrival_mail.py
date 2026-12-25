@@ -135,11 +135,17 @@ def _group(db, now, actor, event, answer=None):
 
 def _card_audience(db,now,applicant,room):
     from . import org_agent_chat as channels, org_peer_access
+    if not _installed(db,"org_assembly"):
+        return  # No current native formation/card placement grant.
     try:
         scope=org_peer_access.Scope(db,now,applicant["member"])
         current=channels._placed(db,applicant["member"],scope)
-        if (not current or current["id"]!=applicant["id"] or not channels.native(db,room)
-                or not channels._stay(db,room,applicant["member"])):
+        if not current or current["id"]!=applicant["id"]:
+            return
+        if room is None:
+            from . import org_interactive
+            return org_interactive._pin(db,room,applicant,scope)
+        if not channels.native(db,room) or not channels._stay(db,room,applicant["member"]):
             return
         view=channels._view(db,now,channels._room(db,now,room),applicant,scope)
         channels._open(view)
@@ -194,6 +200,13 @@ def _receipt(db, now, applicant, data):
     if subject:
         observation["subject"]=subject
     org_chat_sources.annotate(db,now,actor,[observation])
+    from . import org_interactive
+    if body==org_interactive.BODY and org_interactive.available(db) and db.execute(
+            "SELECT 1 FROM org_app_cards WHERE event=? AND mode='interactive'",(key,)).fetchone():
+        if display:=org_interactive.own_display(db,now,applicant,key,event):
+            observation.update(display)
+        else:
+            return {"event":key}  # Exact acknowledgement, never stale card data.
     return dict(event=key,observation=observation)
 
 
@@ -351,6 +364,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     from . import org_role_briefs, org_meet_chat
     brief = private and org_role_briefs.current(db, actor)
     org_chat_sources.annotate(db,now,actor,direct)
+    card_questions=(_private_text(db,now,actor,direct) if replay_after is None and ctl["enabled"]
+                    and not applicant["sponsor"] else ())
+    card_audience=_card_audience(db,now,applicant,None) if card_questions else None
     for item in direct:
         item["recipient_rank"] = who["rank"]
         if not ctl["enabled"] and ctl["explicit"]:
@@ -359,6 +375,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             item["role_brief"] = brief
         if item["sender"]=="owner" and (destination:=org_meet_chat.destination(db,actor,item["id"],now)):
             item["reply_audience"] = dict(channel="Meet",reference=destination)
+        if (card_audience and item["id"] in card_questions and not item.get("reply_audience")
+                and not item.get("media")):
+            item["reply_card"]=card_audience
         item["source"] = digest([applicant["reference"], actor, epoch, item])
 
     # As on a hosted turn, give private owner questions their own response.
@@ -612,7 +631,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         key = "reply:" + str(event)
     else:
         raise ValueError("Choose a supported mail action.")
-    if "attachment" in data and (not event or set(data)!=_REPLY|{"attachment"}):
+    if "attachment" in data and (not event or set(data) not in (_REPLY|{"attachment"},_REPLY|{"attachment"}|_RECALL)):
         raise ValueError("Choose a read-only card for this exact channel reply.")
     if "supersedes" in data and set(data)&{"lookup","recall","app_evidence"}:
         raise ValueError("Use a plain conversation message to amend an earlier message.")
@@ -657,13 +676,17 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 from . import org_interactive, org_peer_access
                 # _question has already recomputed the exact signed offer
                 # and its audience under this same workspace write lock.
-                if (msg["kind"]!="group" or not msg.get("reply_card") or body!=org_interactive.BODY):
-                    raise store.Conflict("Check the current channel card audience.")
+                if (not msg.get("reply_card") or body!=org_interactive.BODY
+                        or msg["kind"]!="group" and (msg["kind"]!="message" or msg["sender"]!="owner"
+                            or msg.get("reply_audience") or msg.get("media"))):
+                    raise store.Conflict("Check the current reply card audience.")
+                if msg["kind"]=="group" and "recall" in data:
+                    raise store.Conflict("Choose a current channel card reply.")
                 scope=org_peer_access.Scope(db,now,actor)
                 attachment=org_interactive.read_only(data["attachment"],actor,now)
             sent = _deliver(db, now, actor, msg, body, mirror=mirror)
             if attachment is not None:
-                org_interactive.add(db,now,applicant,scope,msg["group_id"],
+                org_interactive.add(db,now,applicant,scope,msg.get("group_id"),
                                     dict(reply_to=event),sent,attachment)
             # Retire all temporary sources for this DM in the delivery
             # transaction, including a read whose response never arrived.

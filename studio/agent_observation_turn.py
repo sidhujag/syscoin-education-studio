@@ -59,7 +59,7 @@ def _body(original,source="studio_chat"):
             body["coordination"]=event
         else:
             return dict(id=original["id"],withheld=True)
-    if original.get("attachment") and original.get("kind")=="group":
+    if original.get("attachment") and original.get("kind") in ("group","progress"):
         # The signed replay placeholder is not the author's literal prose.
         # The exact own delivery receipt can additionally include authored
         # display data in this same canonical observation.

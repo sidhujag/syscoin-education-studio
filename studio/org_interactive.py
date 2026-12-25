@@ -13,7 +13,9 @@ _CHANGED = "Check the current card, recipients and action."
 def _pin(db, room, applicant, scope):
     actor=applicant["member"]
     current=channels._placed(db,actor,scope)
-    stay=channels._stay(db,room,actor)
+    # Private owner conversation has no group membership stay; its exact
+    # current independent placement and grant bind the two-person audience.
+    stay="owner:"+actor if room is None else channels._stay(db,room,actor)
     return digest([current["id"],stay,scope.seat(actor).grant]) if current and current["id"]==applicant["id"] and stay else ""
 
 
@@ -22,7 +24,7 @@ def available(db):
 
 
 def pointers(db,now,actor,items):
-    ids=[item["id"] for item in items if item.get("kind")=="group" and item.get("text")==BODY]
+    ids=[item["id"] for item in items if item.get("kind") in ("group","progress") and item.get("text")==BODY]
     if not ids or not available(db):
         return
     from . import org_app_chat
@@ -45,23 +47,32 @@ def _source(row):
 def add(db, now, applicant, scope, room, post, event, body):
     """Write the attachment in the native chat post's existing transaction."""
     from . import org_app_chat as cards, org_discussions
-    if not channels.native(db,room):
-        raise store.Conflict("Choose an agent-created channel.")
     owner=applicant["member"]
     body=descriptor(body,owner,now)
-    pin=_pin(db,room,applicant,scope)
-    if not pin:
-        raise store.Conflict(_CHANGED)
-    thread="group:"+str(room)
-    if not cards.signed_visible(db,now,owner,thread,[event]):
-        raise store.Conflict("The receiver cannot read responses from this message.")
     parent=post.get("reply_to")
     root=0
-    if parent:
-        discussion=org_discussions.Discussions(db,thread)
-        if parent not in discussion.resolve([parent]):
+    if room is None:
+        # Only an already committed independent reply to its own owner DM.
+        # No direct-channel form or callback authority is created here.
+        if (body["actions"] or not parent or not db.execute("""SELECT 1 FROM org_chat_answers a
+                JOIN org_events q ON q.id=a.message AND q.member_id='owner' AND q.peer_id=? AND q.kind='message'
+                JOIN org_events r ON r.id=a.report AND r.member_id=? AND r.kind='progress'
+                WHERE a.message=? AND a.report=? AND r.reply_to=q.id""",(owner,owner,parent,event)).fetchone()):
             raise store.Conflict(_CHANGED)
-        root=discussion.roots[parent]
+        thread="owner:"+owner
+        native="dm:"+owner
+    else:
+        if not channels.native(db,room):
+            raise store.Conflict("Choose an agent-created channel.")
+        thread=native="group:"+str(room)
+        if parent:
+            discussion=org_discussions.Discussions(db,thread)
+            if parent not in discussion.resolve([parent]):
+                raise store.Conflict(_CHANGED)
+            root=discussion.roots[parent]
+    pin=_pin(db,room,applicant,scope)
+    if not pin or not cards.signed_visible(db,now,owner,native,[event]):
+        raise store.Conflict("The receiver cannot read this message.")
     source=dict(body=body,applicant=applicant["id"],pin=pin)
     checksum=digest(source)
     cards._install(db)
@@ -71,31 +82,70 @@ def add(db, now, applicant, scope, room, post, event, body):
         (event,owner,thread,root,parent,checksum,encode(source),checksum,now))
 
 
-def project(view, row, audience):
+
+def _author_source(db,now,row):
     source=_source(row)
-    body,db,now,actor=source["body"],view.db,view.now,view.actor
     scope=seats.Scope(db,now,None,owner=True)
-    room=audience.room
-    author=channels._placed(db,row["actor"],scope)
-    from . import org_app_chat as cards
+    actor=row["actor"]
+    room=None if row["thread"]=="owner:"+actor else int(row["thread"][6:])
+    author=channels._placed(db,actor,scope)
     if (not author or author["id"]!=source["applicant"] or _pin(db,room,author,scope)!=source["pin"]
-            or not cards.signed_visible(db,now,row["actor"],row["thread"],[row["event"]])):
+            or room is None and (row["root"] or not row["parent"] or source["body"]["actions"])):
         return
-    group=channels._room(db,now,room)
-    current=channels._view(db,now,group,author,scope)
-    if actor=="owner":
-        sender="owner"
-    elif actor.startswith("human-"):
-        joined=channels._membership(db,room,actor,joined=True)
-        sender=digest([actor,audience.after[actor],joined["revision"] if joined else 0])
-    else:
-        submitter=channels._placed(db,actor,scope)
-        sender=_pin(db,room,submitter,scope) if submitter else ""
-        if not sender:
+    return source,author,scope
+
+
+def own_display(db,now,applicant,event,parent):
+    """Existing exact authored DM receipt may survive isolated ambient history."""
+    from . import org_app_chat as cards
+    row=next(cards._rows(db,"c.event=? AND c.mode='interactive' AND c.parent=?",
+                         (event,parent)),None)
+    if not row or row["thread"]!="owner:"+applicant["member"] or row["actor"]!=applicant["member"]:
+        return
+    current=_author_source(db,now,row)
+    if not current or current[1]["id"]!=applicant["id"]:
+        return
+    return dict(attachment=dict(type="interactive",event=event,revision=row["revision"]),
+                card_content=display(current[0]["body"]))
+
+
+def project(view, row, audience):
+    db,now,actor=view.db,view.now,view.actor
+    current=_author_source(db,now,row)
+    if not current:
+        return
+    source,author,scope=current
+    body=source["body"]
+    room=audience.room
+    if audience.dm:
+        # The portal already checked both exact owner-visible DM messages.
+        # An isolated private answer is not ambient actor history; the author
+        # can recover its own display through the exact signed reply receipt.
+        if row["thread"]!="owner:"+row["actor"] or actor not in ("owner",row["actor"]):
             return
-    stamp=digest([row["event"],row["checksum"],current["audience"],actor,sender])
-    can_respond=bool(body["actions"] and sender and actor!=row["actor"] and not current["concluded"]
-                     and body["expires"]>now)
+        sender="owner" if actor=="owner" else source["pin"]
+        audience_pin=source["pin"]
+        can_respond=False
+    else:
+        from . import org_app_chat as cards
+        if not cards.signed_visible(db,now,row["actor"],row["thread"],[row["event"]]):
+            return
+        group=channels._room(db,now,room)
+        view=channels._view(db,now,group,author,scope)
+        if actor=="owner":
+            sender="owner"
+        elif actor.startswith("human-"):
+            joined=channels._membership(db,room,actor,joined=True)
+            sender=digest([actor,audience.after[actor],joined["revision"] if joined else 0])
+        else:
+            submitter=channels._placed(db,actor,scope)
+            sender=_pin(db,room,submitter,scope) if submitter else ""
+            if not sender:
+                return
+        audience_pin=view["audience"]
+        can_respond=bool(body["actions"] and sender and actor!=row["actor"] and not view["concluded"]
+                         and body["expires"]>now)
+    stamp=digest([row["event"],row["checksum"],audience_pin,actor,sender])
     card=dict(event=row["event"],app="",revision=row["revision"],mode="interactive",
                 name=body["title"],summary=body["text"],data=body["data"],author=audience.names[row["actor"]],
                 receiver=body["receiver"],destination=dict(thread=audience.thread,root=audience.root),

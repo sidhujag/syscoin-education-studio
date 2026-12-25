@@ -230,6 +230,26 @@ class VoiceMail(TestCase):
         self.worker.wake("idle")
         self.assertEqual(len(self.f.runs()), 1)
 
+    def test_owner_card_offer_does_not_follow_current_meet_visit(self):
+        from studio import agent_messages
+        ticket=self.join()
+        event=self.dm("Show the current build checks.")
+        view=agent_messages.poll(self.f.a,self.p.exchange)["result"]
+        msg,=[m for m in view["messages"] if m["id"]==event]
+        self.assertIn("reply_audience",msg)
+        self.assertNotIn("reply_card",msg)
+        with self.assertRaises(ValueError):
+            agent_messages.deliver(self.f.a,event,None,self.p.exchange,source=msg["source"],
+                attachment={"title":"Card","text":"No spoken display.","data":{"ready":True}})
+        with self.p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",(event,)).fetchone())
+        voice.end(self.service,ticket,departed=True)
+        self.p.now+=960
+        fresh=self.worker.ask("Show a new private status.")
+        messages={m["id"]:m for m in agent_messages.poll(self.f.a,self.p.exchange)["result"]["messages"]}
+        self.assertNotIn("reply_card",messages[event])
+        self.assertIn("reply_card",messages[fresh])
+
     def test_private_call_never_queues_spoken_followup_but_explicit_dm_works(self):
         self.operator()
         ticket, question, answer = calls.PRIVATE, "Check the Juniper build.", "Juniper passed."
@@ -245,6 +265,9 @@ class VoiceMail(TestCase):
         with self.p.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
         explicit=self.worker.ask(question)
+        from studio import agent_messages
+        msg,=[m for m in agent_messages.poll(self.f.a,self.p.exchange)["result"]["messages"] if m["id"]==explicit]
+        self.assertNotIn("reply_card",msg)
         typed=voice.process(self.service,ticket,{})
         self.assertIn(question,str(typed["events"]))
         row = self.reply(answer, lesson="Check Balsam before signing off.")

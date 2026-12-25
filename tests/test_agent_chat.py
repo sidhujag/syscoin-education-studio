@@ -583,6 +583,56 @@ class Scenarios:
         self.assertNotIn(reply,{r["id"] for r in self.cam.events(after=0)["events"]})
         self.assertNotIn("card_content",next(r for r in self.ada.events(after=0)["events"] if r["id"]==reply))
 
+    def test_owner_dm_card_reuses_exact_sdk_and_owner_view_with_no_cross_audience(self):
+        from studio import agent_arrival,agent_chat,cloud_briefing,org_apps
+        from studio.agent_store import digest
+        member=self.ids["Bob"]
+        with self.team.db() as db:
+            event=store.event(db,self.team.now,"owner","message","Question","Show a current status.",peer=member,notify=True)
+        msg,=self.bob.inbox()["result"]["messages"]
+        self.assertIn("reply_card",msg)
+        card=dict(title="Private status",text="A current report.",data={"ready":True})
+        self.team.share(False)
+        with self.assertRaises(ValueError):
+            self.bob.reply(event,source=msg["source"],attachment=card)
+        paused,=self.bob.inbox()["result"]["messages"]
+        self.assertNotIn("reply_card",paused)
+        with self.assertRaises(ValueError):
+            self.bob.reply(event,source=paused["source"],attachment=card)
+        self.team.share(True)
+        current,=self.bob.inbox()["result"]["messages"]
+        self.assertNotEqual(msg["source"],current["source"])
+        result=self.bob.reply(event,source=current["source"],attachment=card)["result"]
+        self.assertEqual(result,self.bob.reply(event,source=current["source"],attachment=card)["result"])
+        reply=result["event"]
+        self.assertEqual(result["observation"]["card_content"],card)
+        self.assertEqual(self.bob.chat.card(reply)["data"],card["data"])
+        self.assertRaises(ValueError,self.ada.chat.card,reply)
+        self.assertNotIn(reply,{r["id"] for r in self.ada.events(after=0)["events"]})
+        own,=[r for r in self.bob.events(after=0)["events"] if r["id"]==reply]
+        self.assertEqual(own,{k:v for k,v in result["observation"].items() if k!="card_content"})
+        payload=dict(event=event,source=current["source"],body=agent_chat.INTERACTIVE_BODY,attachment=card)
+        checksum=digest(payload)
+        for field in ("receipt","delivered"):
+            expected=dict(event=reply,observation=result["observation"])
+            self.assertEqual(agent_arrival.call(self.bob,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],expected)
+            for wrong in (self.ada,self.cam):
+                self.assertEqual(agent_arrival.call(wrong,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],{"event":0})
+        hub=org_apps.Hub(owner="owner@example.org")
+        with self.team.db() as db:
+            page,_,_=cloud_briefing.owner_history(db,self.team.now,"dm:"+member,None,apps=hub)
+            shown=page["items"][-1]["app_card"]
+            self.assertEqual(shown["data"],card["data"])
+            self.assertFalse(shown["can_respond"])
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=?",(reply,)).fetchone()[0],1)
+        self.team.share(False)
+        # A known exact committed reply is still acknowledged, but current
+        # shared-card revocation does not reopen its raw card content.
+        self.assertEqual(agent_arrival.call(self.bob,"poll",dict(receipt=event,checksum=checksum),self.team.exchange)["result"],{"event":reply})
+        with self.team.db() as db:
+            page,_,_=cloud_briefing.owner_history(db,self.team.now,"dm:"+member,None,apps=hub)
+            self.assertNotIn("app_card",page["items"][-1])
+
     def test_interactive_utf8_field_and_response_byte_bounds(self):
         from studio.agent_store import encode
         room=self.create()

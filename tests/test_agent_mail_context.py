@@ -148,6 +148,81 @@ class Context(TestCase):
         if schema is not None:
             self.assertNotIn("answer_card",schema["properties"]["action"]["enum"])
 
+    def test_owner_dm_model_card_with_natural_memory_renders_existing_owner_history(self):
+        from studio import cloud_briefing,org_apps,agent_messages,agent_recall
+        self.actor.memory(enabled=True,profile="Prefer useful visual summaries.")
+        event=self.f.owner(body="Show the current build checks.")["event_id"]
+        card={"title":"Private build check","text":"Three tests passed.",
+              "data":{"columns":["Check","Status"],"rows":[["Tests","Passed"]]}}
+        self.model.return_value=decision("answer_card",json.dumps(card))
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.model.call_count,1)
+        self.assertIn("answer_card",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+        self.assertIn("private reply to the owner",self.model.call_args.kwargs["instructions"])
+        payload,=self.requests("deliver")
+        self.assertEqual(payload["event"],event)
+        self.assertEqual(payload["attachment"],card)
+        self.assertIn("recall",payload)
+        self.assertNotIn("delivery",payload)
+        hub=org_apps.Hub(owner="owner@example.org")
+        with self.p.db() as db:
+            page,_,_=cloud_briefing.owner_history(db,self.p.now,"dm:"+self.f.member,None,apps=hub)
+            reply=page["items"][-1]
+            shown=reply["app_card"]
+            self.assertEqual(shown["data"],card["data"])
+            self.assertEqual(shown["destination"],dict(thread="owner:"+self.f.member,root=0))
+            self.assertEqual(shown["audience"],"Private · Owner and Leo Grey")
+            self.assertFalse(shown["can_respond"])
+        own,=[r for r in self.actor.history(card["title"])["personal"]["items"]
+              if card["title"] in r["text"] and r["source"]=="studio_chat"]
+        self.assertEqual((own["direction"],own["audience"]),("outgoing","direct"))
+        ident=own["id"]
+        full,=self.actor.open_observations([ident])["items"]
+        self.assertEqual(full["card_data"],card["data"])
+        with self.actor.store() as db:
+            pin=agent_recall.record_pin(db,ident,self.actor)
+        self.assertEqual(agent_messages.catch_up(self.actor,self.p.exchange),"caught_up")
+        with self.actor.store() as db:
+            self.assertEqual(agent_recall.record_pin(db,ident,self.actor),pin)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs WHERE text!='' OR proposed LIKE '%Private build check%'").fetchone())
+
+    def test_owner_dm_card_lost_ack_reopens_exact_own_content_and_discard(self):
+        from studio import agent_messages
+        from studio.agent_store import digest
+        self.actor.memory(enabled=True)
+        event=self.f.owner(body="Show a current metric.")["event_id"]
+        card={"title":"Exact private dashboard","text":"A current metric.","data":{"passed":1}}
+        self.model.return_value=decision("answer_card",json.dumps(card))
+        def lost(packet):
+            result=self.p.exchange(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return result
+        self.assertEqual(self.wake(send=lost),"check slot")
+        payload,=self.requests("deliver")
+        self.assertEqual(self.wake(cold=True),"idle")
+        self.assertEqual(self.model.call_count,1)
+        own,=[r for r in self.actor.history(card["title"])["personal"]["items"]
+              if card["title"] in r["text"] and r["source"]=="studio_chat"]
+        self.actor.consume_observations([own["id"]],retain=False)
+        for field in ("delivered","receipt"):
+            receipt=agent_arrival.call(self.actor,"poll",{field:event,"checksum":digest(payload)},self.p.exchange)["result"]
+            self.assertEqual(receipt["observation"]["card_content"],card)
+        self.assertEqual(agent_messages.catch_up(self.actor,self.p.exchange),"caught_up")
+        self.assertEqual(self.actor.open_observations([own["id"]])["items"],[])
+        self.assertEqual(len(self.requests("deliver")),1)
+        self.assertEqual(self.model.call_count,1)
+
+    def test_owner_dm_after_explicit_lookup_remains_text_only(self):
+        self.f.owner(body="What is in the current worklog?")
+        self.model.return_value=decision("worklog")
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("answer_card",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+        self.model.return_value=decision("answer","No further records.")
+        self.assertEqual(self.wake(),"completed")
+        self.assertNotIn("answer_card",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+        self.assertNotIn("attachment",self.requests("deliver")[-1])
+
     def test_independent_natural_memory_chat_while_shared_work_paused(self):
         from studio import org_shared_work
         agent_arrival.call(self.actor,"status",{},self.p.exchange)
@@ -314,7 +389,7 @@ class Context(TestCase):
         self.assertEqual(self.model.call_count,1)
         self.assertNotIn("cobalt",str(self.model.call_args))
         schema = self.model.call_args.kwargs["schema"]
-        self.assertEqual(schema["properties"]["action"]["enum"],["answer","worklog","task","history"])
+        self.assertEqual(schema["properties"]["action"]["enum"],["answer","worklog","task","history","answer_card"])
         self.assertTrue(all(not data for data in self.requests("poll")))
         reply, = self.requests("deliver")
         self.assertEqual(set(reply),{"event","source","body"})

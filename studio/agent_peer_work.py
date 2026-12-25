@@ -614,13 +614,15 @@ class Study:
                        and any(a["kind"]=="own" and a["ok"] for a in attempts))
         if not remaining and not publishable:
             return self.finish("completed")
+        # A tested private method needs only this study's local authority.
+        # The board still supplies the current grant before shared work.
+        if remaining and tools>0 and p["authored"] and not publishable:
+            return self.apply_own(remaining[0])
         self.snapshot()
         need, candidates = self.match()
         if publishable:
             return self.share(need)
         if remaining and tools>0:
-            if p["authored"]:
-                return self.apply_own(remaining[0])
             if candidates:
                 return self.consider(candidates[0],remaining[0])
             if self.spec["examples"] and p["authored"] is None:

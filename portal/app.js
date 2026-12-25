@@ -2188,7 +2188,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
       $("workspace-notice").append(" ",retry);
     }
   }finally{
-    pending=false;archiveReader?.close();
+    pending=false;
     if(seq===refreshNumber&&!retired){
       if(member)chat.showDelivery();
       const slower=stream.live()&&view!=="settings"&&view!=="engineering";

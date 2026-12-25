@@ -2848,6 +2848,65 @@ for(const [width,mode] of [[320,"actual touch"],[320,"no motion touch"],[320,"no
 });
 
 
+for(const width of [320,568,1180])for(const mode of ["wheel before poll","wheel before unchanged poll","keyboard before poll","touch before poll","no movement","newer focus","retained reorder"])test("Pass25 passive archive pre-read viewport · "+mode+" at "+width,async t=>{
+  const {p,data,job,calls,row,handlers,posts,reads}=await passiveArchiveReading(t,width);
+  const focused=row(988),marker=row(989),heading=p.locator("#engineering-board h2");
+  await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const initial=await archiveGeometry(focused);assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=initial.h,JSON.stringify(initial));
+  const saveMarker=()=>marker.evaluate(el=>{const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {top:r.top,bottom:r.bottom,x,y,hit:el.contains(document.elementFromPoint(x,y))};});
+  const poll=async result=>{
+    const sent=Promise.withResolvers(),pending=Promise.withResolvers();
+    handlers.engineering=(_member,before,id)=>{calls.push({before,id});assert.ok(!id);sent.resolve();return pending.promise;};
+    const previous=await p.textContent("#sync"),response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="engineering");
+    const tick=p.clock.fastForward(5200);await sent.promise;pending.resolve(result);await tick;await (await response).finished();
+    await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,previous);
+  };
+  const preserve=!["no movement","newer focus"].includes(mode),beforeCalls=calls.length;
+  if(mode!=="no movement"){
+    const b=await focused.boundingBox();
+    if(mode==="keyboard before poll"){
+      await p.evaluate(()=>{window.ultraPreTrusted=null;window.addEventListener("keydown",e=>window.ultraPreTrusted=e.isTrusted,{once:true,capture:true});});
+      await p.keyboard.press("ArrowUp");await p.waitForFunction(y=>scrollY<=y-30,initial.y);
+      for(let i=0;i<10;i++){const y=await p.evaluate(()=>scrollY);await new Promise(r=>setTimeout(r,50));if(y===await p.evaluate(()=>scrollY))break;}
+    }else if(mode==="touch before poll"){
+      await p.evaluate(()=>{window.ultraPreTrusted=null;document.addEventListener("touchmove",e=>window.ultraPreTrusted=e.isTrusted,{once:true,capture:true,passive:true});});
+      const session=await p.context().newCDPSession(p),x=b.x+b.width/2,y=b.y+12;
+      if(width>=500)await session.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+      await session.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
+      for(let i=1;i<=5;i++){await session.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x,y:y+i*8}]});await new Promise(r=>setTimeout(r,50));}
+      await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await session.detach();
+      await p.waitForFunction(y=>scrollY<y-10,initial.y);
+      for(let i=0;i<10;i++){const y=await p.evaluate(()=>scrollY);await new Promise(r=>setTimeout(r,50));if(y===await p.evaluate(()=>scrollY))break;}
+    }else{
+      await p.evaluate(()=>{window.ultraPreTrusted=null;window.addEventListener("wheel",e=>window.ultraPreTrusted=e.isTrusted,{once:true,capture:true,passive:true});});
+      await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);
+      await p.waitForFunction(y=>Math.abs(scrollY-(y-35))<=1,initial.y);
+    }
+    assert.equal(await p.evaluate(()=>window.ultraPreTrusted),true);
+    assert.equal(calls.length,beforeCalls,"the actual scroll finished before the next read began");
+    if(mode==="newer focus"){
+      await p.locator("#workspace-work").focus();
+      await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+    }
+  }
+  if(mode==="wheel before unchanged poll"){
+    const before=await saveMarker();await poll(data);assert.deepEqual(await saveMarker(),before);
+  }
+  const before=await archiveGeometry(focused),mark=await saveMarker();assert.ok(before.focus&&before.top>=0&&before.bottom<=340,JSON.stringify({initial,before}));
+  if(preserve)assert.ok(mark.hit&&mark.top>=0&&mark.bottom<=340,JSON.stringify(mark));
+  const other=data.jobs.filter(j=>j.id!==988);
+  data.jobs=mode==="retained reorder"?[...other, data.jobs.find(j=>j.id===988)]:[job(1001),...other];
+  await poll(data);
+  const target=mode==="retained reorder"?focused:heading,after=await archiveGeometry(target);
+  assert.ok(after.focus,JSON.stringify(after));
+  if(preserve){
+    const actual=await marker.evaluate((el,m)=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,hit:el.contains(document.elementFromPoint(m.x,m.y))};},mark);
+    assert.ok(actual.hit&&actual.top>=0&&actual.bottom<=340&&Math.abs(actual.top-mark.top)<=1,JSON.stringify({mode,before,mark,after,actual}));
+  }else assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify({before,after}));
+  assert.equal(calls.length,beforeCalls+(mode==="wheel before unchanged poll"?2:1));assert.ok(calls.every(c=>!c.id));
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
 test("Review opens with existing work first and never offers hosted assignment on mobile",async t=>{
   const {p,open,user,data,posts}=await engineering(t,{width:390});
   await open("/#engineering");

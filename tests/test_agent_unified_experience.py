@@ -1428,6 +1428,162 @@ class UnifiedExperience(TestCase):
         room=self.owner("create_group",title="Own receipt workshop",members=["coordinator",member])["group_id"]
         return agent_chat.Client(self.agent,self.transport),room,child,member
 
+    def test_own_signed_replay_before_lost_ack_recovery_does_not_wake(self):
+        from studio import agent_arrival,agent_chat,agent_call_memory
+        child=self.team.invite(self.team.load())
+        self.team.place()
+        member=agent_arrival.call(child,"status",{},self.transport)["member"]
+        room=self.owner("create_group",title="Own replay workshop",members=["coordinator",member])["group_id"]
+        self.catch()
+        for item in self.agent.observations()["items"]:
+            self.agent.consume_observations([item["id"]],retain=True)
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=1,budget_micros=0,
+              observation_sources=["studio_chat"],observation_wake=True))
+        self.assertEqual(attention.wake(self.agent),"idle")
+        def lost(packet):
+            result=self.transport(packet)
+            if packet["action"]=="chat" and packet["data"].get("action")=="post":
+                raise OSError("Lost exact synthetic authored acknowledgement.")
+            return result
+        lost.studio_origin=self.transport.studio_origin
+        def post(body,operation,**fields):
+            chat=agent_chat.Client(self.agent,lost)
+            with self.assertRaises(OSError):
+                chat.post(chat.get(room),body,operation=operation,**fields)
+            self.agent=Agent(self.slot)
+            self.assertEqual(self.catch(),"caught_up")
+            self.assertEqual(attention.wake(self.agent),"idle")
+            with self.agent.store() as db:
+                row,=[i for i in attention.iter_observations(db,self.agent,["studio_chat"])
+                      if i["body"].get("text")==body]
+                self.assertEqual((row["body"]["direction"],row["pending"]),("outgoing",False))
+                self.assertFalse(agent_call_memory._own_replies(db,[row]))
+                self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+            return row
+        original=post("Exact own output before acknowledgement.","lost-own-replay")
+        chat=agent_chat.Client(self.agent,self.transport)
+        committed=chat.receipt("lost-own-replay")
+        self.assertEqual(committed["event_id"],original["source_id"])
+        self.assertEqual(chat.receipt("lost-own-replay"),committed)
+        with self.agent.store() as db:
+            self.assertTrue(agent_call_memory._own_replies(db,[original]))
+        replacement=post("Exact own correction before acknowledgement.","lost-own-correction",
+                         supersedes=original["source_id"])
+        with self.agent.store() as db:
+            old,=attention.open_ids(db,self.agent,[original["id"]])
+            self.assertTrue(old["body"]["superseded"])
+            raw=json.loads(db.execute("SELECT payload FROM arrival_observations WHERE event=?",(original["source_id"],)).fetchone()[0])
+            self.assertEqual(raw["superseded_by"],replacement["source_id"])
+            self.assertFalse(old["pending"])
+        self.agent.consume_observations([replacement["id"]],retain=False)
+        self.assertEqual(agent_chat.Client(self.agent,self.transport).receipt("lost-own-correction")["event_id"],
+                         replacement["source_id"])
+        self.assertFalse(self.agent.open_observations([replacement["id"]])["items"])
+        # The historical name can now belong to another actor. Seed a
+        # roster rename, then obtain the genuine signed post and replay.
+        with self.team.db() as db:
+            db.execute("UPDATE org_members SET name='Renamed current actor' WHERE id='coordinator'")
+            db.execute("UPDATE org_members SET name=? WHERE id=?",(original["body"]["name"],member))
+        other=agent_chat.Client(child,self.transport)
+        incoming=other.post(other.get(room),"Same-name peer incoming.",operation="other-replay")["event_id"]
+        self.assertEqual(self.catch(),"caught_up")
+        with self.agent.store() as db:
+            row,=[i for i in attention.iter_observations(db,self.agent,["studio_chat"]) if i["source_id"]==incoming]
+            self.assertEqual((row["body"]["direction"],row["pending"]),("incoming",True))
+            self.assertEqual(row["body"]["name"],original["body"]["name"])
+            self.assertNotEqual(row["body"]["sender"],original["body"]["sender"])
+        self.assertEqual(attention.wake(self.agent),"ready")
+        self.assertTrue(self.agent.history("Exact own output")["personal"]["items"])
+
+    def test_own_progress_and_handoff_replay_stay_retained_and_callback_pending(self):
+        from studio import agent_arrival,agent_call_memory,agent_store
+        chat,room,child,member=self.authored_channel()
+        self.catch()
+        event=self.owner("message",member_id="coordinator",body="Synthetic incoming owner question.")["event_id"]
+        inbox=agent_messages.poll(self.agent,self.transport,observe=True)["result"]
+        msg=next(i for i in inbox["messages"] if i["id"]==event)
+        delivery=[]
+        def lost(packet):
+            result=self.transport(packet)
+            if packet["action"] in ("deliver","post"):
+                if packet["action"]=="deliver":
+                    delivery.append(packet["data"])
+                raise OSError("Lost exact synthetic authored acknowledgement.")
+            return result
+        lost.studio_origin=self.transport.studio_origin
+        with self.assertRaises(OSError):
+            agent_messages.deliver(self.agent,event,"Synthetic own progress.",lost,source=msg["source"])
+        with self.assertRaises(OSError):
+            agent_messages.post(self.agent,member,"Synthetic own handoff.",lost,operation="lost-own-handoff")
+        self.agent=Agent(self.slot)
+        self.catch()
+        with self.agent.store() as db:
+            rows={i["body"].get("text"):i for i in attention.iter_observations(db,self.agent,["studio_chat"])}
+            for text in ("Synthetic own progress.","Synthetic own handoff."):
+                row=rows[text]
+                self.assertEqual((row["body"]["direction"],row["pending"]),("outgoing",False))
+                self.assertFalse(agent_call_memory._own_replies(db,[row]))
+            self.assertTrue(rows["Synthetic incoming owner question."]["pending"])
+        # Exact reply recovery is still a receipt, not fabricated by catch-up.
+        proof=agent_arrival.call(self.agent,"poll",dict(receipt=event,checksum=agent_store.digest(delivery[0])),self.transport)["result"]
+        self.assertEqual(proof["event"],rows["Synthetic own progress."]["source_id"])
+        with self.agent.store() as db:
+            self.assertTrue(agent_call_memory._own_replies(db,[rows["Synthetic own progress."]]))
+        sent=agent_messages.post(self.agent,member,"Synthetic own handoff.",self.transport,operation="lost-own-handoff")
+        self.assertEqual(sent["result"]["event"],rows["Synthetic own handoff."]["source_id"])
+        # Receiving a typed response to our card is still incoming pending.
+        from studio import agent_chat
+        receiver=agent_chat.Client(self.agent,self.transport)
+        responder=agent_chat.Client(child,self.transport)
+        native=receiver.create("Callback source",operation="own-replay-card-room")["group_id"]
+        contact=next(c for c in receiver.contacts()["items"] if c["id"]==member)
+        invitation=receiver.invite(receiver.get(native),contact,operation="own-replay-card-invite")
+        offer=next(c for c in responder.invitations()["items"] if c["id"]==invitation["invitation"])
+        responder.accept(offer,operation="own-replay-card-accept")
+        card=dict(title="Routine check",text="Supply routine synthetic status.",data={},
+                  receiver="coordinator",expires=self.live.now+3600,
+                  actions=[dict(id="status",label="Send status",inputSchema=dict(type="object",
+                      properties={"status":dict(type="string",title="Status",maxLength=80)},
+                      required=["status"],additionalProperties=False))])
+        key=receiver.interactive(receiver.get(native),card,operation="own-replay-card")["event_id"]
+        responder.respond(responder.card(key),"status",dict(status=CALLBACK),operation="own-replay-card-response")
+        self.catch()
+        with self.agent.store() as db:
+            row,=[i for i in attention.iter_observations(db,self.agent,["studio_callbacks"])
+                  if i["body"].get("coordination",{}).get("type")=="card.response"]
+            self.assertTrue(row["pending"])
+            self.assertEqual(row["body"]["direction"],"observed")
+            self.assertEqual(row["body"]["sender"],member)
+
+    def test_own_replay_does_not_widen_group_after_leaving_and_rejoining(self):
+        from studio import agent_chat
+        chat,room,child,member=self.authored_channel()
+        self.catch()
+        def lost(packet):
+            result=self.transport(packet)
+            if packet["action"]=="chat" and packet["data"].get("action")=="post":
+                raise OSError("Lost synthetic authored acknowledgement.")
+            return result
+        lost.studio_origin=self.transport.studio_origin
+        before="Unseen own output before leaving."
+        with self.assertRaises(OSError):
+            agent_chat.Client(self.agent,lost).post(chat.get(room),before,operation="lost-before-leave")
+        chat.leave(chat.get(room),operation="leave-before-replay")
+        self.catch()
+        self.assertFalse(any(before in r["text"] for r in self.agent.history(before)["personal"]["items"]))
+        self.owner("add_group",group_id=room,revision=2,members=["coordinator"])
+        self.catch()
+        self.assertTrue(chat.receipt("lost-before-leave")["event_id"])
+        self.assertFalse(any(before in r["text"] for r in self.agent.history(before)["personal"]["items"]))
+        after="Own output in newly joined audience."
+        with self.assertRaises(OSError):
+            agent_chat.Client(self.agent,lost).post(chat.get(room),after,operation="lost-after-rejoin")
+        self.agent=Agent(self.slot)
+        self.catch()
+        with self.agent.store() as db:
+            row,=[i for i in attention.iter_observations(db,self.agent,["studio_chat"]) if i["body"].get("text")==after]
+            self.assertEqual((row["body"]["direction"],row["pending"]),("outgoing",False))
+
     def test_exact_native_post_receipt_is_local_before_leave_and_replay(self):
         from studio import agent_chat
         self.seed_call()

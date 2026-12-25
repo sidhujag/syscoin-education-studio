@@ -1,4 +1,5 @@
 """Small, original vector animations. No templates, files, fonts or URLs from a member."""
+from functools import cache
 from hashlib import sha256
 from html import escape
 import json
@@ -132,7 +133,7 @@ def _caption(text):
                    f'unicode-bidi="plaintext">{escape(line)}</text>' for i,(line,length) in enumerate(lines))
 
 
-def _panel(frame,n,count,language):
+def _panel(frame,n,count,language,rendered_caption):
     stage=frame.get("stage","draft").upper()
     number=frame.get("source")
     source=f'REF {number:02}' if number else 'DRAFT'
@@ -151,7 +152,7 @@ def _panel(frame,n,count,language):
             '<g fill="#8ee8ce" font-size="21" font-weight="700" letter-spacing="2">'
             f'<text x="46" y="499">{stage}</text>'
             f'<text x="1234" y="499" text-anchor="end">{source}  ·  {language.upper()}</text></g>'
-            f'{_caption(frame["caption"])}')
+            f'{rendered_caption}')
 
 
 def _svg(content):
@@ -163,7 +164,8 @@ def _cue(ms):
     return f"00:{ms//60000:02}:{ms//1000%60:02}.{ms%1000:03}"
 
 
-def _render(story,language):
+def _render(story,language,*,render_caption=None):
+    render_caption = _caption if render_caption is None else render_caption
     scenes=story["frames"]
     subtitles=story.get("subtitles",{})
     main=[frame["caption"] for frame in scenes]
@@ -179,7 +181,7 @@ def _render(story,language):
     cues=["WEBVTT\n"]
     animation=[]
     for n,(start,end) in enumerate(timeline):
-        panel=_panel(dict(scenes[n],caption=track[n]),n,len(scenes),language)
+        panel=_panel(scenes[n],n,len(scenes),language,render_caption(track[n]))
         frames.append(dict(start_ms=start,end_ms=end,svg=_svg(panel)))
         cues.append(f"{_cue(start)} --> {_cue(end)}\n{escape(track[n],quote=False)}\n")
         steps=[(0,int(n==0))]
@@ -206,8 +208,11 @@ def _digest(story):
 def record(db,work,story):
     """Run inside the member's transaction. Even without a browser every track has finished media."""
     db.execute(_SCHEMA)
+    # Layout depends only on the exact caption text, not the track or scene.
+    # Reuse it within this record, including across regional language tracks.
+    render_caption=cache(_caption)
     for language in [story.get("language","und"),*story.get("subtitles",{})]:
-        data=zlib.compress(store.compact(_render(story,language)).encode())
+        data=zlib.compress(store.compact(_render(story,language,render_caption=render_caption)).encode())
         db.execute("INSERT INTO org_story_renders VALUES(?,?,?,?,?,?)",
                    (work,language,VERSION,_digest(story),sha256(data).hexdigest(),data))
 

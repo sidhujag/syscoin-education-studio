@@ -292,6 +292,7 @@ def overview(db, actor, now, *, before=0, current=None, scope=None):
     if not seats.installed(db,"org_peer_use") or not (view:=_reviewer(db,now,actor,scope=scope)):
         return dict(events=[],before=0)
     entries,active=[],{}
+    page_size=16
     where, args = ("id<?", [before]) if before else ("1", [])
     source = "org_peer_use"
     if not view.owner:
@@ -310,8 +311,19 @@ def overview(db, actor, now, *, before=0, current=None, scope=None):
         descendants.discard(actor)
         if not descendants:
             return dict(events=[],before=0)
+        actors=store.compact(sorted(descendants))
         where += " AND actor IN (SELECT value FROM json_each(?))"
-        args.append(store.compact(sorted(descendants)))
+        args.append(actors)
+        # A covering actor-prefix seek can prove the entire sparse branch in
+        # one page plus overflow. Only seek these IDs when none were omitted.
+        if db.execute("SELECT 1 FROM pragma_index_list('org_peer_use') WHERE name='org_peer_use_current'").fetchone():
+            candidates=[r[0] for r in db.execute("""SELECT id FROM org_peer_use INDEXED BY org_peer_use_current
+                WHERE actor IN (SELECT value FROM json_each(?)) LIMIT ?""",(actors,page_size+1))]
+            if len(candidates)<=page_size:
+                if not candidates:
+                    return dict(events=[],before=0)
+                where += " AND id IN (SELECT value FROM json_each(?))"
+                args.append(store.compact(candidates))
         # Keep the descending rowid stream for dense current history instead
         # of sorting all qualifying actor-index entries before a bounded page.
         source += " NOT INDEXED"
@@ -320,7 +332,7 @@ def overview(db, actor, now, *, before=0, current=None, scope=None):
     for row in db.execute(f"""SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors
             FROM {source} WHERE """+where+" ORDER BY id DESC",args):
         if _can_review(db,view,row,members=view._members):
-            if len(entries)==16:
+            if len(entries)==page_size:
                 return dict(events=entries,before=entries[-1]["id"])
             entries.append(_summary(view,row,active))
     return dict(events=entries,before=0)

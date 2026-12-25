@@ -1,4 +1,4 @@
-import { $, node, text, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, ownedReader, elementPlacement, watchReaderScroll } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -543,37 +543,37 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       target?.focus({preventScroll:true});
     });
   }
-  function captureRefreshFocus(){
-    const launcher=$("hosting-refresh"),parking=panel.querySelector(":scope > summary");
-    if(document.activeElement!==launcher)return null;
-    // The explicit read disables Refresh. Park its focus on the surviving
-    // disclosure, then return without undoing a newer focus or scroll.
-    parking.focus({preventScroll:true});parking.scrollIntoView({block:"nearest",behavior:"instant"});
-    const y=scrollY,stayed=followFocus(parking);
-    return current=>{
-      if(!stayed()||!current||document.activeElement!==parking||launcher.disabled||!launcher.getClientRects().length)return;
-      launcher.focus({preventScroll:true});
-      if(Math.abs(scrollY-y)<2)launcher.scrollIntoView({block:"nearest",behavior:"instant"});
-    };
-  }
   async function request(kind="read",body=null){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
     const restore=captureInvitationFocus(kind,body);
     const restoreCPU=kind==="pulse"?cpu.captureFocus():null;
-    const restoreRead=full&&!restore?captureRefreshFocus():null;
-    // Polls lock every action but keep a current inspection open. Inspect
-    // itself already cleared the old view before capturing its request ID.
-    if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
-    inFlight=true;clearTimeout(timer);lock();
-    const cpuScroll=restoreCPU&&scrollY;let cpuUnmoved=false;
+    const reader=full&&!restore?ownedReader(refresh,{current:()=>call===generation&&active()}):null;
+    const parking=reader&&panel.querySelector(":scope > summary");
+    let cpuScroll,cpuUnmoved=false;
     const sharedAction=kind==="assembly"&&body.action==="access";
     const emailAction=kind==="assembly"&&body.action.startsWith("email_");
     const cpuAction=kind==="assembly"&&body.action.startsWith("compute_");
-    if(cpuAction)say(body.action==="compute_inspect"?"Checking CPU job…":"Updating CPU access…");
-    else if(sharedAction){checking=body;text("shared-notice","Saving…");}
-    else if(kind==="assembly")say("Updating invitations…");
-    else if(kind!=="pulse")text("hosting-message",body?"Saving…":"Checking…");
+    const begin=()=>{
+      // Polls lock every action but keep a current inspection open. Inspect
+      // itself already cleared the old view before capturing its request ID.
+      if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
+      inFlight=true;clearTimeout(timer);lock();
+      cpuScroll=restoreCPU&&scrollY;
+      if(cpuAction)say(body.action==="compute_inspect"?"Checking CPU job…":"Updating CPU access…");
+      else if(sharedAction){checking=body;text("shared-notice","Saving…");}
+      else if(kind==="assembly")say("Updating invitations…");
+      else if(kind!=="pulse")text("hosting-message",body?"Saving…":"Checking…");
+    };
+    if(reader){
+      const tab=parking.getAttribute("tabindex");
+      reader.park(parking,()=>{
+        // Preserve the disclosure's native keyboard stop while Refresh is disabled.
+        if(tab===null)parking.removeAttribute("tabindex");else parking.setAttribute("tabindex",tab);
+        begin();
+      });
+      parking.addEventListener("click",reader.close);
+    }else begin();
     try{
       if(full||kind==="pulse"){
         const checkHost=full||host?.slot, checkTeam=full||watching();
@@ -581,6 +581,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
           checkHost&&api("meet-host"),checkTeam&&api("assembly")
         ]);
         if(call!==generation||!active())return;
+        reader?.beforeApply();
         // Sample before applying the result. Scroll anchoring from a newly
         // shown confirmation or reordered receipt is not a user scroll.
         if(restoreCPU)cpuUnmoved=Math.abs(scrollY-cpuScroll)<2;
@@ -623,6 +624,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       }
     }catch(err){
       if(call!==generation||!active())return;
+      reader?.beforeApply();
       if(sharedAction){
         text("shared-notice",err.status===409?"Shared work changed. Refresh to review it.":
           "No confirmation received. Refresh before trying again.");
@@ -652,7 +654,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         if(active()&&(host?.slot||watching()))timer=setTimeout(()=>request("pulse"),15000);
       }
       const current=call===generation&&active();
-      restore?.(current);restoreCPU?.(current,cpuUnmoved);restoreRead?.(current);
+      restore?.(current);restoreCPU?.(current,cpuUnmoved);
+      if(reader){parking.removeEventListener("click",reader.close);reader.handoff(refresh);reader.close();}
     }
   }
   toggle.onclick=()=>{

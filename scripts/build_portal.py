@@ -21,21 +21,31 @@ LICENSE_ASSET = "LICENSE.txt"
 
 
 def build():
+    portal = ROOT / "portal"
+    # The output allowlist is a source boundary, not merely a list of
+    # destination names. Reject links and missing inputs before preparing a
+    # private Git snapshot, models, or any public files.
+    if portal.is_symlink() or not portal.is_dir():
+        raise SystemExit("Missing or linked portal source directory.")
+    for name in sorted(ASSETS):
+        source = portal / name
+        if source.is_symlink() or not source.is_file():
+            raise SystemExit(f"Missing or linked portal asset: {name}")
+    license_source = ROOT / "LICENSE"
+    if license_source.is_symlink() or not license_source.is_file():
+        raise SystemExit("Expected the original repository license.")
     output = ROOT / "public"
     output.mkdir(exist_ok=True)
     if output.is_symlink() or any(p.name not in ASSETS | {LICENSE_ASSET} or p.is_symlink() or not p.is_file()
                                   for p in output.iterdir()):
         raise SystemExit("Use a clean public output directory.")
-    license_source = ROOT / "LICENSE"
-    if license_source.is_symlink() or not license_source.is_file():
-        raise SystemExit("Expected the original repository license.")
     cloud_snapshot.package()
     if os.environ.get("STUDIO_REMOTE_WORKER") != "1":
         setup_org_models.main([])
     for name in sorted(ASSETS):
-        shutil.copyfile(ROOT / "portal" / name, output / name)
+        shutil.copyfile(portal / name, output / name)
     shutil.copyfile(license_source, output / LICENSE_ASSET)
-    stage_call_assets.stage(ROOT / "portal", output)
+    stage_call_assets.stage(portal, output)
 
 
 if __name__ == "__main__":

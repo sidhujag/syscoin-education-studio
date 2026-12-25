@@ -2,7 +2,7 @@
 const {test}=require("node:test");
 const assert=require("node:assert/strict");
 const {execFileSync}=require("node:child_process");
-const {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,symlinkSync,truncateSync,writeFileSync}=require("node:fs");
+const {mkdirSync,mkdtempSync,readFileSync,readdirSync,renameSync,rmSync,symlinkSync,truncateSync,writeFileSync}=require("node:fs");
 const {tmpdir}=require("node:os");
 const path=require("node:path");
 const config=require("../vercel.json");
@@ -76,6 +76,34 @@ test("The root Vercel build publishes only approved static assets and excludes p
   assert.ok(style>=0);
   for(const css of ["portraits.css","call-media.css","stage.css"])
     assert.ok(page.indexOf('href="/'+css+'"')>style,css);
+});
+
+test("Portal build rejects missing or linked sources before private preparation or publishing",t=>{
+  const cwd=mkdtempSync(path.join(tmpdir(),"studio-portal-sources-"));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  for(const dir of ["portal","scripts","studio"])mkdirSync(path.join(cwd,dir));
+  const write=(file,data)=>writeFileSync(path.join(cwd,file),data);
+  for(const file of ["scripts/build_portal.py",stageHelper,mediaCatalog])
+    write(file,readFileSync(path.join(__dirname,"..",file)));
+  write("studio/cloud_snapshot.py","def package(): raise RuntimeError('unexpected preparation')");
+  write("scripts/setup_org_models.py","def main(argv): raise RuntimeError('unexpected model setup')");
+  for(const file of assets)write("portal/"+file,file);
+  const build=()=>execFileSync("python3",["-B","scripts/build_portal.py"],
+    {cwd,env:{PATH:process.env.PATH,...noMedia},stdio:"pipe"});
+  // Never stage file contents from outside the explicitly approved source tree.
+  write(".env","SYNTHETIC_PRIVATE_VALUE=not-a-real-secret");
+  rmSync(path.join(cwd,"portal/app.js"));
+  symlinkSync("../.env",path.join(cwd,"portal/app.js"));
+  assert.throws(build,/Missing or linked portal asset: app.js/);
+  assert.ok(!readdirSync(cwd).includes("public"));
+  rmSync(path.join(cwd,"portal/app.js"));
+  assert.throws(build,/Missing or linked portal asset: app.js/);
+  assert.ok(!readdirSync(cwd).includes("public"));
+  write("portal/app.js","app.js");
+  renameSync(path.join(cwd,"portal"),path.join(cwd,"linked-assets"));
+  symlinkSync("linked-assets",path.join(cwd,"portal"));
+  assert.throws(build,/Missing or linked portal source directory/);
+  assert.ok(!readdirSync(cwd).includes("public"));
 });
 
 test("The deployment filter preserves a pinned Git commit for private Studio fixes",t=>{

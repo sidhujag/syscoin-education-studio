@@ -290,7 +290,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         with patch.object(agent_live.Grant,"observer_current",return_value=True), \
              patch("studio.agent_arrival.https",return_value=self.f.f.send):
             await disabled.refresh_context()
-            self.assertEqual(live.private_context("") if video else str(live.send.await_args_list),"" if video else "[]")
+            self.assertEqual(live.private_input_context("",set())[0] if video else str(live.send.await_args_list),"" if video else "[]")
         held.settle({"seconds":1},final=True)
         held.end_observer(disabled_sid,closed=True)
         self.agent.memory(enabled=True)
@@ -305,7 +305,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         with patch.object(agent_live.Grant,"observer_current",return_value=True), \
              patch("studio.agent_arrival.https",return_value=self.f.f.send):
             await relay.refresh_context()
-            projected=live.private_context("") if video else str(live.send.await_args_list)
+            projected=live.private_input_context("",set())[0] if video else str(live.send.await_args_list)
             # The same exact source, not a legacy startup copy.
             self.assertIn(text,projected)
             self.assertIn(item["id"],projected)
@@ -329,7 +329,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         with patch.object(agent_live.Grant,"observer_current",return_value=True), \
              patch("studio.agent_arrival.https",return_value=self.f.f.send):
             await relay.refresh_context()
-            projected=live.private_context("") if video else str(live.send.await_args_list)
+            projected=live.private_input_context("",set())[0] if video else str(live.send.await_args_list)
             self.assertNotIn(text,projected)
             self.assertNotIn(item["id"],projected)
         current.settle({"seconds":1},final=True)
@@ -361,23 +361,23 @@ class CallMemory(IsolatedAsyncioTestCase):
         with patch.object(agent_live.Grant,"observer_current",return_value=True), \
              patch("studio.agent_arrival.https",return_value=self.f.f.send):
             await relay.refresh_context()
-            initial=live.private_context("")
+            initial=live.private_input_context("",set())[0]
             self.assertIn(item["id"],initial)
             self.assertIn(partial["delta"],initial)
-            self.assertEqual(live.private_context("new question"),initial)
+            self.assertEqual(live.private_input_context("new question",set())[0],initial)
             # A late admitted final fragment may commit after the previous
             # provider terminal. The old partial must not enter a new model call.
             complete=dict(partial,type=agent_call_memory.INPUT_COMPLETE,
                           delta=partial["delta"]+" now completed.")
             prior.remember_captions(sid,[complete],admitted=True)
-            self.assertEqual(live.private_context(""),"")
+            self.assertEqual(live.private_input_context("",set())[0],"")
             await relay.refresh_context()
-            self.assertIn(complete["delta"],live.private_context(""))
-            self.assertIn(item["id"],live.private_context(""))
+            self.assertIn(complete["delta"],live.private_input_context("",set())[0])
+            self.assertIn(item["id"],live.private_input_context("",set())[0])
             self.agent.consume_observations([item["id"]],retain=False)
-            self.assertEqual(live.private_context(""),"")
+            self.assertEqual(live.private_input_context("",set())[0],"")
             await relay.refresh_context()
-            self.assertEqual(live.private_context(""),"")
+            self.assertEqual(live.private_input_context("",set())[0],"")
         live.send.assert_not_awaited()
         current.settle({"seconds":1},final=True)
         current.end_observer(current_sid,closed=True)

@@ -1,4 +1,4 @@
-import { $, node, text, citation, showProgress, button as baseButton, countLabel as count, elementPlacement } from "./ui.js";
+import { $, node, text, citation, showProgress, button as baseButton, countLabel as count, elementPlacement, watchReaderScroll } from "./ui.js";
 import { video } from "./storyboard.js";
 
 const editOriginal="Edit the original reply only. Do not post another.";
@@ -52,21 +52,36 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     else returnPageNotice();
   }
 
-  function focusedChannel(){
-    const summary=document.activeElement;
-    if(summary?.matches("#project-receipts details[data-channel-receipt] > summary"))
-      return {key:summary.parentElement.dataset.channelReceipt,bounds:summary.getBoundingClientRect()};
+  const receiptKey=row=>row.dataset.channelReceipt||row.dataset.historyReceipt;
+  // A pending report observes only its current receipt reader.
+  function watchReader(){
+    if(!visible()||section.hidden)return;
+    const focused=()=>{
+      const active=document.activeElement;
+      return visible()&&!section.hidden&&active?.matches("#project-accounts > summary,#project-receipts > details > summary")?active:null;
+    };
+    return watchReaderScroll({events:document,scrollEvents:window,focused,
+      position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   }
-  function showReceiptFocus(target,same=false,bounds=null,from=null){
+  function focusedReceipt(motion){
+    const summary=document.activeElement;
+    if(!summary?.matches("#project-receipts > details > summary"))return;
+    const key=receiptKey(summary.parentElement);
+    if(key)return {key,placement:summary===motion?null:elementPlacement(summary)};
+  }
+  function showReceiptFocus(target,same,placement,from=null){
     const active=document.activeElement;
     // A summary may remain active until the browser processes its hidden
     // ancestor. Permit only that exact hidden prior element, not newer focus.
     if(active!==document.body&&(!from||active!==from||active.getClientRects().length))return;
     if(!target?.getClientRects().length)return;
     target.focus({preventScroll:true});
-    if(same&&bounds.bottom>0&&bounds.top<innerHeight&&scrollY)scrollBy(0,target.getBoundingClientRect().top-bounds.top);
+    if(!placement?.full)return;
+    // Preserve a visible receipt's reading position, not an intentionally
+    // clipped or offscreen focus. A retired identity uses the safe heading.
+    if(same&&scrollY)scrollBy(0,target.getBoundingClientRect().top-placement.rect.top);
     const after=target.getBoundingClientRect();
-    if(!same||bounds.top>=0&&bounds.bottom<=innerHeight&&(after.top<0||after.bottom>innerHeight)){
+    if(after.top<0||after.bottom>innerHeight){
       target.scrollIntoView({block:"nearest",behavior:"instant"});
       // Complete only this intended reveal if nearest scrolling rounds a
       // fractional edge outside the viewport. Deliberate scroll stays put.
@@ -78,9 +93,9 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }
     }
   }
-  function reset(){
+  function reset(motion){
     const previous=document.activeElement;
-    const follow=visible()&&(focusedChannel()||previous===section.querySelector(":scope > summary"));
+    const follow=visible()&&(focusedReceipt(motion)||previous===section.querySelector(":scope > summary")&&{placement:previous===motion?null:elementPlacement(previous)});
     ++epoch;uncertain=false;state=history=readOnlyMark=null;
     section.open=false;
     section.hidden=true;
@@ -88,7 +103,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     $("project-receipts").replaceChildren();
     $("project-totals").open=false;$("project-measures").replaceChildren();
     text("project-current","");text("project-result","");text("project-next","");
-    if(follow)showReceiptFocus($("resources").querySelector(":scope > summary"),false,null,previous);
+    if(follow)showReceiptFocus($("resources").querySelector(":scope > summary"),false,follow.placement,previous);
   }
   function lock(value=locked){
     locked=value;
@@ -264,7 +279,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }
     }
   }
-  function receipts(){
+  function receipts(motion){
     const list=$("project-receipts");
     const data=history||state,page=history?.page||1,total=data.question_pages?.[provider()];
     // Channel receipts are explanatory records with no receipt actions.
@@ -274,7 +289,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       JSON.stringify([state,provider(),(state.channels||[]).map(r=>[name(r.author||r.operator),r.reviewer&&name(r.reviewer)])]):null;
     if(mark!==null&&mark===readOnlyMark)return;
     readOnlyMark=null;
-    const focused=focusedChannel();
+    const focused=focusedReceipt(motion);
     const expanded=new Set([...list.querySelectorAll("details[open]")].map(b=>b.dataset.ref));
     const expandedChannels=new Set([...list.querySelectorAll("details[data-channel-receipt][open]")].map(b=>b.dataset.channelReceipt));
     returnPageNotice();
@@ -328,6 +343,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       const status={sent:"provider accepted",review:"awaiting manager review",unknown:"delivery unconfirmed",
         handoff:"custodian handoff",attested:"custodian report · unverified"}[p.state]||p.state;
       const block=item(p,"Post #"+p.id,status);
+      block.dataset.historyReceipt=JSON.stringify(["post",p.provider,p.account_id,p.id,p.digest]);
       block.append(node("p","",[p.prior&&"Correction to #"+p.prior,
         p.provider==="reddit"&&p.subreddit&&"Destination r/"+p.subreddit,"By "+name(p.author),
         "Reviewer "+name(p.reviewer)].filter(Boolean).join(" · ")),node("p","project-copy",p.text));
@@ -364,6 +380,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       const base={case_id:q.case_id,revision:q.revision};
       const block=item(q,"Question #"+q.case_id,q.held?"on hold · do not reply":q.confirmed?"requester confirmed":
         q.status==="answered"?"reply checked":q.status);
+      block.dataset.historyReceipt=JSON.stringify(["question",q.provider,q.account_id,q.case_id,q.revision]);
       block.append(citation(q.url,"Original discussion"));
       if(q.held){
         block.append(node("p","","The question changed or the requester opted out. Do not reply from this draft."));
@@ -400,15 +417,15 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     }
     readOnlyMark=mark;
     if(focused&&visible()&&section.open){
-      const matches=[...list.querySelectorAll("details[data-channel-receipt]")].filter(row=>row.dataset.channelReceipt===focused.key);
+      const matches=[...list.children].filter(row=>receiptKey(row)===focused.key);
       const same=matches.length===1&&matches[0].querySelector(":scope > summary");
-      showReceiptFocus(same||section.querySelector(":scope > summary"),!!same,focused.bounds);
+      showReceiptFocus(same||section.querySelector(":scope > summary"),!!same,focused.placement);
     }
   }
-  function draw(data,refreshed=false){
-    if(!data){reset();return;}
+  function draw(data,refreshed=false,motion){
+    if(!data){reset(motion);return;}
     const first=data.accounts.find(a=>a.state!=="disconnected")||data.accounts[0]||data.posts[0]||data.questions[0];
-    if(!first&&!data.channels?.length){if(state)reset();return;}
+    if(!first&&!data.channels?.length){if(state)reset(motion);return;}
     if(!state&&first&&first.provider!==provider())selector.value=first.provider;
     if(state!==data||refreshed)history=null;
     const before=selected();
@@ -440,7 +457,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       if(rows.length!==lines.length||rows.some(row=>row.tagName!=="P"))measures.replaceChildren(...lines.map(line=>node("p","",line)));
       else lines.forEach((line,i)=>{if(rows[i].textContent!==line)rows[i].textContent=line;});
     }else if(measures.childNodes.length)measures.replaceChildren();
-    receipts();lock();
+    receipts(motion);lock();
   }
   selector.onchange=()=>{
     const id=provider();
@@ -459,5 +476,5 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   function update(data){
     if(data&&section.hidden)draw(data);
   }
-  return {draw,update,lock,editing,reset};
+  return {draw,update,lock,editing,reset,watchReader};
 }

@@ -9,6 +9,49 @@ MODEL = "gpt-live-1.2"
 OUTPUT_DRAFT = "session.output_draft.delta"
 
 
+def source_checks(value):
+    """Bound exact identifiers only; no body, arbitrary action or provider request."""
+    from . import agent_history, agent_messages, agent_store
+    if not isinstance(value,dict) or set(value)!={"events","authored","native"}:
+        raise ValueError("Choose exact current call sources.")
+    events,authored,native=(value[k] for k in ("events","authored","native"))
+    if events!=[]:
+        agent_messages.event_ids(events)
+    elif not isinstance(events,list):
+        raise ValueError("Choose exact current call sources.")
+    if (not isinstance(authored,list) or len(authored)>len(events)
+            or not isinstance(native,list) or len(native)>16):
+        raise ValueError("Choose exact current call sources.")
+    own=set()
+    for item in authored:
+        if not isinstance(item,list) or len(item)!=3:
+            raise ValueError("Choose the original authored receipt.")
+        key,parent,checksum=item
+        if type(key) is not int or key not in events or key in own:
+            raise ValueError("Choose the original authored receipt.")
+        if parent=="chat-post":
+            agent_store.identifier(checksum)
+        elif (type(parent) is not int or not 0<parent<key or not isinstance(checksum,str)
+                or not re.fullmatch("[a-f0-9]{64}",checksum)):
+            raise ValueError("Choose the original authored receipt.")
+        own.add(key)
+    checked=set()
+    for item in native:
+        required={"app","revision","tool","version","request_id"}
+        if (not isinstance(item,dict) or not required<=item.keys()<=required|{"source_stamp","query"}
+                or any(not isinstance(item[k],str) or not 0<len(item[k])<=200 for k in required)
+                or item["request_id"] in checked or not re.fullmatch("[a-zA-Z0-9_-]{16,80}",item["request_id"])
+                or "query" in item and "source_stamp" not in item):
+            raise ValueError("Choose the original native receipt.")
+        if "source_stamp" in item and (not isinstance(item["source_stamp"],str)
+                or not re.fullmatch("[a-f0-9]{64}",item["source_stamp"])):
+            raise ValueError("Choose the original native source.")
+        if "query" in item:
+            agent_history.selector(item["query"])  # Preserve the exact original multilingual selector.
+        checked.add(item["request_id"])
+    return value
+
+
 def voice_draft(text):
     """Keep the provenance visible even in text-only excerpts."""
     return "[Voice draft, playback unconfirmed] " + text

@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, showProgress, memberRole, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
+import { $, node, text, showProgress, memberRole, memberDisambiguators, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -97,7 +97,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       seen();
     }
   }
-  function button(row,person){
+  function button(row,person,detail){
     const b=node("button","rail-link");
     b.type="button";b.dataset.thread=row.thread;
     if(person){
@@ -105,19 +105,20 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       mark.ariaHidden="true";
       mark.dataset.hue=avatarHue(person.id);
       b.dataset.sector=person.sector;
-      b.append(paintPortrait(mark,person.portrait));b.title=person.name+" · "+memberRole(person);
+      b.append(paintPortrait(mark,person.portrait));b.title=person.name+" · "+(detail||memberRole(person));
     }else{
       const mark=pathIcon("M10 3 6 21M18 3l-4 18M3 9h18M2 15h18");
       mark.setAttribute("width","19");mark.setAttribute("height","19");
       b.append(mark);b.title=row.title;
     }
-    b.append(node("span","rail-name",row.title));
-    const unread=counts.get(row.thread);
-    if(unread){
-      const count=unread>99?"99+":unread;
-      b.append(node("span","count",count));
-      b.ariaLabel=row.title+", "+count+" unread";
-    }
+    const name=node("span","rail-name",row.title);
+    if(detail){
+      const copy=node("span","rail-contact-name");
+      copy.append(name,node("small","rail-contact-detail",detail));b.append(copy);
+    }else b.append(name);
+    const unread=counts.get(row.thread),count=unread>99?"99+":unread;
+    if(unread)b.append(node("span","count",count));
+    if(detail||unread)b.ariaLabel=[row.title,detail,unread?count+" unread":""].filter(Boolean).join(", ");
     b.onclick=event=>{
       if(!current()||!b.isConnected)return;
       if(thread()===row.thread){blocked(null);if(phone.matches)toggleList(false);return;}
@@ -130,11 +131,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   // without replacing every keyboard control or portrait.
   function drawRows(target,rows,empty){
     const existing=new Map([...target.children].map(el=>[el.dataset.thread,el]));
-    const desired=rows.map(([row,person])=>{
-      const key=JSON.stringify([row.title,person?.role,person?.sector,person?.portrait,counts.get(row.thread)]);
+    const desired=rows.map(([row,person,detail])=>{
+      const key=JSON.stringify([row.title,person?.role,person?.sector,person?.portrait,detail,counts.get(row.thread)]);
       const previous=existing.get(row.thread);
       if(previous&&rowKeys.get(previous)===key)return previous;
-      const next=button(row,person);rowKeys.set(next,key);return next;
+      const next=button(row,person,detail);rowKeys.set(next,key);return next;
     });
     if(!desired.length){
       const previous=target.firstElementChild;
@@ -165,7 +166,8 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     const term=query.value.trim();
     const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matchesMember(p,term));
     const list=contacts.slice(0,limit);
-    const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait]),contacts.length,[...counts],failed]);
+    const labels=memberDisambiguators(people.values()),detail=p=>labels.get(p.id)||"";
+    const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait,detail(p)]),contacts.length,[...counts],failed]);
     if(next===signature){highlight();return;}
     signature=next;
     const items=Array.from(rail.querySelectorAll("[data-thread]"));
@@ -193,7 +195,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     $("rail-newer").hidden=!stack.length;
     $("rail-contacts").hidden=contacts.length<=limit;
     retry.hidden=!failed;
-    drawRows($("rail-dms"),list.map(p=>[{thread:"dm:"+p.id,title:p.name},p]),"No matching people");
+    drawRows($("rail-dms"),list.map(p=>[{thread:"dm:"+p.id,title:p.name},p,detail(p)]),"No matching people");
     highlight();
     let restored;
     for(const b of rail.querySelectorAll("[data-thread]")){

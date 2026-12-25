@@ -79,7 +79,10 @@ def build(db, actor, choices, action, implementation, *, objective, key, now):
         fresh = len(by_input) - len(previous)
     proposal = dict(name=name, purpose=implementation["purpose"], source=implementation["source"],
                     contract=contract, tests=tests)
-    result = agent_tools.author(db, actor, proposal, objective=objective, request_id=key, now=now)
+    # The completed decision already chose this exact artifact. If no guest
+    # could start, leave it at that decision rather than saving a failed plan.
+    result = agent_tools.author(db, actor, proposal, objective=objective, request_id=key, now=now,
+                                defer_unavailable=True)
     if (history := result.get("regression")) and history["total"]:
         # Only a passing submission reaches regression. Count overlapping inputs
         # once in the decision, preserving each actual batch's receipt and cost.

@@ -84,7 +84,11 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 @media(forced-colors:active){
  /* System colors erase the ordinary selected fill. Keep a distinct
     non-color selection marker separate from the keyboard focus outline. */
- .roster-mode button[aria-pressed=true]{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
+ .roster-mode button[aria-pressed=true],
+ .task-filter button[aria-pressed=true],
+ :is(#participant-home,.ap-panel) .ap-btn.ap-segment[aria-pressed=true],
+ #knowledge-filters button[aria-pressed=true],
+ .shelf-tabs .shelf-tab[aria-selected=true]{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
 }
 #directory #filters{margin:8px 0 10px}
 #directory .directory-results{margin:0 0 8px}
@@ -1017,6 +1021,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-rail .rail-link[aria-current],#rail-shortcuts button.current{background:#1c3029;color:#82ebbe}
 .rail-link:has(.count) .rail-name{font-weight:650}
 .rail-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rail-contact-name{display:grid;flex:1;min-width:0;gap:2px;padding:4px 0}
+.rail-contact-name .rail-name{white-space:normal;overflow-wrap:anywhere}
+.rail-contact-detail{font-size:12px;color:#a2b4ac;line-height:1.35;overflow-wrap:anywhere}
 .rail-link .count,#rail-shortcuts .count{margin-left:auto;flex:none;padding:1px 6px;font-weight:600}
 .rail-face{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:8px;
  font-size:10px;font-weight:650;color:#99f0c8;background:#234539}
@@ -1143,6 +1150,12 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail #manage-group svg{display:none}
 #detail .chat-head #profile-toggle{font-size:17px}
 #detail .chat-head #sector{font-size:12px}
+/* Exact duplicate-name identity has its own compact line, rather than
+   wrapping a repeated long role/status into the conversation's height. */
+#detail .chat-head:has(#chat-member-key:not([hidden])){flex-wrap:wrap}
+#detail .chat-head:has(#chat-member-key:not([hidden])) .identity{min-width:0}
+#detail .chat-head:has(#chat-member-key:not([hidden])) #sector{white-space:nowrap}
+#chat-member-key{flex:0 0 100%;min-width:0;color:var(--muted);overflow-wrap:anywhere;line-height:1.2;font-size:12px}
 #detail .chat-head #top-knowledge{
  display:flex;align-items:center;justify-content:center;gap:7px;min-width:max-content;width:auto;height:40px;padding:0 10px;
  color:var(--mint);font-size:14px}

@@ -183,7 +183,7 @@ class Agent:
             matches = []
             for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
                 # Expand the note only. A phrase in the query stays one concept.
-                indexed = _terms(row["text"], index=True, subphrases=True)
+                indexed = _terms(row["text"])
                 score = len(terms.intersection(indexed))
                 if score:
                     matches.append((score, dict(row)))

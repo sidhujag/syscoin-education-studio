@@ -3,7 +3,7 @@ from datetime import datetime
 import re
 
 from .client_dialogue import _PHONE
-from .client_terms import _terms
+from .client_terms import _words
 
 
 _STOP = re.compile(
@@ -23,12 +23,13 @@ _PERSONAL = re.compile(r"@|://|\b(?:www\.|[ur]/|[\w.-]+\.[a-z]{2,}\b|0x[0-9a-f]{
                        r"seed|private|recovery|passphrase|password|address|refund|lost|missing|stolen|"
                        r"dm|contact|email|phone|funds|saldo|clave|dirección|dinero|semilla|contraseña|"
                        r"recuper\w*|mnem[oó]nic\w*)\b",re.I)
-_SENSITIVE = {"recovery","seed phrase"}
+_SENSITIVE = {"recovery","recover","restore","restauracion","recuperacion","recuperar",
+              "mnemonic","seed","semilla"}
 
 
 def sensitive(body):
-    """Screen the same bilingual concepts used for retrieval, including aliases."""
-    return not _SENSITIVE.isdisjoint(_terms(body))
+    """Keep the explicit recovery/privacy gate independent of search vocabulary."""
+    return not _SENSITIVE.isdisjoint(_words(body))
 
 
 def _sensitive(text,allowed=()):

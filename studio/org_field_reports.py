@@ -70,13 +70,25 @@ def append(scope, item, reference, knowledge):
         (scope.actor,seat.key,seat.name,scope.now)).lastrowid
     db.execute("INSERT INTO org_field_reports VALUES(?,?,?,?,?,?,?,NULL)",
                (entry,topic,title,body,scope.actor,identity,scope.now))
+    _index(db, entry, topic, title, body)
+    return dict(id=entry,state="active")
+
+
+def _index(db, entry, topic, title, body):
     scores = {}
     for text, weight in ((body,1),(topic,2),(title,3)):
-        for term in org_knowledge._terms(text,index=True,subphrases=True):
+        for term in org_knowledge._terms(text):
             scores[term]=weight
     db.executemany("INSERT INTO org_field_terms VALUES(?,?,?)",
                    [(term,entry,n) for term,n in scores.items()])
-    return dict(id=entry,state="active")
+
+
+def refresh_terms(db):
+    if not org_peer_access.installed(db,"org_field_reports"):
+        return
+    db.execute("DELETE FROM org_field_terms")
+    for row in db.execute("SELECT id,topic,title,body FROM org_field_reports WHERE withdrawn IS NULL"):
+        _index(db, *row)
 
 
 def withdraw(scope, target, reason):
@@ -127,15 +139,16 @@ def matches(scope, query, limit=6, *, vector=None, before=None, reference=None):
             WHERE withdrawn IS NULL AND studio_title_key(title)=? AND id<? ORDER BY id DESC LIMIT ?""",
             (org_agent_library.title_query(db,topic),end,limit))]
     else:
-        order = "t.entry DESC"
-        args = (end,encode(terms))
-        if before is None:
-            order = "studio_title_key(f.title)=? DESC,SUM(t.weight) DESC,t.entry DESC"
-            args += (org_agent_library.title_query(db,topic),)
-        ranked = [r[0] for r in db.execute(f"""SELECT t.entry FROM org_field_terms t
-            JOIN org_field_reports f ON f.id=t.entry WHERE f.withdrawn IS NULL AND t.entry<?
-            AND t.term IN (SELECT value FROM json_each(?))
-            GROUP BY t.entry ORDER BY {order} LIMIT ?""",(*args,limit))]
+        with org_knowledge.literal_view(db) as index_db:
+            order = "t.entry DESC"
+            args = (end,encode(terms))
+            if before is None:
+                order = "studio_title_key(f.title)=? DESC,SUM(t.weight) DESC,t.entry DESC"
+                args += (org_agent_library.title_query(index_db,topic),)
+            ranked = [r[0] for r in index_db.execute(f"""SELECT t.entry FROM org_field_terms t
+                JOIN org_field_reports f ON f.id=t.entry WHERE f.withdrawn IS NULL AND t.entry<?
+                AND t.term IN (SELECT value FROM json_each(?))
+                GROUP BY t.entry ORDER BY {order} LIMIT ?""",(*args,limit))]
     if reference is None and topic and before is None and vector and len(ranked)<limit and not query.casefold().startswith("@guides"):
         ranked.extend(org_semantic.lessons(db,vector,limit))
     found = {}

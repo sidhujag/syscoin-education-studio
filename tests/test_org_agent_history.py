@@ -1,7 +1,8 @@
 """Private history on disposable, signed Studio placements. No provider calls."""
 from unittest import TestCase
+from unittest.mock import patch
 
-from studio import agent_arrival, agent_history, agent_arrival_mail as mail, org_agent_history as history, org_arrival_context
+from studio import agent_arrival, agent_history, agent_messages, agent_arrival_mail as mail, org_agent_history as history, org_arrival_context
 from studio import org_chat, org_knowledge, org_personal, org_review_links, org_store as store
 from studio.agent_store import encode
 from tests import test_arrival_context as context
@@ -272,6 +273,56 @@ class History(TestCase):
             self.assertEqual(before, found[-1])
         self.assertEqual(found, ids[::-1])
 
+    def test_signed_history_and_event_pages_count_complete_utf8_rows_once(self):
+        self.p._large_chart_backend()
+        with self.p.db() as db:
+            after = db.execute("SELECT max(id) FROM org_events").fetchone()[0] or 0
+        bodies = ["🌊"*700 + f' release check {i} "quoted" \\ notes' for i in range(24)]
+        ids = [self.dm(body) for body in bodies]
+
+        def measure(read):
+            lengths = []
+            def counted(value):
+                encoded = encode(value)
+                lengths.append(len(encoded.encode()))
+                return encoded
+            with patch.object(history, "encode", counted):
+                result = read()
+            # Even the rejected next message and history cursor envelope are
+            # bounded. Re-encoding each accumulated prefix multiplies the work.
+            self.assertLessEqual(sum(lengths), 2*54000)
+            return result
+
+        def earlier(before=0):
+            return self.f.call(self.f.bob, "history", agent_history.selector(person="owner", limit=20, before=before))
+        first = measure(earlier)
+        self.assertGreater(len(first["items"]), 1)
+        self.assertLess(len(first["items"]), 20)
+        older = measure(lambda: earlier(first["before"]))
+        items = first["items"] + older["items"]
+        self.assertEqual([item["id"] for item in items], ids[::-1])
+        self.assertEqual([item["text"] for item in items], bodies[::-1])
+        self.assertEqual(first["before"], first["items"][-1]["id"])
+        self.assertEqual(older["before"], 0)
+        self.assertLessEqual(len(encode(first).encode()), 54000)
+        next_item = older["items"][0]
+        self.assertGreater(len(encode(dict(items=[*first["items"], next_item], before=next_item["id"])).encode()), 54000)
+
+        def replay(cursor=None):
+            return agent_messages.events(self.f.bob.agent, self.p.exchange, limit=20,
+                                         **(dict(cursor=cursor) if cursor else dict(after=after)))
+        first = measure(replay)
+        self.assertTrue(first["more"])
+        later = measure(lambda: replay(first["cursor"]))
+        self.assertFalse(later["more"])
+        items = first["events"] + later["events"]
+        self.assertEqual([item["id"] for item in items], ids)
+        self.assertEqual([item["text"] for item in items], bodies)
+        self.assertLessEqual(len(encode(first["events"]).encode()), 54000)
+        self.assertGreater(len(encode([*first["events"], later["events"][0]]).encode()), 54000)
+        # A read does not acknowledge the signed event cursor.
+        self.assertEqual(replay(), first)
+
     def test_scope_validation_and_unavailable_filters(self):
         self.dm("A useful marker.")
         for options in (dict(limit=21), dict(limit=0), dict(before=True), dict(exclude=-1),
@@ -298,3 +349,28 @@ class SignedOnly(TestCase):
         f.p.share(False)
         with f.p.db() as db:
             self.assertRaises(store.Conflict,history.page,db,f.p.now,f.b,"")
+
+
+class PageBudget(TestCase):
+    def test_exact_encoded_boundaries_and_oversized_complete_message(self):
+        for framed in (False, True):
+            def size(rows):
+                value = dict(items=rows, before=rows[-1]["id"]) if framed else rows
+                return len(encode(value).encode())
+            left = dict(id=9, text='🌊"\\\n', fields={"names": ["É", "漢字"]})
+            right = dict(id=2**63-1, text="α")
+            right["text"] += "x"*(54000-size([left,right]))
+            self.assertEqual(size([left,right]), 54000)
+            extra = dict(id=100, text="Another complete note")
+            self.assertEqual(history._bounded_page([left,right,extra],20,history=framed), ([left,right],True))
+            self.assertEqual(history._bounded_page([left,right],20,history=framed), ([left,right],False))
+            self.assertEqual(history._bounded_page([left,right],1,history=framed), ([left],True))
+            self.assertEqual(history._bounded_page([],20,history=framed), ([],False))
+            first = dict(id=10, text='🌊"\\')
+            first["text"] += "x"*(54000-size([first]))
+            self.assertEqual(size([first]), 54000)
+            self.assertEqual(history._bounded_page([first],20,history=framed), ([first],False))
+            first["text"] += "x"
+            kind = "history" if framed else "event"
+            with self.assertRaisesRegex(store.Conflict,f"complete message does not fit this {kind} page"):
+                history._bounded_page([first],20,history=framed)

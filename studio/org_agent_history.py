@@ -447,6 +447,26 @@ def anchors(db, now, actor, event, ids):
     return items
 
 
+def _bounded_page(rows, limit, *, history=False):
+    # Compact JSON arrays add only their brackets and a comma between items.
+    # History also bounds the exact cursor envelope, while replay binds the
+    # array separately. Serialize each projected message just once.
+    items, size = [], 2
+    for item in rows:
+        if len(items) == limit:
+            return items, True
+        cost = len(encode(item).encode()) + int(bool(items))
+        envelope = len(encode(dict(items=[], before=item["id"])).encode()) - 2 if history else 0
+        if size + cost + envelope > 54000:
+            if not items:
+                kind = "history" if history else "event"
+                raise store.Conflict(f"A complete message does not fit this {kind} page.")
+            return items, True
+        size += cost
+        items.append(item)
+    return items, False
+
+
 def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit=10,
          direction="both", person="", group="", wire=False):
     """Newest eligible matches first. A cursor excludes the last returned event.
@@ -482,14 +502,8 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
         thread = org_chat.pair(actor, target)
     params = dict(placed=placed, now=now, search=bool(terms), actor=actor, direct=direct, thread=thread,
                   direction=direction, author=target if room else "", before=before or 2**63-1, exclude=exclude, wire=wire)
-    items = []
-    for item in _items(db, now, params, names, terms):
-        if len(items) == limit or len(encode(dict(items=[*items, item], before=item["id"])).encode()) > 54000:
-            if not items:
-                raise store.Conflict("A complete message does not fit this history page.")
-            return dict(items=items, before=items[-1]["id"])
-        items.append(item)
-    return dict(items=items, before=0)
+    items, more = _bounded_page(_items(db, now, params, names, terms), limit, history=True)
+    return dict(items=items, before=items[-1]["id"] if more else 0)
 
 
 def events(db, now, applicant, data):
@@ -532,14 +546,7 @@ def events(db, now, applicant, data):
     if org_shared_work.access(db)["enabled"]:
         org_interactive.pointers(db,now,actor,visible.values())
     org_arrival_mail.quiet_events(db,applicant,visible.values())
-    items, more = [], False
-    for _,item in sorted(visible.items()):
-        if len(items) == limit or len(encode([*items, item]).encode()) > 54000:
-            if not items:
-                raise store.Conflict("A complete message does not fit this event page.")
-            more = True
-            break
-        items.append(item)
+    items, more = _bounded_page((item for _, item in sorted(visible.items())), limit)
     through = items[-1]["id"] if items else after
     cursor = agent_messages.issue_event_cursor(signer, applicant["reference"], actor,
                                                after, through, items)

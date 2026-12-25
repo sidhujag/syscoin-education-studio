@@ -17191,7 +17191,13 @@ for(const width of [320,1180])for(const mode of ["auto","manual","moved"])test("
     assert.ok(await focused(retry));
     // An identical failure retains the actionable DOM through the poll.
     const old=await retry.elementHandle(),count=calls.length;
+    const repeated=p.waitForResponse(response=>{
+      const q=new URL(response.url()).searchParams;
+      return q.get("op")==="worklog"&&q.get("before")===requested.before&&
+        q.get("member")===requested.member&&q.get("item")===requested.item&&response.status()===503;
+    });
     await p.clock.fastForward(18000);
+    await repeated;
     await p.waitForSelector("#side-work:not([aria-busy])");
     assert.ok(calls.length>count);
     assert.ok(await old.evaluate(el=>el.isConnected));

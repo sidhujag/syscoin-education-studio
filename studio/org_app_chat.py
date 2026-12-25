@@ -10,6 +10,7 @@ from . import org_founder, org_groups, org_peer_access, org_people, org_people_c
 from . import org_store as store, org_task_threads
 from .agent_chat import INTERACTIVE_BODY as _INTERACTIVE_BODY
 from .agent_store import digest
+from .text_rules import canonical_casefold
 
 
 _BODY = "Shared an app result."
@@ -451,7 +452,7 @@ def _page(view, data):
     else:
         thread, root = _address(data["destination"])
         audience = view.audience(thread, root)
-        terms = store.clean(data.get("query", ""), 200, "search", optional=True).casefold().split()
+        terms = canonical_casefold(store.clean(data.get("query", ""), 200, "search", optional=True)).split()
         cursor = store.integer(data.get("cursor", 0), 0, _MAX, "page")
         condition = "c.thread=? AND c.root=? AND c.event>? AND c.event<?"
         args = [thread, root, audience.after[view.actor], cursor or _MAX]
@@ -472,7 +473,7 @@ def _page(view, data):
         if not card:
             continue
         if terms:
-            text = " ".join(card.get(k) or "" for k in ("app", "name", "provider", "author", "tool", "summary")).casefold()
+            text = canonical_casefold(" ".join(card.get(k) or "" for k in ("app", "name", "provider", "author", "tool", "summary")))
             if not all(term in text for term in terms):
                 continue
         size += len(store.compact(card).encode())

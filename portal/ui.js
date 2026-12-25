@@ -67,6 +67,48 @@ export function elementPlacement(target){
     full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
 }
 
+// Actual trusted reader motion, scoped to the currently focused control.
+// Works for the page or an independent scrollport. A gesture at its boundary
+// or programmatic layout movement does not release automatic reveal.
+export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true}){
+  let intent=null,motion=null,touch=null,viewport=position();
+  const confirm=()=>{
+    const y=position();
+    if(intent&&performance.now()-intent.at>500)intent=null;
+    if(intent&&focused()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
+    viewport=y;
+  };
+  const begin=(e,dir,from=viewport)=>{
+    const row=focused();
+    if(!e.isTrusted||!dir||!row||!accepts(e,row))return;
+    const y=position(),end=limit();
+    if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
+    // The compositor may move before delivery of the passive input event.
+    intent={row,dir,y:from,at:performance.now()};confirm();
+  };
+  const direction={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
+  const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(e.deltaY));};
+  const key=e=>{if(e.target===focused()&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&Object.hasOwn(direction,e.key))begin(e,direction[e.key]);};
+  const startTouch=e=>{
+    const row=focused();
+    touch=e.isTrusted&&e.touches.length===1&&row&&accepts(e,row)?{row,y:e.touches[0].clientY,scroll:viewport}:null;
+  };
+  const moveTouch=e=>{
+    if(!e.isTrusted||!touch||e.touches.length!==1||focused()!==touch.row){touch=null;return;}
+    const y=e.touches[0].clientY;begin(e,Math.sign(touch.y-y),touch.scroll);touch.y=y;touch.scroll=position();
+  };
+  const endTouch=()=>{touch=null;};
+  const active=()=>motion||intent?.row||touch?.row;
+  const moved=e=>{if(e.target!==active())intent=motion=touch=null;viewport=position();};
+  const left=e=>{if(e.target===active())intent=motion=touch=null;};
+  const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
+  for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],
+    ["touchend",endTouch],["touchcancel",endTouch],["focusin",moved],["focusout",left]])
+    events.addEventListener(type,fn,options);
+  scrollEvents.addEventListener("scroll",confirm,options);
+  return {focused(){confirm();return focused()===motion?motion:null;},close(){guard.abort();}};
+}
+
 export function avatarInitials(name){
   const [first,second]=name.trim().split(/\s+/u,2);
   const letters=second?[...first][0]+[...second][0]:[...first].slice(0,2).join("");

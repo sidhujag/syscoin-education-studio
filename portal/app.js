@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, departmentName, memberRole, matchesMember, avatarInitials, rememberPosition } from "./ui.js";
+import { $, node, text, showProgress, departmentName, memberRole, matchesMember, avatarInitials, rememberPosition, watchReaderScroll } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -977,37 +977,8 @@ function viewerSharedControl(){
 // A newer focus choice or a later read does not inherit that gesture.
 function watchViewerSharedScroll(){
   if(owner()||view!=="activity"||$("shared-activity").hidden)return;
-  let intent=null,motion=null,touch=null,viewport=scrollY;
-  const confirm=()=>{
-    const y=scrollY;
-    if(intent&&performance.now()-intent.at>500)intent=null;
-    if(intent&&viewerSharedControl()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
-    viewport=y;
-  };
-  const begin=(e,dir,from=viewport)=>{
-    const row=viewerSharedControl();
-    if(!e.isTrusted||!dir||!row)return;
-    const y=scrollY,end=Math.max(0,document.scrollingElement.scrollHeight-innerHeight);
-    if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
-    // Passive wheel/touch input may arrive just after compositor motion;
-    // a real gesture with no viewport movement is not a request to scroll.
-    intent={row,dir,y:from,at:performance.now()};confirm();
-  };
-  const direction={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
-  const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(e.deltaY));};
-  const key=e=>{if(e.target===viewerSharedControl()&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&Object.hasOwn(direction,e.key))begin(e,direction[e.key]);};
-  const startTouch=e=>{const row=viewerSharedControl();touch=e.isTrusted&&e.touches.length===1&&row?{row,y:e.touches[0].clientY,scroll:viewport}:null;};
-  const moveTouch=e=>{
-    if(!e.isTrusted||!touch||e.touches.length!==1||viewerSharedControl()!==touch.row){touch=null;return;}
-    const y=e.touches[0].clientY;begin(e,Math.sign(touch.y-y),touch.scroll);touch.y=y;touch.scroll=scrollY;
-  };
-  const endTouch=()=>{touch=null;};
-  const moved=e=>{if(e.target!==(motion||intent?.row||touch?.row)){intent=motion=touch=null;}viewport=scrollY;};
-  const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
-  for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],["touchend",endTouch],["touchcancel",endTouch],["focusin",moved]])
-    document.addEventListener(type,fn,options);
-  window.addEventListener("scroll",confirm,options);
-  return {focused(){confirm();return viewerSharedControl()===motion?motion:null;},close(){guard.abort();}};
+  return watchReaderScroll({events:document,scrollEvents:window,focused:viewerSharedControl,
+    position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
 }
 function viewerSharedFocus(scrollFocus){
   const focused=viewerSharedControl();if(!focused)return;

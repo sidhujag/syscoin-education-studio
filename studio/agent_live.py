@@ -426,13 +426,15 @@ class Grant:
         unavailable={"error":"Local memory authority changed before delivery."}
         if not self.current():
             return None
-        # Check the voice observer first, then the exact shared source as
-        # at the context append boundary. A slow observer must not leave an
-        # earlier positive audience check usable after a withdrawal.
+        visible=agent_call_memory.shared_context_visible(self,shared)
+        # Shared lookup can outlive the voice observer; the observer can in
+        # turn outlive the original shared audience. Recheck only still
+        # visible exact shared sources after that final observer receipt.
         # Private-only recall adds no signed read.
         if shared and not self.observer_current():
             return None
-        visible=agent_call_memory.shared_context_visible(self,shared)
+        if visible:
+            visible=agent_call_memory.shared_context_visible(self,visible)
         if not self.current():
             return None
         with self._agent.store() as db:

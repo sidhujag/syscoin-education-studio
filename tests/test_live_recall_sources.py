@@ -71,7 +71,7 @@ class RecallSources(TestCase):
         result=self.recall(ids=[key,other],after=lambda:self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1))
         self.assertNotIn("Original private group source.",str(result))
         self.assertIn("Independent current private owner source.",str(result))
-        self.assertEqual([p["action"] for p in self.signed],["events"])
+        self.assertEqual([p["action"] for p in self.signed],["events","events"])
         # Agent's historical local copy is not silently deleted.
         self.assertIn("Original private group source.",str(self.agent.history("Original private")))
         self.assertNotIn("Original private group source.",str(self.recall(ids=[key])))

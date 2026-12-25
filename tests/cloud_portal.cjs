@@ -26773,3 +26773,74 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cur
      assert.ok(after.focus==="shelf-older"&&after.y>returned.y,JSON.stringify({before,away,returned,after}));
    }
  });
+
+// A native viewport clamp during a held page read is layout, not reader
+// motion. Genuine gestures, clipped origin and arbitrary scroll still win.
+for(const mode of ["resize only","resize and return","wheel then resize","resize then wheel","programmatic scroll","newer focus","clipped origin"])
+ test("Shared Media pager · native resize ownership "+mode,async t=>{
+   const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,320,2,"success");
+   const tab=p.locator('.shelf-tab[data-category="media"]'),pager=p.locator(".shelf-older"),pane=p.locator("#side-shared");
+   await tab.focus();for(let i=0;i<10&&!(await pager.evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
+   assert.ok(await pager.evaluate(el=>el===document.activeElement));
+   if(mode==="clipped origin")await pane.evaluate(el=>el.scrollTop=Math.max(0,el.scrollTop-50));
+   const geometry=()=>pane.evaluate(el=>{
+     const b=el.getBoundingClientRect(),active=document.activeElement,r=active.getBoundingClientRect();
+     const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+     return {y:el.scrollTop,max:el.scrollHeight-el.clientHeight,width:el.clientWidth,height:el.clientHeight,
+       top:r.top,bottom:r.bottom,paneTop:b.top+el.clientTop,paneBottom:b.top+el.clientTop+el.clientHeight,
+       full:r.top>=b.top+el.clientTop&&r.bottom<=b.top+el.clientTop+el.clientHeight,
+       hit:active===hit||active.contains(hit),focus:active.className,id:active.id,category:active.dataset.category||""};
+   });
+   const before=await geometry();assert.ok(before.y>0&&before.focus==="shelf-older");
+   if(mode==="clipped origin")assert.ok(!before.full,JSON.stringify(before));
+   else assert.ok(before.full&&before.hit,JSON.stringify(before));
+   const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+   t.after(()=>held.response.resolve(current));const count=queries.length,poll=p.clock.fastForward(16000);
+   await held.started.promise;assert.equal((await geometry()).focus,"shelf-panel");
+   await pane.evaluate(el=>{
+     window.mediaResize={trusted:[],reveals:[]};
+     for(const type of ["wheel","keydown","touchmove"])el.addEventListener(type,e=>{if(e.isTrusted)mediaResize.trusted.push(type);},{capture:true,passive:true});
+     const reveal=Element.prototype.scrollIntoView;
+     Element.prototype.scrollIntoView=function(...args){if(this.matches(".shelf-tab,.shelf-older,.shelf-newer,.shelf-retry")&&el.contains(this))mediaResize.reveals.push(this.className);return reveal.apply(this,args);};
+   });
+   const resize=async (width,height)=>{
+     await p.evaluate(()=>{window.mediaResized=false;window.addEventListener("resize",()=>window.mediaResized=true,{once:true});});
+     await p.setViewportSize({width,height});
+     await p.waitForFunction(({width,height})=>mediaResized&&innerWidth===width&&innerHeight===height,{width,height});
+   };
+   const wheelReturn=async ()=>{
+     const start=await geometry(),b=await pane.boundingBox();assert.ok(start.y>40);
+     await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-3000);
+     await p.waitForFunction(()=>document.querySelector("#side-shared").scrollTop===0);
+     await p.mouse.wheel(0,3000);
+     await p.waitForFunction(()=>{const e=document.querySelector("#side-shared");return Math.abs(e.scrollTop-e.scrollHeight+e.clientHeight)<=1.5;});
+     await p.waitForTimeout(200);
+     assert.ok(Math.abs((await geometry()).y-start.y)<=1,JSON.stringify(start));
+   };
+   if(mode==="wheel then resize")await wheelReturn();
+   if(mode==="newer focus")await p.locator("#side-close").focus();
+   await resize(568,300);const rotated=await geometry();
+   if(mode!=="clipped origin")assert.ok(rotated.y<before.y&&Math.abs(rotated.y-rotated.max)<=1,JSON.stringify({before,rotated}));
+   if(mode==="resize and return")await resize(320,340);
+   if(mode==="resize then wheel")await wheelReturn();
+   if(mode==="programmatic scroll")await pane.evaluate(el=>el.scrollTop=27);
+   const chosen=await geometry();state.held=null;held.response.resolve({...current,before:0});
+   await poll;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+   const after=await geometry(),trace=await p.evaluate(()=>mediaResize);
+   console.log("MEDIA_RESIZE_OWNERSHIP",JSON.stringify({mode,before,rotated,chosen,after,trace}));
+   assert.deepEqual(queries.slice(count),[{thread:"dm:eng",before:0}]);
+   assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
+   if(mode.startsWith("wheel")||mode==="resize then wheel")assert.ok(trace.trusted.includes("wheel"));
+   else assert.deepEqual(trace.trusted,[]);
+   if(mode==="newer focus")assert.equal(after.id,"side-close");
+   else{
+     assert.equal(after.category,"media");assert.ok(!await pager.isVisible());
+     if(mode==="resize only"||mode==="resize and return"){
+       assert.ok(after.full&&after.hit,JSON.stringify({before,rotated,chosen,after}));
+       assert.deepEqual(trace.reveals,["shelf-tab"]);
+     }else{
+       assert.deepEqual(trace.reveals,[]);
+       assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));
+     }
+   }
+ });

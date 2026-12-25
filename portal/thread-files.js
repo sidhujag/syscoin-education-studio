@@ -123,6 +123,7 @@ export function threadFiles({root,api,name,jump}){
   function clearReaderFocus(){
     if(readerFocus){
       panel.removeEventListener("blur",readerFocus.moved);
+      window.removeEventListener("resize",readerFocus.resized);
       readerFocus.reader.close();
     }
     readerFocus=null;panel.removeAttribute("tabindex");
@@ -130,18 +131,36 @@ export function threadFiles({root,api,name,jump}){
   const closedFileSummary=control=>category==="files"&&list.contains(control)&&
     control.matches(".shelf-work:not([open]) > summary");
   const pagerControl=control=>[older,newer,retry].includes(control);
+  const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
+  const panePosition=()=>({scroll:root.scrollTop,viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
   function parkReaderFocus(control){
     if(document.activeElement!==control||
        !pagerControl(control)&&category!=="links"&&!closedFileSummary(control))return;
     clearReaderFocus();
-    const parked={control,category,reveal:fullyVisible(control),scroll:root.scrollTop,
-      moved:()=>{if(readerFocus===parked)clearReaderFocus();}};
+    const parked={control,category,reveal:fullyVisible(control),...panePosition(),
+      moved:()=>{if(readerFocus===parked)clearReaderFocus();},
+      resized:()=>{
+        if(readerFocus!==parked)return;
+        const next=panePosition();
+        if(next.viewport!==parked.viewport)rememberPanePosition(parked,next);
+      }};
     panel.tabIndex=-1;panel.focus({preventScroll:true});
     if(document.activeElement!==panel){clearReaderFocus();return;}
     readerFocus=parked;panel.addEventListener("blur",parked.moved);
     parked.reader=watchReaderScroll({events:root,focused:()=>readerFocus===parked&&document.activeElement===panel?panel:null,
-      position:()=>root.scrollTop,limit:()=>Math.max(0,root.scrollHeight-root.clientHeight)});
+      position:()=>root.scrollTop,limit:paneLimit});
+    window.addEventListener("resize",parked.resized,{passive:true});
     return parked;
+  }
+  function rememberPanePosition(parked,next=panePosition()){
+    const limit=paneLimit();
+    // A viewport resize can natively clamp the parked pane at its new end.
+    // Only that exact boundary change (allowing CSS pixel rounding) is not
+    // deliberate scroll; a real gesture or any other offset change still wins.
+    const clamp=next.viewport!==parked.viewport&&parked.scroll>limit&&
+      next.scroll<parked.scroll&&Math.abs(next.scroll-limit)<=1;
+    parked.reveal=parked.reveal&&!parked.readerMoved&&(next.scroll===parked.scroll||clamp);
+    Object.assign(parked,next);
   }
   function rememberReaderScroll(){
     if(!readerFocus)return;
@@ -149,8 +168,7 @@ export function threadFiles({root,api,name,jump}){
     // starting offset before this delayed response. Let layout anchor or
     // clamp the pane naturally rather than imposing the prior reveal.
     if(readerFocus.reader.snapshot())readerFocus.readerMoved=true;
-    readerFocus.reveal=readerFocus.reveal&&!readerFocus.readerMoved&&root.scrollTop===readerFocus.scroll;
-    readerFocus.scroll=root.scrollTop;
+    rememberPanePosition(readerFocus);
   }
   function restoreReaderFocus(){
     const parked=readerFocus,owned=parked&&category===parked.category&&document.activeElement===panel&&panel.isConnected;
@@ -259,7 +277,7 @@ export function threadFiles({root,api,name,jump}){
     panel.setAttribute("aria-busy","true");
     // Synchronous page teardown may clamp the pane before the read starts.
     // Only a later scroll (while parked) supersedes the original reveal intent.
-    if(parked&&readerFocus===parked){parked.scroll=root.scrollTop;parked.reader.reset();}
+    if(parked&&readerFocus===parked){Object.assign(parked,panePosition());parked.reader.reset();}
     try{
       const data=await request("thread_files",null,"&member="+encodeURIComponent(thread)+
         "&category="+category+(before?"&before="+before:""));

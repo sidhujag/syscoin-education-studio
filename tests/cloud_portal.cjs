@@ -4505,6 +4505,68 @@ for(const width of [320,1180])test("Resources · read without response identifie
   assert.deepEqual(posts,[]);
 });
 
+async function resourceRefreshGeometry(refresh){return refresh.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,y:scrollY,top:r.top,bottom:r.bottom,h:innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});}
+for(const [width,height] of [[320,340],[568,320],[1180,420]])test("Resources · explicit Refresh failure and keyboard Retry retain whole control at "+width+"x"+height,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height});
+  const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status"),count=reads.filter(op=>op==="resources").length;
+  await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await resourceRefreshGeometry(refresh);assert.ok(before.focus&&before.top>=0&&before.bottom<=height&&before.hit,JSON.stringify(before));
+  const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+  handlers.resources=async()=>{started.resolve();await held.promise;return {status:503,error:"Synthetic unavailable"};};
+  await p.keyboard.press("Enter");await started.promise;await p.waitForSelector("#resource-refresh:disabled");
+  assert.ok(await status.evaluate(el=>el===document.activeElement));
+  held.resolve();await p.waitForSelector("#resource-refresh:enabled");await p.getByText("Synthetic unavailable",{exact:true}).waitFor();
+  assert.ok(await p.isHidden("#resource-body"));const failed=await resourceRefreshGeometry(refresh);
+  assert.ok(failed.focus&&failed.top>=0&&failed.bottom<=height&&failed.hit,JSON.stringify({before,failed}));
+  handlers.resources=()=>inventory;await p.keyboard.press("Enter");await p.waitForSelector("#resource-body");await p.waitForSelector("#resource-refresh:enabled");
+  const after=await resourceRefreshGeometry(refresh);assert.ok(after.focus&&after.top>=0&&after.bottom<=height&&after.hit,JSON.stringify({before,failed,after}));
+  assert.equal(await status.textContent(),"");assert.equal(reads.filter(op=>op==="resources").length,count+2);assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel or key","clipped","newer focus","leave and refocus"])test("Resources · explicit Refresh respects "+mode+" at "+width+"x"+height,async t=>{
+  const {p,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height});
+  const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status"),outside=p.locator("#prefs"),count=reads.filter(op=>op==="resources").length;
+  await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  if(mode==="clipped")await refresh.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
+  const before=await resourceRefreshGeometry(refresh);assert.ok(before.focus&&(mode==="clipped"?before.top<0&&before.bottom>0:before.top>=0&&before.bottom<=height&&before.hit),JSON.stringify(before));
+  const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+  handlers.resources=async()=>{started.resolve();await held.promise;return {status:503,error:"Synthetic unavailable"};};
+  await p.keyboard.press("Enter");await started.promise;await p.waitForSelector("#resource-refresh:disabled");
+  assert.ok(await status.evaluate(el=>el===document.activeElement));
+  await p.evaluate(()=>{window.resourceReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh")window.resourceReveals.push(this.id);return original.apply(this,args);};});
+  const pendingY=await p.evaluate(()=>scrollY);
+  if(mode==="wheel or key"){
+    if(width===320){await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-35);}
+    else await p.keyboard.press("PageUp");
+    await p.waitForFunction(y=>scrollY<y-20,pendingY);
+    for(let i=0;i<12;i++){const y=await p.evaluate(()=>scrollY);await p.waitForTimeout(60);if(y===await p.evaluate(()=>scrollY))break;}
+  }else if(mode==="newer focus"||mode==="leave and refocus"){
+    await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+    if(mode==="leave and refocus"){await status.click();assert.ok(await status.evaluate(el=>el===document.activeElement));}
+  }
+  const prior=await p.evaluate(()=>scrollY);if(mode==="wheel or key")assert.ok(prior<pendingY-20);
+  held.resolve();await p.waitForSelector("#resource-refresh:enabled");await p.getByText("Synthetic unavailable",{exact:true}).waitFor();
+  const after=await resourceRefreshGeometry(refresh),max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);
+  console.log("RESOURCE_REFRESH_CONTEXT",width,mode,JSON.stringify({before,pendingY,prior,after,max}));
+  if(mode==="newer focus")assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  else if(mode==="leave and refocus")assert.ok(await status.evaluate(el=>el===document.activeElement));
+  else assert.ok(after.focus&&Math.abs(after.y-Math.min(prior,max))<=1,JSON.stringify({before,pendingY,prior,after,max}));
+  assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+});
+
+test("Resources · explicit Refresh closed read cannot reclaim reopened keyboard context",async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width:320});
+  const refresh=p.locator("#resource-refresh"),section=p.locator("#resources > summary"),status=p.locator("#resource-status"),outside=p.locator("#prefs"),count=reads.filter(op=>op==="resources").length;
+  const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+  handlers.resources=async()=>{started.resolve();await held.promise;return {status:503,error:"Stale read failure"};};
+  await refresh.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+  await section.click();await p.waitForSelector("#resource-body",{state:"hidden"});
+  handlers.resources=()=>inventory;await section.click();await p.waitForSelector("#resource-body");await p.waitForSelector("#resource-refresh:enabled");
+  await outside.focus();const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources"&&r.status()===503);
+  held.resolve();await (await response).finished();await p.waitForFunction(()=>!document.querySelector("#resource-refresh").disabled);
+  assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.ok(await p.isVisible("#resource-body"));assert.equal(await status.textContent(),"");
+  assert.equal(reads.filter(op=>op==="resources").length,count+2);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});

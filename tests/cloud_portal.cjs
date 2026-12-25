@@ -4751,30 +4751,57 @@ for(const width of [320,1180])for(const mode of ["unchanged","unavailable","ssh 
   assert.equal(reads.filter(op=>op==="resources").length,count+(unchangedPoll?2:1));assert.deepEqual(posts,[]);
 });
 
-// The same native chord can scroll differently with another disclosure
-// focused. Probe the open Help itself, then end that focus lifetime before
-// starting the actual moving or stationary test.
-async function nativeReaderEdgeChord(p,key){
+async function readerHelpGeometry(p){
+  return p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,help:a===document.querySelector("#report-help > summary"),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+}
+// Native Home/End differs by browser and focused control. The successful
+// capability gesture is itself the measured native movement, not a promise
+// that another key replay will scroll. Each failed candidate loses focus
+// before the next attempt; a stationary-boundary test resets separately.
+async function nativeReaderEdgeChord(p,key,{setup,delay=0}={}){
   const help=p.locator("#report-help > summary"),outside=p.locator("#resources > summary");
-  const center=()=>help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,focused:document.activeElement===el};});
-  const refocus=async()=>{
-    assert.ok(await outside.evaluate(el=>{el.focus({preventScroll:true});return document.activeElement===el;}));
-    const start=await center();assert.ok(start.focused,JSON.stringify(start));return start;
-  };
-  assert.ok((await center()).focused);
+  const center=()=>help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});return document.activeElement===el;});
+  assert.ok(await center());
   if(!await help.evaluate(el=>el.parentElement.open))await p.keyboard.press("Enter");
   await p.waitForSelector("#report-help[open]");
+  if(setup)await setup(help);
   for(const chord of ["Control+"+key,"Meta+"+key,key]){
-    const before=await refocus(),edge=key==="End"?before.max:0;assert.notEqual(before.y,edge,JSON.stringify(before));
-    await p.keyboard.press(chord);
-    try{await p.waitForFunction(edge=>scrollY===edge&&document.activeElement===document.querySelector("#report-help > summary"),edge,{timeout:3000});}
-    catch(error){if(error.name!=="TimeoutError")throw error;continue;}
-    const after=await p.evaluate(()=>scrollY);assert.equal(after,edge);assert.notEqual(after,before.y);
-    // Focus loss clears sticky preflight motion. The next gesture starts
-    // from the same actual focused Help context that proved this chord.
-    assert.deepEqual(await refocus(),before);
-    console.log("READER_EDGE_PREFLIGHT",JSON.stringify({key,chord,before,after}));
-    return {chord,ctrl:chord.startsWith("Control+"),meta:chord.startsWith("Meta+")};
+    assert.ok(await outside.evaluate(el=>{el.focus({preventScroll:true});return document.activeElement===el;}));
+    assert.ok(await center());
+    const before=await readerHelpGeometry(p),edge=key==="End"?before.max:0;
+    assert.ok(before.help&&before.full&&before.hit&&before.y!==edge,JSON.stringify(before));
+    await p.evaluate(({key,delay})=>{
+      const el=document.querySelector("#report-help > summary"),guard=new AbortController(),trial={key:null,scroll:null};
+      window.readerEdgeTrial=trial;window.readerEdgeTrialGuard=guard;
+      // This later bubble handler measures and optionally delays the actual
+      // native keydown default, after the production capture watcher.
+      document.addEventListener("keydown",e=>{
+        if(e.key!==key||e.target!==el||!e.isTrusted)return;
+        const at=performance.now(),stamp=e.timeStamp,y=scrollY;
+        while(performance.now()-at<delay){}
+        trial.key={trusted:e.isTrusted,ctrl:e.ctrlKey,meta:e.metaKey,prevented:e.defaultPrevented,at,done:performance.now(),stamp,before:y,after:scrollY};
+      },{signal:guard.signal});
+      window.addEventListener("scroll",e=>{
+        if(trial.key&&e.isTrusted&&!trial.scroll&&Math.sign(scrollY-trial.key.before)===(key==="End"?1:-1))
+          trial.scroll={trusted:e.isTrusted,at:performance.now(),stamp:e.timeStamp,y:scrollY};
+      },{signal:guard.signal});
+    },{key,delay});
+    const wallStart=performance.now();let supported=false;
+    try{
+      await p.keyboard.press(chord);
+      // Require both the real scroll event and the exact native boundary.
+      // The event need not be dispatched at the final compositor position.
+      await p.waitForFunction(edge=>window.readerEdgeTrial?.scroll&&scrollY===edge&&document.activeElement===document.querySelector("#report-help > summary"),edge,{timeout:4000});
+      supported=true;
+    }catch(error){if(error.name!=="TimeoutError")throw error;}
+    const timing=await p.evaluate(()=>{readerEdgeTrialGuard.abort();return readerEdgeTrial;});
+    if(!supported)continue;
+    const after=await readerHelpGeometry(p),wallElapsed=performance.now()-wallStart,
+      ctrl=chord.startsWith("Control+"),meta=chord.startsWith("Meta+");
+    assert.ok(timing.key?.trusted&&timing.key.ctrl===ctrl&&timing.key.meta===meta&&!timing.key.prevented&&timing.scroll?.trusted,JSON.stringify(timing));
+    assert.ok(after.help&&after.y===edge&&after.y!==before.y,JSON.stringify({before,after}));
+    console.log("READER_EDGE_PREFLIGHT",JSON.stringify({key,chord,before,after,timing,wallElapsed}));
+    return {chord,ctrl,meta,before,after,timing,wallElapsed};
   }
   assert.fail("No native "+key+" chord moved the focused Help to its actual scroll boundary.");
 }
@@ -4786,21 +4813,22 @@ for(const mode of ["moved","unchanged report","boundary"])test("Resources · pas
   // Keep ordinary fixture input independent of shared CPU scheduling. The
   // slow-native test below exercises the actual unpaused keyboard deadline.
   await pauseAfterSetup(p);
-  const end=await nativeReaderEdgeChord(p,"End"),help=p.locator("#report-help > summary"),count=reads.filter(op=>op==="resources").length;
-  const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,help:a===document.querySelector("#report-help > summary"),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
-  if(mode==="boundary")await p.evaluate(()=>scrollTo({top:document.scrollingElement.scrollHeight,behavior:"instant"}));
-  const before=await geometry();assert.ok(before.help&&before.full&&before.hit,JSON.stringify(before));
-  await p.evaluate(()=>{
-    window.helpEnd=null;window.helpEndScroll=false;
-    document.addEventListener("keydown",e=>{if(e.key==="End"){window.helpEnd={trusted:e.isTrusted,ctrl:e.ctrlKey,meta:e.metaKey};window.helpEndStart=scrollY;}},{capture:true});
-    window.addEventListener("scroll",e=>{if(e.isTrusted&&window.helpEnd?.trusted&&scrollY>window.helpEndStart)window.helpEndScroll=true;});
-  });
-  await p.keyboard.press(end.chord);await p.waitForFunction(()=>scrollY===document.scrollingElement.scrollHeight-innerHeight);
-  // The compositor can reach End before delivering its scroll event. Allow
-  // that real event to reach the watcher before jumping the virtual clock.
-  if(mode!=="boundary")await p.waitForFunction(()=>window.helpEndScroll);
-  const chosen=await geometry();assert.ok(chosen.help&&chosen.full&&chosen.hit,JSON.stringify(chosen));
-  assert.deepEqual(await p.evaluate(()=>helpEnd),{trusted:true,ctrl:end.ctrl,meta:end.meta});assert.equal(chosen.y>before.y,mode!=="boundary");
+  const count=reads.filter(op=>op==="resources").length,end=await nativeReaderEdgeChord(p,"End"),help=p.locator("#report-help > summary");
+  const geometry=()=>readerHelpGeometry(p);
+  let before=end.before,chosen=end.after;
+  if(mode==="boundary"){
+    // End the genuine capability gesture's focus lifetime before the
+    // stationary case. Place the now-focused Help at the actual boundary.
+    assert.ok(await p.locator("#resources > summary").evaluate(el=>{el.focus({preventScroll:true});return document.activeElement===el;}));
+    assert.ok(await help.evaluate(el=>{el.focus({preventScroll:true});scrollTo({top:document.scrollingElement.scrollHeight,behavior:"instant"});return document.activeElement===el;}));
+    before=await geometry();assert.equal(before.y,before.max);
+    await p.evaluate(()=>{window.helpEnd=null;document.addEventListener("keydown",e=>{if(e.key==="End")window.helpEnd={trusted:e.isTrusted,ctrl:e.ctrlKey,meta:e.metaKey};},{capture:true});});
+    await p.keyboard.press(end.chord);await p.waitForFunction(()=>window.helpEnd!==null);
+    chosen=await geometry();assert.deepEqual(await p.evaluate(()=>helpEnd),{trusted:true,ctrl:end.ctrl,meta:end.meta});
+  }
+  assert.ok(before.help&&before.full&&before.hit,JSON.stringify(before));
+  assert.ok(chosen.help&&chosen.full&&chosen.hit&&chosen.y===chosen.max,JSON.stringify(chosen));
+  if(mode==="boundary")assert.equal(chosen.y,before.y);else assert.ok(chosen.y>before.y&&end.timing.scroll.trusted);
   assert.equal(reads.filter(op=>op==="resources").length,count);
   if(mode==="unchanged report"){
     const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");await p.clock.fastForward(31000);await (await response).finished();await p.waitForSelector("#resource-refresh:enabled");
@@ -4819,16 +4847,27 @@ for(const key of ["End","Home"])test("Shared reader watcher · native "+key+" st
   const {p,inventory,reads,posts}=await resourcesPage(t,{width:1180});await p.setViewportSize({width:1180,height:900});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
   await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
-  // Keep ordinary fixture input independent of shared CPU scheduling. The
-  // slow-native test below exercises the actual unpaused keyboard deadline.
   await pauseAfterSetup(p);
-  const end=await nativeReaderEdgeChord(p,key),help=p.locator("#report-help > summary"),count=reads.length;
+  const count=reads.length,help=p.locator("#report-help > summary");
   const center=()=>help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight};});
-  const start=await center();const edge=key==="End"?start.max:0;assert.notEqual(start.y,edge,JSON.stringify(start));
-  await help.evaluate(async (el,key)=>{
+  const end=await nativeReaderEdgeChord(p,key,{setup:async help=>help.evaluate(async el=>{
     const {watchReaderScroll}=await import("/ui.js");
-    // Keydown precedes native default scrolling. Simulate an earlier capture
-    // listener that moves to the boundary before this watcher receives the same key.
+    window.makeReaderKeyWatcher=()=>watchReaderScroll({events:document,scrollEvents:window,focused:()=>document.activeElement===el?el:null,position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+    window.readerKeyWatcher=makeReaderKeyWatcher();
+  })});
+  // Use the proven actual native motion under the active watcher directly.
+  const prior=end.before,actualEdge=key==="End"?prior.max:0;
+  const actual=await help.evaluate(el=>({y:scrollY,motion:readerKeyWatcher.snapshot()===el}));
+  assert.ok(actual.y!==prior.y&&actual.y===actualEdge&&actual.motion,JSON.stringify({prior,actual}));
+  await p.keyboard.press(end.chord);
+  const sticky=await help.evaluate(el=>({y:scrollY,motion:readerKeyWatcher.snapshot()===el,focused:document.activeElement===el}));
+  assert.deepEqual(sticky,{y:actual.y,motion:true,focused:true});
+
+  const start=await center(),edge=key==="End"?start.max:0;assert.notEqual(start.y,edge,JSON.stringify(start));
+  await help.evaluate((el,key)=>{
+    readerKeyWatcher.close();
+    // Register the earlier capture listener before the fresh watcher. The
+    // actual native key starts at the boundary after this programmatic move.
     const boundary=e=>{
       if(!e.isTrusted||e.key!==key)return;
       document.removeEventListener("keydown",boundary,true);
@@ -4837,20 +4876,14 @@ for(const key of ["End","Home"])test("Shared reader watcher · native "+key+" st
       window.readerBoundary={trusted:e.isTrusted,ctrl:e.ctrlKey,meta:e.metaKey,before,at:scrollY,edge,max};
     };
     document.addEventListener("keydown",boundary,true);
-    window.readerKeyWatcher=watchReaderScroll({events:document,scrollEvents:window,focused:()=>document.activeElement===el?el:null,position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+    window.readerKeyWatcher=makeReaderKeyWatcher();
   },key);
   await p.keyboard.press(end.chord);await p.waitForFunction(()=>!!window.readerBoundary);
   const boundary=await help.evaluate(el=>({...readerBoundary,final:scrollY,focused:document.activeElement===el,motion:readerKeyWatcher.snapshot()===el}));
   console.log("READER_NATIVE_KEY_BOUNDARY",JSON.stringify({end,start,boundary}));
   assert.ok(boundary.trusted&&boundary.ctrl===end.ctrl&&boundary.meta===end.meta&&boundary.before!==boundary.edge&&boundary.at===boundary.edge&&boundary.final===boundary.edge&&boundary.focused,JSON.stringify(boundary));
   assert.equal(boundary.motion,false,"A programmatic move before the key handler is not native keyboard motion.");
-  const prior=await center();await help.evaluate(()=>readerKeyWatcher.reset());const actualEdge=key==="End"?prior.max:0;assert.notEqual(prior.y,actualEdge,JSON.stringify(prior));
-  await p.keyboard.press(end.chord);await p.waitForFunction(edge=>scrollY===edge,actualEdge);
-  const actual=await help.evaluate(el=>({y:scrollY,motion:readerKeyWatcher.snapshot()===el}));
-  assert.ok(actual.y!==prior.y&&actual.y===actualEdge&&actual.motion,JSON.stringify({prior,actual}));
-  await p.keyboard.press(end.chord);
-  const sticky=await help.evaluate(el=>({y:scrollY,motion:readerKeyWatcher.snapshot()===el,focused:document.activeElement===el}));
-  assert.deepEqual(sticky,{y:actual.y,motion:true,focused:true});
+
   // A consumed native key cannot make a later programmatic change reader
   // motion, even while the bounded keyboard intent window remains open.
   const consumed=await center();await help.evaluate((el,key)=>{
@@ -4870,26 +4903,9 @@ test("Shared reader watcher · slow native End still owns actual motion across u
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width:1180});await p.setViewportSize({width:1180,height:900});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
   await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
-  const end=await nativeReaderEdgeChord(p,"End"),help=p.locator("#report-help > summary"),count=reads.filter(op=>op==="resources").length;
-  const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,help:a===document.querySelector("#report-help > summary"),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
-  const before=await geometry();assert.ok(before.help&&before.full&&before.hit&&before.y<before.max,JSON.stringify(before));
-  await p.evaluate(()=>{
-    window.slowKey=null;window.slowKeyScroll=null;
-    // A later keydown handler consumes main-thread time, not the key event.
-    // The native browser default action must itself perform the scroll.
-    document.addEventListener("keydown",e=>{
-      if(e.key!=="End"||!e.isTrusted)return;
-      const at=performance.now(),stamp=e.timeStamp,y=scrollY;while(performance.now()-at<650){}
-      window.slowKey={trusted:e.isTrusted,prevented:e.defaultPrevented,at,done:performance.now(),stamp,before:y,after:scrollY};
-    });
-    window.addEventListener("scroll",e=>{
-      if(window.slowKey&&scrollY>window.slowKey.before&&!window.slowKeyScroll)
-        window.slowKeyScroll={trusted:e.isTrusted,at:performance.now(),stamp:e.timeStamp,y:scrollY};
-    });
-  });
-  const wallStart=performance.now();await p.keyboard.press(end.chord);
-  await p.waitForFunction(()=>window.slowKeyScroll&&scrollY===document.scrollingElement.scrollHeight-innerHeight);
-  const timing=await p.evaluate(()=>({key:slowKey,scroll:slowKeyScroll})),chosen=await geometry(),wallElapsed=performance.now()-wallStart;
+  const count=reads.filter(op=>op==="resources").length;
+  const end=await nativeReaderEdgeChord(p,"End",{delay:650}),{before,after:chosen,timing,wallElapsed}=end;
+  const geometry=()=>readerHelpGeometry(p);
   console.log("SLOW_NATIVE_KEY",JSON.stringify({end,before,timing,chosen,wallElapsed,rawElapsed:timing.scroll.stamp-timing.key.stamp}));
   assert.ok(timing.key.trusted&&!timing.key.prevented&&timing.key.before===timing.key.after&&timing.scroll.trusted,JSON.stringify(timing));
   assert.ok(wallElapsed>500&&timing.scroll.stamp-timing.key.stamp>500&&timing.scroll.at-timing.key.at>500,JSON.stringify({timing,wallElapsed}));

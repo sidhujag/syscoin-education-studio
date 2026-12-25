@@ -68,11 +68,33 @@ function updateRows(feed,rows){
   }
 }
 
+function visibleBounds(pane){
+  const r=pane?.getBoundingClientRect(),top=r?r.top+pane.clientTop:0,left=r?r.left+pane.clientLeft:0;
+  return {top:Math.max(0,top),bottom:Math.min(innerHeight,r?top+pane.clientHeight:innerHeight),
+    left:Math.max(0,left),right:Math.min(innerWidth,r?left+pane.clientWidth:innerWidth)};
+}
+function fullyVisible(control,pane){
+  const r=control.getBoundingClientRect(),b=visibleBounds(pane);
+  return r.width>0&&r.height>0&&r.top>=b.top&&r.bottom<=b.bottom&&r.left>=b.left&&r.right<=b.right;
+}
+function restoreRowFocus(control,reveal,pane){
+  control.focus({preventScroll:true});
+  if(!reveal||document.activeElement!==control||fullyVisible(control,pane))return;
+  // Reveal only within the pane that used to contain a fully visible row.
+  // Integer scroll positions need an outward rounding at fractional edges.
+  if(pane){
+    const r=control.getBoundingClientRect(),b=visibleBounds(pane);
+    const delta=r.top<b.top?Math.floor(r.top-b.top):r.bottom>b.bottom?Math.ceil(r.bottom-b.bottom):0;
+    if(delta)pane.scrollBy({top:delta,behavior:"instant"});
+  }else control.scrollIntoView({block:"nearest",behavior:"instant"});
+}
+
 // Recent activity can send a channel to the top. Follow the rows that
 // stayed together, even when the moving channel was itself visible.
-function replaceDirectory(list,rows){
+function replaceDirectory(list,rows,fallback){
   const scroll=list.scrollTop,bounds=list.getBoundingClientRect(),anchors=new Map();
-  const focus=list.contains(document.activeElement)&&document.activeElement.dataset.anchor;
+  const active=document.activeElement,focus=list.contains(active)&&active.dataset.anchor;
+  const reveal=focus&&fullyVisible(active,list);
   if(scroll&&bounds.height){
     for(const row of list.children){
       const box=row.getBoundingClientRect();
@@ -84,10 +106,13 @@ function replaceDirectory(list,rows){
   const moves=[];
   for(const row of rows){
     const key=row.dataset.anchor;
-    if(focus&&key===focus)row.focus({preventScroll:true});
     if(anchors.has(key))moves.push(row.getBoundingClientRect().top-anchors.get(key));
   }
   if(moves.length)list.scrollTop+=moves.sort((a,b)=>a-b)[Math.floor(moves.length/2)];
+  if(focus){
+    const row=rows.find(row=>row.dataset.anchor===focus);
+    restoreRowFocus(row||fallback,reveal,row?list:null);
+  }
 }
 
 // One signed-in participant. Drafts and unresolved receipts stay in this tab.
@@ -357,7 +382,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(q)section("Tasks",(overview.tasks||[]).filter(t=>match(t.title,t.state)).map(taskButton));
     if(!rows.length)rows.push(node("p","ph-empty",q?"No matches":"No channels or members to show."));
     if(q&&(pages.length||overview.before))rows.push(taskPager());
-    replaceDirectory(list,rows);
+    replaceDirectory(list,rows,input);
   }
   input.oninput=()=>{list.scrollTop=0;directory();};
   input.onkeydown=e=>{if(e.key==="Escape"&&!input.value)showMenu(false);};
@@ -407,11 +432,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       head=heading("Details","",true);
       content.append(node("p","ph-empty","This item is no longer available."));
     }
+    const previous=el.querySelector(":scope > .ph-content"),active=document.activeElement;
+    const focus=previous?.contains(active)&&active.dataset.anchor?.startsWith("task:")&&active.dataset.anchor;
+    const reveal=focus&&fullyVisible(active,previous);
     const offset=this.page===pages.length?el.children[1]?.scrollTop:0;
     this.page=pages.length;
     el.replaceChildren(head,content);
     if(paged)el.append(taskPager());
     content.scrollTop=offset||0;
+    if(focus){
+      const row=Array.from(content.children).find(row=>row.dataset.anchor===focus);
+      const target=row||head.querySelector("h2");
+      if(!row)target.tabIndex=-1;
+      restoreRowFocus(target,reveal,row?content:null);
+    }
   }
   function portrait(id,room){
     if(id==="owner")return overview.owner_portrait;

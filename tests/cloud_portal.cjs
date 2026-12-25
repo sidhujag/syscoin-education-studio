@@ -892,6 +892,74 @@ for(const width of [320,1180])test("Public receipts · unchanged server poll pre
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Pass166 passive public receipts · same-label revisions keep exact expansion and reader selection at "+width,async t=>{
+  const {p,inventory,posts,reads}=await resourcesPage(t,{width});
+  inventory.servers.sequencer.configured=true;
+  const account=projectAccount({provider:"x",state:"disconnected",writable:0});
+  Object.assign(account.outcomes,{accepted:3,questions:2,operations:5,fee_ceiling:123000});
+  const first={provider:"folder",destination:"First educational folder",handle:"Education",account_state:"ready",account_id:"42",
+    revision:1,operator:"eng",author:"eng",state:"verified",counters:{}};
+  const second={...first,destination:"Second educational folder",revision:2};
+  inventory.public={accounts:[account],posts:[],questions:[],channels:[first,second]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  await p.click("#project-totals > summary");
+  const rows=p.locator("#project-receipts details"),one=rows.nth(0),two=rows.nth(1);
+  await one.locator("summary").click();
+  assert.ok(await one.evaluate(el=>el.open));assert.ok(!await two.evaluate(el=>el.open));
+  assert.equal(await one.getAttribute("data-ref"),await two.getAttribute("data-ref"));
+  assert.notEqual(await one.getAttribute("data-channel-receipt"),await two.getAttribute("data-channel-receipt"));
+  const old=await one.elementHandle(),other=await two.elementHandle();
+  const selected=await one.locator("p").first().evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();});
+  assert.match(selected,/First educational folder/);
+  const read=async()=>{
+    const before=reads.filter(op=>op==="resources").length;
+    await p.clock.fastForward(31000);await p.waitForSelector("#resource-refresh:enabled");
+    assert.equal(reads.filter(op=>op==="resources").length,before+1);
+  };
+  account.outcomes.accepted=4;await read();
+  assert.match(await p.locator("#project-measures p").first().textContent(),/4 accepted posts/);
+  assert.ok(await one.evaluate(el=>el.open));assert.ok(!await two.evaluate(el=>el.open));
+  assert.ok(await old.evaluate(el=>el.isConnected));assert.ok(await other.evaluate(el=>el.isConnected));
+  assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
+  second.destination="Updated second educational folder";await read();
+  assert.ok(!await other.evaluate(el=>el.isConnected));
+  assert.ok(await one.evaluate(el=>el.open));assert.ok(!await two.evaluate(el=>el.open));
+  await two.locator("summary").click();assert.match(await two.innerText(),/Updated second educational folder/);
+  await two.locator("summary").click();
+  inventory.public.channels=[second];await read();
+  assert.equal(await rows.count(),1);assert.ok(!await rows.first().evaluate(el=>el.open));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Pass26 passive public receipts · unrelated historical totals retain selected receipt text at "+width,async t=>{
+  const {p,inventory,posts,reads}=await resourcesPage(t,{width});
+  inventory.servers.sequencer.configured=true;
+  const account=projectAccount({provider:"x",state:"disconnected",writable:0});
+  Object.assign(account.outcomes,{accepted:3,questions:2,operations:5,fee_ceiling:123000});
+  const channel={provider:"folder",destination:"Sample educational folder",handle:"Education",account_state:"ready",account_id:"42",
+    revision:1,operator:"eng",id:1,mode:"media",author:"eng",state:"verified",counters:{}};
+  inventory.public={accounts:[account],posts:[],questions:[],channels:[channel]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  await p.click("#project-totals > summary");
+  const row=p.locator("#project-receipts details"),body=row.locator("p").first();
+  await row.locator("summary").click();
+  const old=await row.elementHandle();
+  const selected=await body.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();});
+  assert.match(selected,/Sample educational folder/);
+  const read=async()=>{
+    const before=reads.filter(op=>op==="resources").length;
+    await p.clock.fastForward(31000);await p.waitForSelector("#resource-refresh:enabled");
+    assert.equal(reads.filter(op=>op==="resources").length,before+1);
+  };
+  account.outcomes.accepted=4;await read();
+  assert.match(await p.locator("#project-measures p").first().textContent(),/4 accepted posts/);
+  assert.ok(await old.evaluate(el=>el.isConnected&&el.open));
+  assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
+  channel.destination="Updated educational folder";await read();
+  assert.ok(!await old.evaluate(el=>el.isConnected));assert.match(await row.innerText(),/Updated educational folder/);
+  assert.ok(await row.evaluate(el=>el.open));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Public receipts · changed source, labels and identity replace read-only receipt DOM at "+width,async t=>{
   const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width});
   inventory.servers.sequencer.configured=true;
@@ -923,6 +991,9 @@ for(const width of [320,1180])test("Public receipts · changed source, labels an
   old=await row.elementHandle();
   channel.account_id="43";channel.revision=2;await tick();
   assert.ok(!await old.evaluate(el=>el.isConnected));
+  // A same-label replacement revision is not the earlier open receipt.
+  assert.ok(!await row.evaluate(el=>el.open));
+  await row.locator("summary").click();
   assert.match(await row.innerText(),/Account 43 · v2/);
   inventory.public.channels=[];
   inventory.public.questions=[{case_id:12,provider:"x",revision:2,account_id:"43",status:"drafted",held:true,
@@ -1021,8 +1092,9 @@ for(const width of [320,1180])test("Public receipts · replaced or removed read-
  // A matching display title cannot carry focus into a different account revision.
  inventory.public.channels=[{...original,account_id:"43",revision:2,destination:"Replacement folder"}];
  await p.clock.fastForward(31000);await p.waitForSelector("#resource-refresh:enabled");
- assert.match(await row.innerText(),/Replacement folder/);
+ assert.ok(!await row.evaluate(el=>el.open));
  assert.equal(await p.evaluate(()=>document.activeElement===document.querySelector("#project-accounts > summary")),true);
+ await summary.click();assert.match(await row.innerText(),/Replacement folder/);
  await summary.focus();inventory.public.channels=[];await p.clock.fastForward(31000);await p.waitForSelector("#project-accounts",{state:"hidden"});
  assert.equal(await p.evaluate(()=>document.activeElement===document.querySelector("#resources > summary")),true);assert.deepEqual(posts,[]);
 });
@@ -17288,6 +17360,7 @@ for(const width of [320,1180])test("Pass19 passive public guide metadata names U
   const detail=box.locator("#knowledge-detail");await detail.getByText(guide.title,{exact:true}).waitFor();
   assert.match(await detail.locator(".kb-intro").innerText(),/Version 2026-12/);
   assert.match(await detail.locator(".kb-intro").innerText(),/Checked Dec 24, 2026/);
+  assert.equal((await detail.innerText()).match(/\bChecked\b/g)?.length,1);
   assert.equal(await detail.getByRole("link",{name:/Open source/}).getAttribute("href"),guide.source);
   await p.locator("#knowledge-back").press("Enter");
   await card(unknown).press("Enter");await detail.getByText(unknown.title,{exact:true}).waitFor();

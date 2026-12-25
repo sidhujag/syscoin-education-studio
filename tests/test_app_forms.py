@@ -244,6 +244,44 @@ class Forms(TestCase):
         f.discovery.assert_not_called()
         f.transport.assert_not_called()
 
+    def test_refresh_witness_keeps_older_current_form_amid_obsolete_revisions(self):
+        from studio import org_app_chat as chat
+        from studio.agent_store import digest
+        from tests.test_event_replay_scale import instruction_count
+        f = self.f
+        card = f.api(self.publish())["item"]
+        actors = ("owner", f.room.actor)
+        with f.p.db() as db:
+            sample = db.execute("SELECT * FROM org_app_cards WHERE event=?", (card["event"],)).fetchone()
+            def stamps():
+                hub = f.service.apps.read()
+                return (chat.stamp(db, f.p.now, hub, "owner", None),
+                        chat.channel_stamps(db, f.p.now, hub, f.room.actor,
+                            [dict(id=f.room.room, joined_after=chat._stay(db, f.room.actor, f.room.room))])[f.room.room])
+            def expect(seq, witnesses):
+                return tuple(digest([f.service.apps.read().policy(db, f.p.now, actor), seq] + witnesses)
+                             for actor in actors)
+            expected, small = instruction_count(db, stamps)
+            self.assertEqual(expected, expect(sample["seq"], [[[sample["actor"], sample["app"]]]]))
+            base = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            count = 12000
+            db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
+                VALUES(?,'owner','group','Chat',?,?)""", ((base+i+1, chat._FORM_BODY, f.p.now) for i in range(count)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                ((base+i+1,sample["thread"]) for i in range(count)))
+            db.executemany("INSERT INTO org_app_cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ((base+i+1,sample["actor"],sample["thread"],sample["root"],sample["parent"],sample["app"],
+                  "obsolete",sample["source"],sample["checksum"],sample["mode"],sample["updated"],sample["seq"]+i+1)
+                 for i in range(count)))
+            actual, large = instruction_count(db, stamps)
+            self.assertEqual(actual, expected)
+            self.assertLess(large, small+6000) # Never project obsolete form witnesses.
+            f.entry["revision"] = "replacement"
+            f.install()
+            self.assertEqual(stamps(), expect(0, []))
+        f.discovery.assert_not_called()
+        f.transport.assert_not_called()
+
     def test_no_blanket_grant_to_viewer_or_publisher(self):
         f = self.f
         f.entry["access"][f.room.actor] = dict(invoke=["something_else"])

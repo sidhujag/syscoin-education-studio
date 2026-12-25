@@ -1,4 +1,5 @@
 """Current signed service receipts respect withdrawn prior evidence references."""
+from tests import historical_session_fixture as historical_sessions
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -23,7 +24,7 @@ class ServiceSources(TestCase):
             event=store.event(db,now,t.actor,"progress","Historical result")
             turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
                 VALUES(?,0,?,?,'historical','completed')""",(t.actor,now,now+1)).lastrowid
-            org_sessions.install(db)
+            historical_sessions.install(db)
             self.job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,
                 title,kind,brief,helpers,cents,created,updated,state,event_id,note)
                 VALUES(?,?,?,'historical','prior-fixture',0,0,'Compatibility','research','Prior result',0,0,

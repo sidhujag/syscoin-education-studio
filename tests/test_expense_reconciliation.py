@@ -1,4 +1,5 @@
 """Delayed and repeated receipts through the worker, owner desk and cold reads."""
+from tests import historical_session_fixture as historical_sessions
 from types import SimpleNamespace
 from unittest import TestCase
 
@@ -52,7 +53,7 @@ class Reconciliation(TestCase):
         # This is the exact terminal-receipt branch of the old collector.
         # No remote polling/host remains. Repeated high-water receipts only.
         for _ in range(2):
-            org_sessions.record_peak(db,at+1,job,job["session"],amount)
+            historical_sessions.record_peak(db,at+1,job,job["session"],amount)
 
     def test_late_peak_on_a_descriptive_pilot_invalidates_its_pinned_comparison(self):
         case=self.fixture(tasks.Quality)

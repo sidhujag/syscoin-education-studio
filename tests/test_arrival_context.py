@@ -1,4 +1,5 @@
 """Signed private owner lookups on an independent team, with no model or network."""
+from tests import historical_session_fixture as historical_sessions
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
@@ -301,7 +302,7 @@ class Context(TestCase):
     def evidence(self, db):
         # Seed a historical result, as in test_task_threads. No managed execution.
         now = self.p.now
-        org_sessions.install(db)
+        historical_sessions.install(db)
         notice = store.event(db, now, self.b, "session", "A task", "Requested a check.")
         turn = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
             VALUES(?,1,?,?,'test','completed')""", (self.b,now,now+100)).lastrowid

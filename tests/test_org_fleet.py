@@ -1,4 +1,5 @@
 """Durable incidents using a real local workspace, without network or worker processes."""
+from tests import historical_delivery_fixture as historical_delivery
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -45,7 +46,7 @@ class Incidents(TestCase):
         self.assertEqual(len(self.events()), 1)
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT since FROM org_servers").fetchone()[0], NOW)
-            self.assertIn("Testnet RPC", str(org_delivery.packet(db, "engineering")))
+            self.assertIn("Testnet RPC", str(historical_delivery.packet(db, "engineering")))
 
     def test_acknowledged_incident_follows_replacement_and_restart(self):
         self.sample(0, "failed")
@@ -55,8 +56,8 @@ class Incidents(TestCase):
         self.watch(25)
         original, = self.events(unread=True)
         with store.database(self.path, write=True) as db:
-            packet = org_delivery.packet(db, "engineering")[0]
-            org_delivery.acknowledge(db, "engineering", {"messages": packet}, "Investigating")
+            packet = historical_delivery.packet(db, "engineering")[0]
+            historical_delivery.acknowledge(db, "engineering", {"messages": packet}, "Investigating")
         self.sample(30, "failed")
         self.assertFalse(self.events(unread=True))
         with store.database(self.path, write=True) as db:
@@ -69,7 +70,7 @@ class Incidents(TestCase):
         self.assertEqual((transferred["peer_id"],transferred["id"],transferred["unread"]),
                          (new,original["id"],1))
         with store.database(self.path) as db:
-            self.assertIn("Testnet RPC", str(org_delivery.packet(db,new)))
+            self.assertIn("Testnet RPC", str(historical_delivery.packet(db,new)))
             self.assertLessEqual(db.execute("SELECT next_at FROM org_minds WHERE id=?", (new,)).fetchone()[0], NOW+32)
 
     def test_missing_is_independent_until_verified_health(self):

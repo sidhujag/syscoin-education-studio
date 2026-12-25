@@ -1,4 +1,5 @@
 """Local project history, assignment boundaries and succession in a temporary Studio."""
+from tests import historical_delivery_fixture as historical_delivery
 
 from contextlib import closing
 import json
@@ -101,20 +102,20 @@ class OrganizationProjects(TestCase):
         key = self.decide("protocol",title="Compare counts",lead="auxpow",work=first)
         second = self.work("protocol",previous=first)
         self.decide("protocol",key,work=second,body="Corrected the count.")
-        messages, work, cards = org_delivery.packet(self.db,"auxpow")
+        messages, work, cards = historical_delivery.packet(self.db,"auxpow")
         self.assertEqual((messages[0]["work_id"],work["inspect"]["id"],cards[0]["work_id"]),(second,)*3)
         self.assertEqual(work["inspect"]["current_for"],[key])
         self.assertFalse(work.get("also_attached"))
-        org_delivery.acknowledge(self.db,"auxpow",{"messages":messages},"Received.")
+        historical_delivery.acknowledge(self.db,"auxpow",{"messages":messages},"Received.")
         third = self.work("protocol",previous=second)
         self.decide("protocol",key,work=third)
         self.decide("protocol",key,lead="protocol-research")
         receipts = self.db.execute("SELECT work_id,unread FROM org_events WHERE kind='project' ORDER BY id")
         self.assertEqual([tuple(row) for row in receipts],[(second,0),(third,1)])
-        self.assertEqual(org_delivery.packet(self.db,"protocol-research")[1]["inspect"]["id"],third)
+        self.assertEqual(historical_delivery.packet(self.db,"protocol-research")[1]["inspect"]["id"],third)
         store.event(self.db,self.now,"owner","message","Compare",f"Compare Work #{first} with the correction.",
                     peer="protocol-research",notify=True)
-        versions = org_delivery.packet(self.db,"protocol-research")[1]
+        versions = historical_delivery.packet(self.db,"protocol-research")[1]
         by_id = {w["id"]:w for w in [versions["inspect"],*versions["also_attached"]]}
         self.assertEqual(set(by_id),{first,third})
         self.assertEqual(by_id[first]["historical_for"],[key])

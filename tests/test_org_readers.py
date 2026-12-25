@@ -1,4 +1,5 @@
 """Independent simulated readers use only local fixture inputs."""
+from tests import historical_delivery_fixture as historical_delivery
 import json
 from pathlib import Path
 import sqlite3
@@ -36,7 +37,7 @@ def context(actor=ACTOR, **extra):
                      {"id": "peer", "relation": "peer", "name": "Hidden alias"},
                      {"id": "other", "sector": "marketing", "relation": "peer"}],
         "last_moves": [{"title": "Hidden updates"}], "last_read": {"items": ["Hidden team activity"]},
-        "available_readings": org_work.READS, "reading_list": ["zksys", "thesis", "owner-note"],
+        "available_readings": org_brain.READS, "reading_list": ["zksys", "thesis", "owner-note"],
         "messages": [], **extra,
     }
 
@@ -68,7 +69,7 @@ class ReaderTests(TestCase):
         self.db.executescript("""PRAGMA foreign_keys=ON;
             CREATE TABLE org_members(id TEXT PRIMARY KEY,name TEXT NOT NULL);
             INSERT INTO org_members VALUES('reader-a','A'),('reader-b','B');""" + readers.SCHEMA)
-        self.schema = org_brain.schema(False, org_work.READS)
+        self.schema = org_brain.schema(False, org_brain.READS)
 
 
     def test_stored_storyboard_handoffs_reach_reader_in_order_and_creator_can_recall_them(self):
@@ -97,8 +98,8 @@ class ReaderTests(TestCase):
         self.assertEqual(creator["my_work"]["inspect"]["story"]["frames"], examples[-1][1])
         # A separate owner review split over two calls must preserve the same
         # inbox item until the reader actually receives the second storyboard.
-        with org_store.database(path, write=True) as db, patch.object(org_delivery, "ATTACHMENT_BYTES", 1):
-            org_delivery.acknowledge(db, actor, ctx, "Both examples supplied.")
+        with org_store.database(path, write=True) as db, patch.object(historical_delivery, "ATTACHMENT_BYTES", 1):
+            historical_delivery.acknowledge(db, actor, ctx, "Both examples supplied.")
             body = "Read " + " and ".join(f"Work #{key}" for key, _ in examples)
             event = org_store.event(db, NOW, "owner", "message", "Two examples", body, peer=actor, notify=True)
             for i, (key, frames) in enumerate(examples):
@@ -110,7 +111,7 @@ class ReaderTests(TestCase):
                 self.assertEqual(batch["my_work"]["inspect"]["story"]["frames"], frames)
                 if i:
                     self.assertEqual(mail["batch"]["previous"], "One example read.")
-                org_delivery.acknowledge(db, actor, batch, "One example read.")
+                historical_delivery.acknowledge(db, actor, batch, "One example read.")
                 unread = db.execute("SELECT unread FROM org_events WHERE id=?", (event,)).fetchone()[0]
                 self.assertEqual(unread, 1 - i)
 

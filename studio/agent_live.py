@@ -20,6 +20,7 @@ from .agent_store import digest, encode, text
 _DENIED = "Check the agent's current voice approval, account and original receipt."
 _SEAT = ("workspace", "reference", "identity", "public_key", "member")
 _GRACE = client_live.RECEIPT_GRACE
+_RECOVERY_INDEX = "agent_live_active_poll"
 
 
 def _require(ok):
@@ -32,6 +33,10 @@ def _install(db):
         ticket TEXT PRIMARY KEY, request TEXT UNIQUE, binding TEXT, seat TEXT, approval TEXT, channel TEXT,
         model TEXT, expires INTEGER, state TEXT, session TEXT UNIQUE, seconds INTEGER, final INTEGER DEFAULT 0,
         poll INTEGER DEFAULT 0, polls INTEGER DEFAULT 0, ended INTEGER)""")
+    # A cold poll needs only still-recoverable calls, not the retained
+    # terminal history or exhausted browser polls. Install on admission.
+    db.execute(f"""CREATE INDEX IF NOT EXISTS {_RECOVERY_INDEX} ON agent_live_calls(channel,seat,poll)
+        WHERE state IN ('unknown','open') AND (channel='Meet' OR polls<{client_live.LENGTH // 30 + 4})""")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_live_responses(
         ticket TEXT REFERENCES agent_live_calls(ticket), response TEXT PRIMARY KEY,
         inputs INTEGER, outputs INTEGER, cached INTEGER)""")
@@ -490,8 +495,14 @@ class Grant:
 
 def _settled_meet(db, actor, now):
     """Only a trusted import and its matching charge can retire a lost opening."""
-    row = db.execute("""SELECT c.ticket FROM agent_live_calls c
-        WHERE c.channel='Meet' AND c.state='unknown' AND c.expires<?
+    # The session uniqueness index can include a long archive of NULL
+    # sessions. Prefer the sparse recovery index, retaining the old lookup
+    # on a restored slot before its first new admission. The repeated state
+    # predicate lets SQLite prove the partial index covers this lookup.
+    indexed = db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (_RECOVERY_INDEX,)).fetchone()
+    source = f"agent_live_calls c INDEXED BY {_RECOVERY_INDEX}" if indexed else "agent_live_calls c"
+    row = db.execute(f"""SELECT c.ticket FROM {source}
+        WHERE c.channel='Meet' AND c.state='unknown' AND c.state IN ('unknown','open') AND c.expires<?
           AND c.session IS NULL AND c.seconds IS NULL AND NOT c.final AND c.ended IS NULL
           AND EXISTS (SELECT 1 FROM agent_model_runs r
               JOIN org_cost_usage u ON u.usage_ref=r.usage_ref AND u.state=r.state
@@ -500,7 +511,7 @@ def _settled_meet(db, actor, now):
               WHERE r.actor=? AND r.request_id=c.request AND r.digest=c.binding AND r.kind='live'
                 AND r.reconciled!='' AND r.state IN ('completed','failed')
                 AND r.ended BETWEEN r.started AND ?)
-        LIMIT 1""", (now - _GRACE, actor, now)).fetchone()
+        ORDER BY c.rowid LIMIT 1""", (now - _GRACE, actor, now)).fetchone()
     return row[0] if row else None
 
 

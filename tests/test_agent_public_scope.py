@@ -2,12 +2,14 @@
 import json
 import os
 from unittest import TestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from studio import agent_arrival, agent_appearance, agent_image, agent_inference as ai, agent_iterative, agent_local, agent_models, agent_public_scope
 from studio.agent import Agent
 from tests import test_agent_owned_actions as fixture
 from tests.test_agent_image import KEY,ROUTE
+
+_REAL_IMAGE_PROVIDER=agent_image._provider
 
 
 class PublicScope(TestCase):
@@ -435,6 +437,70 @@ class PublicScope(TestCase):
         with self.staff.store() as db:
             self.assertEqual(tuple(db.execute("SELECT state,cost FROM agent_model_runs WHERE kind='asset'").fetchone()),("failed",0))
 
+    def canonical_replaced_on_connect(self):
+        from tests.test_appearance import png
+        conn=MagicMock()
+        def replace():
+            candidate=self.client.propose(png((30,40,50)),rights="synthetic",previous=self.canonical["revision"])
+            self.approve(candidate)
+        conn.connect.side_effect=replace
+        return conn
+
+    def test_direct_canonical_edit_rechecks_after_provider_tls(self):
+        from studio import agent_arrival
+        transport=agent_arrival.https("https://test.invalid")
+        source=self.staff.images.appearance_source(transport)
+        cap,=[c for c in self.staff.images.discover() if c.get("action")=="image_edit"]
+        conn=self.canonical_replaced_on_connect()
+        self.provider.side_effect=_REAL_IMAGE_PROVIDER
+        def invoke():
+            return self.staff.images.edit("Try a fresh arrangement.",operation="tls-canonical",
+                objective="appearance",capability=cap,source=source,transport=transport)
+        with patch("http.client.HTTPSConnection",return_value=conn):
+            receipt=invoke()
+            self.assertEqual((receipt["state"],receipt["cost_micros"]),("failed",0))
+            self.assertEqual(invoke(),receipt)
+        conn.connect.assert_called_once()
+        conn.request.assert_not_called()
+        self.assertNotEqual(self.client.status()["canonical"]["sha256"],source["sha256"])
+        self.provider.assert_called_once()
+
+    def test_public_scope_canonical_edit_rechecks_after_provider_tls(self):
+        self.assertEqual(self.staff.run(goal=self.goal,steps=2)["state"],"ready")
+        conn=self.canonical_replaced_on_connect()
+        self.provider.side_effect=_REAL_IMAGE_PROVIDER
+        with patch("http.client.HTTPSConnection",return_value=conn):
+            self.assertEqual(self.staff.run(goal=self.goal,steps=1)["state"],"ready")
+        conn.connect.assert_called_once()
+        conn.request.assert_not_called()
+        with self.staff.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,cost FROM agent_model_runs WHERE kind='asset'").fetchone()),("failed",0))
+        self.assertEqual(self.model.call_count,2)
+        self.provider.assert_called_once()
+
+    def test_public_scope_local_refinement_rechecks_canonical_after_provider_tls(self):
+        goal=self.new_goal(steps=8)
+        def choose(route,prompt,**kw):
+            if self.model.call_count<=2:
+                return self.choose(route,prompt,**kw)
+            body=json.loads(prompt)
+            option=next(k for k,v in body["methods"].items() if v.get("name")=="image_edit" and v["source"]=="asset")
+            return self.response(option,"Refine the local draft.")
+        self.model.side_effect=choose
+        self.assertEqual(self.staff.run(goal=goal,steps=4)["state"],"ready")
+        self.provider.assert_called_once()
+        self.provider.side_effect=_REAL_IMAGE_PROVIDER
+        conn=self.canonical_replaced_on_connect()
+        with patch("http.client.HTTPSConnection",return_value=conn):
+            self.assertEqual(self.staff.run(goal=goal,steps=1)["state"],"ready")
+        conn.connect.assert_called_once()
+        conn.request.assert_not_called()
+        with self.staff.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs WHERE kind='asset' AND state='completed'").fetchone()[0],1)
+            self.assertEqual(tuple(db.execute("SELECT state,cost FROM agent_model_runs WHERE kind='asset' AND state='failed'").fetchone()),("failed",0))
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(self.provider.call_count,2)
+
     def test_public_paid_edit_receipt_replays_without_rechecking_withdrawn_shape(self):
         self.assertEqual(self.staff.run(goal=self.goal,steps=2)["state"],"ready")
         original=agent_iterative.Iterative._commit
@@ -705,6 +771,10 @@ class EncryptedPublicScope(TestCase):
     test_model_originates_and_submits_exact_public_asset_without_private_context=PublicScope.test_model_originates_and_submits_exact_public_asset_without_private_context
     test_lost_partial_signed_upload_recovers_same_candidate_automatically=PublicScope.test_lost_partial_signed_upload_recovers_same_candidate_automatically
     test_lost_finish_reply_recovers_signed_pending_without_another_upload=PublicScope.test_lost_finish_reply_recovers_signed_pending_without_another_upload
+    canonical_replaced_on_connect=PublicScope.canonical_replaced_on_connect
+    test_direct_canonical_edit_rechecks_after_provider_tls=PublicScope.test_direct_canonical_edit_rechecks_after_provider_tls
+    test_public_scope_canonical_edit_rechecks_after_provider_tls=PublicScope.test_public_scope_canonical_edit_rechecks_after_provider_tls
+    test_public_scope_local_refinement_rechecks_canonical_after_provider_tls=PublicScope.test_public_scope_local_refinement_rechecks_canonical_after_provider_tls
 
     def setUp(self):
         from tests.pg_fixture import pg_pool

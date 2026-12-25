@@ -117,6 +117,12 @@ class SignedHistory(TestCase):
             other=Client(team.agents[0],team.transport)
             before=writer.sync()
             grant=before["grant"]
+            with team.db() as db:
+                root=org_peer_access.Scope(db,team.now,"coordinator")
+                scope=org_peer_access.Scope(db,team.now,team.members[1])
+                old_name=root.organization_context()["organization"]["coordinator"]
+                self.assertEqual(scope.organization_context()["organization"]["coordinator"],old_name)
+                self.assertEqual(scope.grant,grant)
             public=writer.publish(need(audience="studio"),grant=grant,operation="pub")["id"]
             private=writer.publish(need(audience="team"),grant=grant,operation="team")["id"]
             contribution=other.publish(recipe(private),grant=other.sync()["grant"],operation="recipe")["id"]
@@ -166,7 +172,10 @@ class SignedHistory(TestCase):
             self.assertNotIn(contribution,new_board)
             self.assertEqual(new_board[root_public]["actor"],"coordinator")
             with team.db() as db:
-                owner=org_peers.Board(org_peer_access.Scope(db,team.now,"owner",owner=True))
+                owner_scope=org_peer_access.Scope(db,team.now,"owner",owner=True)
+                self.assertIsNone(owner_scope.seat("coordinator"))
+                self.assertEqual(owner_scope.seat(newroot).name,"Successor")
+                owner=org_peers.Board(owner_scope)
                 self.assertTrue(set((public,private,contribution,root_public))<=owner.records.keys())
                 details=org_worklog.View(db,team.now,team.members[1]).detail(f"peer:{private}")
                 self.assertEqual(details["card"]["state"],"held")
@@ -175,6 +184,11 @@ class SignedHistory(TestCase):
                 scope=org_peer_access.Scope(db,team.now,team.members[1])
                 self.assertFalse(scope.current(team.members[1],old_key))
                 self.assertTrue(scope.historical(team.members[1],old_key))
+                self.assertEqual(scope.grant,after["grant"])
+                self.assertEqual(scope.organization_context()["organization"]["coordinator"],"Successor")
+                root=org_peer_access.Scope(db,team.now,newroot)
+                self.assertEqual(root.organization_context()["organization"]["coordinator"],"Successor")
+                self.assertNotEqual(old_name,"Successor")
             card=writer.worklog(item=task_key)["card"]
             self.assertNotEqual(card["stamp"],old_card["stamp"])
             with self.assertRaises(HTTPStatusError):

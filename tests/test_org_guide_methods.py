@@ -2,9 +2,9 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import guide_sources, org_economy, org_experiments, org_guides, org_knowledge
+from studio import guide_sources, org_economy, org_guides, org_knowledge
 from studio import org_learning as studies, org_lineage, org_store as store
-from tests import test_org_economy as economy, test_org_experiments as agents
+from tests import test_org_economy as economy
 from tests import independent_fixtures as guides, test_org_learning as fixtures
 
 
@@ -15,7 +15,7 @@ class GuideMethods(TestCase):
         self.addCleanup(t.doCleanups)
         t.setUp()
         self.db=t.db
-        org_experiments.install(self.db)
+        studies.install(self.db)
         self.db.execute("UPDATE org_control SET enabled=1,budget=96")
         self.design=fixtures.with_control(self.db,t.now,fixtures.DESIGN)
         self.card("share",0)
@@ -64,10 +64,8 @@ class GuideMethods(TestCase):
         first=self.study(1)
         with self.assertRaises(store.Conflict):
             self.study(1,actor="operations",metric="other_measure")
-        ctx=agents.packet(self.db,self.t.now,"rpc")[0]
-        self.assertNotIn("auxpow",ctx["experiments"]["task"]["candidates"])
-        self.assertIsNone(org_experiments.apply(self.db,store.member(self.db,"rpc"),self.t.now,ctx,dict(study="none")))
-        self.assertEqual(self.t.read(first)["status"],"proposed")
+        self.assertEqual(studies.get(self.db,self.t.now,first["id"],"rpc")["status"],"proposed")
+        self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
         with self.assertRaises(store.Conflict):
             self.t.call(first,"start",reviewers=["auxpow"])
         running=self.t.call(first,"start")
@@ -185,12 +183,13 @@ class GuideMethods(TestCase):
         self.card("trial_revision",1,summary="Only during the trial.")
         self.adopt(2)
         self.assertFalse(studies.lessons(self.db,self.t.now,actor="marketing"))
-        packet=agents.packet(self.db,self.t.now,"operations")[0]
-        self.assertTrue(org_experiments.current(self.db,self.t.now,packet))
-        lesson,=packet["experiments"]["lessons"]
+        inputs=org_lineage.Inputs()
+        self.lookup(actor="operations",inputs=inputs)
+        lesson,=studies.lessons(self.db,self.t.now,actor="operations")
+        self.assertTrue(inputs.current(self.db,self.t.now))
         self.assertEqual(lesson["artifact"],"guide:1/v:2")
         checked=self.t.verify(self.measured(2,count=2))
-        self.assertFalse(org_experiments.current(self.db,self.t.now,packet))
+        self.assertFalse(inputs.current(self.db,self.t.now))
         self.t.call(checked,"decide",decision="reject",reason="The measured result declined.")
         with self.assertRaises(store.Conflict):
             self.study(2,prior_id=lesson["id"])

@@ -71,7 +71,9 @@ function workStatus(item){
 function receipt(item,memberName,measurements){
   const detail=node("details","trace");
   detail.append(node("summary","",item.answer?"Read result":"Execution details"));
-  if(item.answer)detail.append(answerWithSources(item.answer));
+  if(item.answer){
+    const answer=answerWithSources(item.answer);answer.dir="auto";detail.append(answer);
+  }
   const facts=[];
   if(item.effort)facts.push(item.effort==="persistent"?"Persistent requested":"Max reasoning requested");
   if(item.verify)detail.append(node("p","", "Success test · "+item.verify));

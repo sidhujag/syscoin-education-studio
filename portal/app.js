@@ -1368,10 +1368,7 @@ function drawAudience(list){
       const first=$("profile-toggle").disabled;
       $("profile-toggle").disabled=false;
       if(first)tools.profile();
-      $("reports").replaceChildren(...list.thread.split(":").slice(1).filter(id=>roster.has(id)).map(id=>{
-        const b=node("button","sub","Message "+memberName(id).split(" ")[0]);
-        b.onclick=()=>inspect(id);return b;
-      }));
+      drawPairContacts(list.thread);
     }
     return;
   }
@@ -1927,6 +1924,29 @@ function drawMemberDescription(person){
     box.replaceChildren(prefix,contact,suffix);
   }else if(prior||box.textContent!==prefix+suffix)box.textContent=prefix+suffix;
   if(focused){box.tabIndex=-1;box.focus({preventScroll:true});}
+}
+// The exchange is historical and read-only. Its current participants can
+// still be contacted individually, through the same guarded owner chat path.
+function drawPairContacts(source){
+  const box=$("reports"),existing=new Map([...box.querySelectorAll("button[data-pair-contact]")].map(b=>[b.dataset.pairContact,b]));
+  const desired=source.split(":").slice(1).flatMap(id=>{
+    const person=roster.get(id),label=person&&memberContact.label(id,person.name);
+    if(!label)return [];
+    const b=existing.get(id)||node("button","sub");
+    b.type="button";b.dataset.pairContact=id;
+    if(b.textContent!=="Message "+label)b.textContent="Message "+label;
+    b.onclick=()=>{
+      if(thread!==source||!b.isConnected||!memberContact.label(id,person.name))return;
+      const back=returnHistory===source,problem=openMemberContact(id,false);
+      if(problem)text("receipt",problem);
+      else if(back&&selected===id)returnHistory=source;
+    };
+    return [b];
+  });
+  const keep=new Set(desired),focused=document.activeElement;
+  for(const child of [...box.children])if(!keep.has(child))child.remove();
+  desired.forEach((b,i)=>{if(box.children[i]!==b)box.insertBefore(b,box.children[i]||null);});
+  if([...existing.values()].includes(focused)&&!keep.has(focused))$("profile-toggle").focus({preventScroll:true});
 }
 function drawReports(id){
   const reports=directReports(id);

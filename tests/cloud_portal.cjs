@@ -29426,3 +29426,41 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+for(const width of [320,1180])for(const mode of ["different names","same name and role","withdrawal"])test("Historical private exchange · exact current contact and retained reader "+width+" "+mode,async t=>{
+ const {p,start,handlers,posts,rail}=await chatDesk(t,width);
+ const members=handlers.snapshot().members,eng=members.find(m=>m.id==="eng"),dev=members.find(m=>m.id==="dev-1");
+ eng.name=mode==="same name and role"?dev.name:"Alex Green";if(mode==="same name and role")eng.role=dev.role;
+ handlers.conversations=()=>({channels:[{id:7,title:"Wallet beta",updated_at:now}],recent:["dev-1","eng"],before:null});
+ const pair="pair:dev-1:eng",history={thread:pair,preview:"Ready",created_at:now};
+ handlers.briefing=()=>({threads:[history],items:[],retired:[]});
+ const group=handlers.conversation;let updated=false;
+ handlers.conversation=thread=>thread!==pair?group(thread):{thread,group:{},items:[{id:11,member_id:"dev-1",body:"Historical question",created_at:now-3},
+   {id:12,member_id:"eng",body:updated?"Historical reply updated":"Historical reply",created_at:now}]};
+ await start();await p.click('#rail-dms [data-thread="dm:dev-1"]');await p.waitForSelector("#messages article");
+ const draft="Keep this exact colleague draft.";await p.fill("#draft",draft);await p.locator("#draft").evaluate(el=>el.setSelectionRange(4,14));
+ const openPair=async()=>{await enterHistory(p);await p.click('[data-kind="pair"]');await enterHistory(p);await p.click('#conversations [data-thread="'+pair+'"]');await p.waitForSelector('#messages article[data-message="11"]');};
+ await openPair();assert.ok(await p.isHidden("#send"));assert.equal(await p.locator("#messages .reply-action").count(),0);
+ const first=p.locator('#reports button[data-pair-contact="dev-1"]'),second=p.locator('#reports button[data-pair-contact="eng"]');
+ await first.waitFor();await second.waitFor();
+ const firstLabel=mode==="same name and role"?"Message Alex Reed · dev-1":"Message Alex Reed",secondLabel=mode==="same name and role"?"Message Alex Reed · eng":"Message Alex Green";
+ assert.equal(await first.innerText(),firstLabel);assert.equal(await second.innerText(),secondLabel);
+ assert.equal(await p.getByRole("button",{name:firstLabel,exact:true}).count(),1);assert.equal(await p.getByRole("button",{name:secondLabel,exact:true}).count(),1);
+ const firstNode=await first.elementHandle(),secondNode=await second.elementHandle();await second.focus();updated=true;
+ if(mode==="withdrawal")members.splice(members.indexOf(eng),1);
+ await p.clock.fastForward(16000);await p.waitForSelector('#messages article[data-message="12"]:has-text("Historical reply updated")');
+ assert.ok(await firstNode.evaluate(el=>el.isConnected));
+ if(mode==="withdrawal"){
+   await second.waitFor({state:"detached"});assert.ok(await p.locator("#profile-toggle").evaluate(el=>document.activeElement===el));
+   await secondNode.evaluate(el=>el.click());assert.ok(await p.isHidden("#send"));assert.equal(await p.locator('#messages article[data-message="12"]').count(),1);
+ }else{
+   assert.ok(await secondNode.evaluate(el=>el.isConnected&&el===document.activeElement));
+   await p.keyboard.press("Enter");await p.waitForSelector('#messages article:has-text("Hello from eng")');assert.equal(await p.textContent("#person"),eng.name);
+   assert.equal(await p.inputValue("#draft"),"");assert.ok(await p.locator("#draft").evaluate(el=>document.activeElement===el));
+   await p.click("#close");await p.waitForSelector("#chat-history[open]");await p.click('#conversations [data-thread="'+pair+'"]');await p.waitForSelector('#messages article[data-message="11"]');
+ }
+ if(width===320)await first.tap();else{await first.focus();await p.keyboard.press("Enter");}
+ await p.waitForSelector('#messages article:has-text("Hello from dev-1")');await p.waitForFunction(d=>document.getElementById("draft").value===d,draft);
+ assert.equal(await p.textContent("#person"),dev.name);assert.deepEqual(await p.locator("#draft").evaluate(el=>[el.selectionStart,el.selectionEnd]),[4,14]);
+ assert.ok(await p.locator("#draft").evaluate(el=>document.activeElement===el));assert.deepEqual(posts,[]);
+});

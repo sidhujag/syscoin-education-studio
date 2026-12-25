@@ -694,7 +694,6 @@ function avatar(p){
 }
 function lastActivity(p){
   if(p.assignment)return (p.assignment.active?"Assigned · ":"Last task · ")+elapsed(p.assignment.at);
-  if(!p.independent&&p.last_turn)return "Last turn · "+elapsed(p.last_turn);
   return p.last_at?"Shared "+elapsed(p.last_at):"No shared updates";
 }
 function reportedActivity(p){

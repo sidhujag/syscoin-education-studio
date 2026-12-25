@@ -7,7 +7,7 @@
   "functions": {
     "api/studio.py": {
       "regions": ["fra1"],
-      "includeFiles": "{studio/*.py,studio/deployment.pack,studio/memory_model/*.onnx,studio/memory_model/tokenizer.json,sources/catalog.json,sources/*.md,sources/licenses/syscoin-core.txt}",
+      "includeFiles": "{LICENSE,studio/*.py,studio/deployment.pack,studio/memory_model/*.onnx,studio/memory_model/tokenizer.json,sources/catalog.json,sources/*.md,sources/licenses/syscoin-core.txt}",
       "excludeFiles": "{.git/**,tests/**,docs/**,portal/**,public/**,web/**,episodes/**,adapters/**,scripts/**}"
     }
   },

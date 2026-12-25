@@ -197,7 +197,9 @@ class Updates(TestCase):
             db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (self.b,))
             db.execute("UPDATE org_arrivals SET sponsor='hosted' WHERE member=?", (self.a,))
             db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?", (self.p.now,self.d))
-        self.check("all", {self.c:"chat","coordinator":"work"})
+        # Cam loses a direct report as well as receiving a chat. The
+        # sponsored, reading-only and retired members remain excluded.
+        self.check("all", {self.c:"all","coordinator":"work"})
 
     def test_explicit_sharing_is_independent_of_hosted_start_and_stop(self):
         with self.p.db() as db:
@@ -236,6 +238,68 @@ class Updates(TestCase):
         self.check("work", {self.a:"work"})
         client.publish(need(),grant=client.sync()["grant"],operation="studio")
         self.check("work", dict.fromkeys(("coordinator",self.a,self.b,self.c,self.d),"work"))
+
+    def test_signed_member_move_refreshes_both_old_and_new_current_managers(self):
+        from studio import agent_chat
+        former=agent_chat.Client(self.ada,self.p.exchange)
+        replacement=agent_chat.Client(self.cam,self.p.exchange)
+        self.assertIn(self.b,{c["id"] for c in former.contacts()["items"]})
+        self.assertNotIn(self.b,{c["id"] for c in replacement.contacts()["items"]})
+        self.check()
+        view=self.p.preview()
+        plan=test_peer_tasks.chart(view["packet"])
+        ids={r["name"]:r["application"] for r in view["packet"]["applications"]}
+        plan["placements"][1]=place(ids["Bob"],ids["Cam"],"community",role="Writer")
+        result=self.p.call(dict(action="apply",stamp=view["stamp"],grant=view["grant"],
+                                operation="move-report",plan=plan))
+        self.assertEqual(result["changed"],1)
+        self.check("work",dict.fromkeys(("coordinator",self.a,self.b,self.c),"work"))
+        self.assertNotIn(self.b,{c["id"] for c in former.contacts()["items"]})
+        self.assertIn(self.b,{c["id"] for c in replacement.contacts()["items"]})
+        self.check()
+
+    def test_nested_move_invalidates_descendant_seat_and_exact_reporting_paths(self):
+        eli=self.p.submit("Eli")
+        fay=self.p.submit("Fay")
+        self.publish.reset_mock()
+        def update(operation,entries):
+            view=self.p.preview()
+            ids={r["name"]:r["application"] for r in view["packet"]["applications"]}
+            return self.p.call(dict(action="apply",stamp=view["stamp"],grant=view["grant"],operation=operation,
+                                    plan=dict(partial=True,placements=entries(ids))))
+        update("nested",lambda ids:[
+            place(ids["Eli"],ids["Ada"],"engineering",rank="manager",role="Operations lead"),
+            place(ids["Fay"],ids["Ada"],"engineering",rank="manager",role="Testing lead"),
+            place(ids["Bob"],ids["Ada"],"engineering",rank="manager",role="Build lead"),
+            place(ids["Dan"],ids["Bob"],"engineering",role="Investigator")])
+        e,f=[agent_arrival.call(client,"status",{},self.p.exchange)["member"] for client in (eli,fay)]
+        worker=agent_peers.Client(self.dan,self.p.exchange)
+        grant=worker.sync()["grant"]
+        with self.p.db() as db:
+            position=tuple(db.execute("SELECT parent_id,sector,rank,role FROM org_members WHERE id=?",(self.d,)).fetchone())
+        self.publish.reset_mock()
+        result=update("nested-move",lambda ids:[place(ids["Bob"],ids["Eli"],"engineering",rank="manager",role="Build lead")])
+        self.assertEqual(result["changed"],2)  # the chart counts changed ancestry, too
+        with self.p.db() as db:
+            self.assertEqual(tuple(db.execute("SELECT parent_id,sector,rank,role FROM org_members WHERE id=?",(self.d,)).fetchone()),position)
+        self.check("work",dict.fromkeys(("coordinator",self.a,e,self.b,self.d),"work"))
+        self.assertNotEqual(worker.sync()["grant"],grant)
+        self.check()
+        with self.p.db() as db:
+            db.execute("SAVEPOINT move_back")
+            db.execute("UPDATE org_members SET parent_id=? WHERE id=?",(f,self.b))
+            db.execute("ROLLBACK TO move_back")
+            db.execute("RELEASE move_back")
+        self.check()
+        grant=worker.sync()["grant"]
+        with self.p.db() as db:
+            # Both changes commit, but the intermediate reporting line was
+            # never current to another client. Do not wake that supervisor.
+            db.execute("UPDATE org_members SET parent_id=? WHERE id=?",(f,self.b))
+            db.execute("UPDATE org_members SET parent_id=? WHERE id=?",(e,self.b))
+        self.check("work",dict.fromkeys(("coordinator",self.a,e,self.b,self.d),"work"))
+        self.assertNotEqual(worker.sync()["grant"],grant)
+        self.check()
 
     def test_signed_host_request_and_result_are_targeted_without_renewal_loops(self):
         exchange = self.p.exchange
@@ -321,6 +385,30 @@ class SignedServiceUpdates(TestCase):
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires the disposable loopback PostgreSQL fixture.")
 class Postgres(IsolatedAsyncioTestCase):
+    async def test_signed_manager_move_reaches_exact_current_reporting_parties(self):
+        from tests.test_cloud_updates import get,service
+        p=test_peer_placement.Placement()
+        p.setUp()
+        self.addCleanup(p.doCleanups)
+        agents=[p.submit(name) for name in ("Ada","Bob","Cam","Dan")]
+        p.call(p.decision(policy=test_peer_tasks.chart))
+        a,b,c,d=[agent_arrival.call(agent,"status",{},p.exchange)["member"] for agent in agents]
+        p._large_chart_backend()
+        endpoint=service(p.path.pool,p.path.record_namespace)
+        async with (cloud_updates.listen(endpoint,a) as former,cloud_updates.listen(endpoint,c) as new,
+                    cloud_updates.listen(endpoint,b) as moved,cloud_updates.listen(endpoint,d) as unrelated,
+                    cloud_updates.listen(endpoint,"coordinator") as head):
+            view=p.preview()
+            ids={r["name"]:r["application"] for r in view["packet"]["applications"]}
+            plan=test_peer_tasks.chart(view["packet"])
+            plan["placements"][1]=place(ids["Bob"],ids["Cam"],"community",role="Writer")
+            result=p.call(dict(action="apply",stamp=view["stamp"],grant=view["grant"],operation="move-real",plan=plan))
+            self.assertEqual(result["changed"],1)
+            for updates in (former,new,moved,head):
+                self.assertEqual(await get(updates),"work")
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(unrelated.get(),.05)
+
     @seeded_roster.workspace()
     async def test_transaction_bound_dm_reaches_only_owner_and_recipient(self):
         from tests.pg_fixture import pg_pool

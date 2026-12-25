@@ -425,6 +425,11 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         prompt.update(lookup=lookup,page=agent_history.presentation(observed["page"]))
 
     direct_action = check and not local_check and lookup["action"] == "resources"
+    # A checked Worklog page is already a private read for this exact owner
+    # reply. The same model may choose a data-only card, with the original
+    # lookup proof carried into the atomic delivery. Other later scopes stay
+    # text-only; no new inference or publishing authority is created.
+    card_choice=msg.get("reply_card","") if (not check or not local_check and lookup["action"]=="worklog") else ""
     fresh_answer = not receipt and not direct_action
     if fresh_answer:
         attachments = {}
@@ -452,7 +457,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
                       can_acknowledge=bool(msg.get("can_acknowledge")),
                       message=msg["body"] if "apps" in methods else "",
                       local_memory=local_memory,history_parent=check if local_check else "",event=event,
-                      destination=msg.get("reply_audience",{}).get("reference",""),card=msg.get("reply_card","") if not check else "")
+                      destination=msg.get("reply_audience",{}).get("reference",""),card=card_choice)
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],
                                request_id=request,now=agent_local.now(),route=choice["route"],
@@ -523,8 +528,8 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
     card_offer=proposal.get("reply_card")
     if attachment is not None or card_offer is not None:
         from . import client_cards
-        if (attachment is None or not msg.get("reply_card") or card_offer!=msg["reply_card"]
-                or check or delivery is not None
+        if (attachment is None or not card_choice or card_offer!=card_choice
+                or delivery is not None
                 or not channel and (msg["kind"]!="message" or msg["sender"]!="owner")
                 or proposal.get("action")!="answer" or receipt["text"]!=client_cards.BODY):
             return result("held",block=True)

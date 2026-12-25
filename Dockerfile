@@ -1,7 +1,7 @@
 FROM python:3.14-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7
 
 WORKDIR /app
-COPY requirements.txt ./
+COPY LICENSE requirements.txt ./
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: -r requirements.txt vercel-sandbox==1.4.1 'openai[realtime]==3.72.0' \

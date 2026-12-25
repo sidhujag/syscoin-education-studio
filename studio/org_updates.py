@@ -56,7 +56,7 @@ def _tables(db):
 def watch(db):
     """Install before the caller's writes. No changes to main, even on upgrades."""
     tables = _tables(db)
-    db.execute("CREATE TEMP TABLE studio_changes(source TEXT, ref)")
+    db.execute("CREATE TEMP TABLE studio_changes(source TEXT, ref, prior)")
     for name in tables:
         key, fields = _WATCH[name]
         changes = fields.split()
@@ -77,9 +77,14 @@ def watch(db):
             if name == "control" and clause:
                 # The hosted Start switch does not govern explicit sharing.
                 ref = "CASE WHEN OLD.staffing IS NOT NEW.staffing THEN 'staffing' END"
+            # Existing reporting paths must be invalidated alongside their
+            # replacements. Capture only the affected old edge (savepoint
+            # rollback also removes it); all other hints have no prior state.
+            prior = ("json_array(OLD.parent_id,OLD.active)" if name=="members" and row=="NEW"
+                     and op.startswith("UPDATE") else "NULL")
             db.execute(f"""CREATE TEMP TRIGGER notify_{name}_{op.split()[0]}
                 AFTER {op} ON main.org_{name} {clause} BEGIN
-                INSERT INTO studio_changes VALUES('{name}',{ref});
+                INSERT INTO studio_changes VALUES('{name}',{ref},{prior});
             END""")
     return tables, db.execute("PRAGMA main.schema_version").fetchone()[0]
 
@@ -161,6 +166,44 @@ def _board(db, keys, placed):
                     yield actor
 
 
+def _reporting_changes(db, changed, placed):
+    """Current reporting-line readers whose exact seat or reports changed."""
+    if not changed:
+        return
+    current = dict(db.execute("SELECT id,parent_id FROM org_members WHERE active"))
+    before = {key:parent for key,parent in current.items() if key not in changed}
+    seen = set()
+    for actor, prior in db.execute("""SELECT ref,prior FROM temp.studio_changes
+            WHERE source='members' ORDER BY rowid"""):
+        # The first committed change supplies the original edge even when a
+        # member was moved multiple times in this transaction. New seats
+        # have no old edge; an intermediate manager is not a recipient.
+        if actor in seen:
+            continue
+        seen.add(actor)
+        if prior:
+            parent, active = json.loads(prior)
+            if active:
+                before[actor] = parent
+
+    def lineage(graph,actor):
+        path = set()
+        while actor in graph and actor not in path:
+            path.add(actor)
+            actor=graph[actor]
+        return path
+
+    managers = set()
+    for actor in changed:
+        managers.update(lineage(before,actor) | lineage(current,actor))
+    # Every descendant's seat includes the entire ancestry. A role change
+    # invalidates those exact existing grants, even if their own row didn't
+    # change. Hints expose no records and are limited to current placements.
+    for actor in placed:
+        if actor in managers or lineage(current,actor)&changed:
+            yield actor
+
+
 def collect(db, watched):
     """Resolve recipient IDs from the final image, after per-action rollback."""
     changes = _changed(db, watched)
@@ -234,9 +277,10 @@ def collect(db, watched):
         if row and row["state"] in ("submitted", "placed", "left", "declined"):
             add(org_roster.coordinator(db))
             add(row["member"])
-    for actor in changes["members"]:
+    if changes["members"]:
         add(org_roster.coordinator(db))
-        add(actor)
+        for actor in _reporting_changes(db,changes["members"],placed):
+            add(actor)
     for actor in changes["turns"] | changes["peer_limits"]:
         add(actor)
     for key in changes["patch_proposals"]:

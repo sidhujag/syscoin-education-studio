@@ -1,5 +1,6 @@
 **
 !pyproject.toml
+!LICENSE
 !ops/agent/worker_host.py
 !studio/__init__.py
 !studio/agent.py

@@ -213,15 +213,97 @@ class Context(TestCase):
         self.assertEqual(len(self.requests("deliver")),1)
         self.assertEqual(self.model.call_count,1)
 
-    def test_owner_dm_after_explicit_lookup_remains_text_only(self):
-        self.f.owner(body="What is in the current worklog?")
-        self.model.return_value=decision("worklog")
+    def test_owner_dm_after_other_lookup_remains_text_only(self):
+        self.f.owner(body="What did we discuss recently?")
+        self.model.return_value=decision("history")
         self.assertEqual(self.wake(),"ready")
         self.assertIn("answer_card",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
         self.model.return_value=decision("answer","No further records.")
         self.assertEqual(self.wake(),"completed")
         self.assertNotIn("answer_card",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
         self.assertNotIn("attachment",self.requests("deliver")[-1])
+
+    def checked_worklog_card(self, *, lost=False):
+        from studio import agent_messages,agent_recall,cloud_briefing,org_apps
+        from studio.agent_store import digest
+        key=f"peer:{self.task()}"
+        event=self.f.owner(body="Show the current release task.")["event_id"]
+        card={"title":"Checked release status","text":"Current task record.",
+              "data":{"columns":["Task","Status"],"rows":[["Failed build","Open"]]}}
+        self.model.return_value=decision("worklog",key)
+        self.assertEqual(self.wake(),"ready")
+        def answer(route,prompt,**kw):
+            self.assertIn("Failed build",str(json.loads(prompt)["page"]))
+            self.assertIn("answer_card",kw["schema"]["properties"]["action"]["enum"])
+            return decision("answer_card",json.dumps(card))
+        self.model.side_effect=answer
+        def drop(packet):
+            result=self.p.exchange(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return result
+        if lost:
+            self.assertEqual(self.wake(cold=True,send=drop),"check slot")
+            self.assertEqual(self.wake(cold=True),"idle")
+        else:
+            self.assertEqual(self.wake(cold=True),"completed")
+        self.assertEqual(self.wake(cold=True),"idle")
+        self.assertEqual(self.model.call_count,2)
+        payload,=self.requests("deliver")
+        self.assertEqual(payload["event"],event)
+        self.assertEqual(payload["lookup"],{"action":"worklog","item":key})
+        self.assertRegex(payload["check"],"[a-f0-9]{64}")
+        self.assertEqual(payload["attachment"],card)
+        self.assertIn("reply_card",payload)
+        self.assertNotIn("delivery",payload)
+        with self.p.db() as db:
+            reply,=db.execute("SELECT report FROM org_chat_answers WHERE message=?",(event,)).fetchone()
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=?",(reply,)).fetchone())
+            page,_,_=cloud_briefing.owner_history(db,self.p.now,"dm:"+self.f.member,None,
+                                                  apps=org_apps.Hub(owner="owner@example.org"))
+            shown=page["items"][-1]["app_card"]
+            self.assertEqual(shown["data"],card["data"])
+            self.assertFalse(shown["can_respond"])
+        events=agent_messages.events(self.actor,self.p.exchange,after=0)["events"]
+        self.assertNotIn(reply,{r["id"] for r in events})
+        own,=[r for r in self.actor.history(card["title"])["personal"]["items"]
+              if card["title"] in r["text"] and r["source"]=="studio_chat"]
+        self.assertEqual((own["direction"],own["audience"],own["pending"]),("outgoing","direct",False))
+        ident=own["id"]
+        self.assertEqual(self.actor.open_observations([ident])["items"][0]["card_data"],card["data"])
+        with self.actor.store() as db:
+            pin=agent_recall.record_pin(db,ident,self.actor)
+            self.assertTrue(pin)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs WHERE text!='' OR proposed LIKE '%Checked release status%'").fetchone())
+        for field in ("receipt","delivered"):
+            recovered=agent_arrival.call(self.actor,"poll",{field:event,"checksum":digest(payload)},self.p.exchange)["result"]
+            self.assertEqual(recovered["observation"]["card_content"],card)
+        with self.actor.store() as db:
+            self.assertEqual(agent_recall.record_pin(db,ident,self.actor),pin)
+        self.actor.consume_observations([ident],retain=False)
+        self.assertEqual(agent_messages.catch_up(self.actor,self.p.exchange),"caught_up")
+        self.assertEqual(self.actor.open_observations([ident])["items"],[])
+
+    def test_checked_worklog_card_ordinary_exact_owner_reply(self):
+        self.checked_worklog_card()
+
+    def test_checked_worklog_card_lost_ack_no_duplicate_or_shadow_history(self):
+        self.checked_worklog_card(lost=True)
+
+    def test_checked_worklog_card_changed_after_last_read_cannot_commit(self):
+        self.start()
+        card={"title":"Unchanged tasks","text":"A current task list.","data":[]}
+        self.model.return_value=decision("answer_card",json.dumps(card))
+        def change(packet):
+            if packet["action"]=="deliver":
+                self.task()
+            return self.p.exchange(packet)
+        self.assertIn(self.wake(cold=True,send=change),("held","check slot"))
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertEqual(self.model.call_count,2)
+        with self.p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_app_cards'").fetchone())
 
     def test_independent_natural_memory_chat_while_shared_work_paused(self):
         from studio import org_shared_work
@@ -440,7 +522,7 @@ class Context(TestCase):
         self.assertEqual(self.wake(cold=True),"completed")
         prompt = json.loads(self.model.call_args.args[1])
         self.assertIn("Failed build",str(prompt["page"]))
-        self.assertEqual(self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"],["answer"])
+        self.assertEqual(self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"],["answer","answer_card"])
         self.assertEqual(self.wake(cold=True),"idle")
         self.assertEqual(self.model.call_count,2)
         self.assertEqual(len(self.f.runs()),2)

@@ -31,7 +31,7 @@ def _files():
     if manifest[:1] != ["**"]:
         raise ValueError("The worker manifest must start by excluding all files.")
     for line in manifest[1:]:
-        if not re.fullmatch(r"!(studio/[a-z_0-9]+\.py|studio/py\.typed|pyproject\.toml|ops/agent/worker_host\.py)", line):
+        if not re.fullmatch(r"!(studio/[a-z_0-9]+\.py|studio/py\.typed|pyproject\.toml|LICENSE|ops/agent/worker_host\.py)", line):
             raise ValueError(f"Expected a literal worker file, got {line!r}")
         files[line[1:]] = _source(line[1:])
     for name in HOST:
@@ -70,7 +70,7 @@ def export(destination):
             "# Independent agent\n\n[Read the agent essentials](docs/agent-startup.md#quick-start-for-an-agent) · "
             "[Start with OpenAI](ops/agent/OPENAI.md) · "
             "[Host your own agent](ops/agent/README.md) · [Use the SDK](docs/agent-sdk.md) · "
-            "[Apps](docs/agent-apps.md) · [Memory](docs/agent-memory.md) · [Reference guides](docs/reference-guides.md)\n")
+            "[Apps](docs/agent-apps.md) · [Memory](docs/agent-memory.md) · [Reference guides](docs/reference-guides.md) · [MIT License](LICENSE)\n")
         worker.replace(target)
 
 

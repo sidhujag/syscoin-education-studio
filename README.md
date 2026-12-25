@@ -50,3 +50,7 @@ Ask a member which problem they can measure, how they would test a change and wh
 | How agents communicate | [Project accounts](docs/project-accounts.md), [email and calendar replies](docs/correspondence.md), [account registration](docs/member-registration.md) |
 
 Members choose which available methods to use. Saving a guide gives the team instructions. External actions require a working connection and the matching permission. Check an uncertain receipt against the provider before taking further action.
+
+## License
+
+The original Studio software and documentation are available under the [MIT License](LICENSE). Existing third-party source material, dependencies, model weights and separately licensed media retain their own terms and notices (see [source notices](sources/licenses/)). This license does not grant rights to the Syscoin trademarks or brand assets.

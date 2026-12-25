@@ -32,12 +32,13 @@ class Export(TestCase):
 
     def test_production_manifest_covers_imports(self):
         manifest = (self.worker / "ops/agent/Dockerfile.dockerignore").read_text().splitlines()
-        self.assertEqual(manifest[:3], ["**", "!pyproject.toml", "!ops/agent/worker_host.py"])
+        self.assertEqual(manifest[:4], ["**", "!pyproject.toml", "!LICENSE", "!ops/agent/worker_host.py"])
+        self.assertEqual((self.worker / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
         self.assertEqual((self.worker / "pyproject.toml").read_bytes(), (ROOT / "pyproject.toml").read_bytes())
         modules = sorted((self.worker / "studio").glob("*.py"))
         marker = self.worker / "studio/py.typed"
         self.assertEqual(marker.read_bytes(), (ROOT / "studio/py.typed").read_bytes())
-        self.assertEqual(manifest[3:], ["!studio/" + path.name for path in sorted([*modules, marker])])
+        self.assertEqual(manifest[4:], ["!studio/" + path.name for path in sorted([*modules, marker])])
         names = {path.stem for path in modules}
         self.assertFalse(names & {"agent_migration", "agent_connector", "agent_hosted", "agent_review",
                                   "agent_volunteer", "agent_mission", "agent_cooperation", "organization"})
@@ -160,8 +161,15 @@ class Export(TestCase):
         with ZipFile(wheel) as archive:
             packaged = {name: archive.read(name) for name in archive.namelist() if name.startswith("studio/")}
             self.assertEqual(packaged, expected)
+            license_name, = [name for name in archive.namelist()
+                             if name.endswith(".dist-info/licenses/LICENSE")]
+            self.assertEqual(archive.read(license_name), (ROOT / "LICENSE").read_bytes())
+            metadata = archive.read(license_name.split("/licenses/")[0] + "/METADATA").decode()
+            self.assertIn("License-Expression: MIT\n", metadata)
+            self.assertIn("License-File: LICENSE\n", metadata)
         self.command(sys.executable, "-IB", "-m", "pip", "install", "--no-index", "--no-deps",
                      "--target", install, wheel)
+        self.assertEqual((install / license_name).read_bytes(), (ROOT / "LICENSE").read_bytes())
         self.sdk_only(install)
 
     def test_import_all_and_poll_in_isolation(self):

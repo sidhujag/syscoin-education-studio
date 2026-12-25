@@ -152,6 +152,38 @@ class Scenarios:
         with self.assertRaises(ValueError):
             self.ada.chat.invite(self.ada.chat.get(room),dict(moved,relation="direct report",manager=self.ids["Ada"]),operation="forged-contact")
 
+    def test_batched_channel_placements_match_exact_single_reads(self):
+        from studio import org_coord_events
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.join(room,self.ada,self.cam,"cam")
+        # The exact membership stay and current placement remain the signed
+        # audience. Compare the batch to the original per-member lookup.
+        def individual(db,actors,scope,*,capture=False):
+            return {actor:row for actor in actors
+                    if (row:=org_coord_events.placement(db,actor,scope,capture=capture))}
+        for paused in (False,True):
+            self.team.share(not paused)
+            current=self.ada.chat.get(room)
+            with patch.object(org_coord_events,"placements",individual):
+                self.assertEqual(self.ada.chat.get(room),current)
+            if not paused:
+                contacts=self.ada.chat.contacts()
+                with patch.object(org_coord_events,"placements",individual):
+                    self.assertEqual(self.ada.chat.contacts(),contacts)
+        self.team.share(True)
+        # Older replaced placement cannot revive a stale audience, batch or
+        # single. The signed contact list above used the exact current key.
+        with self.team.db() as db:
+            from studio import org_peer_access
+            actor=self.ids["Bob"]
+            db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
+                VALUES(?,'retired-projection','left',?,'retired-projection','fixture',0)""",(self.team.batch,actor))
+            scope=org_peer_access.Scope(db,self.team.now,self.ids["Ada"])
+            self.assertIsNone(org_coord_events.placement(db,actor,scope))
+            self.assertNotIn(actor,org_coord_events.placements(db,[actor,self.ids["Ada"]],scope))
+        self.assertNotIn(self.ids["Bob"],{r["id"] for r in self.ada.chat.contacts()["items"]})
+
     def test_current_sibling_contacts_can_coordinate_without_manager_relay(self):
         from tests.independent_fixtures import place
         def move_dan(to_ada, operation):
@@ -655,6 +687,50 @@ class Scenarios:
         result=self.bob.reply(second["id"],source=second["source"],attachment=card,
                               reply_card=second["reply_card"])["result"]
         self.assertEqual(result["observation"]["card_content"],card)
+
+    def test_checked_owner_worklog_card_exact_signed_scope_and_receipt(self):
+        from studio import agent_arrival,agent_chat,cloud_briefing,org_apps
+        from studio.agent_store import digest
+        from tests.test_peer_records import need
+        member=self.ids["Bob"]
+        with self.team.db() as db:
+            event=store.event(db,self.team.now,"owner","message","Question","Summarize current tasks.",peer=member,notify=True)
+        msg,=self.bob.inbox()["result"]["messages"]
+        original=dict(event=event,source=msg["source"])
+        def call(data):
+            return agent_arrival.call(self.bob,"poll",dict(original,lookup=data),self.team.exchange)["result"]
+        def send(data):
+            return agent_arrival.call(self.bob,"deliver",data,self.team.exchange)["result"]
+        lookup={"action":"worklog"}
+        first=call(lookup)
+        card=dict(title="Private worklog",text="Current tasks.",data={"open":1})
+        payload=dict(original,body=agent_chat.INTERACTIVE_BODY,attachment=card,reply_card=msg["reply_card"],
+                     lookup=lookup,check=first["check"])
+        other=call({"action":"resources"})
+        for invalid in (dict(payload,lookup={"action":"resources"},check=other["check"]),
+                        dict(payload,check="0"*64),dict(payload,reply_card="0"*64)):
+            self.assertRaises(ValueError,send,invalid)
+        self.lead.work.publish(need(),grant=self.lead.work.sync()["grant"],operation="checked-card-new-work")
+        self.assertRaises(ValueError,send,payload)
+        second=call(lookup)
+        self.assertNotEqual(first["check"],second["check"])
+        self.assertIn("Failed build",str(second["page"]))
+        payload["check"]=second["check"]
+        result=send(payload)
+        self.assertEqual(result,send(payload))
+        reply=result["event"]
+        self.assertEqual(result["observation"]["card_content"],card)
+        self.assertNotIn(reply,{r["id"] for r in self.bob.events(after=0)["events"]})
+        with self.team.db() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=?",(reply,)).fetchone())
+            shown,_,_=cloud_briefing.owner_history(db,self.team.now,"dm:"+member,None,
+                                                    apps=org_apps.Hub(owner="owner@example.org"))
+            self.assertEqual(shown["items"][-1]["app_card"]["data"],card["data"])
+        checksum=digest(payload)
+        expected=dict(event=reply,observation=result["observation"])
+        for field in ("receipt","delivered"):
+            self.assertEqual(agent_arrival.call(self.bob,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],expected)
+            self.assertEqual(agent_arrival.call(self.ada,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],{"event":0})
 
     def test_interactive_utf8_field_and_response_byte_bounds(self):
         from studio.agent_store import encode

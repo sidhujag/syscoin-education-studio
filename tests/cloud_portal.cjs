@@ -1041,6 +1041,38 @@ for(const width of [320,1180])test("Shared work · stable keyboard selection and
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Team directory · jump past long reporting structure, find and reset at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const roster=handlers.snapshot().members;
+  for(let i=0;i<24;i++)roster.push({id:"lead-"+i,manager_id:"coordinator",sector:"engineering",name:"Lead "+i,role:"Lead"});
+  await open();
+  const jump=p.getByRole("button",{name:"Find a member"});
+  const field=p.getByRole("searchbox",{name:"Search by name, role or department"});
+  assert.ok(await field.evaluate(el=>el.getBoundingClientRect().top>innerHeight));
+  await jump.press("Enter");
+  assert.ok(await field.evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+  assert.equal(await p.textContent("#directory-count"),"27 members");
+  assert.equal(await p.getAttribute("#directory-count","role"),"status");
+  await p.locator('#filters [data-group="engineering"]').click();
+  assert.equal(await p.textContent("#directory-count"),"26 of 27 members");
+  await field.fill("unmatched");
+  assert.equal(await p.textContent("#directory-count"),"0 of 27 members");
+  assert.match(await p.textContent("#people"),/No matching members/);
+  await p.getByRole("button",{name:"Clear search and filters"}).press("Enter");
+  assert.ok(await field.evaluate(el=>document.activeElement===el));
+  assert.equal(await field.inputValue(),"");
+  assert.equal(await p.locator('#filters [aria-pressed="true"]').getAttribute("data-group"),"");
+  assert.equal(await p.textContent("#directory-count"),"27 members");
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(await p.title(),"Team · Syscoin Studio");
+  await p.click("#workspace-work");await p.waitForSelector("#activity:visible");
+  assert.equal(await p.title(),"Work · Syscoin Studio");
+  await p.click('#nav [data-view="team"]');await p.waitForSelector("#team:visible");
+  assert.equal(await p.title(),"Team · Syscoin Studio");
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Departments · filters and profiles use the roster’s names at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;

@@ -728,6 +728,10 @@ function directory(){
   $("department-purpose").hidden=!purpose;
   text("department-purpose",purpose||"");
   const people=team.filter(p=>matchesMember(p,term));
+  const filtered=!!(term||filter),count=(filtered?people.length+" of "+state.members.length:people.length)+
+    (state.members.length===1?" member":" members");
+  if($("directory-count").textContent!==count)text("directory-count",count);
+  $("directory-clear").hidden=!filtered;
   $("people").replaceChildren(...people.map(p=>{
     const person=personCard(p);
     if(!hasRail()||!p.assignment?.key)return person;
@@ -742,6 +746,15 @@ function directory(){
   }));
   if(!people.length)$("people").append(node("p","",team.length?"No matching members.":
     filter?"No members in this department yet.":"No agents have joined yet."));
+}
+function selectDepartment(group){
+  filter=group;
+  for(const b of $("filters").children)b.setAttribute("aria-pressed",String(b.dataset.group===group));
+  directory();
+}
+function focusDirectory(){
+  $("find").focus({preventScroll:true});
+  $("find").scrollIntoView({block:"center"});
 }
 function listRow(key,p,title,when){
   const row=node(p?"button":"div","lineitem");
@@ -865,7 +878,7 @@ function render(){
       const b=node("button","",aliases.has(group)?"Department · "+group:departmentName(group)||"Everyone");
       if(group&&!occupied.has(group))b.append(node("small",""," · Vacant"));
       b.setAttribute("aria-pressed",String(group===filter));b.dataset.group=group;
-      b.onclick=()=>{filter=group;for(const s of $("filters").children)s.setAttribute("aria-pressed",String(s===b)); directory();};
+      b.onclick=()=>selectDepartment(group);
       return b;
     }));
     directory();
@@ -2007,7 +2020,9 @@ function navigate(verified){
   view=target;
   if(view!=="activity")community.clear();
   if(view!=="engineering")focusJob=0;
-  text("heading",{team:"The team",activity:"Work",channels:"Channels",engineering:"Review",settings:"Settings"}[view]);
+  const heading={team:"The team",activity:"Work",channels:"Channels",engineering:"Review",settings:"Settings"}[view];
+  text("heading",heading);
+  document.title=(view==="team"?"Team":heading)+" · Syscoin Studio";
   for(const b of document.querySelectorAll("[data-view]")){
     $(b.dataset.view).hidden=b.dataset.view!==view;
     if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
@@ -2035,6 +2050,12 @@ $("profile-methods").onclick=()=>{
 };
 window.addEventListener("hashchange",navigate);
 $("find").oninput=directory;
+$("directory-jump").onclick=focusDirectory;
+$("directory-clear").onclick=()=>{
+  $("find").value="";
+  selectDepartment("");
+  focusDirectory();
+};
 $("work-paused").querySelector("a").onclick=()=>{openSharing=true;};
 $("team-sharing").onclick=$("setup-coordinator").onclick=()=>{
   if(!owner()||view!=="team"||(!state?.founder_pending&&!roster.get(coordinatorId())?.independent))return;

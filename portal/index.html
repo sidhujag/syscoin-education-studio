@@ -50,10 +50,14 @@
 <button class="quiet" id="team-find" aria-haspopup="dialog" hidden>Find in Studio</button>
 <button class="quiet" id="team-threads">Conversation history<span class="count" id="team-count" aria-hidden="true" hidden></span></button>
 </div>
-<div class="map"><div id="root"></div><div id="branches"></div></div>
-<div class="row line"><h2>Directory</h2><label class="search"><input id="find" type="search" aria-label="Search by name, role or department" placeholder="Name, role or department"></label></div>
+<section class="map" aria-labelledby="reporting-title">
+<div class="row map-heading"><h2 id="reporting-title">Reporting structure</h2><button class="quiet" type="button" id="directory-jump">Find a member <span aria-hidden="true">↓</span></button></div>
+<div id="root"></div><div id="branches"></div>
+</section>
+<div class="row line"><h2>Directory</h2><label class="search"><input id="find" type="search" aria-label="Search by name, role or department" aria-controls="people" placeholder="Name, role or department"></label></div>
 <div id="filters" class="segments" role="group" aria-label="Departments"></div>
 <p id="department-purpose" hidden></p>
+<div class="row directory-results"><p id="directory-count" role="status" aria-atomic="true"></p><button class="quiet" id="directory-clear" type="button" hidden>Clear search and filters</button></div>
 <div id="people" class="cards"></div></div>
 </section>
 <section id="channels" hidden></section>

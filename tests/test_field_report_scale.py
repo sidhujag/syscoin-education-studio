@@ -34,20 +34,24 @@ class FieldReportChronology(TestCase):
         def page(operation, query="", before=0):
             return viewer.lessons(query,grant=grant,purpose=PURPOSE,operation=operation,before=before)
 
-        def check(receipt):
+        def check(receipt,*,seek=False):
             work=[]
+            queries=[]
             database=store.database
             @contextmanager
             def counted(path,write=False):
                 with database(path,write=write) as db:
                     db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    db.set_trace_callback(queries.append)
                     try:
                         yield db
                     finally:
                         db.set_progress_handler(None,0)
+                        db.set_trace_callback(None)
             with patch.object(store,"database",counted):
                 result=viewer.resource(dict(action="guide_check",reference=receipt["reference"]))
             self.assertEqual(result,dict(cards=receipt["cards"]))
+            self.assertEqual(any("INDEXED BY org_report_active" in query for query in queries),seek)
             return len(work)
 
         def indexed(db):
@@ -100,7 +104,10 @@ class FieldReportChronology(TestCase):
         fresh=publish("migration",TEXT+" New verified run.")
         self.assertEqual(fresh["state"],"active")
         self.assertGreaterEqual(fresh["id"],boundary)
-        self.assertLess(check(exact),before//2)
+        self.assertLess(check(exact,seek=True),before//2)
+        with p.db() as db:
+            db.execute("ANALYZE")
+        self.assertLess(check(exact,seek=True),before//2)
         with store.database(p.path) as db:
             self.assertTrue(indexed(db))
         check(lexical)

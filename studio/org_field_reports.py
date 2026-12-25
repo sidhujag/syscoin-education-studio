@@ -134,7 +134,11 @@ def matches(scope, query, limit=6, *, vector=None, before=None, reference=None):
     if reference is not None:
         ranked = [reference]
     elif not topic:
-        ranked = [r[0] for r in db.execute("""SELECT id FROM org_field_reports
+        # Skip a withdrawn suffix even when current planner statistics favor
+        # the rowid. Older read-only stores may not have the partial index yet.
+        hint = (" INDEXED BY org_report_active" if db.execute(
+            "SELECT 1 FROM pragma_index_list('org_field_reports') WHERE name='org_report_active'").fetchone() else "")
+        ranked = [r[0] for r in db.execute(f"""SELECT id FROM org_field_reports{hint}
                   WHERE withdrawn IS NULL AND id<? ORDER BY id DESC LIMIT ?""",(end,limit))]
     elif not terms:
         ranked = [r[0] for r in db.execute("""SELECT id FROM org_field_reports

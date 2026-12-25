@@ -1872,6 +1872,85 @@ class Scenarios:
         self.assertIn(dm,[r["id"] for r in items])
         self.assertNotIn(group,[r["id"] for r in items])
 
+    def test_replay_annotates_combined_history_and_incoming_once(self):
+        from studio import org_agent_history as history, org_chat_sources as sources
+        actor=self.ids["Bob"]
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        originals=[]
+        for i in range(4):
+            originals.append(self.ada.chat.post(self.ada.chat.get(room),f"Original {i}.",
+                operation=f"annotation-original-{i}")["event_id"])
+        corrections=[]
+        for i,key in enumerate(originals):
+            corrections.append(self.ada.chat.post(self.ada.chat.get(room),f"Correction {i}.",
+                operation=f"annotation-correction-{i}",supersedes=key)["event_id"])
+        # This older owner-authored delivery has no explicit transport receipt:
+        # reference history screens its URL but current inbound mail remains
+        # available. It must survive merging and receive the final projection.
+        with self.team.db() as db:
+            fallback=store.event(db,self.team.now,"owner","message","Reference",
+                "Read https://example.invalid/public.",peer=actor,notify=True)
+            self.assertFalse(org_task_threads._messages(db,self.team.now,actor,[fallback],history=True,wire=True))
+        self.bob.post(self.ids["Ada"],"An outgoing observation.",operation="annotation-outgoing")
+
+        real=history._items
+        def prior(*args, **kwargs):
+            return real(*args, **dict(kwargs,annotate=True))
+        def check(read):
+            with patch.object(history,"_items",side_effect=prior), patch.object(sources,"annotate",wraps=sources.annotate) as old:
+                expected=read()
+            with patch.object(sources,"annotate",wraps=sources.annotate) as new:
+                actual=read()
+            self.assertEqual(actual,expected)  # Includes the signed cursor/stamp envelope.
+            self.assertLess(new.call_count,old.call_count)
+            return actual
+        page=check(lambda:self.bob.events(after=0,limit=20))
+        by_id={e["id"]:e for e in page["events"]}
+        self.assertIn(fallback,by_id)
+        self.assertTrue(any(e["sender"]==actor and e["kind"]=="handoff" for e in by_id.values()))
+        for original,correction in zip(originals,corrections):
+            self.assertEqual(by_id[original]["superseded_by"],correction)
+            self.assertEqual(by_id[correction]["supersedes"],original)
+        split=check(lambda:self.bob.events(after=originals[-1],limit=2))
+        self.assertTrue(split["more"])
+        self.assertEqual([e["supersedes"] for e in split["events"]],originals[:2])
+        with self.team.db() as db:
+            # A withdrawn replacement still retires the original but cannot
+            # disclose the hidden replacement's identity.
+            from studio import org_personal
+            org_personal.isolate(db,corrections[-1],{})
+            history_page=history.page(db,self.team.now,actor,"",group=str(room),wire=True)
+            self.assertTrue(next(e for e in history_page["items"] if e["id"]==originals[-1])["superseded"])
+        held={e["id"]:e for e in check(lambda:self.bob.events(after=0,limit=20))["events"]}
+        self.assertNotIn(corrections[-1],held)
+        self.assertTrue(held[originals[-1]]["superseded"])
+        self.assertNotIn("superseded_by",held[originals[-1]])
+
+    def test_group_reply_receipt_still_annotates_its_exact_observation(self):
+        from studio import org_agent_history as history
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        revision=self.ada.chat.get(room)["revision"]
+        with self.team.db() as db:
+            question=org_chat.post(db,self.team.now,dict(group_id=room,
+                revision=revision,body="@Bob Check the release?"))["event_id"]
+        msg,=self.bob.inbox()["result"]["messages"]
+        self.assertEqual(msg["id"],question)
+        answer=self.bob.reply(question,"Reviewed.",source=msg["source"])["result"]
+        key=answer["event"]
+        correction=self.bob.chat.post(self.bob.chat.get(room),"Rechecked.",
+            operation="receipt-annotation-correction",supersedes=key)
+        # An old exact group receipt uses _items with an after position too;
+        # only the combined replay view may defer its correction annotation.
+        with patch.object(history,"_items",wraps=history._items) as reads:
+            recovered=self.bob.reply(question,"Reviewed.",source=msg["source"])["result"]
+        self.assertEqual(recovered["event"],key)
+        self.assertEqual(recovered["observation"]["superseded_by"],correction["event_id"])
+        exact=[c for c in reads.call_args_list if "ids" in c.args[2] and c.args[2].get("after")==0]
+        self.assertTrue(exact)
+        self.assertTrue(all(c.kwargs.get("annotate",True) for c in exact))
+
     def test_communication_scope_ignores_retired_roster_history(self):
         from studio import org_agent_history, org_peer_access
         actor=self.ids["Bob"]
@@ -2226,8 +2305,8 @@ class PostgresChannels(Scenarios,TestCase):
         entered,writing=threading.Event(),threading.Event()
         original=org_agent_history._items
         load=self.ws._load
-        def items(db,now,params,names,terms):
-            for item in original(db,now,params,names,terms):
+        def items(db,now,params,names,terms,**kwargs):
+            for item in original(db,now,params,names,terms,**kwargs):
                 if params.get("ids") and item["id"]==first and not entered.is_set():
                     entered.set()
                     self.assertTrue(writing.wait(5))

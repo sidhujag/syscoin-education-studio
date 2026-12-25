@@ -1244,3 +1244,23 @@ for(const role of ["owner","participant"])for(const width of [320,1180])for(cons
  }
  assert.equal(log("respond").length,0);assert.equal(log("call").length,0);
 });
+
+for(const [role,width,rootRequired] of [["owner",320,true],["participant",1180,false]])test("Draft-03 shared form honors property-required booleans for "+role,async t=>{
+  const {p,row,log,tool}=await mount(t,role,width);
+  tool.inputSchema={$schema:"http://json-schema.org/draft-03/schema",type:"object",required:rootRequired,additionalProperties:false,
+    properties:{build:{type:"string",title:"Build",minLength:1,required:true},
+      stage:{type:"string",title:"Stage",enum:["Test","Release"],required:false}}};
+  await button(row,"Fill privately").click();
+  const build=row.getByLabel("Build",{exact:true}),stage=row.getByLabel("Stage",{exact:true});
+  await build.waitFor();
+  assert.equal(await build.evaluate(el=>el.required),true);
+  assert.equal(await stage.evaluate(el=>el.required),false);
+  await button(row,"Run privately").click();
+  assert.deepEqual(log("call"),[]);
+  await build.fill("735");
+  await button(row,"Run privately").click();
+  await p.getByText("Only you in Studio",{exact:true}).waitFor();
+  assert.equal(log("call").length,1);
+  assert.deepEqual(log("call")[0].arguments,{build:"735"});
+  assert.equal(log("call")[0].form_ref.event,39);
+});

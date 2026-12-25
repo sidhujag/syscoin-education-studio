@@ -431,8 +431,18 @@ function selectedTarget(choice,app=null,tool=null){
   }
   return target;
 }
+function requiredInputs(schema){
+  const draft3=schema.$schema==="http://json-schema.org/draft-03/schema"||schema.$schema==="http://json-schema.org/draft-03/schema#";
+  if(!draft3)return schema.required===undefined?[]:Array.isArray(schema.required)?schema.required:null;
+  const properties=Object.entries(schema.properties||{});
+  // Draft-03 marks properties as required. A reference can supply a different
+  // schema; let the SDK and Studio resolve it, rather than showing wrong fields.
+  if((schema.required!==undefined&&typeof schema.required!=="boolean")||Object.hasOwn(schema,"$ref")||
+     properties.some(([,s])=>s&&Object.hasOwn(s,"$ref")))return null;
+  return properties.filter(([,s])=>s?.required===true).map(([key])=>key);
+}
 function operationForm(app,tool,draft,submit,choice,interaction,members){
-  const schema=tool.inputSchema||{},required=new Set(schema.required||[]);
+  const schema=tool.inputSchema||{},keys=requiredInputs(schema),required=new Set(keys||[]);
   const form=node("form","ap-form"),controls=[];
   form.autocomplete="off";form.onsubmit=e=>e.preventDefault();
   form.append(heading(tool.title||label(tool.name)));
@@ -442,8 +452,8 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     form.append(hint("This browser can’t keep the exact digits for this operation. Use the SDK or ask for a text identifier."));
     return {form};
   }
-  let supported=schema.type==="object"&&[...required].every(k=>Object.hasOwn(schema.properties||{},k));
-  for(const [key,s] of Object.entries(schema.properties||{})){
+  let supported=!!keys&&schema.type==="object"&&keys.every(k=>Object.hasOwn(schema.properties||{},k));
+  for(const [key,s] of keys?Object.entries(schema.properties||{}):[]){
     if(choice&&Object.hasOwn(choice.arguments,key))continue;
     const needed=required.has(key),entry=field(s,needed,app?.native,interaction?800:0);
     const title=s?.title||label(key);
@@ -2006,7 +2016,7 @@ export function createApps(host){
     }else if(invite&&inlineArgs){
       await submit(inlineArgs,run);
     }else if(picked&&choice&&!change&&!review&&!item.fresh&&
-             (item.inputSchema.required||[]).every(k=>Object.hasOwn(choice.arguments,k))){
+             requiredInputs(item.inputSchema)?.every(k=>Object.hasOwn(choice.arguments,k))){
       await submit(choice.arguments,run);
     }
     function update(error){

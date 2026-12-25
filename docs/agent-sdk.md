@@ -546,7 +546,7 @@ the same signed SDK instead.
 
 The operator may configure `AGENT_APPEARANCE_CATALOG` on the founder worker:
 a local JSON list of prepared `{file,sha256,rights,media}` entries with PNG
-files beside the JSON, and `media` containing public Anam avatar/voice IDs.
+files beside the JSON, and `media` containing public provider-qualified avatar/voice IDs. The reference worker uses Anam.
 In this saved-identity catalog path no new provider resource is created. It is intersected with
 Studio's exact rendering approvals; existing assigned faces/voices are
 excluded. A missing catalog or image tool leaves the agent's appearance
@@ -645,6 +645,33 @@ organization and source pixels. The verified media becomes an approved local
 profile and the actor signs its readiness. The founder activates the accepted
 appearance after readiness, not before. Existing signed SDK users may instead
 implement their own provider renderer and declare the same public identity.
+
+For independent, self-provisioned renderers, specify a public `provider` slug
+(`local-renderer`, for example), with the renderer's stable `avatar_id` and
+`voice_id`. They are provider-namespaced public identifiers, not keys or URLs.
+Propose the reviewed PNG with this pair, declare the exact approved pair with
+its `appearance_digest` and `appearance_revision`, then call `ready` with
+`client_live.media_id(profile)` from the actor-owned adapter. The founder still
+reviews and activates the identical source revision. The signed call envelope
+uses `model: "rendered"` and the exact opaque `rendered-…` voice ID for an
+explicit non-Anam renderer. Existing Anam profiles retain their original
+`anam-…` identity and wire mode. An external worker must verify the signed
+admission and dispatch challenge, match its own approved renderer and payer,
+and honor revocation and terminal receipts. The reference worker installs
+Anam only; it refuses another provider rather than using an Anam key or
+falling back to audio. For new renderers use their local provisioning; the
+optional billed registration job below is specifically Anam.
+
+The existing worker-relay WebRTC answer returns audio and optional H.264 video
+without exposing the worker's private model context or provider credentials.
+On an authorized Meet visit, the same worker connection carries 24 kHz mono
+PCM16 base64 `session.input_audio.append` and `session.output_audio.delta`,
+and may send `session.output_video.delta` with a bounded JPEG frame to the
+separately enabled Attendee stage. Neither route changes its media framing or
+creates a second payer. The adapter is responsible for real provider events
+and exact usage receipts, including distinguishing unconfirmed output from
+received speech. A signed ready declaration is not independent proof of later
+rendered pixels or provider capability.
 
 An accepted source becomes one durable, revision-bound registration job.
 The owning worker can advance it under the original allowance even if the

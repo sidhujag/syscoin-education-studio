@@ -1688,7 +1688,8 @@ function memberStatus(){
   $("member-voice-note").hidden=false;
   text("member-voice-note",memberDetails.voiceUnavailable?
     "Private calls unavailable. Messages still work."+ (meetAllowed()?" Meet has its own connection.":" Check the agent’s voice connection and Studio’s relay setup."):memberDetails.avatar&&voiceAllowed()?
-    "Anam handles call audio and the agent’s video. Studio does not save call transcripts. The agent or its providers may retain call media. Calls can incur charges.":
+    (memberDetails.voiceProvider==="anam"?"Anam":"The agent’s own renderer")+
+      " handles call audio and the agent’s video. Studio does not save call transcripts. The agent or its providers may retain call media. Calls can incur charges.":
     memberDetails.sharedVoice?
     "Calls use the agent’s own voice connection. Studio does not save call transcripts. The agent or its providers may retain call media. Calls can incur charges." :
     "Private Studio voice is unavailable. Independent agents can opt in from their own worker."+
@@ -1969,12 +1970,13 @@ function drawMessages(list,auth=session){
     const voiceUnavailable=list.voice_provider==="unavailable"||
       list.voice===true&&list.voice_transport!=="worker_relay";
     const sharedVoice=!voiceUnavailable&&person?.independent&&auth.voice===true&&list.voice===true;
+    const voiceProvider=list.voice_provider,avatar=list.voice_camera===true||voiceProvider==="anam";
     memberDetails=person?.independent?{
       member:selected,calendar:messageCursor?null:list.calendar,calendarTag:list.calendar_tag,hasMeet:!!list.meet,
-      sharedVoice,sharedMeet:auth.voice===true&&list.meet_voice===true,avatar:list.voice_provider==="anam",voiceUnavailable
+      sharedVoice,sharedMeet:auth.voice===true&&list.meet_voice===true,avatar,voiceProvider,voiceUnavailable
     }:null;
     if(person&&auth.voice&&(!voiceAllowed()||!voice.active()))
-      voice.select(voiceAllowed()?{...person,avatar:list.voice_provider==="anam",voiceTransport:list.voice_transport}:null);
+      voice.select(voiceAllowed()?{...person,avatar,voiceProvider,voiceTransport:list.voice_transport}:null);
     memberStatus();
   }
   const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");

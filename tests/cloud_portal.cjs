@@ -4546,11 +4546,12 @@ for(const width of [320,1180]){
 
 // A rendered call is admitted exactly once. Selected stats can settle after
 // the datachannel opens; no mic, video or buffered session events until proof.
-for(const mode of ["settle","bad pair","stale generation","hangup"])test("Rendered call · relay qualification "+mode,async t=>{
+for(const [mode,provider] of [["settle","anam"],["settle","local-renderer"],["bad pair","anam"],["stale generation","anam"],["hangup","anam"]])test("Rendered call · relay qualification "+mode+(provider==="anam"?"":" external renderer"),async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width:390});
   user.voice=true;
   handlers.snapshot().members[0].independent=true;
-  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",voice_provider:"anam",private_transcript:true,items:[]});
+  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",voice_provider:provider,
+    ...(provider==="anam"?{}:{voice_camera:true}),private_transcript:true,items:[]});
   const relay={ip:"8.8.8.8",first:50000,last:50015,urls:["turn:8.8.8.8:3478?transport=udp","turn:8.8.8.8:3478?transport=tcp"]};
   const sdp=["v=0","o=- 123 1 IN IP4 0.0.0.0","s=-","t=0 0","a=group:BUNDLE 0 1 2",
     "m=audio 9 UDP/TLS/RTP/SAVPF 111","c=IN IP4 0.0.0.0","a=candidate:1 1 udp 100 8.8.8.8 50000 typ relay",
@@ -4621,7 +4622,15 @@ for(const mode of ["settle","bad pair","stale generation","hangup"])test("Render
     return {events:[]};
   };
   await open();await p.click('[data-member="coordinator"]');
-  await p.waitForFunction(()=>/Anam.*transcript/.test(document.getElementById("call").title));
+  const label=provider==="anam"?"Anam":"the agent’s own renderer";
+  await p.waitForFunction(label=>document.getElementById("call").title.startsWith("Private call with "+label+" ·"),label);
+  assert.match(await p.getAttribute("#call","title"),/Studio does not save call transcripts.*may retain call media/);
+  await p.click("#profile-toggle");
+  const note=await p.innerText("#member-voice-note");
+  assert.match(note,provider==="anam"?/^Anam handles call audio and the agent’s video/:/^The agent’s own renderer handles call audio and the agent’s video/);
+  assert.match(note,/Studio does not save call transcripts.*may retain call media.*Calls can incur charges/);
+  if(provider!=="anam"){assert.doesNotMatch(note,/Anam|OpenAI Live/);assert.doesNotMatch(await p.getAttribute("#call","title"),/Anam|OpenAI Live/);}
+  await p.click("#profile-toggle");
   await p.click("#call");
   await p.waitForFunction(()=>relayProbe.ready&&relayProbe.reads>0);
   assert.equal(await p.evaluate(()=>relayProbe.config.iceTransportPolicy),"relay");

@@ -102,9 +102,26 @@ class RecallSources(TestCase):
         asyncio.run(relay.refresh_context())
         self.signed.clear()
         self.assertIn("Original private group source.",live.private_context(""))
-        self.assertEqual([p["action"] for p in self.signed],["events"])
+        self.assertEqual([p["action"] for p in self.signed],["events","events"])
         self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
         self.assertEqual(live.private_context(""),"")
+        asyncio.run(relay.refresh_context())
+        self.assertIn("Independent current private owner source.",live.private_context(""))
+        self.assertNotIn("Original private group source.",live.private_context(""))
+
+    def test_renderer_cache_source_withdrawn_during_final_voice_observer(self):
+        room,event,key,other=self.shared()
+        self.grant.media=True
+        live=SimpleNamespace(private_context=None)
+        relay=agent_live_sdk._Relay(self.grant,live,None,set(),"fixture",worker=object())
+        asyncio.run(relay.refresh_context())
+        self.assertIn("Original private group source.",live.private_context(""))
+        def observer():
+            self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+            return True
+        self.grant.observer_current=observer
+        self.assertEqual(live.private_context(""),"")
+        self.grant.observer_current=lambda:True
         asyncio.run(relay.refresh_context())
         self.assertIn("Independent current private owner source.",live.private_context(""))
         self.assertNotIn("Original private group source.",live.private_context(""))

@@ -839,7 +839,9 @@ class _Relay:
                     visible=self.grant.context_fresh(shared)
                     if not self.grant.observer_current():
                         raise ValueError("Check the current call authority.")
-                    if not visible:
+                    # The final observer can outlive the signed audience;
+                    # recheck only the same still-visible cached body pins.
+                    if not visible or not self.grant.context_fresh(shared):
                         return ""
                 if self.draining or not self.grant.current():
                     raise ValueError("Check the current call authority.")

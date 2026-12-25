@@ -603,6 +603,17 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       row.contains(selection.anchorNode)&&row.contains(selection.focusNode)))||prior.find(row=>row.contains(active));
     const key=rowKeys.get(reading),anchor=renderedContext===context&&key&&
       prior.filter(row=>rowKeys.get(row)===key).length===1&&entries.filter(entry=>entry.key===key).length===1?reading:null;
+    // Keep an exact visible selection at its reader-chosen position when the
+    // retained card is reordered. Layout may already have anchored it.
+    const range=anchor&&document.hasFocus()&&active===document.body&&selection?.rangeCount===1&&
+      !selection.isCollapsed&&anchor.contains(selection.anchorNode)&&anchor.contains(selection.focusNode)?
+      selection.getRangeAt(0):null;
+    const placement=range&&elementPlacement(anchor),fragments=range&&Array.from(range.getClientRects()).filter(r=>r.width>0&&r.height>0);
+    const fragment=placement?fragments.findIndex(r=>
+      r.top>=placement.clip.top&&r.bottom<=placement.clip.bottom&&r.left>=placement.clip.left&&r.right<=placement.clip.right&&
+      anchor.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))):-1;
+    const selected=fragment>=0?{top:fragments[fragment].top,start:range.startContainer,end:range.endContainer,
+      from:range.startOffset,to:range.endOffset}:null;
     function action(label,decision,item,cls){
       const el=button(label,()=>edit(decision,item),cls);
       el.dataset.action=decision+"-"+(item?.scope_id||0);
@@ -653,6 +664,16 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       desired.forEach((row,i)=>{if(row!==anchor)panel.insertBefore(row,i<at?anchor:null);});
     }else{
       panel.replaceChildren();for(const row of desired)panel.append(row);
+    }
+    if(selected&&document.hasFocus()&&document.activeElement===active&&anchor.isConnected&&
+       selection.rangeCount===1&&selection.getRangeAt(0)===range&&
+       range.startContainer===selected.start&&range.endContainer===selected.end&&
+       range.startOffset===selected.from&&range.endOffset===selected.to){
+      const next=Array.from(range.getClientRects()).filter(r=>r.width>0&&r.height>0);
+      if(next.length===fragments.length){
+        const delta=next[fragment].top-selected.top;
+        if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
+      }
     }
     if(focused&&document.activeElement!==active){
       const retired=document.activeElement===document.body;

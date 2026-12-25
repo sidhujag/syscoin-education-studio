@@ -1,8 +1,10 @@
 """Owner and channel lists must match the complete board on every surface."""
-from unittest import TestCase
+from itertools import islice
+import os
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import org_peer_access, org_peer_tasks, org_peers, org_people_view, org_worklog
+from studio import org_peer_access, org_peer_tasks, org_peers, org_people_view, org_worklog, org_store
 from tests import test_org_people_view as people
 from tests.test_peer_records import evidence, need, recipe
 
@@ -95,6 +97,83 @@ class Pages(TestCase):
         t.p.now += 10
         t.dan.withdraw(output, grant=t.dan.sync()["grant"], operation="withdraw")
         proof("open", NOW+30)
+
+    def test_older_work_cursor_skips_younger_outputs(self):
+        self._cursor_archive(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
+    def test_older_work_cursor_skips_younger_outputs_postgres(self):
+        self._cursor_archive(postgres=True)
+
+    def _cursor_archive(self, *, postgres):
+        p = self.t.p
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool = self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
+                p.path = p.service.swarm.db_path = pg_workspace.Workspace(pool,None)
+        output = self.t.post(self.t.dan,recipe(self.t.key))
+        with p.db() as db:
+            self.fill(db,90)
+            owner_before = org_worklog.View(db,NOW,"owner").page()["before"]
+            public_before = org_people_view.overview(db,NOW,self.f.sam)["before"]
+        self.assertTrue(owner_before and public_before)
+        def sample():
+            with org_store.database(p.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                scope=org_peer_access.Scope(db,NOW,"owner",owner=True)
+                results=[]
+                for public,cursor,limit in ((False,org_worklog._cursor(owner_before),34),
+                    (True,tuple(map(int,public_before.split(":"))),82)):
+                    work=[]
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:
+                        candidates=list(islice(org_worklog._candidates(scope,cursor,public=public),limit))
+                    finally:
+                        db.set_progress_handler(None,0)
+                    results.append((candidates,len(work)))
+                owner=org_worklog.View(db,NOW,"owner").page(before=owner_before)
+                public=org_people_view.overview(db,NOW,self.f.sam,before=public_before)
+                return results,(owner["items"],owner["before"],public["tasks"],public.get("before"))
+        original=sample()[1]
+        count=6000
+        with p.db() as db:
+            root=db.execute("SELECT * FROM org_peer_entries WHERE id=?",(self.t.key,)).fetchone()
+            first=db.execute("SELECT max(id) FROM org_peer_entries").fetchone()[0]
+            # These ordinary current/closed roots are all too young for the
+            # saved cursor, regardless of whether they later receive outputs.
+            db.executemany("""INSERT INTO org_peer_entries(id,goal,actor,seat,name,created,kind,target,
+                audience,circle,details,state,reason,changed) VALUES(?,?,?,?,?,?,'opportunity',0,?,?,?,?,'',?)""",
+                ((first+i+1,root["goal"],root["actor"],root["seat"],root["name"],NOW+10,
+                  root["audience"],root["circle"],root["details"],"closed" if i%2 else "open",NOW+10)
+                 for i in range(count)))
+        before,rows=sample()
+        self.assertEqual(rows,original)
+        with p.db() as db:
+            source=db.execute("SELECT * FROM org_peer_entries WHERE id=?",(output,)).fetchone()
+            db.executemany("""INSERT INTO org_peer_entries(id,goal,actor,seat,name,created,kind,target,
+                audience,circle,details,state,reason,changed) VALUES(?,?,?,?,?,?,'contribution',?,?,?,?, 'active','',?)""",
+                ((first+count+i+1,source["goal"],source["actor"],source["seat"],source["name"],NOW+10,
+                  first+i+1,source["audience"],source["circle"],source["details"],NOW+10)
+                 for i in range(count)))
+        after,rows=sample()
+        self.assertEqual(rows,original)
+        for (keys,small),(current,large) in zip(before,after):
+            self.assertEqual(keys,current)
+            # Reading root rows is still proportional to the board, but the
+            # older cursor must not aggregate every younger contribution.
+            self.assertLessEqual(large,small+count//6)
+        with p.db() as db:
+            db.execute("DROP INDEX org_peer_references")
+        legacy,rows=sample()
+        self.assertEqual(rows,original)
+        self.assertEqual([r[0] for r in legacy],[r[0] for r in after])
+        with org_store.database(p.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_references'").fetchone())
+        with p.db() as db:
+            org_peers.install(db)
+        self.assertEqual(sample()[1],original)
 
     def test_previous_schema_stale_author_and_closed_history(self):
         self.t.bob.close(self.t.key, grant=self.t.bob.sync()["grant"], operation="retire")

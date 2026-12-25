@@ -832,18 +832,16 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
           remove.onclick=()=>{forget();clearFirst();if(files.length)media.discard(files);};
           head.append(node("strong","",uncertain?"Delivery unconfirmed":"Not sent"),remove);
           row.append(head,node("p","bubble",raw||body));
-          if(files.length){
-            const recover=node("button","quiet","Restore draft");
-            recover.type="button";
-            recover.onclick=()=>{
-              if(busy()||!active?.owner||input.readOnly||input.disabled)return;
-              if(input.value||target||media.list().length)return clearFirst("Send or clear the current draft first.");
-              clearFirst();
-              if(!resume())return hint("Check the previous delivery before restoring this draft.");
-              restore();input.focus();
-            };
-            row.append(recover);
-          }
+          const recover=node("button","quiet","Restore draft");
+          recover.type="button";
+          recover.onclick=()=>{
+            if(busy()||!active?.owner||input.readOnly||input.disabled)return;
+            if(input.value||target||media.list().length)return clearFirst("Send or clear the current draft first.");
+            clearFirst();
+            if(!resume())return hint("Check the previous delivery before restoring this draft.");
+            restore();input.focus();
+          };
+          row.append(recover);
           unsent.set(row,submitted);box.append(row);box.scrollTop=box.scrollHeight;
         }
       },

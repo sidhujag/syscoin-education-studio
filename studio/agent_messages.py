@@ -7,6 +7,12 @@ import time
 from . import agent_arrival, agent_store
 
 
+# The recent mixed-status observation view uses the same source split and
+# timestamp as the local attention projection. No original prose is indexed.
+OBSERVATION_CARD = "coalesce(json_extract(payload,'$.coordination.type'),'')='card.response'"
+OBSERVATION_TIME = "coalesce(json_extract(payload,'$.at'),observed)"
+
+
 def poll(agent, transport, *, groups_after=None, media_previews=None, observe=False):
     """Save only the pointers needed to answer this signed delivery after restart."""
     data = {} if groups_after is None else {"groups_after": groups_after}
@@ -344,6 +350,9 @@ def _store_observations(db,scope,items,*,replay=False):
         PRIMARY KEY(workspace,reference,member,event))""")
     db.execute("""CREATE INDEX IF NOT EXISTS arrival_observations_pending ON arrival_observations
         (workspace,reference,member,pending,event)""")
+    db.execute(f"""CREATE INDEX IF NOT EXISTS arrival_observations_recent ON arrival_observations
+        (workspace,reference,member,({OBSERVATION_CARD}),({OBSERVATION_TIME}),observed,event)
+        WHERE payload IS NOT NULL""")
     now=int(time.time())
     for item in items:
         key=item["id"]
@@ -726,5 +735,14 @@ def consume_observations(agent,ids,*,retain=True):
         args=(*scope,agent_store.encode(ids))
         if db.execute("SELECT count(*) FROM arrival_observations WHERE "+where,args).fetchone()[0]!=len(ids):
             raise ValueError("Choose observations from this placement.")
+        if not retain:
+            from . import agent_memory,agent_observation_turn as attention
+            roots=[]
+            for event,payload in db.execute("SELECT event,payload FROM arrival_observations WHERE "+where,args):
+                if payload:
+                    original=json.loads(payload)
+                    source="studio_callbacks" if original.get("coordination",{}).get("type")=="card.response" else "studio_chat"
+                    roots.append(attention.qualify(source,event,scope,original))
+            agent_memory.forget_observations(db,roots)
         db.execute("UPDATE arrival_observations SET pending=0"+("" if retain else ",payload=NULL")+" WHERE "+where,args)
         return dict(pending=_pending(db,scope),retained=retain)

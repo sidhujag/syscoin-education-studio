@@ -365,13 +365,18 @@ for(const change of ["revision","version","name","scope"])test("Operation blocke
   const {panel,directory,find,pick,button,rows,state,calls}=await mount(t);
   const hit=rows.at(-1);
   hit.version="v1";hit.native=true;
-  await directory();await find();await pick("Read:Dates").click();
-  await button("Open operation").waitFor();
-  if(change==="revision")state.app.revision="r2";
-  if(change==="version")state.tool.version="v2";
-  if(change==="name")state.tool.name="read:dates";
-  if(change==="scope")rows.pop();
-  await button("Open operation").click();
+  await directory();await find();await pick("Read:Dates").waitFor();
+  // Native Open is now explicit on the result. Change the state after
+  // the exact discovery read, at the same resolver boundary as before.
+  state.hook=d=>{
+    if(d.action!=="resolve")return null;
+    if(change==="revision")state.app.revision="r2";
+    if(change==="version")state.tool.version="v2";
+    if(change==="name")state.tool.name="read:dates";
+    if(change==="scope")rows.pop();
+    return null;
+  };
+  await pick("Read:Dates").click();
   await panel.getByText(/changed or is no longer available/).waitFor();
   assert.deepEqual(calls.at(-1),{action:"resolve",app:"north",revision:"r1",tool:"Read:Dates",reference:"opaque-ID",version:"v1"});
   assert.equal(calls.filter(d=>["describe","call"].includes(d.action)).length,0);
@@ -854,4 +859,163 @@ for(const width of [320,1180])for(const move of ["scroll","focus"])test("Find ·
   }finally{resolve?.({syntheticReadFailure:true});}
   assert.equal(calls.filter(d=>d.action==="discover"&&d.query==="sam").length,1);
   assert.ok(!await p.isVisible("#detail"));
+});
+
+for(const [width,height] of [[320,340],[320,240],[1180,300]])for(const mode of ["owned","reader scroll","clipped","newer focus",...(width===320?["small wheel","refocus","untrusted","ctrl-end","ctrl-end boundary","meta-end"]:[])])test("Independent passive contact withdrawal at "+width+"x"+height+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,height,false,true);
+ await p.addStyleTag({content:".ap-panel .ap-hint{font-size:26px!important}.ap-panel .ap-reading{font-size:30px!important;min-height:360px}.ap-panel .ap-btn{font-size:28px!important}"});
+ await directory();await find();await pick("Release helper").press("Enter");
+ await panel.getByText("Current text for tool:1").waitFor();
+ const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+ const small=["small wheel","refocus","untrusted"].includes(mode);
+ await contact.focus();await contact.evaluate((e,gap)=>{const b=e.closest(".ap-scroll");b.scrollTop+=e.getBoundingClientRect().bottom-b.getBoundingClientRect().bottom+gap;},small?10:2);
+ await p.waitForTimeout(100);
+ const placement=el=>el.evaluate(async e=>(await import("/ui.js")).elementPlacement(e));
+ assert.ok((await placement(contact)).full,JSON.stringify(await placement(contact)));
+ if(mode==="reader scroll"||mode==="clipped"){
+   const scroll=await pane.evaluate(e=>e.scrollTop),b=await pane.boundingBox();
+   await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,mode==="clipped"?-24:-10000);
+   await p.waitForFunction(scroll=>document.querySelector(".ap-scroll").scrollTop<scroll,scroll);
+   await p.waitForTimeout(350);const reader=await placement(contact);
+   assert.equal(reader.full,false);
+   assert.equal(reader.visible,mode==="clipped");
+ }
+ const newer=button("Open in Knowledge");
+ if(small){
+   const from=await pane.evaluate(e=>e.scrollTop),b=await pane.boundingBox();
+   if(mode==="untrusted")await pane.evaluate(e=>{e.dispatchEvent(new WheelEvent("wheel",{deltaY:-8,bubbles:true}));e.scrollTop-=8;});
+   else{await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-8);}
+   await p.waitForFunction(from=>document.querySelector(".ap-scroll").scrollTop<from,from);
+   await p.waitForTimeout(350);
+   assert.ok((await placement(contact)).full,JSON.stringify(await placement(contact)));
+   if(mode==="refocus"){await newer.evaluate(e=>e.focus({preventScroll:true}));await contact.evaluate(e=>e.focus({preventScroll:true}));}
+ }
+ let keyMotion=false;
+ if(["ctrl-end","ctrl-end boundary","meta-end"].includes(mode)){
+   if(mode==="ctrl-end boundary"){await pane.evaluate(e=>e.scrollTop=e.scrollHeight);await p.waitForTimeout(100);}
+   const start=await pane.evaluate(e=>e.scrollTop);
+   await p.keyboard.press(mode==="meta-end"?"Meta+End":"Control+End");
+   await p.waitForTimeout(350);
+   const end=await pane.evaluate(e=>e.scrollTop);
+   assert.ok((await placement(contact)).full,JSON.stringify(await placement(contact)));
+   keyMotion=end!==start;
+   if(mode==="ctrl-end"&&process.platform==="linux")assert.ok(keyMotion,"Native Linux Control+End must actually move the pane");
+   if(mode==="ctrl-end boundary")assert.equal(keyMotion,false,"A boundary key does not move the pane");
+   if(process.env.STUDIO_TEST_GEOMETRY)console.log("PASSIVE_KEY",JSON.stringify({width,height,mode,start,end,keyMotion}));
+ }
+ if(mode==="newer focus")await newer.focus();
+ const oldScroll=await pane.evaluate(e=>e.scrollTop);
+ const before=calls.filter(c=>["knowledge","discover"].includes(c.action)).length;
+ state.members.splice(state.members.findIndex(m=>m.id==="sam"),1);await p.clock.fastForward(16000);
+ const notice=panel.getByText("This contact changed. Refresh results.",{exact:true});
+ await notice.waitFor();assert.ok(!await contact.isVisible());assert.equal(calls.filter(c=>["knowledge","discover"].includes(c.action)).length,before);
+ const geo=await notice.evaluate(e=>{const b=e.closest(".ap-scroll").getBoundingClientRect(),r=e.getBoundingClientRect(),range=document.createRange();range.setStart(e.firstChild,e.firstChild.length-1);range.setEnd(e.firstChild,e.firstChild.length);const last=range.getBoundingClientRect();return {height:r.height,available:b.height,visible:Math.min(b.bottom,r.bottom)-Math.max(b.top,r.top),last:last.bottom,bottom:b.bottom,hit:e.contains(document.elementFromPoint((last.left+last.right)/2,(last.top+last.bottom)/2)),focus:e===document.activeElement};});
+ if(process.env.STUDIO_TEST_GEOMETRY)console.log("PASSIVE_CONTACT",JSON.stringify({width,height,mode,geo,oldScroll,newScroll:await pane.evaluate(e=>e.scrollTop)}));
+ if(["owned","refocus","untrusted","ctrl-end boundary"].includes(mode)||["ctrl-end","meta-end"].includes(mode)&&!keyMotion){assert.ok(geo.focus&&geo.hit&&geo.visible>=Math.min(geo.height,geo.available)-1,JSON.stringify(geo));}
+ if(["reader scroll","clipped","small wheel"].includes(mode)||keyMotion){assert.ok(geo.focus);assert.equal(await pane.evaluate(e=>e.scrollTop),oldScroll);}
+ if(mode==="newer focus")assert.ok(await newer.evaluate(e=>e===document.activeElement));
+ assert.ok(!await p.isVisible("#detail"));assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
+});
+
+for(const width of [320,1180])for(const kind of ["app","operation"])test("Native Find · one explicit Open returns to the same result "+kind+" at "+width,async t=>{
+  const {p,panel,directory,find,pick,state,rows,calls,button,search,shot}=await mount(t,width,856);
+  state.app.native=true;
+  state.tool.effect="read";
+  for(const r of rows.filter(x=>["app","operation"].includes(x.kind))){r.native=true;if(r.kind==="operation")r.version="v1";}
+  await directory();await find();
+  const title=kind==="app"?state.app.name:state.tool.name,target=pick(title);
+  await target.waitFor();
+  assert.match(await target.innerText(),new RegExp("Open "+kind));
+  assert.ok(!calls.some(d=>["resolve","describe","tools","call"].includes(d.action)));
+  await target.focus();await target.press("Enter");
+  if(kind==="app")await panel.getByLabel("Find an operation").waitFor();
+  else await panel.getByLabel("Project").waitFor();
+  assert.match(await panel.innerText(),new RegExp(state.app.name));
+  assert.ok(!calls.some(d=>d.action==="call"));
+  assert.equal(calls.filter(d=>d.action==="resolve").length,kind==="operation"?1:0);
+  await shot("native-"+kind);
+  await button("Back").click();await target.waitFor();
+  assert.equal(await search.inputValue(),"release");
+  assert.ok(await target.evaluate(e=>document.activeElement===e));
+});
+
+for(const width of [320,1180])for(const mode of ["native changes","withdrawn","delayed Back"])test("Native Find · exact Open respects current authority and Back "+mode+" at "+width,async t=>{
+  const {p,panel,directory,find,pick,state,rows,calls,button,search}=await mount(t,width,568);
+  const hit=rows.find(r=>r.kind==="operation");hit.native=true;hit.version="v1";
+  state.app.native=true;
+  await directory();await find();const target=pick(hit.title);await target.waitFor();
+  if(mode==="native changes")hit.native=false;
+  if(mode==="withdrawn")rows.splice(rows.indexOf(hit),1);
+  let settle;
+  if(mode==="delayed Back")state.hook=d=>d.action==="resolve"?new Promise(resolve=>{
+    settle=()=>resolve({app:state.app,item:state.tool});
+  }):null;
+  await target.focus();await target.press("Enter");
+  if(mode==="delayed Back"){
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-heading")?.textContent==="Read:Dates");
+    for(let i=0;!settle&&i<40;i++)await p.waitForTimeout(25);
+    assert.ok(settle);
+    await button("Back").click();await target.waitFor();
+    await search.fill("new question");await search.focus();
+    settle();await p.waitForTimeout(150);
+    assert.equal(await search.inputValue(),"new question");
+    assert.ok(await search.evaluate(e=>document.activeElement===e));
+    assert.equal(calls.filter(d=>d.action==="resolve").length,1);
+  }else{
+    await panel.getByText(/changed or is no longer available/).waitFor();
+    assert.equal(calls.filter(d=>d.action==="resolve").length,0);
+    await button("Back to results").click();await search.waitFor();
+    assert.equal(await search.inputValue(),"release");
+  }
+  assert.equal(await panel.getByLabel("Project").count(),0);
+  assert.ok(!calls.some(d=>["call","describe","tools"].includes(d.action)));
+});
+
+for(const [width,scale] of [
+  [320,1],[390,1],[568,1],[1180,1],[320,2],[390,2],[480,2],[520,2],[540,2],[568,2],[1180,2]
+])test("Pass36 passive Find · full native category label at "+width+" text="+scale,async t=>{
+ const {p,panel,directory,calls,search}=await mount(t,width,340);
+ await directory();
+ const filter=panel.getByLabel("Filter results");await filter.waitFor();
+ await filter.selectOption("knowledge");
+ await panel.getByText("Type a word or name to search knowledge.",{exact:true}).waitFor();
+ await panel.locator(".ap-search").evaluate((el,scale)=>{
+   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+   nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ await filter.focus();
+ const info=await filter.evaluate(el=>{
+   const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};};
+   const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");
+   function measure(e,s){
+     const style=getComputedStyle(e);ctx.font=[style.fontStyle,style.fontWeight,style.fontSize,style.fontFamily].join(" ");
+     return ctx.measureText(s).width;
+   }
+   const style=getComputedStyle(el),options=[...el.options].map(o=>({text:o.text,width:measure(el,o.text)}));
+   const input=el.parentElement.querySelector("input"),inputStyle=getComputedStyle(input),icon=el.parentElement.querySelector("svg");
+   const r=el.getBoundingClientRect();
+   return {selected:el.selectedOptions[0].text,value:el.value,font:style.fontSize,select:rect(el),input:rect(input),icon:rect(icon),
+     layout:getComputedStyle(el.parentElement).display,options,
+     available:el.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),
+     placeholderAvailable:input.clientWidth-parseFloat(inputStyle.paddingLeft)-parseFloat(inputStyle.paddingRight),
+     placeholderWidth:measure(input,input.placeholder),focused:el===document.activeElement,
+     hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),visible:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,
+     rootWidth:document.documentElement.scrollWidth};
+ });
+ if(process.env.STUDIO_PASS36_GEOMETRY)console.log("PASS36 FILTER "+JSON.stringify({width,scale,info}));
+ if(process.env.STUDIO_PASS36_CAPTURE&&scale===2)await p.screenshot({path:"/tmp/studio-pass36-find-filter-"+width+"-fixed-text2.png"});
+ assert.equal(info.selected,"Knowledge");assert.equal(info.value,"knowledge");
+ // Native selects expose their selected text through the control, rather
+ // than DOM Range geometry. Measure the actual font and reserve a full
+ // indicator-width for the browser's drop-down arrow.
+ assert.ok(info.options.every(o=>o.width+20<=info.available),JSON.stringify(info));
+ assert.ok(info.focused&&info.hit&&info.visible&&info.select.h>=44&&info.rootWidth===width);
+ assert.ok(info.icon.y>=info.input.y&&info.icon.y+info.icon.h<=info.input.y+info.input.h,"Search icon remains within the search field");
+ // Native typeahead selects Lessons without relying on platform-specific arrow navigation.
+ await p.keyboard.press("l");
+ await panel.getByText("Type a word or name to search lessons.",{exact:true}).waitFor();
+ assert.equal(await filter.inputValue(),"lessons");
+ assert.ok(await filter.evaluate(el=>el===document.activeElement));
+ assert.equal(await search.inputValue(),"");
+ assert.ok(calls.every(c=>c.action==="catalog"),"Only existing synthetic catalog reads; never an operation or contact action");
 });

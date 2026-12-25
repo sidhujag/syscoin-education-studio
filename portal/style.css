@@ -94,7 +94,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  .workspace-goal a{display:inline-flex;align-items:center}
 }
 .map .person{border-radius:10px;padding:8px 12px;min-width:0;width:100%;gap:12px;text-align:left}
-.map .person.leader{border-color:#618e78;background:#1e3930;box-shadow:0 6px 24px #0b151340}
+.map :is(.person.leader,.directory-contact:has(.leader)){border-color:#618e78;background:#1e3930;box-shadow:0 6px 24px #0b151340}
+.map .directory-contact{border-radius:10px}
+.map .directory-contact .person.leader{background:transparent;box-shadow:none}
 .map .leader strong{font-size:18px}
 #branches,.report-list{display:grid;gap:var(--tree-gap);margin-inline-start:var(--tree-indent);padding-inline-start:var(--tree-indent);padding-top:var(--tree-gap);border-inline-start:1px solid var(--tree-line)}
 .report-branch{min-width:0;position:relative}
@@ -125,7 +127,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .initiative .needed{color:var(--mint)}
 .trace{min-width:0;overflow-wrap:anywhere}
 .trace summary{cursor:pointer;color:var(--mint);font-size:14px}
-.trace .answer{white-space:pre-wrap}
+.trace .answer{white-space:pre-wrap;unicode-bidi:plaintext}
 .trace small,.trace code{display:block;margin-top:10px}
 #managed-card{margin:18px 0}
 #managed-card .row{flex-wrap:wrap}
@@ -473,6 +475,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 }
 #messages .read-retry{display:grid;justify-items:center;gap:8px}
 #messages article{width:fit-content;max-width:min(90%,52ch);margin:9px 0 10px}
+@media(any-pointer:coarse){#messages .unsent button{min-width:44px;min-height:44px}}
 .message-head{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);min-height:27px}
 .mine .message-head{justify-content:flex-end}
 .message-head strong{color:#b3d4c5;font-weight:550}
@@ -598,9 +601,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .storyboard ol{margin:0;padding-left:1.4rem}
 .storyboard li::marker{color:var(--mint);font-size:13px}
 .storyboard :is(small,p){margin:0}
-.storyboard li small{text-transform:capitalize}
 .storyboard img{display:block;width:100%;max-width:48rem;aspect-ratio:16/9;border-radius:9px}
 .storyboard .buttons select{width:auto;max-width:100%;font-size:14px;padding:7px 10px;min-height:36px}
+.storyboard .caption-language{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;max-width:100%;overflow-wrap:anywhere}
+.storyboard .caption-language small{flex:none;max-width:100%}
 .storyboard .citation{font-size:14px}
 .storyboard>div:empty,.storyboard>small:empty{display:none}
 #attachments .analyze{display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer}
@@ -714,6 +718,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .review-editor .review-body{padding:var(--inset);overflow:auto;overscroll-behavior:contain;scroll-padding:8px}
 .review-editor form>.buttons{flex:none;margin:0;border-top:1px solid var(--hair);padding:12px var(--inset)}
 .review-editor .learn-message{flex:none;margin:0;padding:8px var(--inset);font-size:14px}
+/* Keep the fixed footer when it fits, but retain a readable body and
+   native outer scrolling when enlarged text or a short screen cannot fit it. */
+.repair-review{overflow:auto;overscroll-behavior:contain;scroll-padding:4px}
+.repair-review .review-body{min-height:min(120px,40dvh);overscroll-behavior:auto}
+.repair-review .learn-message:focus-visible{outline-offset:-2px}
 .review-editor h2{margin:0 0 8px}
 .review-editor :is(input,select,button){min-height:44px}
 .review-body>p,.review-body>small{display:block;margin:8px 0}
@@ -1018,10 +1027,19 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-rail button:focus-visible{outline-color:#82ebbe}
 .directory-contact{display:flex;flex-direction:column;border:1px solid var(--hair);background:var(--surface);border-radius:13px}
 .directory-contact .person{flex:1;border:0}
-.task-jump{display:block;text-align:left;width:calc(100% - 18px);margin:0 9px 9px;border-radius:7px;
- background:#1c352b;border-color:transparent;color:var(--mint);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
- font-size:13px;padding:8px 10px}
-.task-jump:before{content:"↗";margin-right:7px}
+.task-jump{display:flex;align-items:center;gap:7px;text-align:left;width:calc(100% - 18px);margin:0 9px 6px;border-radius:7px;
+ background:#1c352b;border-color:transparent;color:var(--mint);font-weight:500;overflow-wrap:anywhere;
+ font-size:13px;padding:6px 10px}
+.task-jump:before{content:"↗";flex:none}
+@media(any-pointer:coarse){.task-jump{min-height:44px}}
+/* One member card, two native controls. On wide hierarchy rows keep the
+   direct task alongside the identity instead of adding a second row. */
+@media(min-width:751px){
+ .map .directory-contact{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center}
+ .map .directory-contact .copy{display:flex;flex-direction:column}
+ .map .directory-contact .time{align-self:start}
+ .map .directory-contact .task-jump{width:calc(100% - 9px);margin:6px 9px 6px 0}
+}
 #detail .task-shortcut{white-space:pre-line;line-height:1.55;text-align:left}
 @media(min-width:860px){
  #detail.with-rail{--rail-width:222px}

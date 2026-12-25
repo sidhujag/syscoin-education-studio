@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, departmentName, memberRole, matchesMember, avatarInitials, rememberPosition } from "./ui.js";
+import { $, node, text, showProgress, departmentName, memberRole, matchesMember, avatarInitials, rememberPosition, watchReaderScroll } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -679,6 +679,7 @@ function cardState(p){
 }
 function personCard(p,cls=""){
   const card=cardState(p),b=node("button","person "+cls);
+  const taskKey=hasRail()&&card.assignment?.key;
   b.dataset.member=card.id; b.dataset.sector=card.sector;
   const body=node("span","copy");
   body.append(node("strong","",card.name),node("small","",card.role));
@@ -690,7 +691,7 @@ function personCard(p,cls=""){
   const activity=node("span","time"+(card.active?" active":""),card.detail);
   activity.dataset.state=card.status;
   body.append(activity);
-  if(cls&&card.assignment){
+  if(cls&&card.assignment&&!taskKey){
     const task=node("span","person-task",card.assignment.title);
     const label=(card.assignment.active?"Assigned":"Last task")+" · "+card.assignment.when;
     if(card.detail!==label)task.prepend(node("span","person-task-label",label));
@@ -699,7 +700,19 @@ function personCard(p,cls=""){
   if(card.phase)b.dataset.phase=card.phase;
   b.append(avatar(p),body);
   b.onclick=e=>{inspect(card.id);if(!e.detail&&owner())chat.focusComposer();};
-  return b;
+  if(!taskKey)return b;
+  // The same current assignment opens directly from either roster view.
+  const row=node("div","directory-contact"),task=node("button","task-jump");
+  const copy=node("span","",card.assignment.title);
+  const label=(card.assignment.active?"Assigned":"Last task")+" · "+card.assignment.when;
+  if(card.detail!==label)copy.prepend(node("span","person-task-label",label));
+  task.append(copy);task.dataset.taskKey=taskKey;
+  task.title=task.ariaLabel=(card.assignment.active?"Assigned to ":"Last task for ")+card.name+" · "+card.assignment.title;
+  task.onclick=()=>{
+    if(!hasRail()||roster.get(card.id)?.assignment?.key!==taskKey)return;
+    inspect(card.id);tools.tasks(taskKey);
+  };
+  row.append(b,task);return row;
 }
 // The shared manager index is also used by the directory and contact panel.
 function reportBranch(person,ancestors=new Set(),lead=false){
@@ -774,19 +787,7 @@ function directory(){
   const visibleMark=filtered&&!owner()&&!hasRail()?JSON.stringify([people.map(cardState),empty]):null;
   if(visibleMark!==null&&visibleMark===directoryRendered&&$("people").childElementCount)return;
   directoryRendered=null;
-  $("people").replaceChildren(...people.map(p=>{
-    const person=personCard(p);
-    if(!hasRail()||!p.assignment?.key)return person;
-    const row=node("div","directory-contact");
-    const task=node("button","task-jump",p.assignment.title);
-    task.dataset.taskKey=p.assignment.key;
-    task.title=task.ariaLabel=(p.assignment.active?"Assigned to ":"Last task for ")+p.name+" · "+p.assignment.title;
-    task.onclick=()=>{
-      if(!hasRail()||!roster.has(p.id))return;
-      inspect(p.id);tools.tasks(p.assignment.key);
-    };
-    row.append(person,task);return row;
-  }));
+  $("people").replaceChildren(...people.map(p=>personCard(p)));
   if(!people.length)$("people").append(node("p","",empty));
   directoryRendered=visibleMark;
 }
@@ -977,37 +978,8 @@ function viewerSharedControl(){
 // A newer focus choice or a later read does not inherit that gesture.
 function watchViewerSharedScroll(){
   if(owner()||view!=="activity"||$("shared-activity").hidden)return;
-  let intent=null,motion=null,touch=null,viewport=scrollY;
-  const confirm=()=>{
-    const y=scrollY;
-    if(intent&&performance.now()-intent.at>500)intent=null;
-    if(intent&&viewerSharedControl()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
-    viewport=y;
-  };
-  const begin=(e,dir,from=viewport)=>{
-    const row=viewerSharedControl();
-    if(!e.isTrusted||!dir||!row)return;
-    const y=scrollY,end=Math.max(0,document.scrollingElement.scrollHeight-innerHeight);
-    if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
-    // Passive wheel/touch input may arrive just after compositor motion;
-    // a real gesture with no viewport movement is not a request to scroll.
-    intent={row,dir,y:from,at:performance.now()};confirm();
-  };
-  const direction={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
-  const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(e.deltaY));};
-  const key=e=>{if(e.target===viewerSharedControl()&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&Object.hasOwn(direction,e.key))begin(e,direction[e.key]);};
-  const startTouch=e=>{const row=viewerSharedControl();touch=e.isTrusted&&e.touches.length===1&&row?{row,y:e.touches[0].clientY,scroll:viewport}:null;};
-  const moveTouch=e=>{
-    if(!e.isTrusted||!touch||e.touches.length!==1||viewerSharedControl()!==touch.row){touch=null;return;}
-    const y=e.touches[0].clientY;begin(e,Math.sign(touch.y-y),touch.scroll);touch.y=y;touch.scroll=scrollY;
-  };
-  const endTouch=()=>{touch=null;};
-  const moved=e=>{if(e.target!==(motion||intent?.row||touch?.row)){intent=motion=touch=null;}viewport=scrollY;};
-  const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
-  for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],["touchend",endTouch],["touchcancel",endTouch],["focusin",moved]])
-    document.addEventListener(type,fn,options);
-  window.addEventListener("scroll",confirm,options);
-  return {focused(){confirm();return viewerSharedControl()===motion?motion:null;},close(){guard.abort();}};
+  return watchReaderScroll({events:document,scrollEvents:window,focused:viewerSharedControl,
+    position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
 }
 function viewerSharedFocus(scrollFocus){
   const focused=viewerSharedControl();if(!focused)return;
@@ -1188,7 +1160,10 @@ function drawSettings(next){
   const warning="Check the Studio service and its database connection. Independent agents can continue working locally.";
   if(offline&&$("worker-warning").textContent!==warning)text("worker-warning",warning);
   $("media-usage").hidden=!next.media?.bytes;
-  if(next.media)text("media-usage","Chat attachments · "+(next.media.bytes/1048576).toFixed(1)+" of "+next.media.limit/1048576+" MiB");
+  if(next.media){
+    const usage="Chat attachments · "+(next.media.bytes/1048576).toFixed(1)+" of "+next.media.limit/1048576+" MiB";
+    if($("media-usage").textContent!==usage)text("media-usage",usage);
+  }
   hosting.update();
   if($("resources").open)pool.update();
 }

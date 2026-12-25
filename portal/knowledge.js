@@ -37,7 +37,7 @@ function badge(item){
   const release=item.published&&item.status==="untested";
   const state=release?"checked":item.status;
   const status=node("span","kb-status "+state,evidenceLabel(item)||item.scope);
-  status.prepend(icon(state==="contested"||state==="untested"?"question":state==="reference"?"book":"check"));
+  status.prepend(icon(["contested","untested","local"].includes(state)?"question":state==="reference"?"book":"check"));
   tags.append(status,node("span","kb-kind",kindName[item.kind]));
   return tags;
 }

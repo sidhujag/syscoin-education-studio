@@ -9,7 +9,7 @@ import json
 import re
 
 from . import agent_arrival, agent_inference as ai, agent_local, agent_memory, agent_observation_turn as attention, agent_peer_work as work
-from . import agent_store, agent_supervision as supervision, client_expenses, peer_participation as tasks
+from . import agent_store, agent_supervision as supervision, client_expenses, client_json, peer_participation as tasks
 from .agent_decisions import Choices
 from .agent_store import digest, encode, identifier, text
 
@@ -111,6 +111,10 @@ or an empty string in title and your message in text."""
         return guide,dict(type="object",properties=fields,required=list(fields),additionalProperties=False)
 
     def unpack(self, value):
+        # A saved proposal must keep the parser that determined its operation's
+        # arguments. Older unmarked receipts may already own a host request.
+        if value["action"].startswith("use_"):
+            value = dict(value, exact_arguments=True)
         return "Personal board decision.", value
 
 
@@ -668,10 +672,10 @@ def _copies_note(page, title, content):
 
 
 def _request(proposal, page):
-    from .client_provider import _unique
     entry, = (e for e in page["services"] if proposal["action"]=="use_"+e["key"])
     purpose = text(proposal["title"],960).strip()
-    args = json.loads(proposal["text"],object_pairs_hook=_unique)
+    args = json.loads(proposal["text"],object_pairs_hook=client_json.unique,
+                      parse_float=client_json.number if proposal.get("exact_arguments") is True else float)
     if len(purpose)>240 or not isinstance(args,dict):
         raise ValueError("Supply a short public purpose and one object of arguments.")
     agent_store._check(args)

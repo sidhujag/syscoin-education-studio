@@ -1,10 +1,11 @@
-import { $, text, node } from "./ui.js";
+import { $, text, node, elementPlacement } from "./ui.js";
 import { projectAccounts } from "./public.js";
 
 export function resourcePanel({api,visible,expires,members}){
   const fresh=()=>expires()>Date.now();
   // Each resource has an independent revision. Never retry a pairing or reveal in the background.
-  let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingSelector;
+  let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingSelector, readingRefresh;
+  const refresh=$("resource-refresh"),status=$("resource-status");
   const tokenFile=()=>$("inbox-token").files[0];
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
@@ -14,8 +15,8 @@ export function resourcePanel({api,visible,expires,members}){
     saved:result=>{if(inventory)inventory.public=result;}});
   const serviceSlot=()=>$("provider").value;
   function placeStatus(inForm=false){
-    if(inForm)$("compute").append($("resource-status"));
-    else $("resource-refresh").before($("resource-status"));
+    if(inForm)$("compute").append(status);
+    else if(status.nextElementSibling!==refresh)refresh.before(status);
   }
   const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
   function update(){
@@ -281,8 +282,33 @@ export function resourcePanel({api,visible,expires,members}){
     label.tabIndex=-1;label.focus({preventScroll:true});
     return readingSelector;
   }
+  // Refresh is still the same read-only control after success or failure.
+  // Move its keyboard focus to the adjacent status before disabling it;
+  // the first blur releases this particular read even after a return.
+  function parkRefreshFocus(placement){
+    if(!placement||document.activeElement!==refresh)return;
+    status.tabIndex=-1;status.focus({preventScroll:true});
+    if(document.activeElement!==status)return;
+    const guard=new AbortController(),park={guard,owned:true,reveal:placement.full,scroll:scrollY,moved:false};
+    status.addEventListener("blur",()=>park.owned=false,{once:true,signal:guard.signal});
+    window.addEventListener("scroll",()=>{if(scrollY!==park.scroll)park.moved=true;},{passive:true,signal:guard.signal});
+    return readingRefresh=park;
+  }
+  function clearRefreshFocus(){
+    readingRefresh?.guard.abort();readingRefresh=null;
+  }
+  function restoreRefreshFocus(park){
+    if(!park||readingRefresh!==park||!park.owned||document.activeElement!==status||
+       !resourceVisible()||refresh.disabled||!refresh.getClientRects().length)return;
+    refresh.focus({preventScroll:true});
+    if(!park.reveal||document.activeElement!==refresh)return;
+    refresh.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    const r=refresh.getBoundingClientRect(),vp=window.visualViewport,top=vp?.offsetTop||0,bottom=vp?top+vp.height:innerHeight;
+    const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+    if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+  }
   function resetResources(){
-    projects.reset();clearSelectorFocus();
+    projects.reset();clearSelectorFocus();clearRefreshFocus();
     resourceEpoch++;requesting=false;inventory=null;
     placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
@@ -443,14 +469,21 @@ export function resourcePanel({api,visible,expires,members}){
         !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",save:"Replace the saved key for ",
           remove:"Remove the saved key for "})[action]+name+"?"))return;
     const epoch=++resourceEpoch;
+    const placement=!action&&!poll&&document.activeElement===refresh&&elementPlacement(refresh);
     clearTimeout(resourceTimer);hideResources();
     const parked=parkSelectorFocus(poll);
+    if(placement){placeStatus();text("resource-status","Refreshing…");}
+    const readFocus=parkRefreshFocus(placement);
     requesting=true; resourceControls();
     if(parked)parked.scroll=scrollY;
-    if(!poll){
+    if(readFocus)readFocus.scroll=scrollY;
+    if(!poll&&!placement){
       placeStatus();
       text("resource-status",action?"Checking…":"Refreshing…");
     }
+    // Sample the reader's actual viewport before the response changes the
+    // status or collapses/restores the resource body.
+    const captureViewport=()=>{if(readFocus)readFocus.reveal=readFocus.reveal&&!readFocus.moved&&scrollY===readFocus.scroll;};
     try{
       const payload=action?{action,slot,revision:prev.revision}:null;
       function stillSelected(){
@@ -477,6 +510,7 @@ export function resourcePanel({api,visible,expires,members}){
       }else if(action==="save"){payload.value=$("compute-key").value.trim();$("compute-key").value="";}
       const result=await api(action?"resource":"resources",payload);
       if(!resourceVisible()||epoch!==resourceEpoch)return;
+      captureViewport();
       if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
       inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public,registration:result.registration};
       if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
@@ -502,6 +536,7 @@ export function resourcePanel({api,visible,expires,members}){
       if(!poll)text("resource-status",message);
     }catch(e){
       if(epoch!==resourceEpoch||!resourceVisible())return;
+      captureViewport();
       placeStatus();
       const pendingImage=!action&&preparation()?.state==="unconfirmed";
       inventory=null;
@@ -523,8 +558,10 @@ export function resourcePanel({api,visible,expires,members}){
           }
         }
         if(parked&&readingSelector===parked)clearSelectorFocus();
+        restoreRefreshFocus(readFocus);
         nextReport();
       }
+      if(readFocus&&readingRefresh===readFocus)clearRefreshFocus();
     }
   }
   // The toggle event is deferred. Clear the file selection on the closing click.

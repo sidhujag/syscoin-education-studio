@@ -395,6 +395,68 @@ class UnifiedExperience(TestCase):
             found=attention.observations(db,self.agent,["studio_chat"],query="Juniper",limit=12)
             self.assertTrue(any(DM in i["body"].get("text","") for i in found))
 
+    def test_recent_studio_sources_seek_signed_history_without_changing_retained_scope(self):
+        from studio import agent_store
+        dm,_,_=self.seed_shared()
+        self.seed_callback()
+        agent_messages.consume_observations(self.agent,[dm],retain=True)
+        with self.agent.store(write=True) as db:
+            scope=agent_messages._scope(db)
+            message=json.loads(db.execute("SELECT payload FROM arrival_observations WHERE event=?",(dm,)).fetchone()[0])
+            # Old indexless restored image: many current pending observations,
+            # scarce retained items, another placement and discarded originals.
+            db.execute("DROP INDEX IF EXISTS arrival_observations_recent")
+            for i in range(12000):
+                key=10000+i
+                observed=self.live.now-1000-i%5
+                body=dict(message,id=key,at=observed-i%7)
+                if i%7==0:
+                    body.pop("at",None)
+                db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                    (*(scope if i%10 else ("other-workspace",*scope[1:])),key,
+                     agent_store.encode(body) if i%9 else None,observed,1))
+
+        def read(approved,retained=None):
+            with self.agent.store() as db:
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    page=attention.observations(db,self.agent,approved,limit=12,retained=retained)
+                finally:
+                    db.set_progress_handler(None,0)
+                return page,len(ticks)
+
+        def indexed(event=None):
+            with self.agent.store() as db:
+                return (bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations_recent'").fetchone()),
+                        db.execute("SELECT count(*) FROM arrival_observations WHERE event=?",(event,)).fetchone()[0])
+
+        both=["studio_chat","studio_callbacks"]
+        old,work=read(both)
+        callbacks,callback_work=read(["studio_callbacks"])
+        retained,retained_work=read(both,True)
+        self.assertGreater(work,1000)
+        self.assertEqual(indexed(),(False,0))  # Opening old state is read-only.
+        new=self.owner("message",member_id="coordinator",body="Latest signed observation.")["event_id"]
+        with patch.object(agent_messages,"_acknowledge_events",side_effect=RuntimeError("Local rollback")):
+            with self.assertRaises(RuntimeError):
+                self.catch()
+        self.assertEqual(indexed(new),(False,0))
+        self.assertEqual(self.catch(),"caught_up")
+        self.assertEqual(indexed(new),(True,1))
+        now,new_work=read(both)
+        latest=next(i for i in now if i["source_id"]==new)
+        self.assertEqual(now,sorted([*old,latest],key=attention._chronological,reverse=True)[:12])
+        self.assertLess(new_work,work//20)
+        current,callback_now=read(["studio_callbacks"])
+        self.assertEqual(current,callbacks)
+        self.assertLess(callback_now,callback_work//20)
+        current,retained_now=read(both,True)
+        self.assertEqual(current,retained)
+        self.assertLess(retained_now,retained_work+30)
+        self.assertEqual(self.catch(),"caught_up")
+        self.assertEqual(indexed(new),(True,1))
+
     def test_bounded_pending_inbox_matches_all_scoped_sources(self):
         from studio import agent_mailbox,agent_store
         self.seed_shared()
@@ -853,10 +915,129 @@ class UnifiedExperience(TestCase):
         # unrelated private note and the independently sourced mail survive.
         self.agent.consume_observations([next(i["id"] for i in seen if i["source_id"]==dm and i["source"]=="studio_chat")],retain=False)
         self.assertEqual(self.agent.reflections("Unified experience"),[])
+        with self.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE topic='Unified experience'").fetchone())
+            self.assertNotIn(LESSON.encode(),db.serialize())
+        # The actor's discard does not remove the original signed Studio
+        # message or other locally retained sources.
+        signed=agent_messages.events(self.agent,self.transport,after=dm-1)
+        self.assertTrue(any(row["id"]==dm and row["text"]==DM for row in signed["events"]))
         self.assertIn(NOTE,str(self.agent.recall("Maple")))
         self.assertIn(EMAIL,str(self.agent.history("Spruce")))
         self.assertNotIn(DM,str(self.agent.history("Juniper")))
         self.assertFalse(any(x in str(self.team.sent) for x in (CAPTION,UNKNOWN,EMAIL,EMAIL2,NOTE,LESSON)))
+
+    def test_explicit_source_discard_retires_evicted_ancestry_and_exact_work_receipt(self):
+        from studio import agent_memory,agent_recall,agent_local
+        call,sid=self.seed_call()
+        with self.agent.store() as db:
+            item,=attention.observations(db,self.agent,["studio_calls"])
+        source=item["id"]
+        self.agent.consume_observations([source],retain=True)
+        same_phrase_note=self.agent.remember("Independent personal note mentions "+source)
+        # A real completed private decision used the received caption.
+        work=self.agent.goal("Review the private call.",loop=dict(route=ROUTE,effort="low",steps=1,budget_micros=0))
+        def decide(route,prompt,**kw):
+            self.assertIn(CAPTION,prompt)
+            return json.dumps(dict(action="answer",text="The original work reply stays in audit.",next="keep",
+                reflection=dict(topic="",insight="",summary="",importance="normal",used=[],parents=[]))),(30,8)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            self.assertEqual(self.agent.run(goal=work)["state"],"completed")
+            model.assert_called_once()
+        with self.agent.store(write=True) as db:
+            now=agent_local.now()
+            def learn(key,origin,prose):
+                pin=agent_recall.record_pin(db,origin,self.agent)
+                self.assertTrue(pin)
+                agent_memory._remember(db,key,"personal",
+                    dict(topic=key,insight=prose,summary="",importance=2,parents=[],
+                         origins=dict(local_records={origin:pin})),now)
+            learn("first",source,"A first reflection from a received caption.")
+            learn("next","reflection:first","An intermediate reflection from that exact source.")
+            learn("last","reflection:next","A later derived thought survives the working-set eviction.")
+            learn("work-derived",work,"An interpretation of the original private work.")
+            learn("independent",same_phrase_note,"An unrelated working reflection must remain.")
+            agent_memory._evict(db,list(db.execute("SELECT * FROM agent_insights WHERE id IN ('first','next')")))
+            last=db.execute("SELECT parents FROM agent_insights WHERE id='last'").fetchone()
+            self.assertIn(source,json.loads(last[0]))
+            links=agent_memory.iteration_context(db,work,1,_receipt_links=True)
+            self.assertIn(source,links["local_records"])
+            self.assertIn(work,json.loads(db.execute("SELECT origins FROM agent_insights WHERE id='work-derived'").fetchone()[0])["local_records"])
+        cold=Agent(self.slot)
+        cold.consume_observations([source],retain=False)
+        with cold.store() as db:
+            self.assertEqual([row[0] for row in db.execute("SELECT id FROM agent_insights")],["independent"])
+            self.assertNotIn(b"A later derived thought survives",db.serialize())
+            self.assertNotIn(b"An interpretation of the original private work",db.serialize())
+            self.assertIn(b"The original work reply stays in audit.",db.serialize())
+            self.assertTrue(db.execute("SELECT 1 FROM goals WHERE id=? AND state='completed'",(work,)).fetchone())
+        self.assertIn(NOTE,str(cold.recall("Maple")))
+        self.assertTrue(cold.open_observations([same_phrase_note])["items"])
+        self.assertEqual(cold.open_observations([source])["items"],[])
+
+    def test_exact_owner_event_retirement_does_not_match_another_placement(self):
+        from studio import agent_memory,agent_local
+        dm,_,_=self.seed_shared()
+        with self.agent.store(write=True) as db:
+            actual=agent_memory.owner(db)
+            foreign="owner:"+("0"*64)
+            self.assertNotEqual(actual,foreign)
+            item=next(i for i in attention.iter_observations(db,self.agent,["studio_chat"])
+                      if i["source_id"]==dm)
+            # Current signed event origins are numeric within the original
+            # owner placement. A historical different placement may reuse the
+            # same numeric event and is not the current local discard source.
+            for key,scope in (("actual",actual),("foreign",foreign)):
+                agent_memory._remember(db,key,scope,dict(topic=key,insight=key+" learned source",
+                    summary="",importance=2,parents=[],origins=dict(events={str(dm):item["stamp"]})),agent_local.now())
+        self.agent.consume_observations([item["id"]],retain=False)
+        with self.agent.store() as db:
+            self.assertEqual([row[0] for row in db.execute("SELECT id FROM agent_insights")],["foreign"])
+            self.assertNotIn(b"actual learned source",db.serialize())
+            self.assertIn(b"foreign learned source",db.serialize())
+
+    def test_explicit_source_discard_scrubs_pending_lesson_not_model_receipt(self):
+        from studio import agent_iterative,agent_memory
+        call,sid=self.seed_call()
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=1,budget_micros=0,
+            observation_sources=["studio_calls"],observation_wake=True))
+        self.assertEqual(attention.wake(self.agent),"ready")
+        with self.agent.store() as db:
+            goal,=db.execute("SELECT id FROM goals WHERE state='loop_ready'").fetchone()
+            item,=attention.observations(db,self.agent,["studio_calls"])
+        insight="Private pending derived lesson from the original received sentence."
+        def decide(route,prompt,**kw):
+            observation,=json.loads(prompt)["local_observations"]
+            self.assertEqual(observation["id"],item["id"])
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=item["id"],retain=True)],reflection=dict(topic="Pending call lesson",
+                    insight=insight,summary="",importance="high",aspect="lesson",feeling=""))),(30,8)
+        with patch.object(agent_models,"complete",side_effect=decide) as model,patch.object(
+                agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost before checkpoint")):
+            with self.assertRaisesRegex(RuntimeError,"Lost before checkpoint"):
+                self.agent.run(goal=goal)
+            model.assert_called_once()
+        with self.agent.store(write=True) as db:
+            row,=db.execute("SELECT request,data FROM agent_pending_insights").fetchall()
+            before=json.loads(row["data"])
+            self.assertEqual(before["draft"]["insight"],insight)
+            # Unrelated valid source-bound draft stays byte-for-byte intact.
+            note=db.execute("SELECT id,text FROM memories").fetchone()
+            unrelated=json.dumps(dict(scope="personal",draft=dict(topic="Unrelated",insight="Independent draft.",
+                    parents=[],origins=dict(notes={note[0]:agent_memory.digest(note[1])}))))
+            db.execute("INSERT INTO agent_pending_insights(request,data,event) VALUES('independent',?,0)",(unrelated,))
+        cold=Agent(self.slot)
+        cold.consume_observations([item["id"]],retain=False)
+        with cold.store() as db:
+            current=agent_memory.pending(db,row["request"])
+            self.assertEqual(current,dict(before,draft={k:before["draft"][k] for k in ("parents","origins")}))
+            self.assertNotIn(insight.encode(),db.serialize())
+            self.assertEqual(db.execute("SELECT data FROM agent_pending_insights WHERE request='independent'").fetchone()[0],unrelated)
+            self.assertEqual(db.execute("SELECT state FROM agent_model_runs WHERE request_id=?",(row["request"],)).fetchone()[0],"completed")
+        with patch.object(agent_models,"complete") as model:
+            self.assertEqual(cold.run(goal=goal)["state"],"completed")
+            model.assert_not_called()
+        self.assertFalse(cold.reflections("Pending call lesson"))
 
     def test_late_group_correction_withdraws_derived_reflection_without_inference(self):
         room=self.owner("create_group",title="Build review room",members=["coordinator"])["group_id"]
@@ -1038,9 +1219,24 @@ class UnifiedExperience(TestCase):
         chat.leave(chat.get(native),operation="leave-authored-card")
         self.assertFalse(agent_call_memory._own_reply_visible(self.agent,self.transport,item,receipt))
         self.assertEqual(self.agent.open_observations([item["id"]])["items"][0]["card_data"],card["data"])
+        from studio import agent_memory,agent_recall,agent_local
+        direct_id=records[dm]["id"]
+        with self.agent.store(write=True) as db:
+            for source,key in ((item["id"],"card-lesson"),(direct_id,"peer-lesson")):
+                agent_memory._remember(db,key,"personal",dict(topic=key,insight=key+" exact derived source",
+                    summary="",importance=2,parents=[],
+                    origins=dict(local_records={source:agent_recall.record_pin(db,source,self.agent)})),agent_local.now())
         self.agent.consume_observations([item["id"]],retain=False)
         self.assertEqual(chat.receipt("authored-group-card")["event_id"],event)
         self.assertFalse(self.agent.open_observations([item["id"]])["items"])
+        with self.agent.store() as db:
+            self.assertEqual([row[0] for row in db.execute("SELECT id FROM agent_insights")],["peer-lesson"])
+        self.agent.consume_observations([direct_id],retain=False)
+        self.assertEqual(agent_messages.post(self.agent,member,direct,self.transport,
+                                             operation="authored-peer-note")["result"]["event"],dm)
+        self.assertFalse(self.agent.open_observations([direct_id])["items"])
+        with self.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_insights").fetchone())
 
 
 

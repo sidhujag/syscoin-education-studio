@@ -142,7 +142,9 @@ def _call_body(original):
         if body["role"] in ("user_complete","user_partial") and body["end"]==body["start"]:
             body["timing"]="unobserved"
         body["role"]="user"
-    elif body["role"] in ("draft","assistant"):
+    elif body["role"] in ("draft","assistant","draft_partial","draft_provider","draft_interrupted"):
+        from . import agent_call_memory
+        agent_call_memory.output_status(body,body["role"],body["start"],body["end"])
         body.update(role="draft",speech="playback_unconfirmed")
     elif body["role"]=="context":
         body["speech"]="context_sent"
@@ -167,10 +169,12 @@ def _projection(original,source):
     return _call_body(original) if source in _CALL_CHANNELS else _body(original,source)
 
 
-def _shared_source(source):
+def _shared_source(source, *, recent=False):
     # A signed callback is a distinct source even when only chat attention
     # is approved. Never give the same original a different disposition ID.
-    card="coalesce(json_extract(payload,'$.coordination.type'),'')='card.response'"
+    from .agent_messages import OBSERVATION_CARD as card
+    if recent:
+        return f"({card})={int(source=='studio_callbacks')}"
     return card if source=="studio_callbacks" else "NOT ("+card+")"
 
 
@@ -208,12 +212,17 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
             args.append(exact)
         # Split sources before ordering or any bounded recent lookup; an
         # approved callback must not be hidden behind unrelated chat records.
-        where+=" AND "+_shared_source(source)
+        # The mixed-status recent view can seek the source/time expression
+        # index. Keep the existing pending index plan for status-specific
+        # reads, including a large pending archive with very few retained rows.
+        indexed = (recent is not None and pending is None and exact is None and
+                   db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations_recent'").fetchone())
+        where+=" AND "+_shared_source(source,recent=bool(indexed))
         where=" FROM arrival_observations WHERE workspace=? AND reference=? AND member=?"+where
         if count_only:
             yield db.execute("SELECT count(*)"+where,args).fetchone()[0]
             return
-        chronological="coalesce(json_extract(payload,'$.at'),observed)"
+        chronological=events.OBSERVATION_TIME
         if recent is not None and pending is not True and exact is None:
             order=f" ORDER BY {chronological} DESC,observed DESC,event DESC LIMIT ?"
             args.append(recent)
@@ -247,7 +256,7 @@ def _direction(original,source,scope):
         role=original["role"]
         if role in ("user","user_complete","user_partial"):
             return "incoming"
-        if role in ("draft","assistant"):
+        if role in ("draft","assistant","draft_partial","draft_provider","draft_interrupted"):
             return "outgoing"
         return "context"  # Forwarded context is not an authored/played utterance.
     if original.get("kind")=="coordination":
@@ -377,22 +386,31 @@ def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         # placement may change without changing a device-owned source. Fence
         # just those original source pins, not unrelated new observations.
         # Recovery of the original goal restores its durable offer directly.
-        # Filter the goal/standing first, not the actor's entire run archive.
+        # A reviewed approval can reconsider settled sources, not an
+        # unknown call or an unreconciled result still missing its disposition
+        # checkpoint. The same exact current decision rule covers the first
+        # page and later native-read consideration; later steps also require
+        # the original pinned offer. Start with attention goals, not run history.
         from . import agent_local, agent_outcomes
         if agent_outcomes.installed(db):
-            for goal,offer,request in db.execute("""SELECT g.id,l.offer,r.request_id
+            for goal,step,offer,approval,request in db.execute("""SELECT g.id,g.step,l.offer,l.config,r.request_id
                 FROM agent_goal_loops l CROSS JOIN goals g ON g.id=l.goal
                 CROSS JOIN agent_model_steps s ON s.goal=g.id AND s.actor=? AND s.task='iteration'
                 CROSS JOIN agent_model_runs r ON r.actor=s.actor AND r.usage_ref=s.usage_ref
-                WHERE json_extract(l.config,'$.local_attention')=1
-                  AND json_extract(l.config,'$.standing')=?
-                  AND g.step=0 AND l.offer!=''
-                  AND (r.state IN ('unknown','completed') OR
-                       (r.state='failed' AND coalesce(r.cost,r.reserve)>0))""",
+                WHERE json_extract(l.config,'$.local_attention')=1 AND l.offer!=''
+                  AND (g.step=0 OR (g.step>0 AND g.phase='iterate'))
+                  AND (r.state='unknown' OR (r.state='completed' AND r.reconciled IS NULL)
+                       OR (json_extract(l.config,'$.standing')=? AND (r.state='completed' OR
+                            (r.state='failed' AND coalesce(r.cost,r.reserve)>0))))""",
                 (agent.actor,saved["generation"])):
-                if request!=agent_local.decision_key(agent.identity,goal,0):
+                if request!=agent_local.decision_key(agent.identity,goal,step):
                     continue
                 if page:=json.loads(offer).get("local_observations"):
+                    if step:
+                        original=json.loads(approval)
+                        if (page!=original.get("attention_pin")
+                                or agent_store.digest(page)!=original.get("attention_page")):
+                            continue
                     exposed.update(agent_store.digest(item) for item in page["items"])
     def split(page):
         items=page["items"]
@@ -438,6 +456,15 @@ def considered(db,config,page):
 def offer(db,agent,config,*,byte_limit=_MAX_BYTES):
     """Resolve only the exact page chosen for this private attention goal."""
     wanted=config.get("attention_page")
+    if bound:=config.get("attention_pin"):
+        # A continuation reopens its own already considered source, not a
+        # fresh scheduler page or another agent's observation.
+        if wanted!=agent_store.digest(bound) or not current(db,agent,bound,pending=True):
+            return None
+        try:
+            return restore(db,agent,bound)
+        except (ValueError,KeyError,TypeError):
+            return None
     return next((page for page in _affordable_pages(db,agent,config,byte_limit=byte_limit)
                  if wanted==agent_store.digest(pin(page))),None)
 
@@ -517,11 +544,17 @@ def apply(db,agent,page,value):
     if not current(db,agent,page):
         raise ValueError("The original local observation scope changed.")
     offered={item["id"]:item for item in page["items"]}
+    discarded=[]
     for entry in dispositions(offered,value):
         item=offered[entry["id"]]
         if not open_observation(db,agent,item,pending=True):
             continue
         _dispose(db,agent,item,entry["retain"])
+        if not entry["retain"]:
+            discarded.append(item["id"])
+    if discarded:
+        from . import agent_memory
+        agent_memory.forget_observations(db,discarded)
 
 
 def _dispose(db,agent,item,retain,*,discard_retained=False):
@@ -644,12 +677,15 @@ def consume(agent,ids,*,retain=True):
             raise ValueError("Choose current local observations.")
         for item in items:
             _dispose(db,agent,item,retain,discard_retained=not retain)
+        if not retain:
+            from . import agent_memory
+            agent_memory.forget_observations(db,ids)
         pending=_pending_count(db,agent,dict(observation_sources=list(SOURCES)))
         return dict(pending=pending,retained=retain)
 
 
-def plan(db,agent,route,generation,*,automatic=False):
-    """Only count/standing pin may enter the existing board choice."""
+def _plan(db,agent,route,generation,*,automatic=False):
+    """Return the current allocation and its exact local page pin."""
     from . import agent_iterative as loop
     saved=loop._standing(db)
     if not saved or saved["config"]=="null":
@@ -666,11 +702,26 @@ def plan(db,agent,route,generation,*,automatic=False):
     # An unresolved allocation for this exact current standing placement
     # must settle first. Old retired seats do not block.
     scope_key=agent_store.encode(list(placement))
-    prior="""SELECT g.id,g.step,g.state,g.lease,g.deadline,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
+    prior="""SELECT g.id,g.step,g.state,g.lease,g.deadline,l.offer,l.config FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
        WHERE json_extract(l.config,'$.local_attention')=1 AND json_extract(l.config,'$.standing')=?
        AND json_extract(l.config,'$.attention_scope')=? AND """
     keys=(saved["generation"],scope_key)
     for goal in db.execute(prior+"g.state NOT IN ('completed','help','failed')",keys):
+        # A continuation that already committed its first exact exposure
+        # may later be held or unknown. Its original source stays fenced;
+        # unrelated new pages need not wait for explicit reconciliation.
+        if goal["state"] in ("held","unknown") and goal["step"]>0:
+            from . import agent_local
+            config=json.loads(goal["config"])
+            bound=config.get("attention_pin")
+            if (bound and config["attention_page"]==agent_store.digest(bound)
+                    and (not goal["lease"] or goal["deadline"]<=agent_local.now())):
+                stamps=[agent_store.digest(item) for item in bound["items"]]
+                count=db.execute("""SELECT count(*) FROM agent_attention_considered
+                    WHERE generation=? AND scope=? AND stamp IN (SELECT value FROM json_each(?))""",
+                    (saved["generation"],scope_key,agent_store.encode(stamps))).fetchone()[0]
+                if count==len(stamps):
+                    continue
         # A known failed original attention receipt no longer represents
         # an unresolved allocation. Leave its goal for explicit recovery;
         # only the later independent page may be chosen by this standing
@@ -705,32 +756,47 @@ def plan(db,agent,route,generation,*,automatic=False):
     for page in _affordable_pages(db,agent,base):
         if automatic and not any(_wake_status(db,agent,item,quiet_intents)=="eligible" for item in page["items"]):
             continue
-        fingerprint=agent_store.digest(pin(page))
+        bound=pin(page)
+        fingerprint=agent_store.digest(bound)
         if db.execute(prior+"json_extract(l.config,'$.attention_page')=? AND g.reason!=?",(*keys,fingerprint,QUIET_REASON)).fetchone():
             continue
-        return dict(generation=saved["generation"],route=route,scope=page["scope"],page=fingerprint,
-                    source=page["source"],count=len(page["items"]))
+        return (dict(generation=saved["generation"],route=route,scope=page["scope"],page=fingerprint,
+                     source=page["source"],count=len(page["items"])),bound)
+
+
+def plan(db,agent,route,generation,*,automatic=False):
+    """Only count/standing pin may enter the existing board choice."""
+    if allocation:=_plan(db,agent,route,generation,automatic=automatic):
+        return allocation[0]
 
 
 def queue(db,agent,run,key,*,automatic=False):
     """Chosen local action in an existing decision's settlement transaction."""
     from . import agent_iterative as loop
     old=run.get("attention")
-    fresh=plan(db,agent,run["route"],run["generation"],automatic=automatic) if old else None
-    if not fresh or any(old[k]!=fresh[k] for k in ("generation","scope","route","page")):
+    allocation=_plan(db,agent,run["route"],run["generation"],automatic=automatic) if old else None
+    if not allocation:
+        return None
+    fresh,bound=allocation
+    if any(old[k]!=fresh[k] for k in ("generation","scope","route","page")):
         return None
     if old.get("source",fresh["source"])!=fresh["source"]:
         return None
     base=json.loads(loop._standing(db)["config"])
-    # One model decision, and at most one signed own-delivery change
-    # within the same current local allowance. No other tool/public scope.
+    # A plain consideration is one decision. An explicitly granted native
+    # app continuation uses the same standing steps and budget, only if
+    # selected by the model. The isolated replyable email page stays plain.
     spec=dict(route=run["route"],effort=run["effort"],steps=1,budget_micros=base["budget_micros"],
               observation_sources=base["observation_sources"])
     from . import agent_studio_turn
-    if ("changes" in agent_studio_turn.capabilities(base) and base["steps"]>=2
+    caps=agent_studio_turn.capabilities(base)
+    if ("changes" in caps and base["steps"]>=2
             and base.get("studio_scope")==agent_studio_turn.scope(db)
             and "studio_chat" in sources(base)):
         spec.update(steps=2,studio_actions=["channels","changes"])
+    if ("apps" in caps and base["steps"]>=3 and fresh["source"]=="mixed"
+            and base.get("studio_scope")==agent_studio_turn.scope(db)):
+        spec.update(steps=base["steps"],studio_actions=[*spec.get("studio_actions",[]),"apps"])
     try:
         config=loop.resolve(db,agent.actor,client_expenses.objective_id(OBJECTIVE),spec)
     except ValueError:
@@ -741,6 +807,10 @@ def queue(db,agent,run,key,*,automatic=False):
                   attention_source=fresh["source"])
     if automatic:
         config["attention_automatic"]=True
+    if "apps" in spec.get("studio_actions",[]):
+        if not current(db,agent,bound,pending=True):
+            return None
+        config["attention_pin"]=bound
     return loop.create_local_goal(db,agent,config,OBJECTIVE,"attention:"+agent_store.digest(key))
 
 

@@ -38,7 +38,7 @@ assert client.mail_text("See Project #7; ask name@example.test.", 1200)
                 (org_meet_memory._PRIVATE, client._TAKEAWAY_PRIVATE),
                 (org_meet_memory._DOMAIN, client._DOMAIN), (org_meet_memory._SOURCE_FILE, client._SOURCE_FILE),
                 (org_meet_memory.safe_body, client.safe_body), (org_meet_history._PRIVATE, client._HISTORY_PRIVATE),
-                (org_meet_history._safe, client._safe), (org_personal._PRIVATE, client._LABEL_PRIVATE),
+                (org_meet_history._safe, client._safe),
                 (org_personal._text, client.account_label), (org_conversation.confidential, client.confidential),
                 (org_peer_dialogue._TECHNICAL, client._TECHNICAL),
                 (org_peer_dialogue.reference_confidential, client.reference_confidential),

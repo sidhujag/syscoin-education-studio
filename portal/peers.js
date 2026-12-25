@@ -1,4 +1,4 @@
-import { $, node, showProgress, evidenceLabels, button, countLabel as count, localTimestamp as stamp } from "./ui.js";
+import { $, node, showProgress, evidenceLabels, button, operatorGroupEvidence, countLabel as count, localTimestamp as stamp } from "./ui.js";
 import { dollars } from "./learning.js";
 
 const results={pass:"Check passed",fail:"Check failed",used:"Used",rejected:"Rejected",stopped:"Stopped using"};
@@ -18,9 +18,9 @@ function record(item,library){
   if(item.review){
     line.push(count(item.review.reviews_left,"approval")+" left");
   }else if(method&&item.published!==false)line.push((item.local_checks>item.checks||item.local_uses>item.uses)?
-    count(item.local_checks,"check")+" · "+count(item.local_uses,"reuse")+" including team":
-    count(item.checks,"validator")+" · "+count(item.uses,"user"));
-  if(evidence)line.push(item.independent?"Independent":"Not independent");
+    "All member reports: "+count(item.local_checks,"check")+" · "+count(item.local_uses,"reuse"):
+    operatorGroupEvidence(item.checks,item.uses));
+  if(evidence)line.push(item.independent?"Other operator":"Operator independence unconfirmed");
   head.append(node("small","",line.filter(Boolean).join(" · ")));
   if(method&&item.state==="active"&&item.contested)head.classList.add("peer-flag");
   entry.append(head,node("p","peer-text",item.body));
@@ -43,7 +43,7 @@ function record(item,library){
   if(method){
     fact("Source",item.source);
     if(item.local_checks>item.checks||item.local_uses>item.uses)
-      fact("Independent operators",count(item.checks,"validator")+" · "+count(item.uses,"user"));
+      fact("Other operator groups",item.checks+" checked · "+item.uses+" used");
     fact("Assessment",item.reason);
     if(library&&item.state==="active"&&item.audience==="studio"&&methods[item.format]){
       entry.append(button("View evidence",()=>library((item.format==="recipe"?"method":item.format)+":"+item.id),"quiet"));

@@ -178,13 +178,13 @@ def _knowledge(db, scope, signed, data, *, vector=None):
     return dict(use=event,notes=notes)
 
 
-def _can_review(db, scope, row):
+def _can_review(db, scope, row, *, members=None):
     # Historical access never transfers to a new manager. Recheck both ends.
     if scope is None or scope.owner:
         return bool(scope and scope.owner)
     return (scope.seat(scope.actor).key==json.loads(row["supervisors"]).get(scope.actor)
             and scope.seat(row["actor"]) and scope.actor in {m["id"] for m in
-                org_roster._lineage(db,row["actor"])[1:]})
+                org_roster._lineage(db,row["actor"],members=members)[1:]})
 
 
 def _reviewer(db, now, actor):
@@ -251,7 +251,7 @@ def _current_overview(db, view, members):
     for member in members:
         if member == view.actor or not view.eligible_seat(member):
             continue
-        if not any(p["id"] == view.actor for p in org_roster._lineage(db, member)[1:]):
+        if not any(p["id"] == view.actor for p in org_roster._lineage(db, member,members=view._members)[1:]):
             continue
         for resource in _RESOURCES:
             limit = _limit(db, member, resource)
@@ -273,7 +273,7 @@ def _current_overview(db, view, members):
                 WHERE actor=? AND resource=? AND binding=? AND at>? AND at<=?
                 AND EXISTS (SELECT 1 FROM json_each(supervisors) WHERE key=? AND value=?)))""",
                 (head[0] if head else None,member,resource,binding,view.now-86400,view.now,view.actor,manager.key)).fetchone()
-            if row and _can_review(db, view, row):
+            if row and _can_review(db, view, row,members=view._members):
                 active[(member,resource)] = binding, limit
                 rows.append(_summary(view,row,active))
     return dict(events=sorted(rows,key=lambda r:r["id"],reverse=True),before=0)
@@ -314,7 +314,7 @@ def overview(db, actor, now, *, before=0, current=None):
         args.extend((actor,view.seat(actor).key))
     for row in db.execute(f"""SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors
             FROM {source} WHERE """+where+" ORDER BY id DESC",args):
-        if _can_review(db,view,row):
+        if _can_review(db,view,row,members=view._members):
             if len(entries)==16:
                 return dict(events=entries,before=entries[-1]["id"])
             entries.append(_summary(view,row,active))

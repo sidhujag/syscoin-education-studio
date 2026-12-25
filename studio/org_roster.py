@@ -127,13 +127,14 @@ def upgrade(db):
         """)
 
 
-def _lineage(db, member_id):
-    """Return the active path up to the coordinator. Reject stale or cyclic paths."""
+def _lineage(db, member_id, *, members=None):
+    """Return the active path up to the coordinator, optionally from the current read snapshot."""
     if not isinstance(member_id, str):
         raise ValueError("Choose an active team member.")
     chain, seen = [], set()
     while len(chain) <= MAX_DEPTH and member_id not in seen:
-        row = db.execute("SELECT * FROM org_members WHERE id=? AND active=1", (member_id,)).fetchone()
+        row = (db.execute("SELECT * FROM org_members WHERE id=? AND active=1", (member_id,)).fetchone()
+               if members is None else members.get(member_id))
         if row is None:
             raise ValueError("Choose an active team member.")
         if chain and (row["rank"] == "staff" or

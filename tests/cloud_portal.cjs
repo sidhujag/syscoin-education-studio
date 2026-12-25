@@ -13515,6 +13515,65 @@ for(const width of [320,1180])test("Research assignment · stale edit stays read
   assert.deepEqual(posts.map(r=>r.op),["research-preview"]);
 });
 
+
+for(const [width,height,nextWidth,nextHeight,scale,mode="stationary"] of [[1180,340,320,240,1],[320,340,1180,240,1],[320,340,568,300,2],
+ ...["wheel before","wheel after","raw before","raw after","offscreen","tab","resize return"].map(mode=>[320,340,1180,240,1,mode]),[320,340,568,300,1,"boundary after"],
+ [320,340,568,300,2,"wheel before"]])
+test("Research preview keyboard reader · pending native resize "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight+" text="+scale,async t=>{
+ const {p,posts,pane,reason,check,busy,geometry,begin,wheel,complete,resultPlacement}=await researchPreviewReaderFixture(t,width,height);
+ if(scale===2)await pane.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const {initial,parked}=await begin(mode);
+ await pane.evaluate(el=>{window.pendingCheckReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this))pendingCheckReveals.push(this.textContent.slice(0,40));return native.apply(this,args);};});
+ if(mode==="wheel before")await wheel(-120);
+ if(mode==="raw before"){await pane.evaluate(el=>el.scrollTop-=40);await p.waitForTimeout(150);assert.ok((await geometry()).y<parked.y);}
+ await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+ const rotated=await geometry();assert.ok(await busy.evaluate(el=>el===document.activeElement));assert.equal(await busy.evaluate(el=>el.tabIndex),0);
+ if(["wheel before","raw before","offscreen"].includes(mode))assert.deepEqual(await p.evaluate(()=>pendingCheckReveals),[]);
+ else assert.ok(rotated.full&&rotated.hit,JSON.stringify(rotated));
+ if(mode==="wheel after")await wheel(-120);
+ if(mode==="raw after")await pane.evaluate(el=>el.scrollTop-=120);
+ if(mode==="boundary after"){
+   assert.equal(rotated.y,rotated.max);await wheel(10000,false);
+   assert.equal((await geometry()).y,rotated.y);
+ }
+ let newer;
+ if(mode==="tab"){await p.keyboard.press("Tab");assert.ok(await busy.evaluate(el=>el!==document.activeElement));newer=await p.evaluateHandle(()=>document.activeElement);}
+ if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);const stayed=await geometry();assert.ok(stayed.full&&stayed.hit,JSON.stringify(stayed));}
+ if(mode!=="tab"){await p.keyboard.press("Enter");assert.equal(posts.length,1);}
+ const chosen=await geometry(),revealsAtChoice=await p.evaluate(()=>pendingCheckReveals.length);
+ const reasonBefore=await reason.boundingBox();
+ const result=await complete("stationary"),after=await geometry(),shown=await resultPlacement(result);
+ console.log("RESEARCH_PENDING_RESIZE",JSON.stringify({width,nextWidth,scale,mode,initial,parked,rotated,chosen,after,shown,revealsAtChoice,reveals:await p.evaluate(()=>pendingCheckReveals)}));
+ if(mode==="tab"){
+   assert.ok(await newer.evaluate(el=>el===document.activeElement));assert.equal(after.y,Math.min(chosen.y,after.max));
+   assert.equal(await p.evaluate(()=>pendingCheckReveals.length),revealsAtChoice);
+ }else if(["wheel before","wheel after","raw before","raw after","offscreen"].includes(mode)){
+   assert.ok(await check.evaluate(el=>el===document.activeElement));
+   if(mode==="wheel before"&&scale===2){
+     // After native resize clamped to the end, insertion above the
+     // unchanged Reason may retain its actual reading anchor at the new end.
+     const reasonAfter=await reason.boundingBox();assert.equal(after.y,after.max);assert.equal(chosen.y,chosen.max);
+     assert.ok(Math.abs(reasonAfter.y-reasonBefore.y)<=1,JSON.stringify({reasonBefore,reasonAfter}));
+   }else assert.equal(after.y,Math.min(chosen.y,after.max));
+   assert.equal(await p.evaluate(()=>pendingCheckReveals.length),revealsAtChoice);
+ }else{
+   assert.ok(await check.evaluate(el=>el===document.activeElement));assert.equal(await check.evaluate(el=>el.tabIndex),0);
+   if(shown.bottom-shown.top<=shown.paneBottom-shown.paneTop)assert.ok(shown.hit&&shown.top>=shown.paneTop&&shown.bottom<=shown.paneBottom,JSON.stringify(shown));
+   else{
+     // The expanded result can physically exceed the reading pane. Its
+     // first readable line must be exposed and native wheel reaches the tail.
+     const readable=await result.evaluate(el=>{const box=el.closest("[role=status]"),clip=el.closest(".review-body").getBoundingClientRect(),walk=document.createTreeWalker(box,NodeFilter.SHOW_TEXT),ranges=[];
+       for(let n=walk.nextNode();n;n=walk.nextNode()){const r=document.createRange();r.selectNodeContents(n);ranges.push(...r.getClientRects());}
+       return ranges.some(r=>r.width&&r.height&&r.top>=clip.top&&r.bottom<=clip.bottom&&box.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));});
+     assert.ok(readable,JSON.stringify(shown));
+     const b=await pane.boundingBox(),from=after.y;await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,Math.ceil(shown.bottom-shown.paneBottom)+8);
+     await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop>y,from);await p.waitForTimeout(150);
+     const tail=await resultPlacement(result);assert.ok(tail.hit&&tail.bottom<=tail.paneBottom+.5,JSON.stringify(tail));
+   }
+ }
+ assert.equal(posts.length,1);
+});
+
 for(const width of [320,1180])test("Earlier research amendment · clarify evidence, retry and retain target at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;

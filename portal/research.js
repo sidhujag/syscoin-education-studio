@@ -222,10 +222,16 @@ function runPreview({api,form,fields,evidence,item,decision,registry,current,cha
     const reader=watchReaderScroll({events:form,scrollEvents:pane,
       focused:()=>follow&&document.activeElement===owner?owner:null,position:()=>pane.scrollTop,limit});
     const remember=()=>{
-      const y=pane.scrollTop,next=layout(),max=limit();
-      const boundary=next!==size&&Math.abs(y-max)<=1&&(scroll>max||Math.abs(scroll-end)<=1);
+      const y=pane.scrollTop,next=layout(),max=limit(),resized=next!==size;
+      const boundary=resized&&Math.abs(y-max)<=1&&(scroll>max||Math.abs(scroll-end)<=1);
       follow=follow&&(y===scroll||boundary)&&!reader.snapshot();
-      scroll=y;size=next;end=max;
+      // The still-focused native button can move out of the reading pane
+      // during a resize. Keep the pending check readable without replacing
+      // its native keyboard focus or following a newer reader choice.
+      if(resized&&follow&&owner===check&&document.activeElement===check&&!elementPlacement(check)?.full){
+        check.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});reader.reset();
+      }
+      scroll=pane.scrollTop;size=layout();end=limit();
     };
     window.addEventListener("resize",()=>{if(layout()!==size)remember();},options);
     pane.addEventListener("scroll",()=>{if(layout()===size&&pane.scrollTop!==scroll)remember();},options);

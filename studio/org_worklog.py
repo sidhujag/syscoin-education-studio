@@ -49,15 +49,27 @@ def _candidates(scope, before, *, public):
     cursor = ""
     if before:
         params["at"], params["key"] = before
-        cursor = "WHERE (earliest,sort_key)<(:at,:key)"
-    rows = scope.db.execute(f"""WITH outputs AS (
-            SELECT target,max(max(created,changed)) AS stamp FROM org_peer_entries
-            WHERE goal=:goal AND kind='contribution' GROUP BY target),
-        ranked AS (SELECT e.id,e.actor,e.seat,e.state,{key} AS sort_key,
-            max(e.created,e.changed) AS earliest, max(e.created,e.changed,{history},coalesce(o.stamp,0)) AS updated
-            FROM org_peer_entries e LEFT JOIN outputs o ON o.target=e.id
-            WHERE e.goal=:goal AND e.kind='opportunity' AND e.state IN ('open','claimed','closed') {audience})
-        SELECT id,actor,seat,state,updated,sort_key FROM ranked {cursor} ORDER BY updated DESC,sort_key DESC""", params)
+        cursor = f"AND (max(e.created,e.changed),{key})<(:at,:key)"
+    # Rank only outputs belonging to roots inside the cursor. The existing
+    # target index makes this an exact seek instead of materializing every
+    # contribution in the shared goal before excluding younger roots.
+    prefix = join = ""
+    if scope.db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='org_peer_references'").fetchone():
+        outputs = """coalesce((SELECT max(max(r.created,r.changed))
+            FROM org_peer_entries r INDEXED BY org_peer_references
+            WHERE r.goal=e.goal AND r.kind='contribution' AND r.target=e.id),0)"""
+    else:
+        # Older read-only workspace images can lack the target index. Keep a
+        # single aggregate there rather than repeatedly scanning their history.
+        prefix = """WITH outputs AS (SELECT target,max(max(created,changed)) AS stamp
+            FROM org_peer_entries WHERE goal=:goal AND kind='contribution' GROUP BY target)"""
+        join = "LEFT JOIN outputs o ON o.target=e.id"
+        outputs = "coalesce(o.stamp,0)"
+    rows = scope.db.execute(f"""{prefix} SELECT e.id,e.actor,e.seat,e.state,
+        max(e.created,e.changed,{history},{outputs}) AS updated,{key} AS sort_key
+        FROM org_peer_entries e {join} WHERE e.goal=:goal AND e.kind='opportunity'
+        AND e.state IN ('open','claimed','closed') {audience} {cursor}
+        ORDER BY updated DESC,sort_key DESC""", params)
     for ref, actor, seat, state, stamp, sort_key in rows:
         # A transfer invalidates open work, but the owner keeps closed history.
         if (state == "closed" or scope.current(actor, seat) or scope.historical(actor, seat)

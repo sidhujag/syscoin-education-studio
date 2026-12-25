@@ -133,31 +133,36 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   }
   // An offscreen keyboard selection is not the record the reader is
   // looking at. Retain a unique, actually visible, unchanged head only.
-  function readingMarker(prior){
-    const clip=readingClip(),r=prior.getBoundingClientRect();
-    if(r.bottom>clip.top&&r.top<clip.bottom)return;
-    const rows=[...list.querySelectorAll("button[data-thread]")];
+  function readingMarkers(prior){
+    const clip=readingClip(),r=prior?.getBoundingClientRect();
+    // Preserve the existing deliberate clipped-row behavior. When focus is
+    // outside the list, the visible metadata itself owns the reading point.
+    if(r&&r.bottom>clip.top&&r.top<clip.bottom)return [];
+    const rows=[...list.querySelectorAll("button[data-thread]")],markers=[];
     for(const row of rows){
       const b=row.getBoundingClientRect(),top=Math.max(b.top,clip.top),bottom=Math.min(b.bottom,clip.bottom),
         left=Math.max(b.left,clip.left),right=Math.min(b.right,clip.right);
       if(top>=bottom||left>=right||!row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))continue;
       const thread=row.dataset.thread,key=readingMarks.get(row);
-      if(key!==undefined&&rows.filter(el=>el.dataset.thread===thread).length===1)return {thread,key,top:b.top};
+      if(key!==undefined&&rows.filter(el=>el.dataset.thread===thread).length===1)markers.push({thread,key,top:b.top});
+    }
+    return markers;
+  }
+  function restoreReadingMarker(rows,markers){
+    for(const anchor of markers){
+      const matches=rows.filter(row=>row.dataset.thread===anchor.thread);
+      if(matches.length!==1||readingMarks.get(matches[0])!==anchor.key)continue;
+      const delta=matches[0].getBoundingClientRect().top-anchor.top;
+      if(Math.abs(delta)>1)list.scrollTop+=delta;
+      return;
     }
   }
-  function restoreReadingMarker(rows,anchor){
-    if(!anchor)return;
-    const matches=rows.filter(row=>row.dataset.thread===anchor.thread);
-    if(matches.length!==1||readingMarks.get(matches[0])!==anchor.key)return;
-    const delta=matches[0].getBoundingClientRect().top-anchor.top;
-    if(Math.abs(delta)>1)list.scrollTop+=delta;
-  }
   function render(total){
-    const prior=list.contains(document.activeElement)?document.activeElement:null;
+    const active=document.activeElement,prior=list.contains(active)?active:null;
     const focused=prior?.dataset.thread,wasVisible=prior&&fullyVisible(prior);
     const scroll=dialog.open?list.scrollTop:0,outer=dialog.open?dialog.scrollTop:0;
     // At the very top, new unread heads should remain available immediately.
-    const marker=focused&&!wasVisible&&scroll>0?readingMarker(prior):null;
+    const markers=dialog.open&&!wasVisible&&scroll>0?readingMarkers(prior):[];
     unread?.(total,current);
     for(const id of ["work-count","team-count","inbox-count"]){
       $(id).hidden=!total;text(id,total>99?"99+":total||"");
@@ -197,8 +202,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       const target=rows.find(b=>b.dataset.thread===focused)||$("inbox-close");
       target.focus({preventScroll:true});
       if(wasVisible)reveal(target);
-      else if(document.activeElement===target)restoreReadingMarker(rows,marker);
-    }
+      else if(document.activeElement===target)restoreReadingMarker(rows,markers);
+    }else if(!prior&&dialog.open&&document.activeElement===active)restoreReadingMarker(rows,markers);
   }
   function seen(){
     presence();

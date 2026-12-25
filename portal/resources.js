@@ -4,7 +4,7 @@ import { projectAccounts } from "./public.js";
 export function resourcePanel({api,visible,expires,members}){
   const fresh=()=>expires()>Date.now();
   // Each resource has an independent revision. Never retry a pairing or reveal in the background.
-  let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer;
+  let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingSelector;
   const tokenFile=()=>$("inbox-token").files[0];
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
@@ -261,8 +261,28 @@ export function resourcePanel({api,visible,expires,members}){
     $("pairing").hidden=$("compute-secret").hidden=$("compute-hide").hidden=true;
     text("enrollment","");text("compute-secret","");
   }
+  const visibleControl=el=>{
+    const r=el.getBoundingClientRect();return r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1;
+  };
+  function clearSelectorFocus(){
+    if(!readingSelector)return;
+    const {label,tabIndex}=readingSelector;
+    if(tabIndex===null)label.removeAttribute("tabindex");else label.setAttribute("tabindex",tabIndex);
+    readingSelector=null;
+  }
+  function parkSelectorFocus(poll){
+    const control=document.activeElement;
+    if(!poll||![$("server"),$("provider")].includes(control)||control.disabled||!control.getClientRects().length)return;
+    const label=control.labels[0];
+    if(!label)return;
+    // A disabled native select loses focus. Park beside it, not on a
+    // different action, so a later click or Tab can release ownership.
+    readingSelector={control,label,value:control.value,visible:visibleControl(control),tabIndex:label.getAttribute("tabindex")};
+    label.tabIndex=-1;label.focus({preventScroll:true});
+    return readingSelector;
+  }
   function resetResources(){
-    projects.reset();
+    projects.reset();clearSelectorFocus();
     resourceEpoch++;requesting=false;inventory=null;
     placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
@@ -424,7 +444,9 @@ export function resourcePanel({api,visible,expires,members}){
           remove:"Remove the saved key for "})[action]+name+"?"))return;
     const epoch=++resourceEpoch;
     clearTimeout(resourceTimer);hideResources();
+    const parked=parkSelectorFocus(poll);
     requesting=true; resourceControls();
+    if(parked)parked.scroll=scrollY;
     if(!poll){
       placeStatus();
       text("resource-status",action?"Checking…":"Refreshing…");
@@ -487,7 +509,21 @@ export function resourcePanel({api,visible,expires,members}){
         e.status?e.message:"No confirmation. Refresh before trying again.");
     }finally{
       if(epoch===resourceEpoch){
-        requesting=false;drawResources(!action&&!poll);nextReport();
+        const owned=parked&&readingSelector===parked&&document.activeElement===parked.label;
+        const reveal=owned&&parked.visible&&(Math.abs(scrollY-parked.scroll)<1||visibleControl(parked.control));
+        requesting=false;drawResources(!action&&!poll);
+        if(owned&&resourceVisible()&&[parked.label,document.body].includes(document.activeElement)){
+          const same=parked.control.isConnected&&!parked.control.disabled&&parked.control.value===parked.value&&parked.control.getClientRects().length;
+          // A removed server or failed read must never move focus to an
+          // unrelated selected value. Use the visible, read-only retry.
+          const next=same?parked.control:$("resource-refresh");
+          if(!next.disabled&&next.getClientRects().length){
+            next.focus({preventScroll:true});
+            if(reveal&&!visibleControl(next))next.scrollIntoView({block:"nearest",behavior:"instant"});
+          }
+        }
+        if(parked&&readingSelector===parked)clearSelectorFocus();
+        nextReport();
       }
     }
   }

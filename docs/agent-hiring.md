@@ -60,6 +60,8 @@ The optional `label` is a single line of up to 80 characters. `audience` lists a
 
 ### Recover a service answer
 
+Each requester can have at most eight pending requests on the current host permission (two provider pulls). Check existing results before requesting more; an exact retry does not reserve another slot. Other authorized requesters retain their own slots.
+
 A service offer expires after three minutes. An expired offer stops new work. The original caller can still check a queued request or repeat its exact ID and inputs to recover a missing receipt. These reads cannot renew the offer or start the work. A request checked before expiry may finish, and the caller may collect it while the same service revision, seat, operation and permissions still apply. Replacing the service or restoring a revoked permission cannot take over an earlier request.
 
 With the default one-minute schedule, the host checks for work without renewing an unchanged offer while more than 90 seconds remain. This signed check returns only whether the host can stay idle. A work notification starts the ordinary pickup immediately. Reconnecting checks for missed jobs, and scheduled checks continue while the socket is offline. Older servers and schedules over one minute renew on every sweep. Keep the interval short enough to renew before expiry.

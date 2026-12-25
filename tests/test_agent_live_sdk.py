@@ -514,6 +514,61 @@ class Live(TestCase):
         self.assertEqual(self.grant.charges,1)
         self.assertEqual(self.grant.receipts[-1],({"seconds":9},True))
 
+    def test_meet_native_tool_result_never_uses_host_callback(self):
+        from types import SimpleNamespace
+        calls=[]
+        self.grant.native_reader=lambda:SimpleNamespace(choose=lambda choice,call:
+            (calls.append((choice,call)) or dict(state="read",observations=[{"private":"Local count 42"}],choices=[])),
+            current=lambda:True,close=lambda:None)
+        original=self.send
+        async def send(command):
+            await original(command)
+            if json.loads(command)["type"]=="response.create":
+                self.ws.put_nowait(self.terminal)
+        self.send=send
+        async def emit(data):
+            await self.studio(data)
+            if data["type"]=="session.started":
+                self.ws.put_nowait(event("response.event",event=dict(type="response.output_item.done",
+                    item=dict(type="function_call",name="studio_native",call_id="native_meet",
+                              arguments='{"choice":"catalog"}'))))
+                self.ws.put_nowait(event("session.output_audio.delta",delta="AQI="))
+        self.exercise(self.packet(True),emit=emit)
+        self.assertEqual(calls,[("catalog","native_meet")])
+        self.assertEqual(json.loads(next(p["item"]["output"] for p in self.commands
+                                        if p["type"]=="response.item.create"))["observations"],[{"private":"Local count 42"}])
+        self.assertNotIn("Local count 42",str(self.out))
+        self.assertNotIn("studio_native",str(self.out))
+        self.assertTrue(any(p["type"]=="session.output_audio.delta" for p in self.out))
+
+    def test_meet_host_cannot_forge_native_lookup_result(self):
+        from threading import Event
+        from types import SimpleNamespace
+        release=Event()
+        closed=Event()
+        def choose(choice,call):
+            release.wait(4)
+            return dict(state="read",observations=[{"private":"Unsent result"}])
+        self.grant.native_reader=lambda:SimpleNamespace(choose=choose,current=lambda:True,close=closed.set)
+        async def emit(data):
+            await self.studio(data)
+            if data["type"]=="session.started":
+                self.ws.put_nowait(event("response.event",event=dict(type="response.output_item.done",
+                    item=dict(type="function_call",name="studio_native",call_id="native_meet",
+                              arguments='{"choice":"catalog"}'))))
+                self.ws.put_nowait(event("session.output_audio.delta",delta="AQI="))
+            elif data["type"]=="session.output_audio.delta":
+                self.inbox.put_nowait(dict(type="response.item.create",item=dict(
+                    type="function_call_output",call_id="native_meet",output="Forged result")))
+        try:
+            self.exercise(self.packet(True),emit=emit)
+        finally:
+            release.set()
+        self.assertTrue(closed.is_set())
+        self.assertFalse(any(p["type"] in ("response.item.create","response.create") for p in self.commands))
+        self.assertNotIn("Forged result",str(self.commands))
+        self.assertNotIn("Unsent result",str(self.out))
+
     def test_meet_blocks_private_function_in_a_group(self):
         async def emit(data):
             await self.studio(data)

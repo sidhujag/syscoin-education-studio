@@ -467,6 +467,179 @@ class ActorAudio(IsolatedAsyncioTestCase):
             self.assertEqual(self.provider.close_count,1)
             self.assertEqual(self.calls,1)
 
+    def native_fixture(self,*,lost=False):
+        from threading import Event
+        from studio import app_native,cloud_assembly,org_apps
+        entered,release=Event(),Event()
+        calls=[]
+        self.native_source_current=True
+        def read(ctx,args):
+            calls.append(args)
+            return app_native.Reply("Current native measurement",dict(count=42))
+        app=app_native.App("studio.measurement","Measurement","Current measurement.",
+            lambda ctx:[app_native.Tool("measure","Measure","Read the count.",read,
+            recheck=lambda _ctx,stamp:self.native_source_current and stamp==digest({"count":42}))] if ctx.agent else [])
+        hub=org_apps.Hub(native=(app,))
+        service=NS(swarm=NS(db_path=self.hiring.path,model_provider="local",org_apps=hub),
+                   config=NS(deployment="test-build"),apps=hub)
+        self.enterContext(patch.object(cloud_assembly,"time",NS(time=lambda:self.live_fixture.now)))
+        original=self.exchange
+        signed=[]
+        def exchange(packet):
+            if packet["action"]!="apps":
+                return original(packet)
+            signed.append(packet)
+            if packet["data"]["action"]=="catalog":
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("Synthetic native catalog delay.")
+            reply=cloud_assembly.exchange(service,packet)
+            if lost and packet["data"]["action"]=="call":
+                raise TimeoutError("Lost the original signed native result.")
+            return reply
+        self.exchange=exchange
+        route=self.live_fixture.cfg.live_route
+        self.agent.continuation(dict(route=route,effort="low",steps=9,budget_micros=100000,
+            studio_actions=["apps"]))
+        native_reader=agent_live.Grant.native_reader
+        def reader(grant):
+            self.native_reader=native_reader(grant)
+            return self.native_reader
+        self.enterContext(patch.object(agent_live.Grant,"native_reader",reader))
+        return entered,release,calls,signed
+
+    async def native_choice(self,choice,call):
+        await self.provider.incoming.put(NS(type="response.event",event=dict(type="response.output_item.done",
+            item=dict(type="function_call",name="studio_native",call_id=call,
+                      arguments=json.dumps(dict(choice=choice))))))
+
+    async def native_result(self,call):
+        def continued():
+            # The provider starts its next reasoning turn only after the
+            # function output and the actual continuation command arrived.
+            for i,p in enumerate(self.provider.commands):
+                if p["type"]=="response.item.create" and p["item"]["call_id"]==call:
+                    return any(e["type"]=="response.create" for e in self.provider.commands[i+1:])
+            return False
+        await until(continued,duration=8)
+        return json.loads(next(p["item"]["output"] for p in self.provider.commands
+                     if p["type"]=="response.item.create" and p["item"]["call_id"]==call))
+
+    async def test_native_studio_read_keeps_pcm_running_and_result_actor_local(self):
+        entered,release,calls,signed=self.native_fixture()
+        await self.open()
+        start=next(p["session"] for p in self.provider.commands if p["type"]=="session.start")
+        self.assertIn("studio_native",[t.get("name") for t in start["delegation"]["responses"]["tools"]])
+        await self.native_choice("catalog","native-catalog")
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait,4))
+            count=sum(p["type"]=="session.input_audio.append" for p in self.provider.commands)
+            await self.provider.spoken()
+            async with asyncio.timeout(5):
+                while not any(bytes((await self.tracks["audio"].recv()).planes[0])):
+                    pass
+            self.assertGreater(sum(p["type"]=="session.input_audio.append" for p in self.provider.commands),count)
+            self.assertFalse(any(p["type"]=="response.item.create" for p in self.provider.commands))
+        finally:
+            release.set()
+        value=await self.native_result("native-catalog")
+        for name,call in (("inspect_app","native-app"),("inspect_operation","native-schema"),("measure","native-read")):
+            self.assertEqual(value["state"],"read",str(value))
+            selected,=[item["id"] for item in value["choices"] if item["name"]==name]
+            await self.native_choice(selected,call)
+            value=await self.native_result(call)
+        self.assertEqual(value["observations"][-1]["result"]["data"],{"count":42})
+        self.assertEqual(calls,[{}])
+        self.assertEqual(len([p for p in signed if p["data"]["action"]=="call"]),1)
+        self.assertNotIn("Current native measurement",str(self.received)+str(self.wire))
+        self.assertNotIn("studio_native",str(self.received)+str(self.wire))
+        # A fresh renderer request would re-open exactly this previous raw
+        # result. The same signed source change must now withhold it.
+        self.assertEqual(await asyncio.to_thread(self.native_reader.current_results,{"native-read"}),{"native-read"})
+        self.native_source_current=False
+        self.assertEqual(await asyncio.to_thread(self.native_reader.current_results,{"native-read"}),set())
+        self.assertEqual(calls,[{}])
+        await self.close()
+        self.assertEqual(self.calls,1)
+
+    async def test_live_native_lost_ack_reads_only_original_receipt(self):
+        entered,release,calls,signed=self.native_fixture(lost=True)
+        release.set()
+        await self.open()
+        await self.native_choice("catalog","native-catalog")
+        value=await self.native_result("native-catalog")
+        for name,call in (("inspect_app","native-app"),("inspect_operation","native-schema"),("measure","native-read")):
+            selected,=[item["id"] for item in value["choices"] if item["name"]==name]
+            await self.native_choice(selected,call)
+            value=await self.native_result(call)
+        self.assertEqual(value["observations"][-1]["result"]["state"],"confirmed_status_only")
+        self.assertNotIn("data",value["observations"][-1]["result"])
+        self.assertEqual(calls,[{}])
+        request,=[p for p in signed if p["data"]["action"]=="call"]
+        receipts=[p for p in signed if p["data"]["action"]=="receipt"]
+        self.assertTrue(receipts)
+        self.assertTrue(all(p["data"]["request_id"]==request["data"]["request_id"] for p in receipts))
+        # A replayed provider function-call event never invokes the app or
+        # asks for a second continuation.
+        before=len([p for p in self.provider.commands if p["type"]=="response.create"])
+        await self.native_choice(selected,"native-read")
+        await asyncio.sleep(.10)
+        self.assertEqual(calls,[{}])
+        self.assertEqual(len([p for p in self.provider.commands if p["type"]=="response.create"]),before)
+        await self.close()
+
+    async def test_native_read_cancellation_never_sends_late_result(self):
+        entered,release,calls,signed=self.native_fixture()
+        await self.open()
+        await self.native_choice("catalog","slow-catalog")
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait,4))
+            await self.close()
+        finally:
+            release.set()
+        await asyncio.sleep(.10)
+        self.assertFalse(any(p["type"]=="response.item.create" for p in self.provider.commands))
+        self.assertFalse(any(p["type"]=="response.create" for p in self.provider.commands))
+        self.assertEqual(self.provider.close_count,1)
+        self.assertEqual(calls,[])
+
+    async def test_standing_native_revocation_does_not_end_voice_or_expose_result(self):
+        entered,release,calls,signed=self.native_fixture()
+        await self.open()
+        await self.native_choice("catalog","disabled-catalog")
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait,4))
+            self.agent.continuation(False)
+        finally:
+            release.set()
+        self.assertEqual(await self.native_result("disabled-catalog"),{"state":"unavailable"})
+        self.assertNotIn("Current measurement",str(self.provider.commands))
+        self.assertEqual(self.provider.close_count,0)
+        self.assertEqual(calls,[])
+        await self.close()
+
+    async def test_native_read_remote_revocation_withholds_delayed_response(self):
+        entered,release,calls,signed=self.native_fixture()
+        await self.open()
+        await self.native_choice("catalog","revoked-catalog")
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait,4))
+            # The worker has not received a local voice withdrawal. The
+            # original server observer is already revoked.
+            with self.hiring.db() as db:
+                db.execute("UPDATE org_calls SET status='ended' WHERE ticket=?",(self.grant.ticket,))
+        finally:
+            release.set()
+        async with asyncio.timeout(8):
+            while not self.runner.done() and self.provider.close_count==0:
+                await asyncio.sleep(.02)
+        await self.browser.close()
+        await asyncio.wait_for(self.runner,4)
+        self.assertNotIn("Current measurement",str(self.provider.commands))
+        self.assertFalse(any(p["type"] in ("response.item.create","response.create") for p in self.provider.commands))
+        self.assertEqual(calls,[])
+        self.assertEqual(self.provider.close_count,1)
+
     async def test_browser_cannot_inject_context_or_dispatch_a_model(self):
         await self.open()
         forged="Browser injected context must not reach native Live."

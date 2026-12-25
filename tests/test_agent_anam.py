@@ -308,6 +308,51 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.session.client.connect_async.await_count,1)
         self.assertEqual(len(self.requests),4)
 
+    async def test_fresh_renderer_request_rechecks_exact_private_tool_result(self):
+        await self.start()
+        action=dict(tool(),name="studio_native",arguments='{"choice":"catalog"}')
+        self.replies.extend([[action],["First spoken answer"],["Second spoken answer"]])
+        await self.hear("Check the native catalog.")
+        await until(lambda:self.live.calls and self.live.reply.done())
+        current=True
+        checked=[]
+        def sources(ids):
+            checked.append(set(ids))
+            return set(ids) if current else set()
+        self.live.private_tool_context=sources
+        result=dict(type="response.item.create",item=dict(type="function_call_output",
+            call_id="t0",output="Current private native result 42"))
+        self.assertIsNot(await self.live.send_current_tool(result),False)
+        await self.live.send(dict(type="response.create"))
+        await until(lambda:len(self.requests)==2 and self.live.reply.done())
+        self.assertIn("Current private native result 42",str(self.requests[1]["input"]))
+        current=False
+        await self.hear("Another question.",key="second")
+        await until(lambda:len(self.requests)==3 and self.live.reply.done())
+        self.assertNotIn("Current private native result 42",str(self.requests[2]["input"]))
+        self.assertIn("Original private tool result is no longer available.",str(self.requests[2]["input"]))
+        self.assertIn("Check the native catalog.",str(self.requests[2]["input"]))
+        self.assertEqual(checked,[{"t0"},{"t0"}])
+
+    async def test_optional_private_tool_result_cannot_cross_interrupted_turn(self):
+        await self.start()
+        action=dict(tool(),name="studio_native",arguments='{"choice":"catalog"}')
+        self.replies.extend([[action],["New utterance"]])
+        await self.hear("Check the native catalog.")
+        await until(lambda: self.live.calls and self.live.reply.done())
+        self.assertTrue(self.live.tool_current("t0"))
+        await self.session.data("userSpeechStarted")
+        self.assertFalse(self.live.tool_current("t0"))
+        result=dict(type="response.item.create",item=dict(type="function_call_output",
+            call_id="t0",output="Old private native result"))
+        self.assertIs(await self.live.send_current_tool(result),False)
+        self.assertNotIn("t0",self.live.calls)
+        self.assertNotIn("Old private native result",str(self.live.history))
+        await self.session.data("userSpeechEnded")
+        await self.session.words("second","Different question.")
+        await until(lambda:len(self.requests)==2)
+        self.assertNotIn("Old private native result",str(self.requests))
+
     async def test_relay_orders_usage_before_tool_and_rejects_unrequested_results(self):
         await self.start()
         outputs = asyncio.Queue()

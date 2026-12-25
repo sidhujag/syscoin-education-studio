@@ -136,6 +136,8 @@ class Conversation:
         self.continue_turn = self.image = self.ended = None
         self.turn = 0
         self.private_context = None
+        self.private_tool_context = None
+        self.private_tools = set()
         self.near, self.far = _Speech(), _Speech()
         for name, callback in (
             ("SESSION_READY", self._ready), ("MESSAGE_RECEIVED", self._message),
@@ -471,6 +473,14 @@ class Conversation:
             query=" ".join(row.get("content","") for row in reversed(items)
                            if row.get("role")=="user" and isinstance(row.get("content"),str))[:2000]
             instructions += await asyncio.to_thread(self.private_context,query)
+        private={row.get("call_id") for row in items if row.get("type")=="function_call_output"
+                 and row.get("call_id") in self.private_tools}
+        if private:
+            current=(await asyncio.to_thread(self.private_tool_context,private)
+                     if self.private_tool_context else set())
+            items=[dict(row,output="Original private tool result is no longer available.")
+                   if row.get("type")=="function_call_output" and row.get("call_id") in private-current else row
+                   for row in items]
         if turn != self.turn or self.closing:
             return
         events = await self.client.responses.create(**dict(plan, instructions=instructions), input=items,
@@ -514,6 +524,25 @@ class Conversation:
 
     async def _event(self, kind, **data):
         await self._enqueue(SimpleNamespace(type="response.event", event=dict(type=kind, **data)))
+
+    def tool_current(self,call):
+        return bool(not self.closing and call in self.calls and self.calls[call][0]==self.turn)
+
+    def discard_tool(self,call):
+        self.calls.pop(call,None)
+
+    async def send_current_tool(self,event):
+        # An optional private lookup may finish after another utterance.
+        # Recheck the exact turn at actual delivery, without retaining the
+        # obsolete output or starting its continuation.
+        call=event["item"]["call_id"]
+        if not self.tool_current(call):
+            self.discard_tool(call)
+            return False
+        accepted=await self.send(event)
+        if accepted is not False:
+            self.private_tools.add(call)
+        return accepted
 
     async def send(self, event):
         kind = event["type"]

@@ -239,12 +239,14 @@ class Grant:
                             + encode([c["view"] for c in cards]), client_live.MAX_BACKGROUND)
         return replace(self, instructions=instructions, _verified=replace(self._plan, cards=cards))
 
-    def _check(self, dispatch, *, ended=False):
+    def _check(self, dispatch, *, ended=False, db=None):
+        from contextlib import nullcontext
+        _require(db is None or not dispatch)
         child = self._agent is not self._parent
         if child:
             _, actor = _child_slot(self._parent, self._cfg, self._record, socket=self._connection is not None)
             _require(actor == self._agent.actor)
-        with self._agent.store(write=dispatch) as db:
+        with (self._agent.store(write=dispatch) if db is None else nullcontext(db)) as db:
             if self._connection is not None:
                 _require(client_stream.snapshot_from_db(db) == self._connection)
             call = _row(db, self.ticket)
@@ -322,12 +324,35 @@ class Grant:
                         WHERE ticket=? AND binding=? AND state='ready'""",
                        (int(time.time()), self.ticket, digest(self._record)))
 
-    def current(self):
+    def current(self,db=None):
         try:
-            self._check(False)
+            self._check(False,db=db)
             return True
         except (ValueError, OSError):
             return False
+
+    def native_reader(self):
+        """Use only the original standing native-read approval on this live route."""
+        from . import agent_iterative as loop, agent_studio_turn as studio
+        with self._agent.store() as db:
+            saved=loop._standing(db)
+            if not saved or saved["config"]=="null":
+                return None
+            config=json.loads(saved["config"])
+            if ("apps" not in studio.capabilities(config) or config["steps"]<3
+                    or not studio._scope_matches(db,config)
+                    or self._cfg.live_route not in loop._routes(db,self._agent.actor,config)):
+                return None
+            generation=saved["generation"]
+        def current(db):
+            fresh=loop._standing(db)
+            return bool(fresh and fresh["generation"]==generation
+                        and studio._scope_matches(db,config) and self.current(db))
+        # No service, channel mutation or previously authorized private
+        # argument is implied by access to the live voice route.
+        config=dict(config,studio_actions=["apps"])
+        return studio.NativeReader(self._agent,wire.https(self._cfg.origin),config,current=current,
+                                   observer=self.observer_current,ticket=self.ticket)
 
     def cooldown(self, seconds):
         _require(type(seconds) is int and 0 < seconds <= 2**31)

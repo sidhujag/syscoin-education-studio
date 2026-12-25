@@ -239,7 +239,7 @@ export function validMedia(file){
 }
 
 export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=false,removed}={}){
-  const urls=new Set();
+  const urls=new Set(),pending=new Set();
   let generation=0;
   const close=()=>{$("photo-view").close();$("photo-full").removeAttribute("src");};
   if(!readOnly){
@@ -254,6 +254,7 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
   },{root,rootMargin:"120px"});
   function reset(){
     generation++;observer.disconnect();
+    for(const open of pending)open.abort();
     if(!readOnly||urls.has($("photo-full").src))close();
     for(const url of urls)URL.revokeObjectURL(url);
     urls.clear();
@@ -272,12 +273,12 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
       frame.append(remove);
       if(file.analysis?.length)frame.append(evidence(file.analysis,name));
     }
-    let released=false;
+    let released=false,opening;
     const valid=()=>!released&&gen===generation&&frame.isConnected;
     const local=new Set();
     frame.release=()=>{
       if(released)return;
-      released=true;
+      released=true;opening?.abort();
       observer.unobserve(button);
       if(local.has($("photo-full").src))close();
       for(const url of local){URL.revokeObjectURL(url);urls.delete(url);}
@@ -322,7 +323,49 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
     const full=()=>original??=load(false).catch(error=>{original=null;throw error;});
     if(readOnly)frame.original=full;
     button.onclick=async()=>{
-      button.disabled=true;
+      if(opening||!valid())return;
+      // Keep the focused launcher available to the keyboard during its
+      // original read, but never let a repeated activation start another.
+      const guard=opening=new AbortController(),prior=document.activeElement;
+      pending.add(guard);guard.signal.addEventListener("abort",()=>pending.delete(guard),{once:true});
+      let owned=true,settleScroll=()=>{};
+      const abandon=()=>{owned=false;};
+      const options={capture:true,passive:true,signal:guard.signal};
+      if(!video&&!audio){
+        prior?.addEventListener("blur",abandon,{once:true,signal:guard.signal});
+        document.addEventListener("focusin",e=>{if(e.target!==prior)abandon();},options);
+        document.addEventListener("input",e=>{if(e.isTrusted)abandon();},options);
+        const positions=new Map(),keys={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
+        let intent;
+        const capture=target=>{
+          for(let el=target;el instanceof Element;el=el.parentElement)
+            if(!positions.has(el))positions.set(el,[el.scrollLeft,el.scrollTop]);
+        };
+        capture(button);capture(document.scrollingElement);
+        const remember=el=>{
+          if(!positions.has(el))return;
+          const [x,y]=positions.get(el),dx=el.scrollLeft-x,dy=el.scrollTop-y;
+          positions.set(el,[el.scrollLeft,el.scrollTop]);
+          if(intent&&performance.now()-intent.at<500&&
+             (intent.touch?(dx||dy):dx&&Math.sign(dx)===intent.x||dy&&Math.sign(dy)===intent.y))abandon();
+        };
+        const motion=e=>{
+          if(!e.isTrusted||e.ctrlKey||e.metaKey||e.altKey||
+             e.type==="wheel"&&!e.deltaX&&!e.deltaY||
+             e.type==="touchmove"&&e.touches.length!==1||
+             e.type==="keydown"&&!Object.hasOwn(keys,e.key))return;
+          capture(e.target);
+          intent={at:performance.now(),touch:e.type==="touchmove",x:Math.sign(e.deltaX||0),
+            y:Math.sign(e.deltaY||0)||keys[e.key]};
+          for(const el of positions.keys())remember(el);
+        };
+        for(const type of ["wheel","touchmove","keydown"])document.addEventListener(type,motion,options);
+        // Confirm actual motion in the requested direction, not an edge
+        // gesture or an opposite rounding adjustment in a scrollport.
+        document.addEventListener("scroll",e=>remember(e.target===document?document.scrollingElement:e.target),options);
+        settleScroll=()=>{for(const el of positions.keys())remember(el);};
+      }
+      button.ariaDisabled="true";
       const progress=showProgress(node("small"),"Opening…","Loading…");
       label.replaceWith(progress);
       try{
@@ -334,12 +377,17 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
           button.replaceWith(player);
           player.play().catch(()=>{});
         }else{
-          $("photo-full").src=url;
-          $("photo-view").showModal();
+          // The original is cached for another explicit Open if the reader
+          // chose a different focus while it was loading.
+          settleScroll();
+          if(owned&&document.activeElement===prior&&!document.hidden){
+            $("photo-full").src=url;
+            $("photo-view").showModal();
+          }
           label.textContent=open;
         }
       }catch{label.textContent="Try again";}
-      finally{progress.replaceWith(label);button.disabled=false;}
+      finally{guard.abort();opening=null;progress.replaceWith(label);button.removeAttribute("aria-disabled");}
     };
     return frame;
   }

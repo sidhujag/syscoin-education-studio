@@ -56,8 +56,17 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     target.focus({preventScroll:true});
     if(same&&bounds.bottom>0&&bounds.top<innerHeight&&scrollY)scrollBy(0,target.getBoundingClientRect().top-bounds.top);
     const after=target.getBoundingClientRect();
-    if(!same||bounds.top>=0&&bounds.bottom<=innerHeight&&(after.top<0||after.bottom>innerHeight))
+    if(!same||bounds.top>=0&&bounds.bottom<=innerHeight&&(after.top<0||after.bottom>innerHeight)){
       target.scrollIntoView({block:"nearest",behavior:"instant"});
+      // Complete only this intended reveal if nearest scrolling rounds a
+      // fractional edge outside the viewport. Deliberate scroll stays put.
+      if(document.activeElement!==target)return;
+      const revealed=target.getBoundingClientRect();
+      if(revealed.height<=innerHeight){
+        const correction=revealed.top<0?Math.floor(revealed.top):revealed.bottom>innerHeight?Math.ceil(revealed.bottom-innerHeight):0;
+        if(correction)scrollBy({top:correction,behavior:"instant"});
+      }
+    }
   }
   function reset(){
     const previous=document.activeElement;

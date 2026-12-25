@@ -150,6 +150,35 @@ class Citations(TestCase):
         with patch.object(guide_sources, "OFFICIAL", ()):
             self.read(query)
 
+    def test_topic_guide_lookup_and_exact_citation_use_same_public_projection(self):
+        with self.p.db() as db:
+            author = org_store.member(db, self.library.ada)
+            for i in range(8):
+                guide = dict(CARD, title=f"Release packaging {i}", id=0, revision=0,
+                             source_note=0, action="share_studio",
+                             example="Check both builds." if i == 0 else "Keep the report confidential.")
+                self.assertIn("Shared Studio", org_guides.apply(db, author, {}, {"guide":guide}, self.p.now))
+        card = self.read("guide:1:1", "guides")
+        history = Agent(self.f.bob.agent.path).history("Release packaging", transport=self.p.exchange)["studio"]["library"]
+        self.assertEqual(history["guides"], [card])
+        # All seven excluded cards are newer than the eligible result. The
+        # ordinary signed guide lookup must not show them or lose the safe hit.
+        page = self.f.bob.guides("Release packaging", operation="topic", **self.access)
+        guides = [r for r in page["cards"] if r.get("kind") == "member note"]
+        self.assertEqual([r["id"] for r in guides], [1])
+        self.assertEqual(guides, [card])
+        self.assertNotIn("confidential", json.dumps(page))
+        self.assertEqual(self.f.bob.guides("guide:1:1", operation="exact", **self.access)["cards"], guides)
+        self.assertFalse(self.f.bob.guides("guide:2:1", operation="hidden", **self.access)["cards"])
+        self.assertEqual(self.f.bob.resource(dict(action="guide_check", reference=page["reference"])), {"cards":page["cards"]})
+        with self.p.db() as db:
+            guide = dict(CARD, title="Release packaging 0", id=1, revision=1, source_note=0,
+                         action="replace", example="Keep the report confidential.")
+            self.assertIn("v2", org_guides.apply(db, org_store.member(db,self.library.ada), {}, {"guide":guide}, self.p.now))
+        self.assertEqual(self.f.bob.resource(dict(action="guide_check", reference=page["reference"])), {"current":False})
+        fresh = self.f.bob.guides("Release packaging", operation="fresh", **self.access)
+        self.assertFalse([r for r in fresh["cards"] if r.get("kind") == "member note"])
+
     def test_no_team_only_or_stopped_projection(self):
         private = self.t.post(self.t.ada, need(audience="team"))
         ref = self.t.post(self.t.ada, recipe(private))

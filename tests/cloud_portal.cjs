@@ -12054,6 +12054,58 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of [
   }finally{late.resolve(result(2));restart.resolve(result(1,"34:34:0"));}
 });
 
+for(const width of [320,1180])for(const mode of ["wheel return failure","raw return failure","wheel return success","raw return success","wheel return final","stationary failure","stationary success","clipped origin","key","touch","changed restart motion","newer focus","refocus","slow stationary"])test("Public questions reader context · "+width+" "+mode,async t=>{
+ const {p,inventory,posts,handlers,reads}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});
+ const q=id=>({case_id:id,provider:"x",account_id:"42",status:"unanswered",url:"https://x.com/i/web/status/"+id});
+ const total=mode==="wheel return final"?2:3,changed=mode==="changed restart motion";
+ const result=(page,version="33:33:0")=>({questions:[q(page===1?33:17)],question_pages:{x:total},question_versions:{x:version}});
+ const retained=Array.from({length:9},(_,i)=>({id:900+i,provider:"x",account_id:"42",state:"sent",digest:"retained-"+i,text:"Prior reviewed post "+i,author:"eng",reviewer:"coordinator",samples:[]}));
+ inventory.public={accounts:[projectAccount({state:"ready"})],posts:retained,...result(1)};
+ const late=Promise.withResolvers(),started=Promise.withResolvers(),restart=Promise.withResolvers(),restartStarted=Promise.withResolvers();
+ t.after(()=>{late.resolve(result(2));restart.resolve(result(1));});handlers.public=data=>{
+   if(changed&&data.page===1){assert.deepEqual(data,{action:"questions",provider:"x",page:1});restartStarted.resolve();return restart.promise;}
+   assert.deepEqual(data,{action:"questions",provider:"x",page:2});started.resolve();return late.promise;
+ };
+ await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+ const receipts=p.locator("#project-receipts"),older=receipts.getByRole("button",{name:"Older questions",exact:true}),position=receipts.locator("[data-question-position]"),notice=p.locator("#project-result");
+ await older.evaluate(el=>{el.scrollIntoView({block:"end",behavior:"instant"});if(el.getBoundingClientRect().bottom>innerHeight)scrollBy({top:1,behavior:"instant"});el.focus({preventScroll:true});});
+ if(mode==="clipped origin")await older.evaluate(el=>scrollBy({top:Math.ceil(el.getBoundingClientRect().bottom-8),behavior:"instant"}));
+ const geo=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect(),o=document.querySelector('[data-question-direction="older"]'),b=o?.getBoundingClientRect(),pos=document.querySelector("[data-question-position]"),pr=pos.getBoundingClientRect();return {active:a.dataset.questionDirection||a.textContent?.trim().slice(0,40),y:scrollY,max:document.documentElement.scrollHeight-innerHeight,top:r.top,bottom:r.bottom,full:r.top>=-.5&&r.bottom<=innerHeight+.5,older:b&&{top:b.top,bottom:b.bottom},position:{top:pr.top,bottom:pr.bottom}};});
+ const before=await geo(),oldPosts=posts.length,oldReads=reads.filter(op=>op==="resources").length;assert.ok(mode==="clipped origin"?!before.full:before.full,JSON.stringify(before));
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await position.evaluate(el=>el===document.activeElement));const parked=await geo();if(mode==="slow stationary"){await p.clock.fastForward(2100);await position.getByText("Still loading questions…",{exact:true}).waitFor();}
+ if(changed){late.resolve(result(2,"34:34:0"));await restartStarted.promise;assert.ok(await position.evaluate(el=>el===document.activeElement));}
+ const settle=()=>p.evaluate(async()=>{let old=scrollY,n=0;for(let i=0;i<120&&n<5;i++){await new Promise(requestAnimationFrame);n=scrollY===old?n+1:0;old=scrollY;}return n===5;});
+ if(mode.startsWith("wheel")||mode.startsWith("raw")||changed){
+   if(mode.startsWith("wheel")||changed){await p.mouse.move(8,160);await p.mouse.wheel(0,-180);}else await p.evaluate(()=>scrollBy({top:-180,behavior:"instant"}));
+   await p.waitForFunction(y=>scrollY<y,parked.y);assert.ok(await settle());const moved=await geo();
+   if(mode.startsWith("wheel")||changed)await p.mouse.wheel(0,parked.y-moved.y+(parked.y===parked.max?3:0));else await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),parked.y);
+   await p.waitForFunction(y=>scrollY>y,moved.y);assert.ok(await settle());assert.ok(Math.abs((await geo()).y-parked.y)<=1);
+ }
+ if(mode==="key"){await p.keyboard.press("PageUp");await p.waitForFunction(y=>scrollY<y,parked.y);assert.ok(await settle());}
+ if(mode==="touch"){
+   const cdp=await p.context().newCDPSession(p);if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+   const dispatch=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:12,y}]});
+   await dispatch("touchStart",80);for(const y of [105,135,165,195,225]){await dispatch("touchMove",y);await p.waitForTimeout(60);}await dispatch("touchEnd");await cdp.detach();await p.waitForFunction(y=>scrollY<y,parked.y);assert.ok(await settle());
+ }
+ let newer;
+ if(mode==="newer focus"||mode==="refocus"){newer=p.locator("#project-accounts > summary");await newer.focus();assert.ok(await newer.evaluate(el=>el===document.activeElement));if(mode==="refocus"){await position.focus();assert.ok(await position.evaluate(el=>el===document.activeElement));}}
+ const chosen=await geo();await p.evaluate(()=>{window.pubReveals=[];const old=Element.prototype.scrollIntoView,by=window.scrollBy;Element.prototype.scrollIntoView=function(...args){if(this.closest("#project-accounts"))pubReveals.push("into:"+this.textContent?.trim());return old.apply(this,args);};window.scrollBy=function(...args){pubReveals.push("by");return by.apply(this,args);};});
+ const failed=mode.includes("failure")||["clipped origin","key","touch","refocus","newer focus","slow stationary"].includes(mode);
+ if(changed)restart.resolve(result(1,"34:34:0"));else late.resolve(failed?{status:503,error:"Synthetic public page unavailable"}:result(2));
+ if(failed)await notice.getByText(/Could not load that page/).waitFor();else await receipts.getByText("Questions · "+(changed?1:2)+" of "+total,{exact:true}).waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#project-receipts button").disabled);
+ const after=await geo(),reveals=await p.evaluate(()=>pubReveals);
+ console.log("PUBLIC_QUESTION_READER",JSON.stringify({width,mode,before,parked,chosen,after,reveals}));
+ if(mode==="newer focus")assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ else if(mode==="refocus"||changed||mode==="wheel return final")assert.ok(await position.evaluate(el=>el===document.activeElement));
+ else assert.ok(await older.evaluate(el=>el===document.activeElement));
+ if(mode.startsWith("wheel")||mode.startsWith("raw")||["clipped origin","key","touch","changed restart motion"].includes(mode)){
+   assert.ok(reveals.every(r=>r==="by"),JSON.stringify(reveals));assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
+ }else if(mode.includes("stationary"))assert.ok(after.full,JSON.stringify(after));
+ assert.deepEqual(posts.slice(oldPosts),(changed?[2,1]:[2]).map(page=>({op:"public",body:{action:"questions",provider:"x",page}})));
+ assert.equal(reads.filter(op=>op==="resources").length,oldReads);
+});
+
 function memberChoices(member,revision=0,voice="",recall=6){
   return {member,revision,voice,recall,default_voice:member==="eng"?"marin":"shimmer",
     voices:["marin","shimmer","ash","cedar"]};

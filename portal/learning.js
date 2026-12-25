@@ -741,7 +741,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
   message.setAttribute("role","status");
   const body=node("div"),actions=node("div","buttons"),access=box.id==="permissions";actions.append(retry,forget);
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,message,actions);
-  let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false;
+  let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false,keyboardRead=null;
   let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false;
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
@@ -810,7 +810,12 @@ function section(box,draw,{api,expires,members,owner,ask}){
       stale=true;
       message.textContent="The team changed. Refresh and check the selected member before continuing.";
     }
-    refresh.disabled=loading||saving;
+    // Keep the actual keyboard-owned passive launcher visible while busy.
+    // The read's existing loading guard still rejects repeat activation.
+    const retain=box.id==="experiments"&&keyboardRead&&loading&&!saving&&document.activeElement===refresh;
+    refresh.disabled=(loading||saving)&&!retain;
+    if(retain)refresh.setAttribute("aria-disabled","true");
+    else if(box.id==="experiments")refresh.removeAttribute("aria-disabled");
     actions.hidden=!pending||saving;
     retry.disabled=!available()||!pending||!sameScope(pending);
     if(pending&&!loading&&!saving&&!stale&&!sameScope(pending))
@@ -989,23 +994,18 @@ function section(box,draw,{api,expires,members,owner,ask}){
       window.addEventListener("touchcancel",event=>{if(event.isTrusted)touchStart=null;},options);
       window.addEventListener("scroll",rememberMotion,options);
     }
-    // A native keyboard Refresh is disabled during this passive read.
-    // Park on its adjacent timestamp, not BODY, without moving the viewport.
-    // A first blur relinquishes the handoff even if focus later returns.
-    let readerFocus=false,readerTab=null,parked=false;
+    // The exact native keyboard launcher remains the focus owner until
+    // actual blur. Pointer launches and later focus use native disabling.
+    const reader=box.id==="experiments"&&action===refresh&&document.activeElement===refresh&&refresh.matches(":focus-visible")?{}:null;
     const leaveReader=()=>{
-      readerFocus=false;
-      if(parked){
-        if(readerTab===null)asOf.removeAttribute("tabindex");
-        else asOf.setAttribute("tabindex",readerTab);
-        parked=false;
-      }
+      if(!reader||keyboardRead!==reader)return;
+      keyboardRead=null;
+      refresh.removeAttribute("aria-disabled");
+      refresh.disabled=loading||saving;
     };
-    if(box.id==="experiments"&&action===refresh&&document.activeElement===refresh&&refresh.matches(":focus-visible")){
-      readerTab=asOf.getAttribute("tabindex");parked=true;asOf.tabIndex=-1;
-      asOf.focus({preventScroll:true});
-      readerFocus=document.activeElement===asOf;
-      if(readerFocus)asOf.addEventListener("blur",leaveReader);
+    if(reader){
+      keyboardRead=reader;
+      refresh.addEventListener("blur",leaveReader,{once:true});
     }
     loading=true;
     const progress=access&&action?accessProgress(action,true,"Loading…","Still loading access…"):null;
@@ -1027,9 +1027,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
     }finally{
       scrollGuard.abort();
       if(seq===serial){
-        loading=false;controls();progress?.finish(refresh);
-        if(readerFocus&&here()&&!refresh.disabled&&document.activeElement===asOf)
-          refresh.focus({preventScroll:true});
+        loading=false;leaveReader();controls();progress?.finish(refresh);
         if(clearMessage&&message.firstChild===progress.placeholder){
           // A newer deliberate focus on the status itself still needs a
           // safe launcher when that particular status is about to disappear.
@@ -1037,7 +1035,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
           message.textContent="";
         }
       }else progress?.finish(null);
-      asOf.removeEventListener("blur",leaveReader);
+      refresh.removeEventListener("blur",leaveReader);
       leaveReader();
     }
   }

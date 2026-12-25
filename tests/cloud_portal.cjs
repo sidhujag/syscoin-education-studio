@@ -10104,26 +10104,29 @@ async function waitPassiveLearningRefresh(p){
     return button&&!button.disabled&&!button.hasAttribute("aria-disabled");
   });
 }
-for(const width of [320,1180])for(const mode of ["wheel","drag","wheel no anchor","visible","already clipped","newer focus","route away","browser departure"])test("Pass61 Learning status · external text reader "+mode+" at "+width,async t=>{
+for(const width of [320,1180])for(const mode of ["wheel","drag","wheel no anchor","multifragment","multifragment anchor","visible","already clipped","newer focus","route away","browser departure"])test("Pass61 Learning status · external text reader "+mode+" at "+width,async t=>{
  const {p,data,handlers,reads,posts}=await learningPage(t,width,"activity",board=>{board.progress={studies:{proposed:0,running:1,review:0,kept:1},owner_wait:0};});
  await p.setViewportSize({width,height:420});
- const first={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",brief:"A static educational reference passage.",criterion:"ExactAlpha remains the selected public criterion.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
+ const multiple=mode.startsWith("multifragment");
+ const first={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",brief:"A static educational reference passage.",criterion:multiple?"ExactAlpha שלום Beta remains the selected public criterion.":"ExactAlpha remains the selected public criterion.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
  const second={...first,scope_id:8,author:"eng",title:"Other earlier comparison",criterion:"ExactBeta is another independent criterion."};
  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[first,second],research_readers:["eng"]});
  await p.clock.fastForward(16000);
- if(mode==="wheel no anchor")await p.evaluate(()=>{document.documentElement.style.overflowAnchor="none";});
+ if(mode==="wheel no anchor"||mode==="multifragment")await p.evaluate(()=>{document.documentElement.style.overflowAnchor="none";});
  const research=p.locator("#research-scopes");await research.waitFor();await research.locator(":scope > summary").press("Enter");
  const passage=research.getByText("Success criterion · "+first.criterion,{exact:true}),refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
  const held=Promise.withResolvers(),entered=Promise.withResolvers();handlers.learning=()=>{entered.resolve();return held.promise;};t.after(()=>held.resolve(data));
  const count=reads.filter(op=>op==="learning").length;await refresh.press("Enter");await entered.promise;
  await passage.evaluate(e=>{window.p61Passage=e;e.scrollIntoView({block:"center",behavior:"instant"});});
- const bounds=await passage.evaluate(e=>{const r=document.createRange(),i=e.textContent.indexOf("ExactAlpha");r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+10);return r.getBoundingClientRect().toJSON();});
+ const bounds=await passage.evaluate((e,length)=>{const r=document.createRange(),i=e.textContent.indexOf("ExactAlpha");r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+length);return r.getBoundingClientRect().toJSON();},multiple?"ExactAlpha שלום Beta".length:10);
  assert.ok(bounds.width>0&&bounds.top>=0&&bounds.bottom<=420,JSON.stringify(bounds));
  const y=bounds.top+bounds.height/2;
- if(mode==="drag"){await p.mouse.move(bounds.left+1,y);await p.mouse.down();await p.mouse.move(bounds.right-1,y,{steps:10});await p.mouse.up();}
+ if(mode==="drag"||multiple){await p.mouse.move(bounds.left+1,y);await p.mouse.down();await p.mouse.move(bounds.right-1,y,{steps:10});await p.mouse.up();}
  else await p.mouse.dblclick(bounds.left+bounds.width/2,y);
- const sample=()=>p.evaluate(()=>{const s=getSelection(),e=window.p61Passage,r=s.rangeCount?s.getRangeAt(0).getBoundingClientRect():null;
-  return {text:s.toString(),owned:e.isConnected&&e.contains(s.anchorNode)&&e.contains(s.focusNode),top:r?.top,bottom:r?.bottom,hit:!!r&&e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),y:scrollY,active:document.activeElement===document.body?"BODY":document.activeElement.id||document.activeElement.textContent,documentFocus:document.hasFocus()};});
+ const sample=()=>p.evaluate(()=>{const s=getSelection(),e=window.p61Passage,range=s.rangeCount?s.getRangeAt(0):null,r=range?.getBoundingClientRect();
+  const fragments=range?Array.from(range.getClientRects()).filter(r=>r.width>0&&r.height>0):[];
+  return {fragments:fragments.length,sameNode:!!range&&range.startContainer===range.endContainer,
+    fragmentsVisible:!!fragments.length&&fragments.every(r=>r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))),text:s.toString(),owned:e.isConnected&&e.contains(s.anchorNode)&&e.contains(s.focusNode),top:r?.top,bottom:r?.bottom,hit:!!r&&e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),y:scrollY,active:document.activeElement===document.body?"BODY":document.activeElement.id||document.activeElement.textContent,documentFocus:document.hasFocus()};});
  await p.clock.fastForward(16000);
  const before=await sample();assert.ok(before.owned&&before.text.includes("ExactAlpha")&&before.hit&&before.active==="BODY",JSON.stringify(before));
  assert.match(await p.locator("#experiments .learn-message").first().textContent(),/Still loading experiments/);
@@ -10131,6 +10134,7 @@ for(const width of [320,1180])for(const mode of ["wheel","drag","wheel no anchor
   await p.mouse.move(width/2,180);await p.mouse.wheel(0,Math.round(before.top-12));await p.waitForFunction(y=>scrollY>y,before.y);await p.waitForTimeout(80);
  }
  const chosen=await sample();assert.ok(chosen.owned&&chosen.hit&&chosen.top>=0&&chosen.bottom<=420,JSON.stringify(chosen));
+ if(multiple)assert.ok(chosen.sameNode&&chosen.fragments>1&&chosen.fragmentsVisible&&chosen.text.includes("שלום"),JSON.stringify(chosen));
  if(mode==="already clipped"){
   await p.mouse.wheel(0,100);await p.waitForFunction(y=>scrollY>y,chosen.y);await p.waitForTimeout(80);
   const prior=await sample();assert.ok(prior.owned&&!prior.hit&&prior.bottom<0,JSON.stringify(prior));
@@ -10154,10 +10158,15 @@ for(const width of [320,1180])for(const mode of ["wheel","drag","wheel no anchor
  console.log("PASS61_STATUS",JSON.stringify({width,mode,before,chosen,prior,after,scrollCalls}));
  assert.equal(reads.filter(op=>op==="learning").length,count+1);
  assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
- if(mode==="wheel"||mode==="drag"||mode==="wheel no anchor"){
+ if(mode==="wheel"||mode==="drag"||mode==="wheel no anchor"||multiple){
   assert.ok(after.owned&&after.text===prior.text&&after.hit&&after.top>=0&&Math.abs(after.top-prior.top)<=1,JSON.stringify({prior,after}));
   assert.ok(after.y<prior.y&&scrollCalls.length<=1&&scrollCalls.every(args=>args[0].top<0));
-  if(mode==="wheel no anchor")assert.equal(scrollCalls.length,1);
+  if(mode==="wheel no anchor"||mode==="multifragment")assert.equal(scrollCalls.length,1);
+  if(multiple){
+   assert.ok(after.sameNode&&after.fragments>1&&after.fragmentsVisible,JSON.stringify(after));
+   assert.equal(after.active,prior.active);
+   if(mode==="multifragment anchor")assert.deepEqual(scrollCalls,[]);
+  }
  }else if(mode==="route away"){
   assert.equal(new URL(p.url()).hash,"#team");assert.equal(after.active,prior.active);assert.equal(after.y,prior.y);assert.deepEqual(scrollCalls,[]);
  }else{

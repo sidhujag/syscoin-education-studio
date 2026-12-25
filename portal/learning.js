@@ -1005,11 +1005,15 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const text=range?.startContainer,parent=text?.parentElement;
     const rect=range&&text===range.endContainer&&text.nodeType===Node.TEXT_NODE&&
       parent?.closest("#activity")&&!box.contains(text)&&
-      (box.compareDocumentPosition(text)&Node.DOCUMENT_POSITION_FOLLOWING)&&
-      range.getClientRects().length===1?range.getBoundingClientRect():null;
-    const visible=rect&&rect.width>0&&rect.height>0&&rect.top>=0&&rect.bottom<=innerHeight&&
-      rect.left>=0&&rect.right<=innerWidth&&message.getBoundingClientRect().bottom<=rect.top&&
-      parent.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
+      (box.compareDocumentPosition(text)&Node.DOCUMENT_POSITION_FOLLOWING)?range.getBoundingClientRect():null;
+    // One text node can have multiple visible fragments, for example from
+    // line wrapping or mixed reading directions. Hit-test each fragment
+    // rather than the enclosing rectangle, which may include empty space.
+    const fragments=rect?Array.from(range.getClientRects()).filter(r=>r.width>0&&r.height>0):[];
+    const statusBottom=fragments.length?message.getBoundingClientRect().bottom:0;
+    const visible=fragments.length>0&&fragments.every(r=>r.top>=0&&r.bottom<=innerHeight&&
+      r.left>=0&&r.right<=innerWidth&&statusBottom<=r.top&&
+      parent.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)));
     const start=range?.startOffset,end=range?.endOffset;
     message.textContent="";
     if(!visible||!document.hasFocus()||document.activeElement!==document.body||!text.isConnected||

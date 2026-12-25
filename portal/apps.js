@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,matchesMember,memberRole,calendarDate,elementPlacement} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,matchesMember,memberRole,calendarDate,elementPlacement,watchReaderScroll} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -611,6 +611,15 @@ function changeReview(app,tool,args,submit,edit,retry,choice){
 export function createApps(host){
   const frame=div("panel"),top=div("top"),body=div("scroll"),main=div("content");
   const tabs=div("tabs"),bar=div("bar");
+  const focusedContact=()=>{
+    const row=document.activeElement;
+    return frame.contains(row)&&row.matches("button[data-contact]")?row:null;
+  };
+  const contactPane=()=>focusedContact()?.closest(".ap-scroll,.ap-bar");
+  const contactScroll=watchReaderScroll({events:frame,focused:focusedContact,
+    position:()=>contactPane()?.scrollTop||0,
+    limit:()=>{const pane=contactPane();return pane?Math.max(0,pane.scrollHeight-pane.clientHeight):0;},
+    accepts:e=>!!contactPane()?.contains(e.target)});
   frame.setAttribute("role","region");frame.ariaLabel="Apps";
   body.append(main);frame.append(top,tabs,body,bar);host.root.replaceChildren(frame);
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
@@ -1381,17 +1390,8 @@ export function createApps(host){
       const focused=document.activeElement===direct;
       const reveal=focused&&elementPlacement(direct)?.full;
       const pane=direct.closest(".ap-scroll,.ap-bar");
-      // The new status may fall below a short pane even when the triggering
-      // control was completely visible. Move only its own scrollport.
-      function revealStatus(){
-        if(!pane||!info.getClientRects().length)return;
-        const rect=info.getBoundingClientRect(),box=pane.getBoundingClientRect();
-        const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
-        if(rect.top<top||rect.height>pane.clientHeight)pane.scrollTop+=Math.floor(rect.top-top);
-        else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
-      }
       progressInStatus(info,"Opening…","Still opening…");
-      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});if(reveal)revealStatus();}
+      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});if(reveal)revealStatus(pane);}
       const scroll=pane?.scrollTop;
       let owned=focused&&document.activeElement===info;
       const abandon=()=>{owned=false;};
@@ -1416,7 +1416,7 @@ export function createApps(host){
         if(current()){
           const show=owned&&document.activeElement===info&&reveal&&pane?.scrollTop===scroll;
           info.textContent=message(e);
-          if(show)revealStatus();
+          if(show)revealStatus(pane);
         }
       }
       finally{
@@ -1433,11 +1433,24 @@ export function createApps(host){
     if(!profile)direct.ariaLabel="Message "+member.name;
     direct.dataset.returnKey=(profile?"profile:":"message:")+id;
     direct.dataset.contact=id;
+    // The status may fall below a short pane even when the original
+    // control was completely visible. Move only its own scrollport.
+    function revealStatus(pane){
+      if(!pane||!info.getClientRects().length)return;
+      const rect=info.getBoundingClientRect(),box=pane.getBoundingClientRect();
+      const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
+      if(rect.top<top||rect.height>pane.clientHeight)pane.scrollTop+=Math.floor(rect.top-top);
+      else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
+    }
     function check(){
       if(eligible()||direct.hidden)return;
+      const focused=document.activeElement===direct;
+      const reveal=focused&&elementPlacement(direct)?.full&&contactScroll.focused()!==direct;
+      const pane=direct.closest(".ap-scroll,.ap-bar");
       info.textContent="This contact changed. Refresh results.";
-      if(document.activeElement===direct){info.tabIndex=-1;info.focus({preventScroll:true});}
+      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});}
       direct.hidden=true;
+      if(reveal&&document.activeElement===info)revealStatus(pane);
     }
     contactChecks.set(direct,check);
     return [direct,info];

@@ -1913,17 +1913,18 @@ for(const width of [320,1180])test("Independent duplicate participant channel na
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
  assert.equal(await p.locator(".ph-main h2").getAttribute("aria-label"),null);
  assert.equal(await typed(p,"Message #Release discussion").inputValue(),"Exact draft 1");
+ const draft=typed(p,"Message #Release discussion");await draft.focus();await draft.evaluate(e=>e.setSelectionRange(2,7));
  await p.evaluate(async()=>{fixture.info.channels[1].title="Release discussion";fixture.calls.length=0;await home.refresh();});
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
  assert.match(await p.locator(".ph-main h2").getAttribute("aria-label"),/Channel #1/);
  assert.match(await p.locator(".ph-main .ph-heading small").innerText(),/Channel #1/);
- assert.equal(await typed(p,"Message #Release discussion").inputValue(),"Exact draft 1");
+ assert.equal(await draft.inputValue(),"Exact draft 1");assert.deepEqual(await draft.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd]),[true,2,7]);
 });
 
-for(const width of [320,568,1180])test("Participant channel collision · long exact title remains readable "+width,async t=>{
- const p=await mount(t,width,undefined,{height:340});await p.emulateMedia({forcedColors:"active"});
+for(const [width,height] of [[320,340],[320,500],[568,340],[1180,340]])for(const duplicate of [false,true])test("Participant channel collision · long exact title remains readable "+width+"x"+height+" duplicate="+duplicate,async t=>{
+ const p=await mount(t,width,undefined,{height});await p.emulateMedia({forcedColors:"active"});
  const title="Cross-team curriculum research and source validation for the next release";
- await p.evaluate(async title=>{fixture.info.channels[0].title=title;fixture.info.channels[1].title=title.toUpperCase();await home.refresh();},title);
+ await p.evaluate(async ({title,duplicate})=>{if(duplicate)fixture.info.channels[0].title=title;fixture.info.channels[1].title=title.toUpperCase();await home.refresh();},{title,duplicate});
  await menu(p,width);
  const row=p.locator('.ph-nav[data-anchor="channel:2"]');
  await row.locator("span").evaluateAll(els=>els.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
@@ -1935,10 +1936,20 @@ for(const width of [320,568,1180])test("Participant channel collision · long ex
  await p.locator(".ph-main textarea:visible").waitFor();
  await p.locator(".ph-main .ph-heading h2,.ph-main .ph-heading small").evaluateAll(els=>els.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
  const subtitle=p.locator(".ph-main .ph-heading small");
- assert.match(await subtitle.innerText(),/^Channel #2/);
+ if(duplicate)assert.match(await subtitle.innerText(),/^Channel #2/);
+ else assert.doesNotMatch(await subtitle.innerText(),/Channel #/);
+ const heading=p.locator(".ph-main h2");assert.equal(await heading.innerText(),"# "+title.toUpperCase());
+ assert.ok((await heading.ariaSnapshot()).includes(title.toUpperCase()));
+ assert.equal(await p.locator(".ph-main textarea").getAttribute("aria-label"),"Message #"+title.toUpperCase());
  const geo=await subtitle.evaluate(e=>{const t=e.firstChild,r=new Range();r.setStart(t,0);r.setEnd(t,10);const box=n=>n.getBoundingClientRect().toJSON();return {glyphs:[...r.getClientRects()].map(b=>({rect:b.toJSON(),hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))})),header:box(e.closest(".ph-head")),draft:box(document.querySelector(".ph-main textarea")),feed:box(document.querySelector(".ph-main .ph-feed")),height:innerHeight};});
  console.log("PARTICIPANT_LONG_CHANNEL",JSON.stringify({width,geo}));
- assert.ok(geo.glyphs.every(({rect:b,hit})=>b.top>=0&&b.bottom<=innerHeight&&hit),JSON.stringify(geo));
+ assert.ok(geo.glyphs.every(({rect:b,hit})=>b.top>=0&&b.bottom<=geo.height&&hit)&&geo.feed.height>25,JSON.stringify(geo));
  assert.ok(await p.locator(".ph-main textarea").evaluate(e=>{const r=e.getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight;}));
+ const draft=p.locator(".ph-main textarea");await draft.fill("Keep exact long channel draft");await draft.evaluate(e=>e.setSelectionRange(5,10));
+ const reads=await p.evaluate(()=>fixture.calls.length);
+ await p.setViewportSize({width:1180,height:760});await p.setViewportSize({width,height});
+ assert.equal(await draft.inputValue(),"Keep exact long channel draft");
+ assert.deepEqual(await draft.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd]),[true,5,10]);
+ assert.equal(await p.evaluate(()=>fixture.calls.length),reads);
  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
 });

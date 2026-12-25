@@ -29558,6 +29558,14 @@ for(const width of [320,1180])test("Independent duplicate current channels ident
  channels[0].title="Revised release discussion";
  await p.clock.fastForward(5200);await p.waitForFunction(()=>document.getElementById("person").textContent==="Revised release discussion");
  assert.ok(await p.isHidden("#chat-member-key"));assert.equal(await p.inputValue("#draft"),"Exact draft 7");
+ // A newly observed collision updates the still-current header on the
+ // authorized directory response, without another chat read or send.
+ channels[1].title=channels[0].title;
+ const prior=seen.length;
+ await p.fill("#rail-search","Revised release discussion");
+ await rows[1].getByText("Channel #25",{exact:true}).waitFor();
+ assert.equal(await p.textContent("#chat-member-key"),"Channel #7");
+ assert.equal(seen.length,prior);
  assert.deepEqual(posts,[]);
 });
 

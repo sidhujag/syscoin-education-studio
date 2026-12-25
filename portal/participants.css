@@ -112,6 +112,11 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-head>.ph-face{margin-right:4px}
 #participant-home h2{font:inherit;font-size:17px;line-height:1.25;font-weight:620;letter-spacing:-.035em}
 #participant-home .ph-heading small{display:block;margin-top:2px;font-size:12px}
+/* The conversation title, like the owner chat title, may be long.
+   Keep the feed and composer usable in short views; the complete title
+   stays in the workspace row, accessible heading and composer label. */
+#participant-home .ph-chat>.ph-head .ph-heading{min-width:0}
+#participant-home .ph-chat>.ph-head h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #participant-home :is(.ph-people,.ph-control){flex:none;min-width:40px;min-height:40px;padding:6px}
 #participant-home .ph-control{color:var(--muted)}
 #participant-home .ph-people{gap:7px;padding-inline:9px}

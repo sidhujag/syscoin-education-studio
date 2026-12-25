@@ -560,7 +560,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
 
   function chat(id,thread=0){
-    const el=node("section","ph-panel"),feed=node("div","ph-feed"),note=status();
+    const el=node("section","ph-panel ph-chat"),feed=node("div","ph-feed"),note=status();
     const entry={el,id,thread,type:"chat",update,sync,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     let snapshot,appRevision,headerVersion,serial=0,items=[],before,loading,people={},drawn=new Map();

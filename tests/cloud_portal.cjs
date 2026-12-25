@@ -29654,3 +29654,42 @@ for(const width of [320,1180])test("Independent Storyboard contact retirement pr
  assert.match(await panel.textContent(),/Start/);assert.equal(await panel.getByRole("button",{name:"Preview",exact:true}).count(),1);
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const kind of ["resubmission","storyboard"])for(const change of ["retired","renamed"])test("Independent Work first return retires only unavailable contact "+kind+" "+change+" "+width,async t=>{
+ const fixture=kind==="storyboard"?await storyboardPage(t,width):await portal(t,{width});
+ const {p,user,handlers,open,posts,reads}=fixture;user.briefing=true;
+ const snap=handlers.snapshot();handlers.snapshot=()=>snap;
+ let detailReads=0;
+ if(kind==="resubmission"){
+   const card={id:7,category:"Project",lead_id:"dev-1",title:"Checkout",status:"done",updated_at:now,revision:3};
+   const item={manager_id:"eng",work:{id:11,version:2,title:"Receipt",body:"Matched twice."},unconfirmed_work:true,
+     reconfirmation:{stage:"submit",actor:"eng",notice:"Credit needs an explicit submission.",draft:"Check Work #11 (v2)."}};
+   handlers.briefing=(_a,_b,_c,q)=>{if(q.has("item")){detailReads++;return {...card,...item};}return {items:[card],threads:[],retired:[]};};
+ }else{
+   const original=handlers.briefing;
+   handlers.briefing=(...args)=>{if(args[3].has("item"))detailReads++;return original(...args);};
+ }
+ await open("/#activity");const project=p.locator('#initiatives [data-key="Project-'+(kind==="storyboard"?3:7)+'"]'),summary=project.locator("details > summary");
+ await summary.press("Enter");
+ const action=project.getByRole("button",{name:kind==="storyboard"?"Ask for revision":"Draft resubmission request",exact:true});
+ await action.waitFor();
+ const originalDetail=await project.locator("details").elementHandle(),originalAction=await action.elementHandle();
+ await p.locator("#work-back").press("Enter");await p.waitForSelector("#team:visible");
+ if(change==="retired")snap.members=snap.members.filter(m=>m.id!=="eng");
+ else snap.members.find(m=>m.id==="eng").name="Sam Renamed";
+ const refreshed=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ await p.clock.fastForward(16000);await(await refreshed).finished();await p.clock.fastForward(100);
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),priorBriefing=handlers.briefing;
+ handlers.briefing=async(...args)=>{if(!args[3].has("item")){started.resolve();await held.promise;}return priorBriefing(...args);};
+ const pending=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing");
+ await p.locator("#workspace-work").press("Enter");await started.promise;
+ assert.equal(await originalDetail.evaluate(e=>e.isConnected),false);held.resolve();await(await pending).finished();await project.waitFor();
+ await p.waitForFunction(el=>el.isConnected,originalDetail);
+ await p.clock.fastForward(100);
+ const current=await action.count(),connected=await originalAction.evaluate(e=>e.isConnected);
+ console.log("WORK_CONTACT_FIRST_RETURN",JSON.stringify({width,kind,change,current,connected,detailReads,posts,focus:await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName)}));
+ assert.equal(detailReads,1);assert.ok(await originalDetail.evaluate(e=>e.open&&e.isConnected));
+ assert.match(await project.innerText(),kind==="storyboard"?/Start/:/Matched twice/);
+ assert.equal(current,change==="retired"?0:1);assert.equal(connected,change==="renamed");
+ assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"");assert.equal(await p.locator("#detail").evaluate(e=>e.open),false);
+});

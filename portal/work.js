@@ -272,8 +272,8 @@ export function focusWorkRead(control,reveal){
 }
 // A retained detail is an authorized historical read, not a current
 // contact grant. Remove only the stale action, without refetching its text.
-export function reconcileWorkContacts(available){
-  const root=$("initiatives"),active=document.activeElement;
+export function reconcileWorkContacts(available,root=$("initiatives")){
+  const active=document.activeElement;
   for(const button of root.querySelectorAll("[data-work-contact]")){
     if(available(button.dataset.workContact))continue;
     const owned=button===active,detail=button.closest("details");
@@ -303,7 +303,12 @@ export function drawWork(items,actions,previous=expandedWork()){
     if(detail){
       const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.media_revision,item.held_fields]);
       detail.dataset.version=key;
-      if(old&&old.dataset.version===key&&item.category!=="Task")detail.replaceWith(old);
+      if(old&&old.dataset.version===key&&item.category!=="Task"){
+        // Returning Work can retain the exact historical detail off-DOM.
+        // Recheck its current contacts before putting it back on the page.
+        if(!old.isConnected)reconcileWorkContacts(actions.available,old);
+        detail.replaceWith(old);
+      }
       else if(old)detail.open=true;
     }
     return card;

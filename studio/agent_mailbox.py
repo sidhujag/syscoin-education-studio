@@ -23,10 +23,10 @@ def _require(ok):
         raise ValueError(_ERROR)
 
 
-def _seat(db,agent):
+def _seat(db,identity):
     row=agent_arrival._link(db)
     _require(row and row["state"]=="placed" and row["member"] and row["reference"])
-    return store.digest([agent.identity,row["workspace"],row["reference"],row["member"],agent_arrival.seed(db)])
+    return store.digest([identity,row["workspace"],row["reference"],row["member"],agent_arrival.seed(db)])
 
 
 def _epoch(db):
@@ -64,9 +64,13 @@ def _policy(db):
 
 
 def _current(db,agent,p=None):
+    return _current_identity(db,agent.identity,p)
+
+
+def _current_identity(db,identity,p=None):
     current=_policy(db)
     _require(p is None or p==current)
-    _require(current["seat"] is None or current["seat"]==_seat(db,agent))
+    _require(current["seat"] is None or current["seat"]==_seat(db,identity))
     epoch=_epoch(db)
     value=agent_cloud._read(db,current["label"],_PROVIDER)
     _require(value and current["generation"]==agent_cloud.connection_generation(db,current["label"],_PROVIDER))
@@ -276,14 +280,27 @@ class SocketSettings:
     inbox: str
     permission: str
     key: str
+    identity: str
+    epoch: int
+
+
+def _socket_settings(db,identity):
+    p,key,epoch=_current_identity(db,identity)
+    return SocketSettings(p["inbox"],p["permission"],key,identity,epoch)
 
 
 def socket_settings(agent):
     """Actor-local connection only; it carries no observation body or Studio token."""
     agent_cloud._sealed(agent)
     with agent.store() as db:
-        p,key,_=_current(db,agent)
-        return SocketSettings(p["inbox"],p["permission"],key)
+        return _socket_settings(db,agent.identity)
+
+
+def socket_snapshot(handle):
+    """Optional push admission must never wait on a personal slot's writer."""
+    with handle.transaction(nowait=True) as db:
+        identity,=db.execute("SELECT identity FROM person").fetchone()
+        return _socket_settings(db,identity)
 
 
 def configure(agent,label,*,inbox,key_id=None,address,value,purpose,recipients=(),daily=0,
@@ -320,7 +337,7 @@ def configure(agent,label,*,inbox,key_id=None,address,value,purpose,recipients=(
              "SELECT 1 FROM sqlite_master WHERE name='personal_mailbox'").fetchone() else None)
         raw=row[0] if row else None
         labels={label} | ({json.loads(raw)["label"]} if raw else set())
-        return ((_seat(db,agent) if placement_bound else None),_epoch(db),raw,
+        return ((_seat(db,agent.identity) if placement_bound else None),_epoch(db),raw,
                 {name:agent_cloud.connection_generation(db,name,_PROVIDER) for name in labels})
     with agent.store() as db:
         original=setup(db)

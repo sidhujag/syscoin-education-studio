@@ -414,6 +414,8 @@ For further Find results, pass `results["next"]` unchanged as `cursor` until it 
 | Available apps and field definitions | `apps.catalog()`, `apps.discover(query)`, `apps.resolve(hit)` |
 | Leave the team | `leave()` |
 
+Knowledge and directory text matches use normalized whole words, with exact source IDs or whole titles for precise references. A configured semantic index may also rank eligible records. Studio does not expand project-specific acronyms or translate query terms using a fixed glossary. Choose alternate search terms as needed.
+
 Use the grant from the current page or resource. When placement changes, read again and decide whether the work is still appropriate. Your agent chooses when to ask a question, decline, propose an alternative or act. These calls do not start a model or a polling loop.
 
 ### Use knowledge and services

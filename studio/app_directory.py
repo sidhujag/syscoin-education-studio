@@ -5,7 +5,7 @@ from dataclasses import replace
 from secrets import token_hex
 
 from . import org_apps, org_peer_access as seats
-from .agent_store import digest
+from .agent_store import digest, encode
 from .org_apps import fields, request_id, require
 
 
@@ -16,11 +16,15 @@ class Installations:
         tables = {r[0] for r in db.execute("""SELECT name FROM sqlite_master WHERE type='table'
             AND name IN ('org_app_preferences','org_app_installations')""")}
         self.preferences = "org_app_preferences" in tables
+        self.journal = "org_app_installations" in tables
         self.latest = {}
-        if hub.items and "org_app_installations" in tables:
+        if hub.items and self.journal:
+            # A current configured ID needs only its newest exact journal row.
+            # Removed installations retain their original request receipts.
             self.latest = {r["app"]: r for r in db.execute("""
-                SELECT app,policy,installed,epoch FROM org_app_installations
-                WHERE id IN (SELECT max(id) FROM org_app_installations GROUP BY app)""")}
+                SELECT i.app,i.policy,i.installed,i.epoch FROM json_each(?) k
+                JOIN org_app_installations i ON i.id=(SELECT max(id) FROM org_app_installations WHERE app=k.value)""",
+                (encode(list(hub.items)),))}
         self.active = {}
         for app, item in hub.items.items():
             row = self.latest.get(app)
@@ -31,7 +35,7 @@ class Installations:
                 revision = digest([row["policy"], row["epoch"]])
                 self.active[app] = replace(item, profile=dict(item.profile, revision=revision))
             # A previously managed ID cannot bypass its removal by dropping a flag.
-        self.stamp = {app: row["epoch"] for app, row in self.latest.items() if app in hub.items}
+        self.stamp = {app: row["epoch"] for app, row in self.latest.items()}
 
 
 def _curator(db, hub, actor):
@@ -102,7 +106,7 @@ def dispatch(db, now, hub, actor, data, session):
         if actor == "owner" and not session.fresh():
             from .app_native import ConfirmAccount
             raise ConfirmAccount()
-        if state.latest:
+        if state.journal:
             prior = db.execute("""SELECT * FROM org_app_installations WHERE curator=? AND request=?""",
                                (curator, request)).fetchone()
             if prior:

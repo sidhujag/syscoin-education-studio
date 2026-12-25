@@ -384,7 +384,7 @@ def people(db, text, vector, *, visible=None, limit=6):
     ranked = []
     for row in db.execute(f"SELECT m.* FROM org_members m WHERE {where}", args):
         key = row["id"]
-        scores = [(len(words.intersection(knowledge._terms(row[k],index=True))),k)
+        scores = [(len(words.intersection(knowledge._terms(row[k]))),k)
                   for k in ("role","personality","interests")]
         exact, field = max(scores)
         sim, part = similar.get(key, (0,""))

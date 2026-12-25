@@ -212,6 +212,43 @@ class Search(TestCase):
             self.assertTrue(page["next"])
         self.assertEqual(index.encoder.inputs, [])
 
+    def test_reference_fallback_prepares_one_canonical_query_per_page(self):
+        from studio import org_agent_library
+        query = "“CAFE\u0301    compiler”"
+        normalized = org_agent_library.title_key(query)
+        notes, methods = [], []
+        for i in range(14):
+            # Some publications match only after their short preview.
+            title = "Café compiler" if i == 0 else f"Build record {i}"
+            body = ("Ordinary build details. " * 14) + "Café compiler."
+            with self.p.db() as db:
+                notes.append(self.f.note(db, body, title=title))
+            methods.append(self.f.t.post(self.f.f.ada, dict(recipe(self.f.t.key),
+                title=title, body=body)))
+        with self.p.db() as db:
+            hidden = self.f.note(db,"Café compiler",title="Hidden result",shared=False)
+        terms = org_knowledge._terms
+        counts = []
+        for agent, kind, expected in ((False,"note",notes), (True,"method",methods)):
+            keys = [f"{'method' if agent else 'knowledge'}:{ref}" for ref in expected]
+            cursor, seen = 0, []
+            while cursor is not None:
+                calls = []
+                def tokenize(text, *args, **kwargs):
+                    if text == normalized and not args and not kwargs:
+                        calls.append(text)
+                    return terms(text, *args, **kwargs)
+                with patch.object(org_knowledge, "_terms", side_effect=tokenize):
+                    page = self.search(query, agent=agent, kinds=[kind], cursor=cursor)
+                counts.append(len(calls))
+                seen.extend(row["id"] for row in page["items"])
+                cursor = page["next"]
+            self.assertEqual(seen[0], keys[0])
+            self.assertEqual(set(seen), set(keys))
+            self.assertEqual(len(seen), len(keys))
+            self.assertNotIn(f"knowledge:{hidden}", seen)
+        self.assertEqual(counts, [1]*len(counts))
+
     def test_semantic_only_signed_note_against_unshared_decoy(self):
         index = org_semantic.Index(Encoder())
         with self.p.db() as db:

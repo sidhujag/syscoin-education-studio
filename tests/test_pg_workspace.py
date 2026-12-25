@@ -329,6 +329,8 @@ class PostgresWorkspaceTest(TestCase):
 
     def test_concurrent_cold_and_stale_readers_share_only_the_immutable_image(self):
         shared, other = self.workspace(), self.workspace(separate=True)
+        with org_store.database(other, write=True) as db:
+            db.execute("PRAGMA user_version=0")
         count = self.snapshot()[0][1]
 
         def concurrent(expected, blocks):
@@ -356,6 +358,48 @@ class PostgresWorkspaceTest(TestCase):
             db.execute("PRAGMA user_version=19")
         concurrent(19, [1])
         concurrent(19, [])
+
+    def test_old_literal_indexes_only_rebuild_for_lexical_search_or_writer(self):
+        from studio import org_knowledge as knowledge
+        workspace = self.workspace()
+        with org_store.database(workspace, write=True) as db:
+            def note(title, **options):
+                return knowledge.remember(db, sector="engineering", kind="note", title=title,
+                    body="Court hearing.", source="Public log", now=1, shared=True, **options)
+            literal = note("DA hearing")
+            wrong = note("Data availability")
+            db.executemany("""INSERT INTO org_notes(sector,kind,title,body,source,shared,
+                fingerprint,created_at) VALUES('engineering','note',?,'Archive note','Public log',1,?,1)""",
+                ((f"Older reference {i}",f"older-{i}") for i in range(12000)))
+            newest = db.execute("SELECT max(id) FROM org_notes").fetchone()[0]
+            db.execute("PRAGMA user_version=0")
+            db.execute("DELETE FROM org_note_terms WHERE term='da'")
+            db.execute("INSERT INTO org_note_terms VALUES('da',?,12)",(wrong,))
+        original = self.snapshot()
+        with patch.object(knowledge,"_index",wraps=knowledge._index) as rebuild:
+            for _ in range(3):
+                with org_store.database(workspace) as db:
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
+                    self.assertEqual(knowledge.search(db,"",limit=1)[0]["id"],newest)
+            rebuild.assert_not_called()
+            # Only the actual lexical lookup can rebuild a private clone.
+            with org_store.database(workspace) as db:
+                self.assertEqual([r["id"] for r in knowledge.search(db,"DA",rank_titles=True)],[literal])
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
+            self.assertEqual(rebuild.call_count,12002)
+            self.assertEqual(self.snapshot(),original)
+            with self.assertRaisesRegex(RuntimeError,"abort"):
+                with org_store.database(workspace,write=True) as db:
+                    self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],1)
+                    raise RuntimeError("abort")
+            self.assertEqual(self.snapshot(),original)
+            with org_store.database(workspace,write=True) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],1)
+            self.assertEqual(self.snapshot()[0][0],original[0][0]+1)
+            rebuilt = rebuild.call_count
+            with org_store.database(workspace) as db:
+                self.assertEqual([r["id"] for r in knowledge.search(db,"DA")],[literal])
+            self.assertEqual(rebuild.call_count,rebuilt)
 
     def test_failed_incremental_load_can_retry_from_the_last_good_image(self):
         shared, other = self.workspace(), self.workspace(separate=True)

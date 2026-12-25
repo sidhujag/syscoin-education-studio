@@ -1203,3 +1203,44 @@ for(const failure of [true,false])test("Independent interactive access retry gua
  }
  assert.equal(await frame.locator("input").inputValue(),"854");assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
 });
+for(const role of ["owner","participant"])for(const width of [320,1180])for(const target of ["second action","editor field","same exact action","changed stamp","newer chat focus","deliberate reader scroll"])test("Independent interactive expiry preserves current card reading focus "+role+" "+width+" "+target,async t=>{
+ const {p,card,row,log,poll,room}=await mount(t,role,width);
+ const action=(id,label)=>({id,label,inputSchema:{type:"object",additionalProperties:false,properties:{note:{type:"string",title:"Your note"}},required:["note"]}});
+ Object.assign(card,{app:"",mode:"interactive",revision:"fixed",name:"Review decision",summary:"Read the current options.",data:{status:"ready"},receiver:"eng",sent:false,
+   actions:[action("suggest","Suggest a check"),action("revise","Request a revision")],can_respond:true,stamp:"interactive-s1"});room.app_revision++;await poll();
+ const second=button(row,"Request a revision");await second.waitFor();
+ await button(row,"Suggest a check").focus();await p.keyboard.press("Tab");
+ assert.ok(await second.evaluate(el=>el===document.activeElement));
+ if(target==="editor field"){await p.keyboard.press("Enter");await row.getByLabel("Your note",{exact:true}).fill("An unsent suggestion");}
+ const prior=target==="editor field"?row.getByLabel("Your note",{exact:true}):second;
+ assert.ok(await prior.evaluate(el=>el===document.activeElement));
+ const geometry=el=>{const r=el.getBoundingClientRect(),pane=el.closest("#messages,.ph-feed"),b=pane?.getBoundingClientRect(),top=Math.max(0,b?.top??0),bottom=Math.min(innerHeight,b?.bottom??innerHeight);return {focus:document.activeElement===el,full:r.top>=top-.5&&r.bottom<=bottom+.5,hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),scroll:pane?.scrollTop};};
+ const feed=p.locator(role==="owner"?"#messages":".ph-main .ph-feed"),draft=p.locator(role==="owner"?"#draft":".ph-main .ph-compose textarea");
+ let deliberately;
+ if(target==="newer chat focus"){await draft.fill("A newer private chat draft");await draft.focus();}
+ if(target==="deliberate reader scroll"){
+   const box=await feed.boundingBox(),priorY=await feed.evaluate(el=>el.scrollTop);
+   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,-3000);
+   await p.waitForFunction(({selector,y})=>document.querySelector(selector).scrollTop<y-100,{selector:role==="owner"?"#messages":".ph-main .ph-feed",y:priorY});
+   deliberately=await prior.evaluate(geometry);assert.ok(deliberately.focus&&!deliberately.full,JSON.stringify(deliberately));
+ }
+ const before=await prior.evaluate(geometry);
+ // Real projections keep the original event/checksum; expiry retires actions,
+ // a different audience changes the authorization stamp, and another signed
+ // response can set sent while the same exact action stays available.
+ if(target==="same exact action")card.sent=true;
+ else if(target==="changed stamp")card.stamp="interactive-s2";
+ else {card.can_respond=false;card.actions=[];}
+ room.app_revision++;await poll();
+ if(target==="same exact action")await row.getByText("You already sent a response.", {exact:true}).waitFor();
+ else if(target==="changed stamp")await p.waitForFunction(()=>document.querySelector('[data-message="39"] .apps-inline').dataset.appStamp==="interactive-s2");
+ else {await row.getByText("Read-only",{exact:true}).waitFor();assert.equal(await second.count(),0);assert.equal(await row.getByLabel("Your note",{exact:true}).count(),0);}
+ if(target==="newer chat focus")assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.value]),[true,"A newer private chat draft"]);
+ else {
+   const current=target==="same exact action"?second:button(row,"Open"),after=await current.evaluate(geometry);
+   assert.ok(after.focus,JSON.stringify({before,after}));
+   if(deliberately)assert.ok(Math.abs(after.scroll-deliberately.scroll)<=2&&!after.full,JSON.stringify({deliberately,after}));
+   else if(before.full)assert.ok(after.full&&after.hit,JSON.stringify({before,after}));
+ }
+ assert.equal(log("respond").length,0);assert.equal(log("call").length,0);
+});

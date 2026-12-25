@@ -155,6 +155,28 @@ class Registry(TestCase):
         with self.assertRaises(ValueError):
             tools.publish(self.db, "peer", key, version)
 
+    def test_variation_probe_changes_slices_not_equal_literal_captions(self):
+        from studio.agent import Agent
+        root = Path(self.enterContext(TemporaryDirectory()))
+        agent = Agent.create(root / "worker", "Builder")
+        for name, template in (("status label", "Ready: {}"), ("repeated status", "Ready: {} / {}")):
+            with self.subTest(name=name):
+                examples = [dict(input=f"status=[{word}]", output=template.format(word, word))
+                            for word in ("Ready", "Done")]
+                objective = "Format a status with a fixed caption."
+                receipt = agent.synthesize(name, examples, objective=objective)
+                self.assertTrue(receipt["ok"], receipt)
+                self.assertEqual(receipt["passed"], 3)
+                self.assertEqual(agent.synthesize(name, examples, objective=objective), receipt)
+                with agent.store(write=True) as db:
+                    artifact = tools.publish(db, agent.actor, receipt["id"], receipt["version"])["manifest"]
+                    marker = agent_synthesis._probe(examples)
+                    self.assertEqual(artifact["tests"], [*examples,
+                        dict(input=f"status=[{marker}]", output=template.format(marker, marker))])
+                    result = tools.execute(db, agent.actor, receipt["id"], receipt["version"],
+                                           "status=[Pending]", **self.request("use:" + name))
+                    self.assertEqual(result["value"], template.format("Pending", "Pending"))
+
     def test_matching_fragment_of_neighbor_is_not_a_delimiter(self):
         inputs = [{"input": "e{E001aa}mk[zk_011]", "output": "zk_011|E001aa"},
                   {"input": "e{E108aa}mk[zk_122]", "output": "zk_122|E108aa"}]

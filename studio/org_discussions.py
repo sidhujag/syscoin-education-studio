@@ -39,6 +39,7 @@ def upgrade(db):
                   WHERE reply_to IS NOT NULL""")
     from . import org_replies
     org_replies.lookup_indexes(db)
+    org_replies.pending_index(db)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone():
         dirty = db.execute("SELECT thread FROM org_discussion_rooms WHERE dirty=1").fetchall()
         for thread, in dirty:

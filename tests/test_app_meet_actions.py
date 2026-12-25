@@ -1,8 +1,10 @@
 """Choose exact Meet actions through the owner and signed Apps routes, offline."""
+from dataclasses import replace
 from unittest import TestCase
+from unittest.mock import Mock
 from uuid import uuid4
 
-from studio import org_attendance, org_store as store
+from studio import app_meet, org_apps, org_attendance, org_store as store
 from tests import test_app_meet_pages as pages, test_app_meet_worker as workers, test_calendar_tags as tags
 
 
@@ -67,6 +69,59 @@ class MeetActions(TestCase):
         self.assertNotIn("data", replay)
         with self.assertRaises(store.Conflict):
             self.choose(f, join)
+
+    def test_picker_annotation_preserves_existing_leave_receipt(self):
+        f = self.fixture(pages.Pages)
+        f.voice.consent(True)
+        visit = f.voice.account()
+        with f.team.db() as db:
+            org_attendance.sync(db, {visit.actor: visit}, f.team.now)
+        app = app_meet.APP
+
+        def prior(ctx):
+            for tool in app.offer(ctx):
+                yield replace(tool, inputs={
+                    name: {k: v for k, v in field.items() if k != "x-studio-picker"}
+                    for name, field in tool.inputs.items()
+                })
+
+        def install(offer):
+            f.team.service.apps = org_apps.Hub(owner="owner@example.org", native=(replace(app, offer=offer),))
+
+        install(prior)
+        before = f.owner(action="tools", **f.app)["items"]
+        attendance = next(t for t in before if t["name"] == "attendance")
+        row = f.owner(action="call", **f.app, tool="attendance", version=attendance["version"],
+                      arguments={}, request_id=uuid4().hex)["item"]
+        leave = row["actions"][0]
+        key = uuid4().hex
+        self.assertEqual(self.choose(f, leave, key)["data"]["meet"]["state"], "staying out")
+        receipt = f.owner(action="receipt", **f.app, request_id=key)["item"]
+        self.assertEqual(receipt["state"], "succeeded")
+        handler = Mock(side_effect=AssertionError("A receipt must not execute again"))
+
+        def annotated(ctx):
+            for tool in app.offer(ctx):
+                yield replace(tool, handler=handler) if tool.name == "attend" else tool
+
+        install(annotated)
+        after = f.owner(action="tools", **f.app)["items"]
+        self.assertEqual({t["name"]: t["version"] for t in before},
+                         {t["name"]: t["version"] for t in after})
+        target = dict(f.app, tool="attend", version=leave["tool"]["version"])
+        described = f.owner(action="describe", **target)["item"]
+        self.assertEqual(described["inputSchema"]["properties"]["member"]["x-studio-picker"], "member")
+        self.assertEqual(f.owner(action="receipt", **f.app, request_id=key)["item"], receipt)
+        self.assertEqual(self.choose(f, leave, key), receipt)
+        handler.assert_not_called()
+
+        def changed(ctx):
+            for tool in annotated(ctx):
+                yield replace(tool, inputs=dict(tool.inputs, member=dict(tool.inputs["member"], maxLength=99))) if tool.name == "attend" else tool
+
+        install(changed)
+        self.assertEqual(f.owner(action="receipt", **f.app, request_id=key)["item"]["state"], "withheld")
+        handler.assert_not_called()
 
     def test_rejoin_rechecks_grant_and_visit_after_reapproval(self):
         f = self.fixture(pages.Pages)

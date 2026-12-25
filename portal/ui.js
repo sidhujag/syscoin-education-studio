@@ -57,6 +57,7 @@ export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).joi
 // without rewriting an independent member's displayed name or a channel query.
 const memberSearchText=value=>value.normalize("NFKD").replace(/[‘’‛ʼʻ]/gu,"'").replace(/\p{M}/gu,"").toLowerCase();
 export function matchesMember(p,term){
+  if(term.trim()===p.id)return true;
   const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
   return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
 }

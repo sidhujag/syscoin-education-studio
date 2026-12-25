@@ -13,21 +13,32 @@ _PLACED = """FROM org_arrivals a JOIN org_assembly b ON b.batch=a.batch AND b.st
     WHERE a.state='placed' AND a.sponsor=''"""
 
 
+def current_placements(db, actors):
+    """Raw current placement rows for a supplied active roster, not authority."""
+    actors = list(actors)
+    if not actors:
+        return {}
+    # First choose the latest application for each requested member. An
+    # older placed row must not survive a later non-placed application.
+    return {row["member"]:row for row in db.execute("SELECT a.* "+_PLACED+"""
+        AND a.identity!='' AND a.public_key!='' AND a.id IN (
+            SELECT max(id) FROM org_arrivals
+            WHERE member IN (SELECT value FROM json_each(?)) GROUP BY member)
+        ORDER BY a.id""", (store.compact(actors),))}
+
+
 def placement(db, actor, scope, *, capture=False):
     seat=scope.seat(actor) if capture else scope.eligible_seat(actor)
     if not seat or seat.reader:
         return None
-    return db.execute("SELECT a.* "+_PLACED+" AND a.member=? ORDER BY a.id DESC LIMIT 1",(actor,)).fetchone()
+    return current_placements(db, [actor]).get(actor)
 
 
 def placements(db, actors, scope, *, capture=False):
     """Exact current placed recipients, projected once for the supplied roster."""
     eligible = scope.seat if capture else scope.eligible_seat
     actors = [actor for actor in actors if (seat:=eligible(actor)) and not seat.reader]
-    if not actors:
-        return {}
-    return {row["member"]:row for row in db.execute("SELECT a.* FROM org_arrivals a WHERE id IN (SELECT max(a.id) "+
-        _PLACED+" AND a.member IN (SELECT value FROM json_each(?)) GROUP BY a.member)", (store.compact(actors),))}
+    return current_placements(db, actors)
 
 
 def emit(db, now, actor, kind, object_id, revision, facts, audience, *, expires=0):

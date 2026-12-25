@@ -109,6 +109,8 @@ def connect(client):
     """Finish DNS, TCP and TLS before handing any request bytes to the client."""
     try:
         client.connect()
+        # Do not let request() implicitly open another unclassified connection.
+        client.auto_open = False
     except ssl.SSLError:
         raise Refused("Check the provider connection.") from None
     except (ConnectionError, socket.gaierror, TimeoutError):

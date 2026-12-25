@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, app_native, cloud, cloud_identity
 from studio.agent import Agent
-from tests import test_app_mcp, test_pg_first_claim
+from tests import meet_fixtures, test_app_mcp, test_pg_first_claim
 from tests.test_agent_arrival import PROFILE
 
 
@@ -99,6 +99,43 @@ class Apps(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_enrollment").fetchone())
         worker=agent_apps.Client(Agent(self.agent.path),f.send)
         self.assertFalse(any(a["id"]=="studio.mail" for a in worker.catalog()["items"]))
+
+    def test_meet_picker_preserves_durable_owner_leave_receipt(self):
+        from studio import org_attendance
+        f = self.f
+        self.claim()
+        now = int(time.time())
+        visit = meet_fixtures.event("coordinator", now)
+        with f.workspace.org_database(write=True) as db:
+            org_attendance.sync(db, {visit.actor: visit}, now)
+        app = next(a for a in self.owner(action="catalog")["items"] if a["id"] == "studio.meet")
+        target = dict(app=app["id"], revision=app["revision"])
+        describe = app_native.Tool.describe
+
+        def prior(tool):
+            return describe(replace(tool, inputs={
+                name: {k: v for k, v in field.items() if k != "x-studio-picker"}
+                for name, field in tool.inputs.items()
+            }))
+
+        with patch.object(app_native.Tool, "describe", prior):
+            tools = {t["name"]: t for t in self.owner(action="tools", **target)["items"]}
+            row = self.owner(action="call", **target, tool="attendance", version=tools["attendance"]["version"],
+                             arguments={}, request_id=agent_apps.request_id())["item"]
+            leave, = row["actions"]
+            key = agent_apps.request_id()
+            call = dict(action="call", **target, tool="attend", version=leave["tool"]["version"],
+                        arguments=leave["arguments"], request_id=key)
+            self.assertEqual(self.owner(**call)["item"]["data"]["meet"]["state"], "staying out")
+            receipt = self.owner(action="receipt", **target, request_id=key)["item"]
+            self.assertEqual(receipt["state"], "succeeded")
+        # Cold application/pool uses the annotated current schema.
+        f.open_service()
+        revision = f.workspace.revision()
+        self.assertEqual(self.owner(action="receipt", **target, request_id=key)["item"], receipt)
+        with patch.object(org_attendance, "request", side_effect=AssertionError("Duplicate dispatch")):
+            self.assertEqual(self.owner(**call)["item"], receipt)
+        self.assertEqual(f.workspace.revision(), revision)
 
     def test_native_app_original_session_survives_until_local_commit_and_private_result(self):
         f=self.f

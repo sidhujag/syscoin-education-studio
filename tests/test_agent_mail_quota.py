@@ -1,5 +1,7 @@
 """Cold independent signed mail turns share an exact work-first quota."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import partial
 from threading import Event, get_ident
 import json
 import os
@@ -269,6 +271,42 @@ class Quota(TestCase):
         self.assertEqual(self.cursor(),(2,1,False))
         self.assertEqual(self.replies(),self.events)
         self.assertEqual(len(self.sent),len(self.events))
+
+    def test_stale_due_order_cannot_erase_a_new_burst(self):
+        self.assertEqual(work.approve(self.agent(),operation="one",objective="Repeat the known input",
+            topic="Check",cases=[dict(input="ready",output="ready")],calls=1,batches=0,share=False),"one")
+        for _ in range(3):
+            self.new(); self.reply()
+        self.assertEqual(self.cursor(),(3,0,False))
+        old=self.agent()
+        entered,release=Event(),Event()
+        actual,driver=Agent.store,get_ident()
+        waited=[]
+        @contextmanager
+        def delay(agent, write=False):
+            # Both workers selected the due order, but this one hasn't
+            # entered its quota write or started any shared work yet.
+            if agent is old and get_ident()!=driver and write and not waited:
+                waited.append(True)
+                entered.set()
+                self.assertTrue(release.wait(30))
+            with actual(agent,write=write) as db:
+                yield db
+        answer=partial(mail.idle,old,transport=self.send,distinguish_wait=True)
+        with patch.object(Agent,"store",delay),ThreadPoolExecutor(1) as pool:
+            stale=pool.submit(cloud._studio_turn,old,None,self.send,answer)
+            try:
+                self.assertTrue(entered.wait(30))
+                self.assertIn(self.wake(),("ready","completed"))
+                self.assertEqual(self.cursor(),(0,1,False))
+                self.new(); self.reply()
+                self.assertEqual(self.cursor(),(1,1,False))
+            finally:
+                release.set()
+            self.assertEqual(stale.result(30),"busy")
+        self.assertEqual(self.cursor(),(1,1,False))
+        self.assertEqual(self.replies(),self.events)
+        self.assertEqual(self.model.call_count,5)
 
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")

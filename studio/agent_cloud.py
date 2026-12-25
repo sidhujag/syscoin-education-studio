@@ -42,9 +42,17 @@ def _count_mail(db):
         ON CONFLICT(singleton) DO UPDATE SET replies=min(replies+1,?)""", (_MAX_MAIL_COUNT,))
 
 
-def _reset_mail(db):
-    if _cursor(db)[0]:
-        db.execute("UPDATE agent_poll SET replies=0 WHERE singleton=1")
+def _same_work(live, cursor):
+    return live[1] == cursor[1] and (not cursor[2] or live[2])
+
+
+def _reset_mail(db, cursor, replies):
+    live = _cursor(db)
+    if not _same_work(live,cursor) or live[0] < replies:
+        return False
+    if replies:
+        db.execute("UPDATE agent_poll SET replies=replies-? WHERE singleton=1",(replies,))
+    return True
 
 
 def _observe_mail(agent, transport):
@@ -130,8 +138,13 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                 # has its first chance. Later mail acknowledgements belong
                 # to the new burst, including ones committed during this work.
                 with agent.store(write=True) as db:
-                    _reset_mail(db)
+                    current = _reset_mail(db,cursor,replies)
                 reset, work_reset, replies = False, True, 0
+                if due and not current:
+                    # A newer worker already used this due turn. Do not
+                    # consume its new burst or follow the stale work order.
+                    first, peer_due = cursor[1:]
+                    return "busy"
             if lane == "mail":
                 # Count finished answers, including multi-step ones. A chat-only
                 # hint cannot spend the next work-capable turn. Preserve the
@@ -148,7 +161,8 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                 elif state == "ready":
                     cap = False
                 elif state in ("idle", "inactive", "confirmed_wait"):
-                    reset, cap = bool(work and (replies or turn["confirmed"])) and not work_reset, False
+                    replies += turn["confirmed"]
+                    reset, cap = bool(work and replies) and not work_reset, False
                     if state != "idle":
                         standby = "held" if state == "inactive" else "waiting"
                     continue
@@ -216,8 +230,7 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
                 live_replies, live_first, live_peer = live
                 # A non-due work turn or uncertain reply consumes only
                 # its preceding quota, not later independent completions.
-                same_work = live_first == cursor[1] and (not cursor[2] or live_peer)
-                if (reset or cap) and same_work and live_replies >= replies:
+                if (reset or cap) and _same_work(live,cursor) and live_replies >= replies:
                     live_replies -= replies if reset else max(0, replies - (_MAIL_BURST - 1))
                 elif count_completed:
                     live_replies = min(_MAX_MAIL_COUNT, live_replies + 1)

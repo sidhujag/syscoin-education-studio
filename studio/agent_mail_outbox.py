@@ -11,7 +11,7 @@ _SCHEDULED = ContextVar("scheduled_mail", default=None)
 @contextmanager
 def scheduled(agent):
     """Only the worker's current mail lane counts an exact confirmed delivery."""
-    turn = {"agent": agent, "direct": False, "confirmed": False}
+    turn = {"agent": agent, "direct": False, "confirmed": 0}
     token = _SCHEDULED.set(turn)
     try:
         yield turn
@@ -47,7 +47,7 @@ def stage(db, reference, payload):
 def _count(db, turn):
     from . import agent_cloud
     agent_cloud._count_mail(db)
-    turn["confirmed"] = True
+    turn["confirmed"] += 1
 
 
 def _silent_read(db, turn, reference, event, source):

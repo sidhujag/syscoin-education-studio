@@ -336,7 +336,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       if(position.reveal)reveal(target);else dialog.scrollTop=position.scroll;
     };
     const retry=node("button","quiet","Refresh list");
-    retry.onclick=()=>read?review(notice,1,"",{from:retry}):review(notice);
+    retry.onclick=()=>review(notice,1,"",{from:retry});
     try{
       const {deleted,quiet=[],empty_archives}=await api("cleanup",null,page>1?"&page="+page:"");
       if(!live())return;

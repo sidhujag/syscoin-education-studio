@@ -20090,3 +20090,53 @@ for(const width of [320,1180])test("Member profile · manager changes retire exa
   assert.equal(await p.locator("#person").innerText(),"Aster");
   assert.deepEqual(posts,[]);
 });
+for(const [width,height] of [[320,340],[568,300],[1180,340]])for(const mode of ["repeated failure","newer focus","empty recovery"])test("Archive review · initial read retry keeps its current keyboard focus at "+width+" · "+mode,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const result={deleted:[],quiet:[],empty_archives:{...emptyArchivePage(129),page:1,pages:2}};
+  const empty={deleted:[],quiet:[]};
+  const gates=Array.from({length:3},()=>({started:Promise.withResolvers(),response:Promise.withResolvers()})),requested=[];
+  t.after(()=>{for(const gate of gates)gate.response.resolve(empty);});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.cleanup=(data,_before,_job,q)=>{
+    assert.equal(data,null);const page=Number(q.get("page")||1),gate=gates[requested.length];
+    requested.push(page);assert.ok(gate,"unexpected extra archive read");gate.started.resolve();return gate.response.promise;
+  };
+  const initial=reads.filter(n=>n==="cleanup").length;
+  await open("/#activity");await p.click("#open-inbox");await p.click("#organize > summary");await gates[0].started.promise;
+  gates[0].response.resolve({status:503,error:"Initial archive read failure"});
+  const retry=p.getByRole("button",{name:"Refresh list",exact:true}),close=p.locator("#inbox-close");
+  await retry.waitFor();await retry.scrollIntoViewIfNeeded();await retry.focus();
+  const geometry=()=>p.evaluate(()=>{
+    const e=document.activeElement,r=e.getBoundingClientRect(),d=document.getElementById("chat-inbox"),b=d.getBoundingClientRect();
+    const top=Math.max(0,b.top+d.clientTop),bottom=Math.min(innerHeight,b.top+d.clientTop+d.clientHeight);
+    return {tag:e.tagName,id:e.id,text:e.textContent.slice(0,100),scroll:d.scrollTop,
+      hit:r.top>=top-1&&r.bottom<=bottom+1&&e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};
+  });
+  const first=await geometry();assert.ok(first.hit&&first.text==="Refresh list",JSON.stringify(first));
+  await p.keyboard.press("Enter");await gates[1].started.promise;
+  const pending=await geometry();
+  if(mode==="newer focus"){
+    await close.click({trial:true});await close.focus();assert.ok(await close.evaluate(el=>el===document.activeElement));
+  }
+  gates[1].response.resolve(mode==="repeated failure"?{status:503,error:"Second archive read failure"}:mode==="empty recovery"?empty:result);
+  const area=p.locator("#empty-archives");
+  if(mode==="repeated failure"){
+    await retry.waitFor();const failed=await geometry();
+    console.log("ARCHIVE_INITIAL_RETRY",width,mode,JSON.stringify({first,pending,failed,requested,posts}));
+    assert.ok(pending.hit&&pending.text==="Checking recent chats…",JSON.stringify(pending));
+    assert.ok(failed.hit&&failed.text==="Refresh list",JSON.stringify(failed));
+    await p.keyboard.press("Enter");await gates[2].started.promise;
+    const again=await geometry();assert.ok(again.hit&&again.text==="Checking recent chats…",JSON.stringify(again));
+    gates[2].response.resolve(result);await area.waitFor();
+  }else if(mode==="empty recovery")await p.getByText("No quiet channels or empty archives to review.",{exact:true}).waitFor();
+  else await area.waitFor();
+  const after=await geometry();
+  console.log("ARCHIVE_INITIAL_RETRY",width,mode,JSON.stringify({first,pending,after,requested,posts}));
+  assert.ok(pending.hit&&pending.text==="Checking recent chats…",JSON.stringify(pending));
+  if(mode==="newer focus")assert.equal(after.id,"inbox-close");
+  else if(mode==="empty recovery")assert.ok(after.hit&&after.tag==="SUMMARY"&&after.text==="Clean up conversations",JSON.stringify(after));
+  else assert.ok(after.hit&&after.tag==="SUMMARY"&&after.text==="Empty archives (129)",JSON.stringify(after));
+  assert.deepEqual(requested,mode==="repeated failure"?[1,1,1]:[1,1]);
+  assert.equal(reads.filter(n=>n==="cleanup").length,initial+requested.length);assert.deepEqual(posts,[]);
+  if(mode!=="empty recovery")assert.ok(await area.getByText("Delete selected (0)",{exact:true}).evaluate(el=>el.disabled));
+});

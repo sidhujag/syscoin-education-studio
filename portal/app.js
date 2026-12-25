@@ -1826,7 +1826,7 @@ function memberStatus(){
 }
 // The reporting line is a contact path, not a new permission. Both directions
 // use the current roster and the existing conversation/draft guards.
-function openRelatedMember(from,id,name,manager=false){
+function openRelatedMember(from,id,name,manager=false,focus=manager){
   const person=roster.get(from),related=roster.get(id);
   if(selected!==from||thread||retired||!$("detail").open||!person||related?.name!==name||
      (manager?person.manager_id!==id:related.manager_id!==from))return;
@@ -1836,7 +1836,7 @@ function openRelatedMember(from,id,name,manager=false){
   }
   if(!canLeaveChat())return;
   inspect(id);
-  if(manager){
+  if(focus){
     if(owner())chat.focusComposer();
     else $("close").focus({preventScroll:true});
   }
@@ -1871,7 +1871,7 @@ function drawReports(id){
     reports.forEach((p,i)=>{
       const b=shown[i],label=rosterContact(p);
       if(b.textContent!==label)b.textContent=label;
-      b.onclick=()=>openRelatedMember(id,p.id,p.name);
+      b.onclick=e=>openRelatedMember(id,p.id,p.name,false,!e.detail);
     });
     return;
   }
@@ -1881,7 +1881,7 @@ function drawReports(id){
     for(const m of reports) {
       const b=node("button","sub",rosterContact(m));
       b.dataset.report=m.id;
-      b.onclick=()=>openRelatedMember(id,m.id,m.name);
+      b.onclick=e=>openRelatedMember(id,m.id,m.name,false,!e.detail);
       $("reports").append(b);
     }
   }

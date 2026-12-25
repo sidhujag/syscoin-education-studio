@@ -783,7 +783,21 @@ async function passiveDirectory(t,width,long=false){
       await home.refresh();
     });
   }
-  await menu(p,width);return p;
+  await menu(p,width);
+  // Opening the compact directory restores the masthead. Its ResizeObserver
+  // updates --ph-top on a later frame; do not position a reader against a
+  // transient pane while the header is still settling.
+  await p.waitForFunction(()=>{
+    const root=document.querySelector("#participant-home"),pane=document.querySelector(".ph-list");
+    const header=document.querySelector("body > header"),r=pane.getBoundingClientRect();
+    const top=Math.ceil(root.getBoundingClientRect().top+scrollY);
+    const fitted=root.style.getPropertyValue("--ph-top")===top+"px";
+    const mark=JSON.stringify([top,r.top,r.bottom,pane.clientHeight,header.getBoundingClientRect().height]);
+    const previous=window.directoryLayout;
+    window.directoryLayout={mark,frames:previous?.mark===mark?previous.frames+1:1};
+    return fitted&&r.height>0&&header.getClientRects().length&&window.directoryLayout.frames>=3;
+  });
+  return p;
 }
 async function directoryGeometry(p,selector){return p.locator(selector).evaluate(el=>{
   const list=document.querySelector(".ph-list"),r=el.getBoundingClientRect(),b=list.getBoundingClientRect();

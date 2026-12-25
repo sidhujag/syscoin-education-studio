@@ -1043,7 +1043,10 @@ function drawSettings(next){
   $("worker-warning").hidden=!offline;
   if(offline)text("worker-warning","Check the Studio service and its database connection. Independent agents can continue working locally.");
   $("media-usage").hidden=!next.media?.bytes;
-  if(next.media)text("media-usage","Chat attachments · "+(next.media.bytes/1048576).toFixed(1)+" of "+next.media.limit/1048576+" MiB");
+  if(next.media){
+    const usage="Chat attachments · "+(next.media.bytes/1048576).toFixed(1)+" of "+next.media.limit/1048576+" MiB";
+    if($("media-usage").textContent!==usage)text("media-usage",usage);
+  }
   hosting.update();
   if($("resources").open)pool.update();
 }

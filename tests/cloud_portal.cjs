@@ -2299,6 +2299,40 @@ test("A failed Settings refresh removes stale service status until a new read",a
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Pass31 passive Settings · equivalent aggregate usage labels keep selected text at "+width,async t=>{
+  const {p,open,config,handlers,reads,posts}=await portal(t,{width});
+  config.media={bytes:2*1048576,limit:10*1048576};
+  await open("/#settings");
+  const usage=p.locator("#media-usage");await usage.waitFor();
+  const selected=await usage.evaluate(el=>{
+    const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);
+    window.usageText=el.firstChild;window.usageChanges=0;new MutationObserver(entries=>window.usageChanges+=entries.length).observe(el,{childList:true});
+    return getSelection().toString();
+  });
+  assert.equal(selected,"Chat attachments · 2.0 of 10 MiB");
+  const pulse=async()=>{
+    const before=reads.filter(op=>op==="settings").length;
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="settings");
+    await p.clock.fastForward(5100);await response;
+    await p.waitForSelector('#settings[data-ready="true"]');
+    assert.equal(reads.filter(op=>op==="settings").length,before+1);
+  };
+  await pulse();config.media.bytes++;await pulse();
+  const retained=await usage.evaluate(el=>({same:el.firstChild===window.usageText,changes:window.usageChanges,selected:getSelection().toString()}));
+  console.log(JSON.stringify({width,...retained}));
+  assert.deepEqual(retained,{same:true,changes:0,selected});
+  config.media={bytes:3*1048576,limit:11*1048576};await pulse();
+  assert.equal(await usage.textContent(),"Chat attachments · 3.0 of 11 MiB");
+  assert.ok(await usage.evaluate(el=>el.firstChild!==window.usageText));
+  config.media={bytes:0,limit:11*1048576};await pulse();assert.ok(await usage.isHidden());
+  config.media={bytes:4*1048576,limit:11*1048576};await pulse();
+  assert.ok(await usage.isVisible());assert.equal(await usage.textContent(),"Chat attachments · 4.0 of 11 MiB");
+  delete config.media;await pulse();assert.ok(await usage.isHidden());
+  config.media={bytes:4*1048576,limit:11*1048576};await pulse();
+  assert.ok(await usage.isVisible());assert.equal(await usage.textContent(),"Chat attachments · 4.0 of 11 MiB");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Studio services · failed read clears previous attachment usage at "+width,async t=>{
   const {p,open,config,handlers,posts}=await portal(t,{width});
   config.media={bytes:2*1048576,limit:10*1048576};

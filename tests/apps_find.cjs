@@ -39,7 +39,7 @@ async function mount(t,width=390,height=844,guest=false,controlledClock=false){
     switch(op){
     case "session":return {role:guest?"participant":"owner",channels:guest,conversations:true,apps:true,
       email:"person@example.invalid",expires_at:now+3600};
-    case "snapshot":return {now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[],
+    case "snapshot":if(state.snapshotHook)await state.snapshotHook();return {now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[],
       ...(state.appRevision==null?{}:{app_revision:state.appRevision})};
     case "messages":return {member:u.get("member"),items:history};
     case "conversations":return {channels:[channel]};
@@ -1530,4 +1530,34 @@ for(const width of [320,1180])test("Find current people · enlarged long identit
  assert.ok(await open.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
  assert.equal(await p.innerText("#person"),name);assert.ok(calls.some(d=>d.action==="discover"&&d.query===second.id));
  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
+for(const width of [320,1180])for(const mode of ["stationary","wheel","wheel return","raw","clipped","newer","blur refocus"])test("Find current people · focused contact reader after passive collision at "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,button,state,rows,calls}=await mount(t,width,340,false,true);
+ const first=state.members.find(m=>m.id==="sam"),hit=rows.find(r=>r.id==="sam");first.id=hit.id="education-curriculum-research-001";
+ await p.clock.fastForward(16000);await p.click("#team-people");await p.waitForSelector('#people [data-member="'+first.id+'"]');await directory();await find();
+ const direct=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");await direct.waitFor();
+ await panel.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const placement=()=>direct.evaluate(el=>{const r=el.getBoundingClientRect(),pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect();return {top:r.top,bottom:r.bottom,clipTop:b.top+pane.clientTop,clipBottom:b.top+pane.clientTop+pane.clientHeight,focused:el===document.activeElement,y:pane.scrollTop};});
+ const handle=await direct.elementHandle();await handle.evaluate(el=>{const pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect();pane.scrollTop+=Math.ceil(el.getBoundingClientRect().bottom-b.top-pane.clientTop-pane.clientHeight);el.focus({preventScroll:true});});
+ if(mode==="clipped")await pane.evaluate(el=>el.scrollTop+=220);
+ const before=await placement();const full=before.top>=before.clipTop-.5&&before.bottom<=before.clipBottom+.5;
+ assert.ok(before.focused&&(mode==="clipped"?!full:full),JSON.stringify(before));
+ const waiting=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());state.snapshotHook=()=>{waiting.resolve();return release.promise;};
+ const prior=calls.length;await p.clock.fastForward(16000);await waiting.promise;
+ if(mode.startsWith("wheel")){
+   const bounds=await pane.boundingBox();await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,12);
+   await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop>y,before.y);await p.waitForTimeout(180);
+   if(mode.endsWith("return")){const y=await pane.evaluate(el=>el.scrollTop);await p.mouse.wheel(0,before.y-y);await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop===y,before.y);await p.waitForTimeout(180);}
+ }
+ if(mode==="raw")await pane.evaluate(el=>el.scrollTop+=12);
+ if(mode==="newer"||mode==="blur refocus"){
+   await panel.getByLabel("Find in Studio").focus();if(mode==="blur refocus")await handle.evaluate(el=>el.focus({preventScroll:true}));
+ }
+ const chosen=await placement();state.members.push({...first,id:"education-curriculum-research-002"});state.snapshotHook=null;release.resolve();await button("Message Sam Ray · "+first.id).waitFor();
+ const after=await handle.evaluate(el=>{const r=el.getBoundingClientRect(),pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect();return {top:r.top,bottom:r.bottom,clipTop:b.top+pane.clientTop,clipBottom:b.top+pane.clientTop+pane.clientHeight,focused:el===document.activeElement,y:pane.scrollTop};});
+ console.log("FIND_PASSIVE_COLLISION",JSON.stringify({width,mode,before,chosen,after}));
+ if(mode==="stationary")assert.ok(after.focused&&after.top>=after.clipTop-.5&&after.bottom<=after.clipBottom+.5,JSON.stringify({before,after}));
+ else{assert.equal(after.y,chosen.y,JSON.stringify({before,chosen,after}));if(mode==="newer")assert.ok(await panel.getByLabel("Find in Studio").evaluate(el=>el===document.activeElement));else assert.ok(after.focused);}
+ assert.equal(calls.length,prior);
 });

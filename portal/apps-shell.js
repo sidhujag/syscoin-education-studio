@@ -390,10 +390,11 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     },
     // A workspace with no preferences yet omits its revision. Keep that
     // first snapshot distinct from a shell that has never had a snapshot.
-    changed(value=null){
+    watchContacts:panel.watchContacts,
+    changed(value=null,reader){
       const stale=revision!==undefined&&revision!==value;
       revision=value;
-      check();panel.refreshMembers();
+      check();panel.refreshMembers(reader);
       if(stale){
         panel.refresh(value,!picker);
         picker?.refresh();

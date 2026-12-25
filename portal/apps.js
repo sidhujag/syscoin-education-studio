@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,ownedReader} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -2835,8 +2835,17 @@ export function createApps(host){
     relocateReceipt(focus,setup){
       return receiptReader&&receiptReader.notice===focus?receiptReader.reader.relocate(setup):setup();
     },
-    refreshMembers(){
+    watchContacts(){
+      const focused=document.activeElement;
+      if(!frame.contains(focused)||!focused.matches(".ap-person-result>.ap-row,button[data-contact]")||!elementPlacement(focused)?.full)return;
+      const port=focused.closest(".ap-scroll,.ap-bar");
+      if(port)return watchFocusedReader(focused,{port,current:()=>focused.isConnected&&!!current()});
+    },
+    refreshMembers(reader){
+      const focused=document.activeElement,reveal=reader?.reveal()&&elementPlacement(focused)?.full;
       for(const input of host.root.querySelectorAll('input[role="combobox"]'))refreshMemberLookup(input);
       for(const control of host.root.querySelectorAll("button[data-contact]"))contactChecks.get(control)?.();
+      if(reveal&&document.activeElement===focused&&!elementPlacement(focused)?.full)
+        focused.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }};
 }

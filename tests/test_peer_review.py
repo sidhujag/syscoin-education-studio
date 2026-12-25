@@ -442,6 +442,26 @@ class Review(TestCase):
                 self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
                 self.assertEqual(resources.seats.installed(db,"org_peer_limits"),not legacy)
 
+        # A retained ledger can lack either optional index. Without the
+        # time-range index, keep original scalar seeks and exact scope.
+        for present in ((),("latest",),("current",)):
+            with self.p.db() as db:
+                for index in ("latest","current"):
+                    if index not in present:
+                        db.execute("DROP INDEX org_peer_use_"+index)
+                schema=db.execute("PRAGMA schema_version").fetchone()[0]
+                statements=[]
+                db.set_trace_callback(statements.append)
+                try:
+                    self.assertEqual(review._view(db,self.lead,self.p.now,standing=True,deployment="offline"),first)
+                finally:
+                    db.set_trace_callback(None)
+                batch=sum("WITH pairs(actor,resource,binding)" in sql for sql in statements)
+                scalar=sum("FROM org_peer_use WHERE id=coalesce(" in sql for sql in statements)
+                self.assertEqual((batch,scalar),(1,0) if "current" in present else (0,3))
+                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+                resources._install(db)
+
         for resource in resources._RESOURCES:
             event=ids[resource]
             decision=self.choice(f"event:{event}",operation="hold-"+resource)

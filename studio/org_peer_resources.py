@@ -271,15 +271,19 @@ def _current_overview(db, view, members):
                 WHERE actor IN (SELECT value FROM json_each(?))""",(store.compact(members),))}
     indexes = {r[0] for r in db.execute("""SELECT name FROM sqlite_master WHERE type='index'
         AND name IN ('org_peer_use_latest','org_peer_use_current')""")}
-    seek = " INDEXED BY org_peer_use_current" if "org_peer_use_current" in indexes else ""
-    # Preserve the exact bounded ID-head seek and indexed time/clock
-    # correction fallback for each current actor/category binding.
-    head = ("""(SELECT id FROM (
+    indexed = "org_peer_use_current" in indexes
+    seek = " INDEXED BY org_peer_use_current" if indexed else ""
+    match = ("actor=p.actor AND resource=p.resource AND binding=p.binding" if indexed else
+             "actor=:actor AND resource=:resource AND binding=:binding")
+    current = """at>:after AND at<=:now AND EXISTS
+            (SELECT 1 FROM json_each(supervisors) WHERE key=:manager AND value=:key)"""
+    # Preserve the exact bounded ID-head seek and time/clock correction
+    # fallback for each current actor/category binding.
+    head = (f"""(SELECT id FROM (
         SELECT id,at,supervisors FROM org_peer_use INDEXED BY org_peer_use_latest
-        WHERE actor=p.actor AND resource=p.resource AND binding=p.binding ORDER BY id DESC LIMIT 16)
-        WHERE at>:after AND at<=:now AND EXISTS
-            (SELECT 1 FROM json_each(supervisors) WHERE key=:manager AND value=:key)
-        ORDER BY id DESC LIMIT 1)""" if "org_peer_use_latest" in indexes else "NULL")
+        WHERE {match} ORDER BY id DESC LIMIT 16)
+        WHERE {current} ORDER BY id DESC LIMIT 1)""" if "org_peer_use_latest" in indexes else "NULL")
+    selected = f"coalesce({head},(SELECT max(id) FROM org_peer_use{seek} WHERE {match} AND {current}))"
 
     def pairs():
         for member in members:
@@ -288,23 +292,30 @@ def _current_overview(db, view, members):
                 if binding := _binding(view, member, resource, limit):
                     yield member,resource,binding,limit
 
-    # A signed snapshot can seek its current category heads together.
+    # A signed snapshot can seek its indexed category heads together.
+    # Without the time-range index use scalar lookup: correlated fallback
+    # otherwise repeats archive scanning with additional per-row work.
     # Outside a transaction keep each scalar limit adjacent to its read.
-    batches = (list(pairs()),) if db.in_transaction else ([pair] for pair in pairs())
+    batches = (list(pairs()),) if db.in_transaction and indexed else ([pair] for pair in pairs())
     rows = []
     for batch in batches:
         if not batch:
             continue
         active = {(actor,resource):(binding,limit) for actor,resource,binding,limit in batch}
-        for row in db.execute(f"""WITH pairs(actor,resource,binding) AS (
-            SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]')
-            FROM json_each(:pairs))
-            SELECT r.id,r.actor,r.name,r.resource,r.purpose,r.summary,r.at,r.reference,r.binding,r.supervisors
-            FROM pairs p CROSS JOIN org_peer_use r ON r.id=coalesce({head},(SELECT max(id) FROM org_peer_use{seek}
-            WHERE actor=p.actor AND resource=p.resource AND binding=p.binding AND at>:after AND at<=:now
-            AND EXISTS (SELECT 1 FROM json_each(supervisors) WHERE key=:manager AND value=:key)))""",
-            dict(pairs=store.compact([pair[:3] for pair in batch]),after=view.now-86400,now=view.now,
-                 manager=view.actor,key=manager.key)):
+        args = dict(after=view.now-86400,now=view.now,manager=view.actor,key=manager.key)
+        if not indexed:
+            actor,resource,binding,_ = batch[0]
+            candidates = db.execute(f"""SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors
+                FROM org_peer_use WHERE id={selected}""",
+                dict(args,actor=actor,resource=resource,binding=binding))
+        else:
+            candidates = db.execute(f"""WITH pairs(actor,resource,binding) AS (
+                SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]')
+                FROM json_each(:pairs))
+                SELECT r.id,r.actor,r.name,r.resource,r.purpose,r.summary,r.at,r.reference,r.binding,r.supervisors
+                FROM pairs p CROSS JOIN org_peer_use r ON r.id={selected}""",
+                dict(args,pairs=store.compact([pair[:3] for pair in batch])))
+        for row in candidates:
             if _can_review(db, view, row,members=view._members):
                 rows.append(_summary(view,row,active))
     return dict(events=sorted(rows,key=lambda r:r["id"],reverse=True),before=0)

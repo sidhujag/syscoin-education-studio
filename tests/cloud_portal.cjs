@@ -15524,3 +15524,18 @@ for(const width of [320,1180])test("Public receipts · delayed final removal pre
  const tick=p.clock.fastForward(31000);await started.promise;const outside=p.locator("#workspace-work");await outside.focus();inventory.public.channels=[];handlers.resources=()=>inventory;pending.resolve(inventory);await tick;
  await p.waitForSelector("#project-accounts",{state:"hidden"});assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const passive of [false,true])for(const moved of [false,true])test("Community focus · final project removed during "+(passive?"passive":"manual")+" Refresh at "+width+" moved="+moved,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+ const project={id:"trial",label:"Feedback",brief:"Share feedback.",kind:"general",start:now-5,initial_end:now+604795,end:now+1209595,members:[{id:9,revision:1,state:"active",posts:[]}]};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ await open("/#activity");await p.click("#community > summary");const panel=p.locator("#community-panel"),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});await refresh.waitFor();
+ await pauseAfterSetup(p);await refresh.focus();const calls=reads.filter(op=>op==="community").length;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return pending.promise;};
+ let tick;if(passive)tick=p.clock.fastForward(23000);else await p.keyboard.press("Enter");await started.promise;
+ const outside=p.locator("#logout"),heading=p.locator("#heading");if(moved)await outside.focus();
+ pending.resolve({owner:false,can_invite:false,now,projects:[]});if(tick)await tick;
+ await p.waitForSelector("#community",{state:"hidden"});await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ assert.ok(await (moved?outside:heading).evaluate(el=>el===document.activeElement&&el.getClientRects().length>0),await p.evaluate(()=>document.activeElement.tagName));
+ assert.equal(reads.filter(op=>op==="community").length,calls+1);assert.deepEqual(posts,[]);
+});

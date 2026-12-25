@@ -53,7 +53,7 @@ export function communityPanel(api){
     // if the reader has not used another control or closed the disclosure.
     const parking=root.querySelector(":scope > summary");
     const park=!payload&&!passive&&document.activeElement===refreshControl();
-    let follow=park;
+    let follow=park,hiddenOwned=null;
     const abandon=()=>{follow=false;};
     const moved=e=>{if(e.target!==parking)abandon();};
     if(park){
@@ -75,6 +75,10 @@ export function communityPanel(api){
       const restoreRead=readInfo.contains(document.activeElement);
       const restoreRefresh=!payload&&passive&&redraw&&document.activeElement===refreshControl();
       const bounds=restoreRefresh&&document.activeElement.getBoundingClientRect();
+      // An empty valid read can hide the entire disclosure. Capture only
+      // the read control we still own immediately before it disappears.
+      if(!payload&&redraw&&!data.can_invite&&!data.projects.length&&
+         (restoreRead||restoreRefresh||follow&&document.activeElement===parking))hiddenOwned=document.activeElement;
       readInfo.replaceChildren();readInfo.remove();
       if(redraw){
         last=tag;draw(data,payload);
@@ -106,7 +110,10 @@ export function communityPanel(api){
       if(park){document.removeEventListener("focusin",moved);parking.removeEventListener("click",abandon);}
       if(seq===call){
         busy=false;panel.inert=false;
-        if(follow&&root.open)restoreFocus(refreshControl(),parking);
+        const active=document.activeElement;
+        if(hiddenOwned&&root.hidden&&(active===document.body||active===hiddenOwned&&!active.getClientRects().length)){
+          const heading=$("heading");heading.tabIndex=-1;restoreFocus(heading,active);
+        }else if(follow&&root.open)restoreFocus(refreshControl(),parking);
       }
     }
   }

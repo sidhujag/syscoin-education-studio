@@ -155,6 +155,12 @@ def _eligible_contacts(contacts, grants, actor):
     return items
 
 
+def _contact_items(db, contacts, scope):
+    from . import org_coord_events
+    placed = org_coord_events.placements(db,contacts,scope,capture=True)
+    return _eligible_contacts(contacts,{key:scope.seat(key).grant for key in placed},scope.actor),placed
+
+
 def _current(db, now, event, *related):
     # A colleague may have asked on behalf of the owner. Check the exact
     # direction (and nested delegations) privately, not the raw quoted text.
@@ -344,8 +350,9 @@ def _quote(db, now, applicant, group, event, participants):
 def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None,
               replay_after=None, replay_limit=0, scope=None):
     actor = who["id"]
-    if scope is not None and (replay_after is None or scope.owner or scope.db is not db or scope.actor!=actor or scope.now!=now):
-        raise ValueError("Check the current replay scope.")
+    if scope is not None and (scope.owner or scope.db is not db or scope.actor!=actor or scope.now!=now
+                              or replay_after is None and event is not None):
+        raise ValueError("Check the current inbox scope.")
     # Explicit sharing follows the current seat, including changes to managers.
     # Preserve existing Start-bound receipts for teams using implicit sharing.
     from . import org_peer_access
@@ -757,9 +764,10 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     # An explicitly placed independent actor may converse while shared work is
     # paused. No executable work, reference or resource grant is created.
     communication=ctl["enabled"] or (ctl["explicit"] and not applicant["sponsor"])
+    scope=None
     if communication and not ctl["enabled"]:
         from . import org_peer_access
-        org_peer_access.Scope(db,now,actor,read_only=True)
+        scope=org_peer_access.Scope(db,now,actor,read_only=True)
     busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
     if action == "events":
@@ -829,9 +837,23 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             raise ValueError("Check current messages before requesting group posts.")
         inbox = ()
         if communication and not busy:
-            inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media, candidates=candidates)
-        view = dict(enabled=bool(communication), busy=bool(busy), messages=list(inbox),
-                    contacts=[] if data or candidates is not None else list(_contacts(db, who).values()))
+            if ctl["explicit"] and scope is None:
+                from . import org_peer_access
+                scope=org_peer_access.Scope(db,now,actor)
+            inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media,
+                              candidates=candidates, scope=scope)
+        contacts=[]
+        if not data and candidates is None:
+            directory=_contacts(db,who)
+            from . import org_founder, org_peer_access
+            if directory and not applicant["sponsor"] and org_founder.independent(db):
+                scope=scope or org_peer_access.Scope(db,now,actor,read_only=True)
+                items,_=_contact_items(db,directory,scope)
+                eligible={item["id"]:{k:v for k,v in item.items() if k!="seat"} for item in items}
+                contacts=[eligible[key] for key in directory if key in eligible]
+            else:
+                contacts=list(directory.values())
+        view = dict(enabled=bool(communication), busy=bool(busy), messages=list(inbox), contacts=contacts)
         if (ctl["enabled"] and view["messages"] and not applicant["sponsor"] and
                 (private := _private_text(db, now, actor, view["messages"]))):
             view["private_text"] = private

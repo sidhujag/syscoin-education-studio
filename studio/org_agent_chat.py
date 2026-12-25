@@ -279,8 +279,7 @@ def _read(db, now, applicant, scope, data):
         else:
             ids=None
             contacts=org_arrival_mail._contacts(db,store.member(db,actor))
-        placed = org_coord_events.placements(db,contacts,scope,capture=True)
-        items = org_arrival_mail._eligible_contacts(contacts,{key:scope.seat(key).grant for key in placed},actor)
+        items,placed = org_arrival_mail._contact_items(db,contacts,scope)
         if ids is not None:
             items=[item for item in items if item["id"] in ids]
             placed={key:placed[key] for key in ids if key in placed}

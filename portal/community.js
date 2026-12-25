@@ -514,7 +514,8 @@ export function communityPanel(api){
       else box.append(node("small","",
         (es&&!owner?"Primera semana · ":"Initial week · ")+date(p.start)+" – "+date(p.initial_end)),
         node("small","",(es&&!owner?"Seguimiento · ":"Follow-up · ")+date(p.initial_end)+" – "+date(p.end)));
-      if(p.archived)box.append(node("small","","This sample or invitation changed. New submissions are closed."));
+      if(p.archived)box.append(node("small","",es&&!owner?"Esta muestra o invitación cambió. Ya no se aceptan nuevos envíos.":
+        "This sample or invitation changed. New submissions are closed."));
       if(owner){
         if(can_invite&&!p.archived&&now<(p.enroll_until??p.initial_end))box.append(invitation(p,projects,now));
         for(const r of p.evidence){

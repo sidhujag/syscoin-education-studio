@@ -14,6 +14,119 @@ from tests.independent_fixtures import current, place
 from tests.test_peer_records import need, records
 
 
+class ChannelStateUpdates(TestCase):
+    def test_group_state_changes_refresh_only_current_members(self):
+        self._state(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
+    def test_group_state_changes_refresh_only_current_members_postgres(self):
+        self._state(postgres=True)
+
+    def _state(self, *, postgres):
+        from studio import org_groups, organization
+        from tests.test_agent_chat import Channels, PostgresChannels
+        f=(PostgresChannels if postgres else Channels)()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        p=f.team
+        if not postgres:
+            pool=_Pool(workspace_image=p.path.read_bytes())
+            self.addCleanup(pool.db.close)
+            p.path=p.service.swarm.db_path=_Workspace(pool)
+        room=f.create()
+        f.join(room,f.ada,f.bob)
+        f.join(room,f.ada,f.cam,"former")
+        f.ada.chat.remove(f.ada.chat.get(room),f.ids["Cam"],operation="remove-former")
+        f.invite(room,f.ada,f.lead,"still-pending")
+        f.ada.chat.post(f.ada.chat.get(room),"Initial report.",operation="first")
+        recipients={f.ids[n]:"chat" for n in ("Ada","Bob")}
+        with patch.object(cloud_updates,"publish") as publish:
+            def check(expected):
+                if expected:
+                    self.assertEqual([c.args[2:] for c in publish.call_args_list],[("chat",recipients)])
+                else:
+                    publish.assert_not_called()
+                publish.reset_mock()
+
+            def data(action, operation):
+                with store.database(p.path) as db:
+                    status=org_groups.groups(db,p.now,[room])[room]["status"]
+                    version=store.settings(db)["version"]
+                return dict(action=action,group_id=room,checkpoint=status["checkpoint"],
+                            version=version,request_id=operation)
+
+            def owner(request):
+                return organization.act(p.service.swarm,request,now=p.now)
+
+            archive=data("archive_group","archive-room-1")
+            baseline=f.bob.chat.get(room)
+            with p.db() as db:
+                db.execute("SAVEPOINT channel_probe")
+                org_groups.owner(db,p.now,archive)
+                db.execute("ROLLBACK TO channel_probe")
+                db.execute("RELEASE channel_probe")
+            self.assertEqual(f.bob.chat.get(room),baseline)
+            check(False)
+            receipt=owner(archive)
+            self.assertTrue(receipt["archived"])
+            check(True)
+            self.assertEqual(owner(archive),receipt)
+            current=f.bob.chat.get(room)
+            self.assertTrue(current["archived"])
+            self.assertNotEqual(current["audience"],baseline["audience"])
+            with self.assertRaises(ValueError):
+                owner(data("archive_group","already-archived"))
+            check(False)
+            restore=data("restore_group","restore-room-1")
+            receipt=owner(restore)
+            self.assertFalse(receipt["archived"])
+            check(True)
+            self.assertEqual(owner(restore),receipt)
+            self.assertFalse(f.bob.chat.get(room)["archived"])
+            self.assertRaises(ValueError,f.bob.chat.post,baseline,"Old audience",operation="stale")
+            check(False)
+            for client in (f.cam,f.lead,f.dan):
+                self.assertRaises(ValueError,client.chat.get,room)
+            check(False)
+
+            # A private supervisor check is not an administrative group
+            # state change, even though it uses the same historical table.
+            with p.db() as db:
+                group=org_groups.groups(db,p.now,[room])[room]
+                org_groups._record(db,p.now,group,"coordinator","checked",target=f.ids["Bob"],request=group["last"])
+            check(False)
+            with store.database(p.path) as db:
+                version=store.settings(db)["version"]
+            request=owner(dict(action="group_message",group_id=room,revision=f.ada.chat.get(room)["revision"],
+                       version=version,request_id="owner-report",body="Ready?",mentions=[f.ids["Bob"]]))
+            question=next(m for m in f.bob.inbox()["result"]["messages"] if m["id"]==request["event_id"])
+            f.bob.reply(question["id"],"Ready.",source=question["source"])
+            publish.reset_mock() # ordinary visible messages have their existing hints
+            for c,op in ((f.ada,"agree-a"),(f.bob,"agree-b")):
+                self.assertFalse(c.chat.conclude(c.chat.get(room),operation=op)["concluded"])
+                check(True) # administrative marker + typed event coalesce
+            agree=data("conclude_group","owner-agreement")
+            result=owner(agree)
+            self.assertTrue(result["concluded"])
+            check(True)
+            self.assertEqual(owner(agree),result)
+            check(False)
+
+            # Pause prevents autonomous work, not receipt of a change to an
+            # already authorized conversation's current read-only state.
+            p.share(False)
+            publish.reset_mock()
+            self.assertTrue(owner(data("archive_group","archive-paused"))["archived"])
+            check(True)
+            self.assertTrue(f.bob.chat.get(room)["archived"])
+            self.assertFalse(owner(data("restore_group","restore-paused"))["archived"])
+            check(True)
+            self.assertFalse(f.bob.chat.get(room)["archived"])
+            check(False)
+            with store.database(p.path) as db:
+                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+
 class Updates(TestCase):
     def setUp(self):
         p = self.p = test_peer_placement.Placement()

@@ -263,6 +263,10 @@ class AppFollowRanges(TestCase):
         from tests.test_app_chat import AppChat
         self.qualify(AppChat,"test_updates_seek_each_follow_floor_without_scanning_old_cards")
 
+    def test_equal_follow_floor_scale(self):
+        from tests.test_app_chat import AppChat
+        self.qualify(AppChat,"test_updates_equal_floors_share_one_ordered_range")
+
     def test_signed_multiple_follow_authority(self):
         from tests.test_studio_apps import Apps
         self.qualify(Apps,"test_signed_updates_multiple_follow_floors_and_current_grants")

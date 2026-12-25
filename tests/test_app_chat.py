@@ -509,6 +509,62 @@ class AppChat(TestCase):
             self.assertEqual(empty,dict(items=[],after=0,more=False))
             self.assertLess(quiet,60) # Many empty subscriptions, one indexed precheck.
 
+    def test_updates_equal_floors_share_one_ordered_range(self):
+        from tests.test_event_replay_scale import instruction_count
+        first = self.post("owner", self.main)
+        with self.p.db() as db:
+            sample = db.execute("SELECT * FROM org_app_cards WHERE event=?", (first["event"],)).fetchone()
+            base = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            count = 100
+            db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
+                VALUES(?,'owner','group','Chat',?,?)""", ((base+i+1,chat._BODY,self.p.now) for i in range(count)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                ((base+i+1,self.main["thread"]) for i in range(count)))
+            db.executemany("INSERT INTO org_app_cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ((base+i+1,sample["actor"],sample["thread"],sample["root"],sample["parent"],
+                  f"app-{i}",sample["revision"],sample["source"],sample["checksum"],sample["mode"],
+                  sample["updated"],i+2) for i in range(count)))
+            source = self.hub.card_source
+            def card_source(db, now, actor, app, *args, **kwargs):
+                return source(db, now, actor, "desk", *args, **kwargs)
+            def read(after=1):
+                return chat._page(chat._View(db,self.p.now,self.hub,self.guest),dict(action="updates",after=after))
+            apps = {f"app-{i}":i%2 for i in range(count)} # Same effective floor at after=1.
+            with patch.object(self.hub,"subscriptions",return_value=apps), patch.object(self.hub,"card_source",side_effect=card_source):
+                page,ticks = instruction_count(db,read)
+                self.assertEqual([c["event"] for c in page["items"]], list(range(base+1,base+13)))
+                self.assertEqual(page["after"],13)
+                self.assertTrue(page["more"])
+                self.assertLess(ticks,1000) # Do not open 100 app-specific projection queries.
+                after = page["after"]
+                next_page = read(after)
+                self.assertEqual([c["event"] for c in next_page["items"]],list(range(base+13,base+25)))
+            # The same sorted page when the authorized starts really differ.
+            apps = {key:1 if i<12 else 20 for i,key in enumerate(apps)}
+            with patch.object(self.hub,"subscriptions",return_value=apps), patch.object(self.hub,"card_source",side_effect=card_source):
+                self.assertEqual(read(),page)
+
+            # Many repeated but distinct floors must not each scan the same
+            # unrelated sequence backlog, even with planner statistics.
+            archive = 12000
+            db.execute("UPDATE org_app_cards SET seq=seq+? WHERE app LIKE 'app-%'",(archive,))
+            db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
+                VALUES(?,'owner','group','Chat',?,?)""", ((base+count+i+1,chat._BODY,self.p.now) for i in range(archive)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                ((base+count+i+1,self.main["thread"]) for i in range(archive)))
+            db.executemany("INSERT INTO org_app_cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ((base+count+i+1,sample["actor"],sample["thread"],sample["root"],sample["parent"],
+                  "unrelated",sample["revision"],sample["source"],sample["checksum"],sample["mode"],
+                  sample["updated"],i+2) for i in range(archive)))
+            db.execute("ANALYZE")
+            apps = {key:1+i//2 for i,key in enumerate(apps)}
+            with patch.object(self.hub,"subscriptions",return_value=apps), patch.object(self.hub,"card_source",side_effect=card_source):
+                mixed,ticks = instruction_count(db,read)
+                self.assertEqual([c["event"] for c in mixed["items"]],[c["event"] for c in page["items"]])
+                self.assertEqual(mixed["after"],page["after"]+archive)
+                self.assertTrue(mixed["more"])
+                self.assertLess(ticks,4000)
+
     def test_signed_pages_keep_the_first_oversized_row_for_the_next_page(self):
         self.hub.data["text"] = "字" * 10500
         self.hub.follow[self.agent] = 0

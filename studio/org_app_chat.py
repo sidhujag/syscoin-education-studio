@@ -445,14 +445,18 @@ def _page(view, data):
     if updates:
         after = store.integer(data.get("after", 0), 0, _MAX, "update position")
         apps = view.hub.subscriptions(db, view.now, view.actor)
-        # Each follow has its own authorized starting position. Seek those
-        # ranges directly and merge lazily, as with conversation replay. Skip
-        # empty ranges in one query rather than opening a cursor per idle app.
-        live = db.execute("""SELECT key,max(?,value) FROM json_each(?) f WHERE EXISTS(
-            SELECT 1 FROM org_app_cards c WHERE c.app=f.key AND c.seq>max(?,f.value)) ORDER BY key""",
-            (after,store.compact(apps),after)) if apps and org_peer_access.installed(db,"org_app_cards") else ()
-        rows = merge(*(_rows(db,"c.app=? AND c.seq>?",(app,floor),"ORDER BY c.seq")
-                       for app,floor in live),key=lambda row:row["seq"])
+        # Equal effective floors share the same indexed range and ordered
+        # cursor. Different floors must not backfill unrelated old cards.
+        floors = {max(after, value) for value in apps.values()}
+        if len(floors) == 1:
+            rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?",
+                         (store.compact(sorted(apps)), floors.pop()), "ORDER BY c.seq")
+        else:
+            live = db.execute("""SELECT key,max(?,value) FROM json_each(?) f WHERE EXISTS(
+                SELECT 1 FROM org_app_cards c WHERE c.app=f.key AND c.seq>max(?,f.value)) ORDER BY key""",
+                (after,store.compact(apps),after)) if apps and org_peer_access.installed(db,"org_app_cards") else ()
+            rows = merge(*(_rows(db,"c.app=? AND c.seq>?",(app,floor),"ORDER BY c.seq")
+                           for app,floor in live),key=lambda row:row["seq"])
         terms = []
     else:
         thread, root = _address(data["destination"])

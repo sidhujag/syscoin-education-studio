@@ -94,7 +94,7 @@ def _profile(grant,packet,meet):
     if media and "performance" in config:
         _require(config["performance"]==client_dialogue.performance_style(config["performance"]))
         expected.add("performance")
-    _require(set(config)==expected and config["model"]==("anam" if media else client_live.MODEL)
+    _require(set(config)==expected and config["model"]==(client_live.render_model(media) if media else client_live.MODEL)
              and config["store"] is False)
     _require(config["speech_eagerness"]==("low" if meet else "medium"))
     agent_store.text(config["instructions"],64000)
@@ -951,6 +951,7 @@ async def run(grant,receive,send):
         config,names = _profile(grant,packet,meet)
         _require(await asyncio.to_thread(grant.current))
         if getattr(grant, "media", None):
+            _require(client_live.provider(grant.media)=="anam")  # Only installed reference adapter.
             from . import client_turn
             turn=packet.get("turn")
             transport=client_turn.worker_config(os.environ.get("ANAM_TURN"),grant=turn,ticket=grant.ticket) if turn is not None else None

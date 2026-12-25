@@ -308,7 +308,8 @@ class Service:
             # Optional call setup must not gate the text conversation.
             try:
                 from . import cloud_voice
-                provider = "anam" if cloud_voice.media_for(self,member) else None
+                media = cloud_voice.media_for(self,member)
+                provider = cloud_voice.client_live.provider(media) if media else None
                 from . import cloud_ice
                 if not cloud_ice.available():
                     provider="unavailable"
@@ -330,6 +331,7 @@ class Service:
                              "voice":available, "meet_voice":meet_voice,
                              **({"voice_transport":"worker_relay"} if available else {}),
                              **({"voice_provider":provider} if provider else {}),
+                             **({"voice_camera":True} if available and provider else {}),
                              **({"private_transcript":True} if private_transcript else {}),
                              **({"media_previews":True} if previews else {}),
                              **({"role_brief":brief} if brief else {}),

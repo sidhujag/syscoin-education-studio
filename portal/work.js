@@ -189,8 +189,10 @@ function brief(item,load,memberName,storyboard,ask,available){
 function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard,coordinator}){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
-  card.append(node("small",item.review?"needed":"",workStatus(item)),
-    node("strong","",item.title),node("small","",memberName(item.lead_id)+" · "+elapsed(item.updated_at)));
+  const clock=node("span","",elapsed(item.updated_at)),byline=node("small");
+  if(item.category!=="Decision")clock.dataset.initiativeUpdated=String(item.updated_at||0);
+  byline.append(memberName(item.lead_id)+" · ",clock);
+  card.append(node("small",item.review?"needed":"",workStatus(item)),node("strong","",item.title),byline);
   if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
   if(item.category==="Task")card.append(receipt(item,memberName,measurements));
   if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available));
@@ -224,7 +226,28 @@ export function expandedWork(){
   return new Map(Array.from($("initiatives").querySelectorAll("details[open]"),
     detail=>[detail.closest("article").dataset.key,detail]));
 }
+// A stable briefing can age without replacing its cards or open details.
+export function refreshWorkTimes(elapsed){
+  for(const clock of $("initiatives").querySelectorAll("[data-initiative-updated]")){
+    const label=elapsed(Number(clock.dataset.initiativeUpdated));
+    if(clock.textContent!==label)clock.textContent=label;
+  }
+}
+export function visibleWorkRead(control){
+  const r=control.getBoundingClientRect();
+  return r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;
+}
+export function focusWorkRead(control,reveal){
+  control.focus({preventScroll:true});
+  if(!reveal||document.activeElement!==control||visibleWorkRead(control))return;
+  control.scrollIntoView({block:"nearest",behavior:"instant"});
+  const r=control.getBoundingClientRect(),delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+  if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+}
 export function drawWork(items,actions,previous=expandedWork()){
+  const root=$("initiatives"),active=document.activeElement;
+  const prior=root.contains(active)&&active.matches(".initiative > details > summary")&&active.closest("article.initiative");
+  const reveal=prior&&visibleWorkRead(active);
   const cards=items.map(item=>{
     const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
     if(detail){
@@ -235,7 +258,15 @@ export function drawWork(items,actions,previous=expandedWork()){
     }
     return card;
   });
-  $("initiatives").replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
+  root.replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
+  if(prior&&(document.activeElement===document.body||document.activeElement===active)){
+    const card=cards.find(item=>item.dataset.key===prior.dataset.key);
+    const summary=card?.querySelector(":scope > details > summary");
+    const target=summary||$("initiatives-title");
+    if(!summary)target.tabIndex=-1;
+    if(document.activeElement!==target)focusWorkRead(target,reveal);
+    else if(reveal&&!visibleWorkRead(target))focusWorkRead(target,true);
+  }
 }
 
 // Inbox and Work open the same question. No ordinary chat or read receipt

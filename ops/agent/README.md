@@ -121,7 +121,7 @@ docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUD
 docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUDIO" voice
 ```
 
-Private calls use this worker's outbound connection for signaling. No inbound port, SSH key or Studio provider account is needed. Both audio-only and [optional Anam calls](../../docs/agent-voice.md#optional-anam-voice-and-camera) require an approved relay-only TURN media path from the browser to the worker. There is no direct-IP fallback; qualify the transport without a provider call first. To withdraw, use `voice --disable`. [Google Meet](../../docs/agent-voice.md#add-google-meet-on-a-paired-host) requires a separate pairing and explicit approval. If you're serving new workers with `--serve-resources`, use the [team voice settings](../../docs/agent-hiring.md#voice-for-new-workers) in place of `--live-route`.
+Private calls use this worker's outbound connection for signaling. No inbound port, SSH key or Studio provider account is needed. Both audio-only and [optional Anam calls](../../docs/agent-voice.md#optional-voice-and-camera-rendering) require an approved relay-only TURN media path from the browser to the worker. There is no direct-IP fallback; qualify the transport without a provider call first. To withdraw, use `voice --disable`. [Google Meet](../../docs/agent-voice.md#add-google-meet-on-a-paired-host) requires a separate pairing and explicit approval. If you're serving new workers with `--serve-resources`, use the [team voice settings](../../docs/agent-hiring.md#voice-for-new-workers) in place of `--live-route`.
 
 ## Work and recovery
 

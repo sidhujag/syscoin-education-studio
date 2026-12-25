@@ -1,8 +1,7 @@
-"""A case-linked experiment and aggregate, read-only signals for the weekly review.
+"""Archived case-linked experiments and read-only aggregate weekly signals.
 
-Only the two explicit owner actions below write. The caller owns the transaction
-and request receipt. Never consult a private inbox, simulated panel, individual
-author, reader identity or draft to measure an outcome.
+Never consult a private inbox, simulated panel, individual author, reader
+identity or draft to measure an outcome.
 """
 
 from collections import Counter
@@ -157,67 +156,6 @@ def latest(db, now, case_id=None):
     return _experiment(db, row, now)
 
 
-def _case(db, data):
-    if not _table(db, "org_experiments") or not _table(db, "org_cases"):
-        raise ValueError("Open the full Studio to assign a weekly experiment.")
-    key = store.integer(data.get("case_id"), 1, MAX_COUNT, "case ID")
-    row = db.execute("SELECT id,status,revision FROM org_cases WHERE id=?", (key,)).fetchone()
-    if not row:
-        raise ValueError("Choose an existing case.")
-    if "revision" in data and store.integer(data["revision"], 1, MAX_COUNT, "revision") != row["revision"]:
-        raise store.Conflict("This case changed. Open it again before updating the experiment.")
-    return row
-
-
-def assign(db, now, data):
-    """Attach one measurable goal to an existing case, preserving its assigned lead."""
-    from . import org_cases
-
-    case = _case(db, data)
-    if case["status"] not in ("unanswered", "drafted", "waiting_release", "reopened", "uncertain"):
-        raise store.Conflict("Choose an open case for the weekly experiment.")
-    key = case["id"]
-    if not db.execute(f"""SELECT 1 FROM org_members WHERE {org_cases.LEADS}
-           AND id=(SELECT lead_id FROM org_cases WHERE id=?)""", (key,)).fetchone():
-        raise store.Conflict("Reassign this case to an active lead before starting an experiment.")
-    goal = data.get("goal")
-    if goal not in GOALS:
-        raise ValueError("Choose a weekly measure.")
-    target = store.integer(data.get("target"), 0, MAX_COUNT, "target")
-    # Existing hosted images may be opened without rerunning the bootstrap script.
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_one_experiment'").fetchone():
-        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS org_open_experiment ON org_experiments(case_id,goal) WHERE decision IS NULL")
-        db.execute("DROP INDEX org_one_experiment")
-    if db.execute("SELECT 1 FROM org_experiments WHERE case_id=? AND goal=? AND decision IS NULL",
-                  (key,goal)).fetchone():
-        raise store.Conflict("Review or cancel this case's current experiment for that measure first.")
-    ident = db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,end)
-        VALUES(?,?,?,?,?)""", (key, goal, target, now, now + WEEK)).lastrowid
-    return {"case_id": key, "experiment_id": ident, "status": "running"}
-
-
-def review(db, now, data):
-    """An owner can record a measured quickstart count. Missing data stays null."""
-    key = _case(db, data)["id"]
-    ident = store.integer(data.get("experiment_id"), 1, MAX_COUNT, "experiment ID")
-    decision = data.get("decision")
-    if decision not in ("review", "cancel"):
-        raise ValueError("Review or cancel the selected experiment.")
-    count = data.get("successful_quickstarts")
-    if count is not None:
-        if decision == "cancel":
-            raise ValueError("Cancel without recording a result.")
-        store.integer(count, 0, MAX_COUNT, "observed successful quickstarts")
-    saved = db.execute("""UPDATE org_experiments SET decision=?,decided_at=?,successful_quickstarts=?
-        WHERE id=? AND case_id=? AND decision IS NULL AND start<=? AND (?='cancel' OR end<=?)""",
-        (decision, now, count, ident, key, now, decision, now))
-    if not saved.rowcount:
-        raise store.Conflict("Check the current experiment, case and review date.")
-    if decision == "review":
-        _record_review(db, ident, now)
-    return {"case_id": key, "experiment_id": ident, "status": "reviewed" if decision == "review" else "cancelled"}
-
-
 def _support(db, start, end):
     """Use approved public threads only. A local draft is still unanswered."""
     counts = Counter()
@@ -249,34 +187,6 @@ def _support(db, start, end):
     return {"topics": [{"topic": name, "count": count} for name, count in topics],
             "unanswered": sum(counts.values()), "responses": responses,
             "response_seconds": round(mean) if mean is not None else None, "repeat_questions": repeats}
-
-
-def _record_review(db, ident, now):
-    start, end = db.execute("SELECT start,end FROM org_experiments WHERE id=?", (ident,)).fetchone()
-    metrics = _support(db, start, end)
-    # This backlog describes the review date, even if the owner reviewed late.
-    unresolved = _deliveries(db, now, None)["unresolved_deliveries"]
-    db.execute("""UPDATE org_experiments SET repeat_questions=?,responses=?,response_seconds=?,
-                  unresolved_deliveries=? WHERE id=?""",
-               (metrics["repeat_questions"], metrics["responses"], metrics["response_seconds"], unresolved, ident))
-    if not _table(db, "audience_weeks"):
-        return
-    # The six rows in the overview are a display limit only. Stream all
-    # completed reports ending in the experiment's UTC window. An overlapping
-    # follower-only report cannot displace an actual returning-reader count.
-    first_day = datetime.fromtimestamp(start, timezone.utc).date().isoformat()
-    last_day = datetime.fromtimestamp(end, timezone.utc).date().isoformat()
-    reports = db.execute(f"""SELECT source,platform,account,ends_on,substr(metrics,1,4097) AS metrics
-        FROM audience_weeks WHERE {_REPORT}""",
-        (json.dumps(list(audience.PLATFORMS)), MAX_COUNT, first_day, last_day))
-    for row in reports:
-        readers = _counts(row["metrics"]).get("returning_readers")
-        if readers:
-            db.execute("""INSERT INTO org_experiment_readers VALUES(?,?,?,?,?,?)
-                ON CONFLICT(experiment_id,source,platform,account) DO UPDATE SET
-                  ends_on=excluded.ends_on,returning_readers=excluded.returning_readers
-                WHERE excluded.ends_on>org_experiment_readers.ends_on""",
-                (ident, row["source"], row["platform"], row["account"], row["ends_on"], readers["total"]))
 
 
 def _deliveries(db, now, media_attention):

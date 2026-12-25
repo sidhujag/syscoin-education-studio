@@ -158,7 +158,7 @@ function view(picture,name){
 }
 
 // One remote screen. Display changes never request access to local devices.
-function live(container,name,read){
+function live(container,name,read,retireFocus){
   const session=new AbortController();
   const notice=document.createElement("span");
   notice.className="stage-notice";
@@ -170,7 +170,11 @@ function live(container,name,read){
   function clear(text){
     if(session.signal.aborted)return;
     clearTimeout(expiry);
-    if(container.firstChild!==notice)container.replaceChildren(notice);
+    if(container.firstChild!==notice){
+      const focused=document.hasFocus()&&viewport.contains(document.activeElement);
+      container.replaceChildren(notice);
+      if(focused)retireFocus();
+    }
     if(notice.textContent!==text)notice.textContent=text;
   }
   async function refresh(){
@@ -237,7 +241,13 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     container.scrollTop=0;
     const source=current;
     if(source.screen){
-      release=live(container,name,signal=>readScreen(source.id,signal));
+      release=live(container,name,signal=>readScreen(source.id,signal),()=>{
+        // Only an owned retiring screen control may reopen the existing
+        // call options. Keep the current toggle, not a stale frame, in focus.
+        if(toggle.hidden)return;
+        if(!toggle.getClientRects().length)onChange(true);
+        if(toggle.getClientRects().length)toggle.focus({preventScroll:true});
+      });
       return;
     }
     if(source.clip){

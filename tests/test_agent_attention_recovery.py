@@ -86,6 +86,84 @@ class RecoveryChecks:
         self.assertEqual(f.model.call_count,2)
         self.assertEqual(cold.observations()["pending"],2)
 
+    def test_empty_wake_skips_terminal_work_history_but_preserves_current_allocation(self):
+        from contextlib import contextmanager
+        from studio import agent_iterative, agent_messages
+        f=self.f
+        a=f.agent
+        a.continuation(dict(route=fixture.ROUTE,effort="low",steps=4,budget_micros=0,
+                            observation_sources=["studio_chat"],observation_wake=True))
+        goal=a.goal("Completed ordinary task.")
+        f.model.return_value=f.choice("answer","Done.")
+        self.assertEqual(a.run(goal=goal)["state"],"completed")
+        f.model.reset_mock()
+        def measure():
+            ticks=[]
+            original=a.store
+            @contextmanager
+            def counted(*args,**kwargs):
+                with original(*args,**kwargs) as db:
+                    db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                    try:
+                        yield db
+                    finally:
+                        db.set_progress_handler(None,0)
+            with patch.object(a,"store",counted):
+                result=attention.wake(a)
+            self.assertEqual(result,"idle")
+            f.model.assert_not_called()
+            return len(ticks)
+        small=measure()
+        with a.store(write=True) as db:
+            # Duplicate only the real terminal ordinary goal shape, not its
+            # model receipt or any observation. There is no unresolved work.
+            db.execute("""WITH RECURSIVE h(n) AS(SELECT 1 UNION ALL SELECT n+1 FROM h WHERE n<50000)
+                INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created)
+                SELECT 'old-'||n,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created
+                FROM h CROSS JOIN goals WHERE id=?""",(goal,))
+            db.execute("""WITH RECURSIVE h(n) AS(SELECT 1 UNION ALL SELECT n+1 FROM h WHERE n<50000)
+                INSERT INTO agent_goal_loops(goal,config,route,effort,offer,claim)
+                SELECT 'old-'||n,config,route,effort,offer,claim
+                FROM h CROSS JOIN agent_goal_loops WHERE goal=?""",(goal,))
+            db.execute("ANALYZE")
+        self.assertLessEqual(measure(),small+20)
+        def compare_plan():
+            with a.store() as db:
+                base=json.loads(agent_iterative._standing(db)["config"])
+                def check():
+                    return attention._plan(db,a,fixture.ROUTE,base["routes"][fixture.ROUTE],automatic=True)
+                actual=check()
+                # The previous planner has exactly the same body after the
+                # optional existence shortcut.
+                with patch.object(attention,"_pending_exists",return_value=True):
+                    expected=check()
+                self.assertEqual(actual,expected)
+                return actual
+        first=f.f.dm("Current signed observation.")
+        f.catch()
+        self.assertTrue(compare_plan())
+        with a.store(write=True) as db:
+            scope=agent_messages._scope(db)
+            body=json.loads(db.execute("SELECT payload FROM arrival_observations WHERE event=?",(first,)).fetchone()[0])
+            agent_messages._store_observations(db,scope,[dict(body,id=10000+i,at=body["at"]+i)
+                for i in range(12000)],replay=True)
+        self.assertTrue(compare_plan())
+        self.assertEqual(attention.wake(a),"ready")
+        self.assertIsNone(compare_plan())  # An existing allocation still blocks.
+        f.model.assert_not_called()
+
+    def test_empty_pending_does_not_settle_or_replay_unknown_receipt(self):
+        f=self.f
+        old,original=self.lost(paid=False)
+        f.agent.consume_observations([f.qualified(original)],retain=False)
+        self.assertEqual(attention.wake(Agent(f.agent.path)),"idle")
+        with f.agent.store() as db:
+            self.assertEqual(agent_inference.receipt(db,f.agent.actor,old["request_id"])["state"],"unknown")
+        later=f.f.dm("Later signed observation.")
+        f.catch()
+        self.assertEqual(attention.wake(Agent(f.agent.path)),"idle")
+        self.assertEqual(f.model.call_count,1)
+
     def test_reconciled_zero_charge_failure_allows_later_consideration(self):
         self.recover(paid=False)
 

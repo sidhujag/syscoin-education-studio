@@ -88,6 +88,11 @@ def choose(agent, capacity):
         if not first or first["state"] != "ready" or first["phase"] != "answer" or first["step"]:
             return []
         chosen, planned = [], {}
+        # Every eligible route is drawn from these grants in this read
+        # transaction. Include dormant payers too; an unseen payer may
+        # still have a later objective-specific choice.
+        payers = {r[0] for r in db.execute(
+            "SELECT DISTINCT payer FROM agent_model_grants WHERE actor=?", (agent.actor,))}
         for row in db.execute("""SELECT * FROM goals WHERE state='ready' AND phase='answer'
                                  AND step=0 AND deadline<=? ORDER BY rowid""", (now,)):
             option = _offer(db, agent, row)
@@ -106,6 +111,11 @@ def choose(agent, capacity):
                 continue
             chosen.append(answer)
             planned[payer] = (used + 1, cap)
-            if len(chosen) == capacity:
+            # The planned cap is monotone: later choices for this payer
+            # can only reduce it. Once every possible payer is saturated
+            # there is no additional lane to discover in the queue.
+            if used + 1 >= cap:
+                payers.discard(payer)
+            if len(chosen) == capacity or not payers:
                 break
         return chosen

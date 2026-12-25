@@ -39,7 +39,7 @@ class _SQL:
             positions=args[-1]
             sql=sql.replace("ordinal=ANY(%s)","ordinal IN ("+",".join("%s" for _ in positions)+")")
             args=(*args[:-1],*positions)
-        sql = sql.replace(" FOR UPDATE", "").replace(" FOR SHARE", "").replace("octet_length", "length")
+        sql = sql.replace(" FOR UPDATE", "").replace(" FOR SHARE NOWAIT", "").replace(" FOR SHARE", "").replace("octet_length", "length")
         return self.db.execute(sql.replace("%s", "?"), args)
 
     def executemany(self, sql, args):

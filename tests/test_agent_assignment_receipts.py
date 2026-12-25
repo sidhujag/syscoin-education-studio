@@ -1,0 +1,146 @@
+"""Retire the exact task when its last uncertain model receipt settles."""
+from contextlib import contextmanager
+import os
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import agent_assignment, agent_inference as ai, agent_iterative, agent_local
+from tests import test_agent_assignment as assignment, test_agent_initiative as base
+from tests.peer_workspace import peer_workspace
+
+
+class ReceiptCases:
+    def setUp(self):
+        f = self.f = assignment.Assigned()
+        self.addCleanup(f.doCleanups)
+        with patch.object(base, "peer_workspace", side_effect=lambda **kw: peer_workspace(postgres=self.postgres)):
+            f.setUp()
+
+    def interrupted(self):
+        f = self.f
+        f.prepare(); goal = f.start()
+        original = type(f.agent).store
+        class LostRelease:
+            def __init__(self, db):
+                self.db = db
+            def __getattr__(self, name):
+                return getattr(self.db, name)
+            def execute(self, sql, *args, **kwargs):
+                if "UPDATE goals SET lease='',deadline=0 WHERE lease=?" in sql:
+                    raise RuntimeError("Lost process before lease release.")
+                return self.db.execute(sql, *args, **kwargs)
+        @contextmanager
+        def store(agent, write=False):
+            with original(agent, write=write) as db:
+                yield LostRelease(db) if write else db
+        f.model.side_effect = KeyboardInterrupt("Lost process after provider reservation.")
+        with patch.object(type(f.agent), "store", store), self.assertRaisesRegex(RuntimeError, "before lease release"):
+            f.wake()
+        cold = f.w.reopen(0)
+        with cold.store() as db:
+            state,lease,deadline = db.execute("SELECT state,lease,deadline FROM goals WHERE id=?", (goal,)).fetchone()
+            self.assertEqual(state, agent_iterative.READY)
+            self.assertTrue(lease)
+            request, = db.execute("""SELECT r.request_id FROM agent_model_runs r
+                JOIN agent_model_steps s USING(actor,usage_ref)
+                WHERE s.goal=? AND r.state='unknown'""", (goal,)).fetchone()
+        self.assertEqual(f.model.call_count,3)
+        return cold,goal,lease,deadline,request
+
+    def settle(self, cold, request, now, *, text=""):
+        with cold.store(write=True) as db:
+            return ai.reconcile(db,cold.actor,request,now=now,evidence="confirmed-original-provider-receipt",
+                                spent_micros=0,text=text)
+
+    def ready(self, cold, goal, lease):
+        with cold.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?", (goal,)).fetchone()),
+                             (agent_iterative.READY,lease))
+
+    def test_stopped_assignment_settles_after_explicit_recovery(self):
+        cold,goal,lease,deadline,request = self.interrupted()
+        self.assertEqual(self.f.status(stop=True)["work"]["state"],"unknown")
+        cold.resume(recover=True)
+        self.ready(cold,goal,"")
+        self.assertEqual(cold.run()["state"],"idle")
+        self.ready(cold,goal,"")
+        settled = self.settle(cold,request,deadline+1)
+        self.assertEqual(settled["state"],"failed")
+        self.f.held_assignment(goal,"The initiative approval was stopped.")
+        self.assertEqual(self.settle(cold,request,deadline+1),settled)
+        self.assertEqual(self.f.model.call_count,3)
+
+    def test_active_assignment_settlement_does_not_retire_its_work(self):
+        cold,goal,lease,deadline,request = self.interrupted()
+        cold.resume(recover=True)
+        self.assertEqual(self.settle(cold,request,deadline+1)["state"],"failed")
+        self.ready(cold,goal,"")
+        self.assertEqual(cold.run()["state"],"idle")
+        self.ready(cold,goal,"")
+        self.assertEqual(self.f.model.call_count,3)
+
+    def test_unexpired_retired_lease_remains_owned_until_cold_expiry(self):
+        cold,goal,lease,deadline,request = self.interrupted()
+        self.assertEqual(self.f.status(stop=True)["work"]["state"],"unknown")
+        self.assertEqual(self.settle(cold,request,deadline+1)["state"],"failed")
+        self.ready(cold,goal,lease)
+        with patch.object(agent_local,"now",return_value=deadline-1):
+            self.assertEqual(cold.run()["state"],"idle")
+        self.ready(cold,goal,lease)
+        with patch.object(agent_local,"now",return_value=deadline+1):
+            self.assertEqual(cold.run()["state"],"idle")
+        self.f.held_assignment(goal,"The initiative approval was stopped.")
+
+    def test_retired_assignment_preserves_completed_receipt_without_replay(self):
+        cold,goal,lease,deadline,request = self.interrupted()
+        self.assertEqual(self.f.status(stop=True)["work"]["state"],"unknown")
+        cold.resume(recover=True)
+        receipt = self.settle(cold,request,deadline+1,text="Original provider returned a usable answer.")
+        self.assertEqual((receipt["state"],receipt["text"]),("completed","Original provider returned a usable answer."))
+        self.f.held_assignment(goal,"The initiative approval was stopped.")
+        self.assertEqual(self.settle(cold,request,deadline+1,text=receipt["text"]),receipt)
+        self.assertEqual(self.f.model.call_count,3)
+
+
+class LocalAssignmentReceipts(ReceiptCases, TestCase):
+    postgres=False
+
+    def test_settlement_seek_skips_unrelated_future_and_terminal_goals(self):
+        cold,goal,lease,deadline,request = self.interrupted()
+        self.assertEqual(self.f.status(stop=True)["work"]["state"],"unknown")
+        cold.resume(recover=True)
+        with cold.store(write=True) as db:
+            ref = ai.receipt(db,cold.actor,request)["usage_ref"]
+            def work():
+                ticks=[]
+                db.set_progress_handler(lambda: ticks.append(1) or 0,100)
+                try: agent_assignment.recover_settled(db,cold.actor,ref)
+                finally: db.set_progress_handler(None,0)
+                return len(ticks)
+            small=work()
+            db.execute("SAVEPOINT history")
+            db.execute("""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<12000)
+                INSERT INTO goals SELECT 'future-'||i,objective,brief,memories,context,tool,arguments,
+                step,phase,state,reason,result,created,'',? FROM n CROSS JOIN goals WHERE id=?""",(deadline+7200,goal))
+            db.execute("""INSERT INTO agent_goal_loops SELECT g.id,json_remove(l.config,'$.assignment'),
+                l.route,l.effort,l.offer,'' FROM goals g CROSS JOIN agent_goal_loops l ON l.goal=?
+                WHERE g.id GLOB 'future-*'""",(goal,))
+            db.execute("""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<12000)
+                INSERT INTO goals SELECT 'terminal-'||i,objective,brief,memories,context,tool,arguments,
+                step,'done','completed','',result,created,'',0 FROM n CROSS JOIN goals WHERE id=?""",(goal,))
+            db.execute("INSERT INTO reserved_goals SELECT id FROM goals WHERE id GLOB 'terminal-*'")
+            db.execute("""INSERT INTO goal_operations SELECT 'task-work-'||id,'fixture-terminal',id
+                FROM goals WHERE id GLOB 'terminal-*'""")
+            db.execute("""INSERT INTO agent_goal_loops SELECT g.id,l.config,l.route,l.effort,l.offer,''
+                FROM goals g CROSS JOIN agent_goal_loops l ON l.goal=? WHERE g.id GLOB 'terminal-*'""",(goal,))
+            self.assertLess(work(),small+100)
+            self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(goal,)).fetchone()[0],agent_iterative.READY)
+            db.execute("ROLLBACK TO history")
+            db.execute("RELEASE history")
+        self.assertEqual(self.settle(cold,request,deadline+1)["state"],"failed")
+        self.f.held_assignment(goal,"The initiative approval was stopped.")
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable loopback PostgreSQL")
+class PostgresAssignmentReceipts(ReceiptCases, TestCase):
+    postgres=True

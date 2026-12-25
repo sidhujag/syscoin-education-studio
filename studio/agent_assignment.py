@@ -78,17 +78,22 @@ def _bound(db,offer,goal):
             and _goal(db,offer)==goal)
 
 
+def _counts(db,actor,goal):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_steps'").fetchone():
+        return 0,False
+    used,unknown=db.execute("""SELECT count(*),coalesce(max(r.state='unknown'),0)
+        FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)
+        WHERE s.actor=? AND s.goal=?""",(actor,goal)).fetchone()
+    return used,bool(unknown)
+
+
 def counts(db,agent,run):
     """Count every attempt reservation, including unknown/failed, once."""
     offer=run.get("work_offer")
     goal=_goal(db,offer)
-    if not goal or not _bound(db,offer,goal) or not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='agent_model_steps'").fetchone():
+    if not goal or not _bound(db,offer,goal):
         return 0,False
-    used,unknown=db.execute("""SELECT count(*),coalesce(max(r.state='unknown'),0)
-        FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)
-        WHERE s.actor=? AND s.goal=?""",(agent.actor,goal)).fetchone()
-    return used,bool(unknown)
+    return _counts(db,agent.actor,goal)
 
 
 def status(db,agent,run):
@@ -102,9 +107,12 @@ def status(db,agent,run):
 
 def hold(db,agent,run,reason,*,expired=None):
     """Retire an idle exact assignment, without touching its execution receipts."""
-    offer=run and run.get("work_offer")
+    return _hold(db,agent.actor,run and run.get("work_offer"),reason,expired=expired)
+
+
+def _hold(db,actor,offer,reason,*,expired=None):
     goal=_goal(db,offer)
-    if not goal or not _bound(db,offer,goal) or counts(db,agent,run)[1]:
+    if not goal or not _bound(db,offer,goal) or _counts(db,actor,goal)[1]:
         return
     # A worker with a lease owns its current checkpoint/receipt settlement.
     # Terminal or unresolved goals retain their original status and evidence.
@@ -150,6 +158,33 @@ def recover_retired(db,agent,now,*,release_all=False):
         WHERE g.state='loop_ready' AND {eligible}
         AND o.operation GLOB 'task-work-*' AND json_type(l.config,'$.assignment')='object'
         AND json_extract(l.config,'$.identity')=?""",(cutoff,agent.identity)))
+    _retire_rows(db,agent.actor,rows,cutoff)
+
+
+def recover_settled(db,actor,usage_ref):
+    """A trusted receipt may settle the last uncertainty after lease recovery."""
+    if db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN
+                  ('peer_initiative','goal_operations','reserved_goals','agent_goal_loops','agent_model_steps')""").fetchone()[0]!=5:
+        return
+    # Seek this exact reserved assignment through the original receipt. Do
+    # not scan the unleased queue or mark its one-time migration complete.
+    # Lease expiry uses the worker's clock, not the imported receipt's time.
+    cutoff=agent_local.now()
+    row=db.execute("""SELECT g.id,o.operation,l.config FROM agent_model_steps s
+        CROSS JOIN goals g ON g.id=s.goal
+        CROSS JOIN reserved_goals r ON r.goal=g.id
+        CROSS JOIN goal_operations o ON o.goal=g.id
+        CROSS JOIN agent_goal_loops l ON l.goal=g.id
+        CROSS JOIN person p ON p.actor=s.actor
+        WHERE s.actor=? AND s.usage_ref=? AND g.state='loop_ready'
+        AND (g.lease='' OR g.deadline<=?) AND o.operation GLOB 'task-work-*'
+        AND json_type(l.config,'$.assignment')='object'
+        AND json_extract(l.config,'$.identity')=p.identity""",(actor,usage_ref,cutoff)).fetchone()
+    if row:
+        _retire_rows(db,actor,(row,),cutoff)
+
+
+def _retire_rows(db,actor,rows,cutoff):
     if not rows:
         return
     active=db.execute("SELECT run FROM peer_initiative WHERE state='active'").fetchone()
@@ -161,8 +196,8 @@ def recover_retired(db,agent,now,*,release_all=False):
             """SELECT run FROM peer_initiative WHERE state='stopped'
                AND json_extract(run,'$.work_offer.operation')=?""",(row["operation"],)))
         reason=("The initiative approval was stopped." if stopped else "The original assigned work is no longer active.")
-        hold(db,agent,dict(work_offer=dict(operation=row["operation"],config=json.loads(row["config"]))),
-             reason,expired=cutoff)
+        _hold(db,actor,dict(operation=row["operation"],config=json.loads(row["config"])),
+              reason,expired=cutoff)
 
 
 def _terminal(db,agent,offer,goal):

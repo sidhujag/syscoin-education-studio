@@ -1080,7 +1080,12 @@ def reconcile(db, actor, request_id, *, now, evidence, spent_micros, text="", in
                WHERE actor=? AND request_id=?""",
                (spent_micros, state, reason, text or row["text"],
                 now, inputs, outputs, ref, actor, request_id))
-    return _record(db, actor, request_id)
+    receipt = _record(db, actor, request_id)
+    if row["state"]=="unknown" and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='peer_initiative'").fetchone():
+        from . import agent_assignment
+        agent_assignment.recover_settled(db,actor,row["usage_ref"])
+    return receipt
 
 
 _PORTABLE = ("agent_model_preferences", "agent_model_checks", "agent_model_runs")

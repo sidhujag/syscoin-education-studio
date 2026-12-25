@@ -24767,6 +24767,88 @@ for(const changed of ["revision","revoked","moved"])test("Email invitation · ba
   assert.deepEqual(posts,[]);
 });
 
+
+for(const [width,mode,scale=1] of [
+  ...[320,1180].flatMap(width=>["submit","suggestion","draft input","newer focus","changed proposal"].map(mode=>[width,mode])),
+  ...["wheel","return to disabled action","removed proposal","reopen","expired","viewer"].map(mode=>[320,mode]),
+  [320,"submit",2],[320,"suggestion",2]
+])test("Email invitation · passive draft keyboard "+mode+" at "+width+(scale===2?" enlarged":""),async t=>{
+  const email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[{...suggestion}]};
+  const access={...accessView,goal:"Current direction",enabled:true,explicit:true};
+  const {p,team,handlers,posts,reads,user}=await assemblyPage(t,{width,status:{...activeAssembly,
+    independent:true,founder_pending:false,founder_revision:3,access,email},configuration:{independent:true,shared_work:access}});
+  await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+  if(scale===2)await p.locator("#hosting").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+  const address=p.locator("#invite-address"),message=p.locator("#invite-message"),send=p.locator("#email-send"),proposal=p.locator("#invite-proposal");
+  await proposal.selectOption(String(suggestion.id));await address.fill("synthetic-other@example.invalid");
+  if(mode==="suggestion"){
+    await p.locator("#agent-setup-guide").focus();await p.keyboard.press("Tab");
+    assert.ok(await proposal.evaluate(el=>el===document.activeElement));
+  }else{
+    await address.focus();await p.keyboard.press("Tab");assert.ok(await message.evaluate(el=>el===document.activeElement));
+    await p.keyboard.insertText("Read the examples");
+    if(mode!=="draft input")await p.keyboard.press("Tab");
+  }
+  const target=mode==="suggestion"?proposal:mode==="draft input"?message:send;
+  const exact=await target.elementHandle();
+  const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,y:scrollY,
+    top:r.top,bottom:r.bottom,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  const before=await geometry();assert.ok(await exact.evaluate(el=>el===document.activeElement));assert.ok(before.full&&before.hit,JSON.stringify(before));
+  const pending=Promise.withResolvers(),started=Promise.withResolvers(),base=handlers.assembly,count=reads.filter(op=>op==="assembly").length;
+  t.after(()=>pending.resolve(team));handlers.assembly=body=>{if(body)return base(body);started.resolve();return pending.promise;};
+  const tick=p.clock.fastForward(16000);await started.promise;await p.waitForFunction(()=>document.querySelector("#email-send").disabled);
+  const held=await geometry();assert.equal(held.active,mode==="draft input"?before.active:"BODY",JSON.stringify({before,held}));
+  let newRead=false;
+  if(["newer focus","return to disabled action"].includes(mode)){
+    await p.keyboard.press("Shift+Tab");assert.ok(await message.evaluate(el=>el===document.activeElement));
+    if(mode==="return to disabled action"){
+      const box=await send.boundingBox();await p.mouse.click(box.x+box.width/2,box.y+box.height/2);
+      assert.ok(!(await exact.evaluate(el=>el===document.activeElement)));
+    }
+  }
+  if(mode==="wheel"){
+    await p.mouse.move(5,160);await p.mouse.wheel(0,-140);await p.waitForFunction(y=>scrollY<y,held.y);await p.waitForTimeout(180);
+  }
+  if(mode==="changed proposal")email.proposals[0]={...suggestion,reason:"Review the updated examples."};
+  if(mode==="removed proposal")email.proposals=[];
+  if(mode==="reopen"){
+    const stale=structuredClone(team);
+    await p.locator("#hosting > summary").click();await p.waitForFunction(()=>!document.querySelector("#hosting").open);
+    handlers.assembly=base;email.invites[0].state="claimed";
+    await p.locator("#hosting > summary").press("Enter");
+    await p.locator("#email-invitations").filter({hasText:"Claimed"}).waitFor();await p.waitForFunction(()=>!document.querySelector("#email-send").disabled);
+    newRead=true;const chosen=await geometry();pending.resolve(stale);await tick;await p.waitForTimeout(150);
+    assert.equal(await p.locator("#email-invitations").getByText(/Claimed/).count(),1);
+    assert.equal((await geometry()).active,chosen.active);assert.notEqual(chosen.active,before.active);
+  }else{
+    if(mode==="expired"||mode==="viewer"){
+      await tick;if(mode==="expired")user.fresh_until=now-1;else user.role="viewer";
+      await p.clock.fastForward(5100);
+      if(mode==="viewer")await p.locator("#account").filter({hasText:"· viewer"}).waitFor();
+      else await p.waitForFunction(()=>!document.querySelector("#invite-address").value);
+    }
+    const chosen=await geometry();email.invites[0].delivery="sent";pending.resolve(team);await tick;
+    if(!["expired","viewer"].includes(mode)){
+      await p.locator("#email-invitations").filter({hasText:"Invitation sent"}).waitFor();await p.waitForFunction(()=>!document.querySelector("#email-send").disabled);
+    }else await p.waitForTimeout(150);
+    const after=await geometry();console.log("INVITATION_DRAFT_PULSE",JSON.stringify({width,mode,before,held,chosen,after}));
+    if(["submit","suggestion","draft input"].includes(mode)){
+      assert.ok(await exact.evaluate(el=>el===document.activeElement),JSON.stringify(after));assert.ok(after.full&&after.hit,JSON.stringify(after));
+      assert.equal(after.y,before.y);if(mode==="draft input"){await p.keyboard.press("Tab");assert.ok(await send.evaluate(el=>el===document.activeElement));}
+    }else if(["newer focus","return to disabled action","wheel"].includes(mode)){
+      assert.equal(after.active,chosen.active);assert.equal(after.y,chosen.y);
+    }else assert.notEqual(after.active,before.active);
+    if(["removed proposal","expired","viewer"].includes(mode)){
+      assert.equal(await address.inputValue(),"");assert.equal(await message.inputValue(),"");
+      if(mode==="removed proposal")assert.equal(await proposal.inputValue(),"");
+    }else{
+      assert.equal(await address.inputValue(),"synthetic-other@example.invalid");
+      assert.equal(await message.inputValue(),mode==="suggestion"?"":"Read the examples");assert.equal(await proposal.inputValue(),String(suggestion.id));
+    }
+  }
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="assembly").length,count+(newRead?2:1));
+});
+
 for(const width of [320,1180])test("Work controls · current authorized conversation action retains focus after refresh at "+width,async t=>{
   const {p,start,handlers,posts,reads}=await chatDesk(t,width);
   const entry={id:44,member_id:"eng",title:"Sam",thread:"dm:eng",body:"Test on Android",created_at:now-60};

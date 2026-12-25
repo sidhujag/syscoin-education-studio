@@ -1,5 +1,6 @@
 """One paid image tool call, one private immutable asset; never a publishing authority."""
 from base64 import b64decode, b64encode
+from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -70,10 +71,39 @@ def _space(db):
             or db.execute("SELECT coalesce(sum(length(bytes)),0) FROM agent_image_assets").fetchone()[0]<=15*_LIMIT)
 
 
+@lru_cache(maxsize=1)
+def _png_roundtrip(Image, _encoder, _decoder, _opener, _saver):
+    """Cache only a successful tiny roundtrip on these exact codec handlers."""
+    pixel = (17, 31, 53)
+    with BytesIO() as data, Image.new("RGB", (1, 1), pixel) as sample:
+        sample.save(data, format="PNG")
+        data.seek(0)
+        with Image.open(data, formats=("PNG",)) as result:
+            result.load()
+            if (result.mode, result.size, result.getpixel((0, 0))) != ("RGB", (1, 1), pixel):
+                raise ValueError("Local PNG roundtrip failed.")
+
+
+def _decoder():
+    """Optional local PNG support must be usable before any paid request."""
+    try:
+        from PIL import Image, PngImagePlugin
+        kind = PngImagePlugin.PngImageFile.format
+        encoder, decoder = Image.core.zip_encoder, Image.core.zip_decoder
+        if callable(encoder) and callable(decoder):
+            # A changed native or registered handler must prove itself again.
+            # A missing or replaced handler cannot reuse a cached success.
+            _png_roundtrip(Image, encoder, decoder, Image.OPEN[kind], Image.SAVE[kind])
+            return Image
+    except Exception:
+        pass
+    return None
+
+
 def offer(db, actor, route, now, action="image_generation"):
     """Capability discovery is read-only. No credentials, provider probes or automatic spend."""
     profile=approved(db,actor,route,action)
-    if not profile or not _space(db):
+    if not profile or not _decoder() or not _space(db):
         return None
     grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(actor,route)).fetchone()
     calls, used, unresolved=ai._window(db,grant["payer"],now)
@@ -85,8 +115,8 @@ def offer(db, actor, route, now, action="image_generation"):
 
 def _normalize(raw, size):
     """Bound decode and strip metadata. The stored bytes are the reviewed asset."""
-    from PIL import Image
-    if type(raw) is not bytes or not 0<len(raw)<=_LIMIT:
+    Image = _decoder()
+    if Image is None or type(raw) is not bytes or not 0<len(raw)<=_LIMIT:
         raise ValueError("Invalid image response.")
     with Image.open(BytesIO(raw),formats=("PNG",)) as picture:
         if (picture.size!=_size(size) or getattr(picture,"n_frames",1)!=1
@@ -398,7 +428,8 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
         return ((not before_send or before_send(tx))
                 and tuple(tx.execute("SELECT epoch,paused FROM person").fetchone())==(epoch,0)
                 and tx.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(agent.actor,route)).fetchone()==grant
-                and ai._ready(tx,grant) and _profile(route,action)=={k:capability[k] for k in (_EDIT_FIELDS if source else _FIELDS)}
+                and ai._ready(tx,grant)
+                and _profile(route,action)=={k:capability[k] for k in (_EDIT_FIELDS if source else _FIELDS)}
                 and (not source or _source_current(tx,agent.actor,source)))
     state,reason,asset,counts,estimate="unknown","No confirmed image receipt.",None,None,None
     called=monotonic_ns()
@@ -420,7 +451,7 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
             still_current=False
     def before_provider():
         with agent.store() as db:
-            return bool(current(db) and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
+            return bool(current(db) and _decoder() is not None and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
                 AND digest=? AND state='unknown' AND ended IS NULL""",(agent.actor,operation,stamp)).fetchone())
     valid=still_current and before_provider()
     if not valid:

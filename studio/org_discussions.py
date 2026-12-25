@@ -15,6 +15,8 @@ def indexed(db, thread=None):
 def upgrade(db):
     """Backfill once, in message order, under the same transaction as the next write."""
     # Both desktop open and the hosted workspace's first write pass here.
+    from . import org_arrivals
+    org_arrivals.index_placements(db)
     # SQLite adds the rowid (event id) to each index, including for reverse
     # scans. Match the narrow candidates in cloud_view._SHARED_EVENT. The
     # overview still checks chat links and private sources on each candidate.

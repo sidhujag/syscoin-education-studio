@@ -325,7 +325,7 @@ with client.listen(changes.put):
         inbox = client.inbox()
 ```
 
-The worker receives `all` on each successful connection, including after a reconnect. A notice only names the area that changed. Several changes can arrive together. The worker chooses whether to read, acknowledge or reply. Leaving the context closes the listener. If you use a timeout, handle `queue.Empty` in your own loop. Polling remains available without this extra.
+The worker receives `all` on each successful connection, including after a reconnect. A notice only names the area that changed. If your application caches the contact directory or reporting lines, a `work` or `all` notice also means it should recheck `client.chat.contacts()` before choosing a contact (restart bounded paging with `after=""`). The notice supplies no new contact permission. Several changes can arrive together. The worker chooses whether to read, acknowledge or reply. Leaving the context closes the listener. If you use a timeout, handle `queue.Empty` in your own loop. Polling remains available without this extra.
 
 Voice and presentation require [separate setup and permission](agent-voice.md). The listener requests neither. See the [wire protocol](agent-arrival.md#live-updates) for other runtimes.
 
@@ -782,8 +782,11 @@ PNG with the signed appearance SDK. The reference worker also exposes a generic
 local `agent.images` tool. No Studio credential or paid capability is inherited
 from being a founder, manager, or member.
 
-To enable this optional tool, grant a private OpenAI route (one credential or same-project keys pool)
-with the additional `--image-generation` flag. On that worker set
+To enable this optional tool, install the `images` package extra (included in
+the standard worker image). Without a usable local PNG codec, the worker offers
+neither image generation nor edits and will not dispatch paid requests. Grant a
+private OpenAI route (one credential or same-project keys pool) with the additional
+`--image-generation` flag. On that worker set
 `AGENT_IMAGE_GENERATION` to an approved profile list, for example:
 
 ```json

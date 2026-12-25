@@ -1,8 +1,20 @@
 """Copy explicitly reviewed public WebM assets into a clean portal or Meet build."""
 from pathlib import Path
+import stat
 from tempfile import TemporaryDirectory
 
 from studio import call_assets
+
+
+def plain_file(path, *, missing_ok=False):
+    """A regular, unaliased file; never follow symbolic or hard links."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return missing_ok
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
 
 
 def stage(portal, output):
@@ -20,7 +32,7 @@ def stage(portal, output):
     with TemporaryDirectory(dir=output) as tmp:
         for name in files:
             source = portal / name
-            if portal.is_symlink() or source.parent.is_symlink() or source.is_symlink() or not source.is_file():
+            if portal.is_symlink() or source.parent.is_symlink() or not plain_file(source):
                 raise SystemExit(f"Missing or linked call asset: {name}")
             limit = min(8 * 1024 * 1024, remaining)
             with source.open("rb") as stream:

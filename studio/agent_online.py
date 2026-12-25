@@ -43,7 +43,9 @@ def _members(fleet, args, slots, host):
                 with agent.store() as db:
                     if agent_observation_turn.enabled(db,shared=True) or agent_memory.settings(db):
                         eligible[name]=None
-            except (OSError,ValueError,agent_cloud.StoreError):
+            except Exception:
+                # A damaged or unreadable slot cannot authorize a passive
+                # listener, but other slots keep their independent streams.
                 continue
     eligible.update(children)
     return eligible, host
@@ -195,11 +197,18 @@ class Inbox:
         with agent_cloud.deployment() as fleet:
             if plan:
                 for name in slots:
-                    if name in plan.slots:
+                    if name not in plan.slots:
+                        continue
+                    # Missing or unreadable enrollment state cannot authorize
+                    # a wake, but must not discard another slot's signed hint.
+                    args.pending.add(name)
+                    try:
                         with Agent(fleet.slot(name)).store() as db:
                             link = wire._link(db)
-                            if not link or link["origin"] != plan.origin or link["state"] != "placed":
-                                args.pending.add(name)
+                            if link and link["origin"] == plan.origin and link["state"] == "placed":
+                                args.pending.remove(name)
+                    except Exception:
+                        continue
             seats, host = _members(fleet, args, slots, host)
 
             def advance(name):

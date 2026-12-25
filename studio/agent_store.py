@@ -128,13 +128,47 @@ def fresh(db, row):
         "SELECT 1 FROM checkpoints WHERE goal=? AND step=0 AND phase='input'", (row["id"],)).fetchone())
 
 
+def _queue_states():
+    from . import agent_iterative
+    return ("ready", "routing", agent_iterative.READY, "decision_retry", "deciding")
+
+
+def _queue_predicate(states=None):
+    # SQLite can also use an OR term of this partial index for the parallel
+    # worker's state='ready' scan. Terminal history takes no index space.
+    return " OR ".join(f"state={state!r}" for state in (_queue_states() if states is None else states))
+
+
+def install_queue(db):
+    states = _queue_states()
+    db.execute(f"""CREATE INDEX IF NOT EXISTS agent_goal_queue ON goals(state)
+        WHERE {_queue_predicate(states)}""")
+    # Keep the per-state index for parallel answer discovery. Each FIFO
+    # index has the same true key across its eligible states, followed by
+    # SQLite's implicit rowid. Ordinary polls exclude decision-only backlog.
+    for index, eligible in (("agent_goal_fifo", states), ("agent_goal_fifo_normal", states[:3])):
+        predicate = _queue_predicate(eligible)
+        db.execute(f"""CREATE INDEX IF NOT EXISTS {index} ON goals(({predicate}))
+            WHERE {predicate}""")
+
+
 def next_goal(db, now, *, decide=False):
     """Choose unrelated runnable work even if a reserved goal was queued earlier."""
-    from . import agent_iterative
-    states = ["ready", "routing", agent_iterative.READY]
-    if decide:
-        states.extend(("decision_retry", "deciding"))
+    states = _queue_states()
+    index = "agent_goal_fifo" if decide else "agent_goal_fifo_normal"
+    if not decide:
+        states = states[:3]
     free = "AND NOT EXISTS (SELECT 1 FROM reserved_goals WHERE goal=goals.id)" if _reservations(db) else ""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (index,)).fetchone():
+        predicate = _queue_predicate(states)
+        # SQLite needs both the partial-index predicate and equality on its
+        # single key to stream rowids directly, without sorting or scanning
+        # a later state that has no eligible work before the winner.
+        return db.execute(f"""SELECT * FROM goals INDEXED BY {index}
+            WHERE ({predicate}) AND ({predicate})=1 AND deadline<=? {free}
+            ORDER BY rowid LIMIT 1""", (now,)).fetchone()
+    # Read-only discovery on a pre-index database still works. The next
+    # ordinary write installs the index in the same personal transaction.
     return db.execute(f"""SELECT * FROM goals WHERE deadline<=?
         AND state IN (SELECT value FROM json_each(?)) {free} ORDER BY rowid LIMIT 1""",
         (now, encode(states))).fetchone()
@@ -219,6 +253,7 @@ def _new(path):
     with _create_store(path) as db:
         for sql in _SCHEMA:
             db.execute(sql)
+        install_queue(db)
         db.execute("INSERT INTO device(singleton) VALUES(1)")
         client_expenses.install(db)
         agent_inference.install(db)

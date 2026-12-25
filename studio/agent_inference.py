@@ -503,6 +503,11 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
                         (anchor["payer"],now-86400,anchor["remaining_calls"]==0)).fetchone()[0]
                     if expiry is not None:
                         unavailable["retry_at"]=expiry+86400
+                else:
+                    # Even an empty rolling window cannot fund this input.
+                    # A caller with a bounded, divisible observation page
+                    # may safely reconsider its input without a dispatch.
+                    unavailable["input_too_large"]=True
                 return unavailable
             chosen = min(cheaper, key=lambda k: (candidates[k]["reserve_micros"], k))
             reason = "Replanned before dispatch within the same payer's remaining allowance."
@@ -831,6 +836,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             hold=_hold(target, decision["reason"])
             if "retry_at" in decision:
                 hold["retry_at"]=decision["retry_at"]
+            if decision.get("input_too_large"):
+                hold["input_too_large"]=True
             return hold
         if frame and personal is None and not decision["structured"]:
             # A local extractive method can win a price comparison after
@@ -867,7 +874,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     db.execute("SELECT phase FROM goals WHERE id=?", (goal,)).fetchone())) and (
                     not isinstance(personal, agent_iterative.Choice)
                     or not agent_iterative.admissible(db, actor, goal, decision, reserve)):
-                return _hold(target, "The iterative goal's original route or total spend allowance is exhausted.")
+                hold=_hold(target, "The iterative goal's original route or total spend allowance is exhausted.")
+                remaining=agent_iterative.remaining(db,actor,goal)
+                if remaining is not None and reserve>remaining:
+                    hold["input_too_large"]=True
+                return hold
         sponsored = getattr(store, "_sponsored", None)
         def authorized(tx):
             if sponsored is not None and not sponsored(tx, row):

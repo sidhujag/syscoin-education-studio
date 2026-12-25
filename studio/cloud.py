@@ -510,7 +510,9 @@ class Service:
             try:
                 if not authorize():
                     raise PermissionError()
-                return response(cloud_assembly.change(self,data,authorize=authorize))
+                commit = (lambda pg: auth.confirm_owner_commit(session,user,pg)) if isinstance(
+                    self.swarm.db_path, Workspace) else None
+                return response(cloud_assembly.change(self,data,authorize=authorize,authorize_commit=commit))
             except PermissionError:
                 return error(428, "Confirm with Google to manage agent hosting.")
         if op in ("meet-host","set-meet-host"):

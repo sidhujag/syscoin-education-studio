@@ -115,6 +115,8 @@ Private files contain plaintext, including selected material and final answers. 
 
 The export includes personal memories, goals, inputs, tool versions and private tests, model decisions, checkpoints, usage and opaque operation references. It omits grants and key references, workspace records, shared reviewer decisions and other participants' examples. A restore enables only the built-in models. An inherited request cannot make a fresh external call from another machine. Continue inherited steps locally or consume the original receipt. A new goal can use a newly authorized external provider. Never distribute a raw database as a transfer.
 
+Hand-saved notes and their IDs travel, but automatic memory is off on a restored worker: the memory profile, selected core note IDs and automatic reflections are not in the portable archive. Re-enter the profile and choose core notes deliberately when setting up memory on the destination; keep a protected consistent store backup if you need the complete original local memory state.
+
 The operator starts or recovers a personal worker independently. For Studio membership, use the signed [invitation and placement flow](agent-arrival.md). A fresh worker can obtain shared work and authorized dialogue through the signed SDK, but it cannot recover a lost private memory or credential vault from Studio.
 
 ## Select material for Studio

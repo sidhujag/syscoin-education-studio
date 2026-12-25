@@ -30,6 +30,40 @@ class Scenarios:
         self.lead,self.ada,self.bob,self.cam,self.dan=[self.clients[n] for n in ("lead","Ada","Bob","Cam","Dan")]
         self.ids={n:c.status()["member"] for n,c in self.clients.items()}
 
+    def test_contact_projection_is_exact_and_bounded_by_current_edges(self):
+        from studio import org_arrival_mail as mail
+        def snapshot(db):
+            broad=mail._contact_roster(db)
+            for actor in self.ids.values():
+                who=store.member(db,actor)
+                narrow=mail._contacts(db,who)
+                self.assertEqual(list(narrow.items()),list(mail._contact_view(broad,actor).items()))
+            who=store.member(db,self.ids["Dan"])
+            ticks=[]
+            db.set_progress_handler(lambda: ticks.append(1) or 0,100)
+            try:
+                result=mail._contacts(db,who)
+            finally:
+                db.set_progress_handler(None,0)
+            return result,len(ticks)
+        with self.team.db() as db:
+            initial,baseline=snapshot(db)
+            # A retired member can retain an old placed applicant and reading
+            # history. Neither may grow a current staff contact projection.
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                ((f"archive-{i}",self.ids["Ada"],f"Archived member {i}") for i in range(4000)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'placed',?,?,?,1)""",
+                ((self.team.batch,f"archive-{i}",f"archive-ref-{i}","old") for i in range(4000)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",
+                ((f"archive-{i}",) for i in range(4000)))
+            current,work=snapshot(db)
+            self.assertEqual(current,initial)
+            self.assertLessEqual(work,baseline+10)
+        self.assertEqual({c["id"] for c in self.dan.chat.contacts()["items"]},set(initial))
+
     def test_resource_pages_keep_exact_original_and_current_supervision(self):
         from studio import org_peer_resources, org_peer_access
         from studio.agent_store import encode
@@ -815,7 +849,9 @@ class Scenarios:
             rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
             human=org_people.change(db,self.team.now,dict(action="add",group_id=room,revision=rev,
                      email="pat@example.org",name="Pat Person"),owner="owner@example.org")["id"]
-        event=self.ada.chat.interactive(self.ada.chat.get(room),self.attachment(),operation="card")["event_id"]
+        attachment=self.attachment()
+        attachment["actions"][0]["inputSchema"]["properties"]["note"]["maxLength"]=200
+        event=self.ada.chat.interactive(self.ada.chat.get(room),attachment,operation="card")["event_id"]
         service=self.team.service
         service.apps=org_apps.Hub(owner="owner@example.org")
         for actor,role in [("owner","owner"),(human,"participant")]:
@@ -833,6 +869,16 @@ class Scenarios:
             data=dict(action="respond",event=event,stamp=card["stamp"],button="choose",
                       values=dict(note="Private "+role,count=1),request_id="response_operation")
             self.assertRaises(PermissionError,portal,data,"other")
+            # The browser's authenticated form is another chat write route,
+            # not an exception to the signed SDK's private invitation boundary.
+            invite="join1_"+"A"*107
+            before=self.callbacks(self.ada)
+            with self.assertRaisesRegex(ValueError,"Keep invitations out"):
+                portal(dict(data,values=dict(note=invite,count=1)))
+            self.assertEqual(self.callbacks(self.ada),before)
+            self.assertFalse(portal(lookup)["items"][0]["sent"])
+            # The failed validation must reserve neither a response nor its
+            # request ID; the same valid operation can still be submitted.
             self.assertEqual(portal(data),dict(event=event,submitted=True))
             self.assertEqual(portal(data),dict(event=event,submitted=True))
             self.assertRaises(ValueError,portal,dict(data,values=dict(note="Changed",count=1)))
@@ -849,6 +895,51 @@ class Scenarios:
         self.assertEqual([e["coordination"]["facts"]["values"]["note"] for e in callbacks],
                          ["Private owner","Private participant","Another private response"])
         self.assertFalse(self.callbacks(self.bob))
+
+    def test_legacy_invite_card_and_response_withheld_without_stalling_history(self):
+        from studio import org_interactive
+        from studio.agent_store import digest,encode
+
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        view=self.ada.chat.get(room)
+        old=self.ada.chat.interactive(view,self.attachment(),operation="legacy-card")["event_id"]
+        fresh=self.ada.chat.interactive(view,self.attachment(),operation="ordinary-card")["event_id"]
+        card=self.bob.chat.card(fresh)
+        self.bob.chat.respond(card,"choose",dict(note="Older answer",count=1),operation="legacy-answer")
+        self.bob.chat.respond(card,"choose",dict(note="Current answer",count=1),operation="ordinary-answer")
+        first,second=self.callbacks(self.ada)
+        invite="join1_"+"A"*107
+        with self.team.db() as db:
+            # Exact persisted shapes from before the invitation boundary:
+            # damage only the historical payloads, not audience pins, actors,
+            # receipt IDs, ordering or signed provenance.
+            import json
+            source=json.loads(db.execute("SELECT source FROM org_app_cards WHERE event=?", (old,)).fetchone()[0])
+            source["body"]["data"]={"invitation":invite}
+            checksum=digest(source)
+            db.execute("UPDATE org_app_cards SET source=?,checksum=?,revision=? WHERE event=?",
+                       (encode(source),checksum,checksum,old))
+            payload=json.loads(db.execute("SELECT payload FROM org_coord_events WHERE event=?",(first["id"],)).fetchone()[0])
+            payload["facts"]["values"]["note"]=invite
+            db.execute("UPDATE org_coord_events SET payload=? WHERE event=?",(encode(payload),first["id"]))
+        self.restart_workspace()
+        self.assertRaises(ValueError,self.bob.chat.card,old)
+        with self.team.db() as db:
+            self.assertRaises(ValueError,org_interactive.current,db,self.team.now,"owner",old)
+            self.assertIn(invite,db.execute("SELECT source FROM org_app_cards WHERE event=?",(old,)).fetchone()[0])
+            self.assertIn(invite,db.execute("SELECT payload FROM org_coord_events WHERE event=?",(first["id"],)).fetchone()[0])
+        self.assertEqual(self.bob.chat.card(fresh),card)
+        self.assertEqual(self.callbacks(self.ada),[second])
+        self.assertNotIn(invite,str(self.ada.events(after=0)))
+        self.assertNotIn(invite,str(self.bob.events(after=0)))
+        self.assertEqual(self.ada.chat.receipt("legacy-card")["event_id"],old)
+        self.assertTrue(self.bob.chat.receipt("legacy-answer")["submitted"])
+        # The historical row being withheld does not prevent a new valid
+        # answer or ordinary signed chat reads.
+        self.bob.chat.respond(card,"choose",dict(note="Recovered",count=0),operation="recovered-answer")
+        self.assertEqual([e["coordination"]["facts"]["values"]["note"] for e in self.callbacks(self.ada)],
+                         ["Current answer","Recovered"])
 
     def test_archive_survives_departures_and_restore_requires_fresh_audience(self):
         room=self.create()
@@ -1028,6 +1119,34 @@ class Scenarios:
         unknown=dict(event,coordination=dict(type="resource.health",object="grant:1",revision=1,
                                              facts={"state":"private-data"},expires=0))
         self.assertEqual(agent_observation_turn._body(unknown),dict(id=event["id"],withheld=True))
+
+    def test_replay_reuses_exact_current_scope_within_each_read(self):
+        from studio import org_agent_history, org_peer_access
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        with self.team.db() as db:
+            dm=store.event(db,self.team.now,"owner","message","Question","Check today?",peer=self.ids["Bob"],notify=True)
+        group=self.ada.chat.post(self.ada.chat.get(room),"Shared result.",operation="scope-replay")["event_id"]
+        def compare():
+            with self.team.db() as db:
+                actor=self.ids["Bob"]
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(actor,)).fetchone()
+                with patch.object(org_peer_access,"Scope",wraps=org_peer_access.Scope) as scopes:
+                    current=org_agent_history.events(db,self.team.now,applicant,dict(after=0,limit=20))
+                self.assertEqual(sum(c.kwargs.get("read_only") is True and c.args[2]==actor
+                                     for c in scopes.call_args_list),1)
+            self.assertEqual(current,self.bob.events(after=0))
+            return current["events"]
+        for enabled in (True,False,True):
+            self.team.share(enabled)
+            items=compare()
+            self.assertIn(dm,[r["id"] for r in items])
+            self.assertIn(group,[r["id"] for r in items])
+            self.assertTrue(any(r.get("coordination",{}).get("type")=="channel.membership" for r in items))
+        self.bob.chat.leave(self.bob.chat.get(room),operation="leave-scope-replay")
+        items=compare()
+        self.assertIn(dm,[r["id"] for r in items])
+        self.assertNotIn(group,[r["id"] for r in items])
 
     def test_mixed_signed_events_lost_reply_and_exact_typed_local_copy(self):
         from studio import agent_messages

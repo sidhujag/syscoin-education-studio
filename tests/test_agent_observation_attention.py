@@ -526,6 +526,229 @@ class Attention(TestCase):
         with self.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()[0],1)
 
+    def paid_attention(self, *, goal_budget, grant_budget=100000):
+        import os
+        route="openai:attention-budget-test"
+        self.enterContext(patch.dict(os.environ,{"ATTENTION_MODEL_KEY":"synthetic-attention-provider-key"}))
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=30,payer="own",
+                key_env="ATTENTION_MODEL_KEY",budget_micros=grant_budget,input_rate=1000,output_rate=1000,
+                efforts=["low"])
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=goal_budget,
+            observation_sources=["studio_chat"],observation_wake=True))
+
+    def test_unfunded_full_page_splits_without_call_or_repeating_deferred_items(self):
+        from studio import agent_observation_turn as attention
+        self.paid_attention(goal_budget=6000)
+        ids=[self.f.dm(f"Observation {i}: "+("sample text. "*15)) for i in range(15)]
+        ids.append(self.f.dm("Short later observation."))
+        self.catch()
+        exposed=[]
+        def defer(route,prompt,**kw):
+            exposed.extend(i["id"] for i in json.loads(prompt)["local_observations"])
+            return self.choice("answer","Local consideration complete.",consider=[])
+        self.model.side_effect=defer
+        self.assertEqual(attention.wake(self.agent),"ready")
+        first=Agent(self.agent.path).run()
+        self.assertEqual(first["state"],"help")
+        self.assertEqual(first["reason"],attention.BUDGET_REASON)
+        self.model.assert_not_called()
+        # The same approval and receipt-bound items persist across cold
+        # workers. Unspent too-large pages are divided, then never offered
+        # again unchanged; explicitly deferred items are not silently deleted.
+        for _ in range(2*len(ids)):
+            self.agent=Agent(self.agent.path)
+            if attention.wake(self.agent)=="idle":
+                break
+            before=self.model.call_count
+            result=self.agent.run()
+            self.assertIn(result["state"],("help","completed"))
+            self.assertEqual(self.model.call_count-before,int(result["state"]=="completed"))
+        else:
+            self.fail("The bounded observation pages never drained.")
+        self.assertEqual(exposed,[self.qualified(key) for key in ids])
+        self.assertEqual(self.agent.observations()["pending"],len(ids))
+        with self.agent.store() as db:
+            calls=list(db.execute("SELECT reserve,route FROM agent_model_runs"))
+            self.assertEqual(len(calls),self.model.call_count)
+            self.assertTrue(all(cost<=6000 and route=="openai:attention-budget-test" for cost,route in calls))
+            self.assertFalse(agent_inference.receipt(db,self.agent.actor,first["request_id"]))
+        self.assertEqual(attention.wake(self.agent),"idle")
+
+    def test_split_pages_do_not_pay_again_for_unchanged_deferred_items_after_retention(self):
+        from studio import agent_observation_turn as attention
+        self.paid_attention(goal_budget=6000)
+        ids=[self.f.dm(f"Observation {i}: "+("sample text. "*15)) for i in range(15)]
+        ids.append(self.f.dm("Short later observation."))
+        self.catch()
+        exposed=[]
+        pending=set(self.qualified(key) for key in ids)
+        def partial(route,prompt,**kw):
+            page=json.loads(prompt)["local_observations"]
+            exposed.extend(i["id"] for i in page)
+            # Leave earlier inputs pending and retain only the last item.
+            # This changes the natural page composition on every checkpoint.
+            retain=[dict(id=page[-1]["id"],retain=True)] if len(page)>1 else []
+            pending.difference_update(entry["id"] for entry in retain)
+            return self.choice("answer","Local consideration complete.",consider=retain)
+        self.model.side_effect=partial
+        for iteration in range(2*len(ids)):
+            self.agent=Agent(self.agent.path)
+            if attention.wake(self.agent)=="idle":
+                break
+            before=self.model.call_count
+            result=self.agent.run()
+            self.assertIn(result["state"],("help","completed"))
+            self.assertEqual(self.model.call_count-before,int(result["state"]=="completed"))
+        else:
+            self.fail("Partially retained pages kept repacking already considered inputs.")
+        self.assertEqual(exposed,[self.qualified(key) for key in ids])
+        self.assertEqual(self.agent.observations()["pending"],len(pending))
+        self.assertTrue(pending)
+        with self.agent.store() as db:
+            calls=list(db.execute("SELECT reserve FROM agent_model_runs"))
+            self.assertEqual(len(calls),self.model.call_count)
+            self.assertTrue(all(value<=6000 for value, in calls))
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_attention_considered").fetchone()[0],len(ids))
+        # A cold wake after an appended observation reads only the genuinely
+        # new pin, never the old unchanged deferred rows.
+        fresh=self.f.dm("Brand-new small observation.")
+        self.catch()
+        self.agent=Agent(self.agent.path)
+        before=self.model.call_count
+        self.assertEqual(attention.wake(self.agent),"ready")
+        self.assertEqual(self.agent.run()["state"],"completed")
+        self.assertEqual(exposed[-1],self.qualified(fresh))
+        self.assertEqual(self.model.call_count,before+1)
+        self.assertEqual(attention.wake(self.agent),"idle")
+
+    def test_paid_failure_remains_fenced_after_original_page_is_repacked(self):
+        self.paid_failure_repack((40,12))
+
+    def test_zero_tokens_without_actual_cost_remain_conservatively_fenced(self):
+        self.paid_failure_repack((0,0))
+
+    def paid_failure_repack(self,counts):
+        from studio import agent_observation_turn as attention
+        self.paid_attention(goal_budget=100000)
+        first,second=[self.f.dm(f"Original {i}.") for i in range(2)]
+        self.catch()
+        self.assertEqual(attention.wake(self.agent),"ready")
+        # A malformed result with confirmed usage is a paid failure.
+        self.model.return_value=("invalid JSON",counts)
+        failed=self.agent.run()
+        self.assertEqual(failed["state"],"failed")
+        with self.agent.store() as db:
+            cost,estimate,reserve=db.execute("""SELECT cost,estimate,reserve FROM agent_model_runs
+                WHERE actor=? AND request_id=?""",(self.agent.actor,failed["request_id"])).fetchone()
+            self.assertIsNone(cost)
+            self.assertEqual(estimate,sum(counts))
+            self.assertGreater(reserve,0)
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.agent.observations()["pending"],2)
+        self.assertEqual(attention.wake(self.agent),"idle")
+        later=self.f.dm("New original-independent observation.")
+        self.catch()
+        self.agent=Agent(self.agent.path)
+        seen=[]
+        def answer(route,prompt,**kw):
+            seen.extend(i["id"] for i in json.loads(prompt)["local_observations"])
+            return self.choice("answer","Local consideration complete.",consider=[])
+        self.model.side_effect=answer
+        self.assertEqual(attention.wake(self.agent),"ready")
+        self.assertEqual(self.agent.run()["state"],"completed")
+        self.assertEqual(seen,[self.qualified(later)])
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(attention.wake(self.agent),"idle")
+        self.assertEqual(self.agent.observations()["pending"],3)
+
+    def test_explicit_zero_charge_is_not_a_paid_failure_fence(self):
+        from studio import agent_observation_turn as attention, model
+        self.paid_attention(goal_budget=100000)
+        first=self.f.dm("Original observation.")
+        self.catch()
+        self.assertEqual(attention.wake(self.agent),"ready")
+        self.model.side_effect=model.StepError("Refused before charging",unspent=True)
+        failed=self.agent.run()
+        self.assertEqual(failed["state"],"failed")
+        with self.agent.store() as db:
+            cost,reserve=db.execute("SELECT cost,reserve FROM agent_model_runs WHERE request_id=?",
+                                    (failed["request_id"],)).fetchone()
+            self.assertEqual(cost,0)
+            self.assertGreater(reserve,0)
+        self.assertEqual(attention.wake(self.agent),"idle")
+        later=self.f.dm("New observation.")
+        self.catch()
+        seen=[]
+        def answer(route,prompt,**kw):
+            seen.extend(i["id"] for i in json.loads(prompt)["local_observations"])
+            return self.choice("answer","Local consideration complete.",consider=[])
+        self.model.side_effect=answer
+        self.assertEqual(attention.wake(self.agent),"ready")
+        self.assertEqual(self.agent.run()["state"],"completed")
+        self.assertEqual(seen,[self.qualified(first),self.qualified(later)])
+
+    def test_changed_split_child_never_reserves_or_dispatches_replacement(self):
+        from studio import agent_observation_turn as attention
+        self.paid_attention(goal_budget=6000)
+        ids=[self.f.dm(f"Observation {i}: "+("sample text. "*15)) for i in range(12)]
+        self.catch()
+        self.assertEqual(attention.wake(self.agent),"ready")
+        first=self.agent.run()
+        self.assertEqual(first["state"],"help")
+        self.assertEqual(first["reason"],attention.BUDGET_REASON)
+        self.assertEqual(attention.wake(self.agent),"ready")
+        # A child of the proven oversized allocation is now exclusively
+        # selected, before any inference reservation. Change its first item.
+        agent_messages.consume_observations(self.agent,[ids[0]],retain=False)
+        self.agent=Agent(self.agent.path)
+        changed=self.agent.run()
+        self.assertEqual(changed["state"],"help")
+        self.assertNotEqual(changed["reason"],attention.BUDGET_REASON)
+        self.model.assert_not_called()
+        with self.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+        remaining=[]
+        def defer(route,prompt,**kw):
+            remaining.extend(i["id"] for i in json.loads(prompt)["local_observations"])
+            return self.choice("answer","Local consideration complete.",consider=[])
+        self.model.side_effect=defer
+        for _ in range(2*len(ids)):
+            self.agent=Agent(self.agent.path)
+            if attention.wake(self.agent)=="idle":
+                break
+            self.assertIn(self.agent.run()["state"],("help","completed"))
+        else:
+            self.fail("Changed page did not recover into independent bounded consideration.")
+        self.assertEqual(remaining,[self.qualified(key) for key in ids[1:]])
+        self.assertEqual(self.agent.observations()["pending"],len(ids)-1)
+
+    def test_indivisible_unfunded_item_does_not_block_short_later_observation(self):
+        from studio import agent_observation_turn as attention
+        # Here the provider's absolute rolling ceiling, not the goal's
+        # standing allocation, cannot buy the original large request.
+        self.paid_attention(goal_budget=100000,grant_budget=4700)
+        large=self.f.dm("long detail. "*80)
+        small=self.f.dm("Small later note.")
+        self.catch()
+        seen=[]
+        def retain(route,prompt,**kw):
+            page=json.loads(prompt)["local_observations"]
+            seen.extend(i["id"] for i in page)
+            return self.choice("answer","Local consideration complete.",consider=[
+                dict(id=i["id"],retain=True) for i in page])
+        self.model.side_effect=retain
+        for expected in ("help","help","completed"):
+            self.assertEqual(attention.wake(self.agent),"ready")
+            result=Agent(self.agent.path).run()
+            self.assertEqual(result["state"],expected)
+        self.model.assert_called_once()
+        self.assertEqual(seen,[self.qualified(small)])
+        self.assertEqual([item["id"] for item in self.agent.observations()["items"]],[self.qualified(large)])
+        self.assertEqual(attention.wake(self.agent),"idle")
+        self.model.assert_called_once()
+
     def test_wake_stays_idle_after_exhausted_daily_calls(self):
         with self.agent.store(write=True) as db:
             agent_inference.grant(db,self.agent.actor,route=ROUTE,private=True,calls=1,payer="own")

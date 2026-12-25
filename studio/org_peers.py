@@ -75,8 +75,6 @@ class Board:
         params = dict(goal=scope.goal)
         branch = ""
         if opportunities is not None:
-            if not scope.owner:
-                raise ValueError("Only owner summaries can select task branches.")
             params["roots"] = store.compact(opportunities)
             branch = """AND e.id IN (
                 WITH roots(id) AS (SELECT value FROM json_each(:roots)), outputs(id) AS (

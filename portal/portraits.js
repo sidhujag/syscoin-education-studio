@@ -1,4 +1,4 @@
-import { $, node, avatarInitials, button } from "./ui.js";
+import { $, node, avatarInitials, button, ownedReader } from "./ui.js";
 import {portraitImage,portraitStyle} from "./portrait-image.js";
 export {portraitImage,portraitStyle};
 
@@ -27,8 +27,9 @@ const descriptions=[
 // The caller supplies only people in the current signed-in view. The server
 // makes the same check and compares the prior portrait on each explicit save.
 export function portraitPicker({api,refresh,person,members}){
-  let active;
+  let active,holding;
   function close(){
+    holding?.close();holding=null;
     if(active){active.close();active.remove();active=null;}
   }
   function open(id){
@@ -97,8 +98,15 @@ export function portraitPicker({api,refresh,person,members}){
         note.textContent="Portrait changed. Close and reopen to review.";
         cancel.textContent="Close";cancel.focus();return;
       }
-      pending=save.disabled=cancel.disabled=options.inert=true;
+      const reader=holding=ownedReader(save,{port:modal,current:()=>active===modal});
       note.textContent="Saving…";
+      // Pending leaves no enabled control. Keep the current modal status
+      // reachable until the receipt or read-back restores the next action.
+      function park(){
+        note.tabIndex=0;
+        pending=save.disabled=cancel.disabled=options.inert=true;
+      }
+      if(reader)reader.park(note,park);else park();
       let status;
       try{
         const receipt=await api("portrait",{member_id:id,portrait:chosen,previous});
@@ -107,20 +115,33 @@ export function portraitPicker({api,refresh,person,members}){
         return;
       }catch(error){status=error.status;}
       if(active!==modal)return;
-      note.textContent="Checking saved portrait…";
+      const checking=()=>{note.textContent="Checking saved portrait…";};
+      if(reader)reader.relocate(checking);else checking();
       await refresh();
       if(active!==modal)return;
       const now=person(id)?.portrait;
       if(now===chosen){close();return;}
+      const statusFocused=document.hasFocus()&&document.activeElement===note;
+      if(statusFocused)reader?.beforeApply();else reader?.close();
+      note.removeAttribute("tabindex");
       cancel.disabled=pending=false;
+      let next;
       if(status===409||now!==previous||[401,403,404].includes(status)){
         note.textContent="The profile changed. Close and reopen to review.";
-        cancel.textContent="Close";cancel.focus();
+        cancel.textContent="Close";next=cancel;
       }else{
         options.inert=save.disabled=false;
         note.textContent="Save unconfirmed. Review your choice and try again.";
-        save.focus();
+        next=save;
       }
+      if(statusFocused){
+        reader?.handoff(next);
+        // A reader can Tab back to the status after relinquishing the
+        // original scroll handoff. Honor this current focus without reveal.
+        if(document.activeElement===note||document.hasFocus()&&document.activeElement===document.body)
+          next.focus({preventScroll:true});
+      }
+      reader?.close();holding=null;
     }
   }
   return {open,close};

@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress, button, facts, elementPlacement, memberLookup, watchReaderScroll, localTimestamp as date } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts, elementPlacement, memberLookup, watchReaderScroll, watchFocusedReader, localTimestamp as date } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -279,24 +279,30 @@ function study(item,people,ask,commit,now){
   }
   return box;
 }
-function progressView(progress,findings){
-  const {studies:s,owner_wait:w}=progress;
+function progressProjection({progress,costs}){
+  const {studies:s,owner_wait:w}=progress||{},findings=costs?.studies;
+  if(!s&&!w)return null;
+  // Identity is the rendered text, including empty-vs-absent fact groups.
+  // In particular, waitTime can display the same minute across many reads.
+  const shown=rows=>rows.filter(([,value])=>value!=null&&value!=="").map(([label,value])=>[label,String(value)]);
   const headline=[s?.running&&s.running+" running",s?.review&&s.review+" in review",
-    w?.open&&w.open+" waiting on you"].filter(Boolean);
-  const box=detail("Studies and decisions",headline.join(" · "));
-  if(s||findings)box.append(facts([
+    w?.open&&w.open+" waiting on you"].filter(Boolean).join(" · ");
+  const studies=s||findings?shown([
     ["Proposed",s?.proposed],["Running",s?.running],["In review",s?.review],
     ["Verified findings",findings?.outcomes],["Of those, negative",findings?.negative],
     ["Adopted",findings?.adopted]
-  ]));
-  if(w){
-    box.append(facts([
-      ["Waiting on you",w.open],["Oldest wait",w.oldest_seconds==null?null:waitTime(w.oldest_seconds)],
-      ["Answered in 30 days",w.answered_30d],
-      ["Average wait",w.mean_seconds_30d==null?null:waitTime(w.mean_seconds_30d)],
-      ["Superseded in 30 days",w.superseded_30d||null],["Unavailable",w.unavailable||null]
-    ]),note("The average covers questions you answered in the last 30 days. Open Work to review decisions."));
-  }
+  ]):null;
+  const wait=w?shown([
+    ["Waiting on you",w.open],["Oldest wait",w.oldest_seconds==null?null:waitTime(w.oldest_seconds)],
+    ["Answered in 30 days",w.answered_30d],["Average wait",w.mean_seconds_30d==null?null:waitTime(w.mean_seconds_30d)],
+    ["Superseded in 30 days",w.superseded_30d||null],["Unavailable",w.unavailable||null]
+  ]):null;
+  return {headline,studies,wait};
+}
+function progressView({headline,studies,wait}){
+  const box=detail("Studies and decisions",headline);
+  if(studies)box.append(facts(studies));
+  if(wait)box.append(facts(wait),note("The average covers questions you answered in the last 30 days. Open Work to review decisions."));
   return box;
 }
 function objectiveView(data,people,commit){
@@ -409,46 +415,51 @@ function costView(costs,people){
   }
   return box;
 }
-// Outcomes have no record IDs. Reuse only their complete rendered values;
-// after any list change, duplicate values cannot establish a row identity.
-const outcomeKeys=new WeakMap();
+// These read-only report rows have no record IDs. Reuse only their complete
+// rendered values; after a list change, duplicates cannot establish identity.
+const reportKeys=new WeakMap();
 function outcomeKey(item){
   return JSON.stringify([String(item.title??""),label(item.status),label(item.source),item.detail?String(item.detail):null]);
 }
-function outcomePlan(body,items){
-  const prior=[...body.children].filter(row=>outcomeKeys.has(row));
-  const keys=(Array.isArray(items)?items:[]).map(outcomeKey);
-  const same=prior.length===keys.length&&prior.every((row,i)=>outcomeKeys.get(row)===keys[i]);
-  if(same)return {same,rows:prior};
+const progressKey=projection=>projection?"progress:"+JSON.stringify(projection):null;
+function reportPlan(body,data){
+  const prior=[...body.children].filter(row=>reportKeys.has(row));
+  // Progress is a distinct singleton, not part of the Outcome list identity.
+  // Its updates must not make unchanged duplicate Outcomes ambiguous.
+  const previous=prior[0]&&reportKeys.get(prior[0]).startsWith("progress:")?prior.shift():null;
+  const progress=progressKey(progressProjection(data)),kept=previous&&reportKeys.get(previous)===progress?previous:null;
+  const first=progress?[kept]:[],keys=(Array.isArray(data.outcomes)?data.outcomes:[]).map(outcomeKey);
+  const same=prior.length===keys.length&&prior.every((row,i)=>reportKeys.get(row)===keys[i]);
+  if(same)return {same:progress?!!kept:!previous,rows:[...first,...prior]};
   const unique=new Map(),counts=new Map();
-  for(const row of prior){const key=outcomeKeys.get(row);unique.set(key,unique.has(key)?null:row);}
+  for(const row of prior){const key=reportKeys.get(row);unique.set(key,unique.has(key)?null:row);}
   for(const key of keys)counts.set(key,(counts.get(key)||0)+1);
-  return {same,rows:keys.map(key=>counts.get(key)===1?unique.get(key):null)};
+  return {same,rows:[...first,...keys.map(key=>counts.get(key)===1?unique.get(key):null)]};
 }
-function staticOutcomes(body,data,plan){
-  return plan?.same&&plan.rows.length&&!data.studies.length&&!data.progress?.studies&&!data.progress?.owner_wait&&
-    !data.objectives?.length&&!(data.costs&&Object.keys(data.costs).length)&&body.childElementCount===plan.rows.length+1&&
-    body.firstElementChild?.tagName==="H3"&&body.firstElementChild.textContent==="Outcomes";
+function staticReport(body,data,plan){
+  return plan?.same&&plan.rows.length&&!data.studies.length&&!data.objectives?.length&&
+    !(data.costs&&Object.keys(data.costs).length)&&body.childElementCount===plan.rows.length+Number(!!data.outcomes?.length)&&
+    (!data.outcomes?.length||body.querySelector(":scope > h3")?.textContent==="Outcomes");
 }
-// Reconcile the report around exact retained outcome nodes. A unique row
+// Reconcile the report around exact retained read-only nodes. A unique row
 // owning the reader's current text selection stays physically connected,
-// even if another outcome changes or its position moves.
-function reconcileOutcomes(body,plan,next){
-  const fresh=[...next.children],outcomes=fresh.filter(row=>outcomeKeys.has(row));
-  if(outcomes.length!==plan.rows.length)return false;
+// even if another row changes or its position moves.
+function reconcileReport(body,plan,next){
+  const fresh=[...next.children],reports=fresh.filter(row=>reportKeys.has(row));
+  if(reports.length!==plan.rows.length)return false;
   const retained=plan.rows.filter(Boolean);
   if(retained.some(row=>row.parentElement!==body)||new Set(retained).size!==retained.length||
-     plan.rows.some((row,i)=>row&&outcomeKeys.get(row)!==outcomeKeys.get(outcomes[i])))return false;
+     plan.rows.some((row,i)=>row&&reportKeys.get(row)!==reportKeys.get(reports[i])))return false;
   let index=0;
-  const desired=fresh.map(row=>outcomeKeys.has(row)?plan.rows[index++]||row:row);
+  const desired=fresh.map(row=>reportKeys.has(row)?plan.rows[index++]||row:row);
   const selection=document.getSelection();
   let anchor=null;
   if(selection?.rangeCount===1&&!selection.isCollapsed){
     const selected=retained.find(row=>row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
     if(selected){
-      const key=outcomeKeys.get(selected);
-      const unique=rows=>rows.filter(row=>outcomeKeys.get(row)===key).length===1;
-      if(unique([...body.children])&&unique(outcomes))anchor=selected;
+      const key=reportKeys.get(selected);
+      const unique=rows=>rows.filter(row=>reportKeys.get(row)===key).length===1;
+      if(unique([...body.children])&&unique(reports))anchor=selected;
     }
   }
   // A selection is never reconstructed from text or an older snapshot.
@@ -469,25 +480,30 @@ function reconcileOutcomes(body,plan,next){
   }else desired.forEach((row,i)=>{if(body.children[i]!==row)body.insertBefore(row,body.children[i]||null);});
   return true;
 }
-function studies(body,data,people,commit,now,ask,previousOutcomes=[]){
+function studies(body,data,people,commit,now,ask,previousRows=[]){
   const current=[],history=[];
   for(const item of data.studies){
     const open=["proposed","running","review"].includes(item.status);
     (open?current:history).push(study(item,people,ask,commit,now));
   }
-  if(data.progress?.studies||data.progress?.owner_wait)body.append(progressView(data.progress,data.costs?.studies));
+  let index=0;
+  const progress=progressProjection(data),key=progressKey(progress);
+  if(key){
+    let row=previousRows[index++];
+    if(!row){row=progressView(progress);reportKeys.set(row,key);}
+    body.append(row);
+  }
   if(current.length)body.append(node("h3","","Current"),...current);
   if(data.objectives?.length)body.append(objectiveView(data,people,commit));
   if(data.costs&&Object.keys(data.costs).length)body.append(costView(data.costs,people));
   if(data.outcomes?.length){
     body.append(node("h3","","Outcomes"));
-    let index=0;
     for(const outcome of data.outcomes){
-      let row=previousOutcomes[index++];
+      let row=previousRows[index++];
       if(!row){
         row=detail(outcome.title,[label(outcome.status),label(outcome.source)].filter(Boolean).join(" · "));
         if(outcome.detail)row.append(node("p","",outcome.detail));
-        outcomeKeys.set(row,outcomeKey(outcome));
+        reportKeys.set(row,outcomeKey(outcome));
       }
       body.append(row);
     }
@@ -884,7 +900,11 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       target.focus({preventScroll:true});if(reveal&&document.activeElement===target)revealControl(target);
     }
   }
-  function show(data,saved=null,scrollOwner=null){
+  function studyDisclosure(control){
+    const row=control?.tagName==="SUMMARY"?control.closest("details[data-study-id]"):null;
+    return row?.parentElement===body?row:null;
+  }
+  function show(data,saved=null,scrollOwner=null,nestedReveal=false){
     if(!valid(data))throw Error();
     // A file picker cannot be restored from text. Keep the existing editor
     // only while the server still offers exactly that independent attempt.
@@ -904,12 +924,13 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const openStudies=reading?new Set([...body.querySelectorAll(":scope > details[data-study-id][open]")]
       .map(item=>item.dataset.studyId)):null;
     const focused=document.activeElement;
-    const focusedStudy=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body?
-      focused.parentElement.dataset.studyId:undefined;
-    const focusedOutcome=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body&&
-      outcomeKeys.has(focused.parentElement)?focused.parentElement:null;
+    const focusedStudyRow=reading?studyDisclosure(focused):null;
+    const focusedStudy=focusedStudyRow?.dataset.studyId;
+    const focusedReport=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body&&
+      reportKeys.has(focused.parentElement)?focused.parentElement:null;
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
-    const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight;
+    const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight&&
+      (focused.parentElement===focusedStudyRow||nestedReveal);
     const studyViewport=previous&&!reveal?(()=>{
       const rows=[...body.querySelectorAll(":scope > details[data-study-id]")];
       const marker=rows.find(row=>{
@@ -921,21 +942,21 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         id:marker.dataset.studyId,text:marker.textContent,open:marker.open,
         top:marker.querySelector(":scope > summary").getBoundingClientRect().top}:null};
     })():null;
-    const outcomeRect=focusedOutcome?focused.getBoundingClientRect():null;
-    const revealOutcome=focused!==scrollOwner&&outcomeRect&&outcomeRect.width>0&&outcomeRect.height>0&&outcomeRect.top>=0&&
-      outcomeRect.bottom<=innerHeight&&outcomeRect.left>=0&&outcomeRect.right<=innerWidth;
-    const outcomes=reading?outcomePlan(body,data.outcomes):null;
+    const reportRect=focusedReport?focused.getBoundingClientRect():null;
+    const revealReport=focused!==scrollOwner&&reportRect&&reportRect.width>0&&reportRect.height>0&&reportRect.top>=0&&
+      reportRect.bottom<=innerHeight&&reportRect.left>=0&&reportRect.right<=innerWidth;
+    const report=reading?reportPlan(body,data):null;
     stale=false;dirty=false;
     let retained=false;
-    if(!staticOutcomes(body,data,outcomes)){
-      if(outcomes?.rows.some(Boolean)){
+    if(!staticReport(body,data,report)){
+      if(report?.rows.some(Boolean)){
         const next=node("div");
         draw(next,data,people,commit,now,ask);
-        retained=reconcileOutcomes(body,outcomes,next);
+        retained=reconcileReport(body,report,next);
       }
       if(!retained){
         body.replaceChildren();
-        draw(body,data,people,commit,now,ask,outcomes?.rows);
+        draw(body,data,people,commit,now,ask,report?.rows);
       }
     }
     if(openStudies){
@@ -953,7 +974,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
           if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
         }else if(retained&&studyViewport&&document.activeElement===target){
-          // Keeping an unrelated Outcome attached can change the browser's
+          // Keeping an unrelated report row attached can change the browser's
           // scroll anchor when the surrounding Study rows are replaced.
           // An already clipped/offscreen Study never requests auto-reveal.
           const {top,left,height,marker}=studyViewport;
@@ -969,10 +990,10 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         }
       }
     }
-    if(focusedOutcome&&(document.activeElement===document.body||document.activeElement===focused)){
-      const target=focusedOutcome.isConnected?focusedOutcome.querySelector(":scope > summary"):box.querySelector(":scope > summary");
+    if(focusedReport&&(document.activeElement===document.body||document.activeElement===focused)){
+      const target=focusedReport.isConnected?focusedReport.querySelector(":scope > summary"):box.querySelector(":scope > summary");
       if(document.activeElement!==target)target.focus({preventScroll:true});
-      if(revealOutcome&&document.activeElement===target){
+      if(revealReport&&document.activeElement===target){
         const prior=target.getBoundingClientRect();
         if(prior.top<0||prior.bottom>innerHeight||prior.left<0||prior.right>innerWidth){
           target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
@@ -1027,42 +1048,49 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(!here()||loading||saving)return;
     if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
     const seq=++serial;
-    let scrollOwner=null,readerMotion=null,touchStart=null;
+    let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null;
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
-    const outcomeControl=()=>{
+    const reportControl=()=>{
       const active=document.activeElement;
       return active?.tagName==="SUMMARY"&&active.parentElement?.parentElement===body&&
-        outcomeKeys.has(active.parentElement)?active:null;
+        reportKeys.has(active.parentElement)?active:null;
     };
     const rememberMotion=()=>{
-      if(readerMotion&&outcomeControl()===readerMotion.control&&scrollY!==readerMotion.y)
+      if(readerMotion&&reportControl()===readerMotion.control&&scrollY!==readerMotion.y)
         scrollOwner=readerMotion.control;
     };
     if(box.id==="experiments"){
-      // Preserve the reader's chosen viewport even while the outcome fits.
+      const watchNested=()=>{
+        nestedReader?.close();nestedReader=null;
+        const active=document.activeElement,row=studyDisclosure(active);
+        if(row&&active.parentElement!==row&&elementPlacement(active)?.full)
+          nestedReader=watchFocusedReader(active,{current:()=>here()&&seq===serial});
+      };
+      watchNested();window.addEventListener("focusin",watchNested,options);
+      // Preserve the reader's chosen viewport even while the report fits.
       // Key and touch intent must be accompanied by actual viewport motion.
       window.addEventListener("focusin",()=>{
-        const control=outcomeControl();
+        const control=reportControl();
         if(scrollOwner!==control)scrollOwner=null;
         if(readerMotion?.control!==control)readerMotion=null;
         if(touchStart?.control!==control)touchStart=null;
       },options);
       window.addEventListener("wheel",event=>{
-        const control=outcomeControl();
+        const control=reportControl();
         if(event.isTrusted&&(event.deltaX||event.deltaY)&&control)scrollOwner=control;
       },options);
       window.addEventListener("keydown",event=>{
-        const control=outcomeControl();
+        const control=reportControl();
         if(event.isTrusted&&control&&["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(event.key))
           readerMotion={control,y:scrollY};
       },options);
       window.addEventListener("touchstart",event=>{
-        const control=outcomeControl();
+        const control=reportControl();
         if(event.isTrusted&&control&&event.touches.length===1)
           touchStart={control,y:scrollY};
       },options);
       window.addEventListener("touchmove",event=>{
-        if(event.isTrusted&&touchStart&&outcomeControl()===touchStart.control)
+        if(event.isTrusted&&touchStart&&reportControl()===touchStart.control)
           readerMotion=touchStart;
       },options);
       window.addEventListener("touchend",event=>{
@@ -1113,7 +1141,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       // still-owned button out of view. Capture ownership before that layout.
       revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
         !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&readerFullyVisible();
-      show(data,null,scrollOwner);
+      show(data,null,scrollOwner,nestedReader?.reveal());
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.
       clearMessage=!!progress&&!pending;
@@ -1126,7 +1154,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       progress?.beforeApply();stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
-      scrollGuard.abort();readerScroll?.close();
+      scrollGuard.abort();readerScroll?.close();nestedReader?.close();
       if(seq===serial){
         const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
         loading=false;leaveReader();controls();progress?.finish(refresh);

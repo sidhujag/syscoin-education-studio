@@ -252,12 +252,21 @@ def _verify(db, job, grant):
                 output_sha256=proof["output_sha256"])
 
 
-def inspect(db, now, id, *, actor=None, deployment=""):
-    """Trusted owner or a currently assigned supervisor, on explicit request only."""
-    job = _job(db,_id(id)) if installed(db) else None
+def _inspection_job(db, ident):
+    job = _job(db,_id(ident)) if installed(db) else None
     if not job:
         raise store.Conflict(_CHANGED)
-    view = _View(db,now,deployment)
+    return job
+
+
+def inspect(db, now, id, *, actor=None, deployment=""):
+    """Trusted owner or a currently assigned supervisor, on explicit request only."""
+    job = _inspection_job(db,id)
+    return _inspect(_View(db,now,deployment),job,actor)
+
+
+def _inspect(view, job, actor):
+    db = view.db
     grant = _grant(db,job["grant_id"])
     if actor is not None and not view.manages(actor,grant):
         raise store.Conflict(_CHANGED)
@@ -459,7 +468,9 @@ def exchange(db, now, row, data, state, *, signed, deployment=""):
         return _report(view,actor)
     if action=="inspect":
         _shape(data,"id")
-        return inspect(db,now,data["id"],actor=actor,deployment=deployment)
+        # Expiry settles jobs, not the current roster or server binding.
+        # Reuse this signed request's authority, but read the post-expiry job.
+        return _inspect(view,_inspection_job(db,data["id"]),actor)
     if action=="revoke":
         return _revoke(view,actor,data,signed)
     if action not in ("submit","pull"):

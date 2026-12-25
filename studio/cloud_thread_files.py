@@ -10,7 +10,9 @@ from . import cloud_briefing, cloud_media, org_chat, org_coordination, org_store
 _FIELDS = {"media": "media", "files": "work", "links": "links"}
 _SCAN = 160
 _PAGE = 16
-_URL = re.compile(r'(?<![\w+.-])https?://[^\s<>"\x60]+', re.IGNORECASE)
+# Match the portal's ASCII scheme-prefix boundary, not Unicode word
+# boundaries: East Asian prose may place a URL directly after a word.
+_URL = re.compile(r'(?<![A-Za-z0-9_+.-])(?ai:https?)://[^\s<>"\x60]+')
 _OPEN = {")": "(", "]": "[", "}": "{"}
 
 

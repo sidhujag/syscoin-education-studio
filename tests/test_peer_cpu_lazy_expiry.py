@@ -126,6 +126,111 @@ class LazyExpiry(TestCase):
                 self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_cpu_current_permissions'").fetchone())
             w.service.swarm.org_api_request.assert_not_called()
 
+    def _exact_supervisor_inspection(self, postgres):
+        from contextlib import contextmanager
+        try:
+            from httpx2 import HTTPStatusError
+        except ImportError:
+            from httpx import HTTPStatusError
+        from studio import org_store as store
+        from tests.independent_fixtures import current
+        with peer_workspace(postgres=postgres) as w:
+            deployment=w.service.config.deployment
+            actor=w.members[0]
+            client=agent_peer_compute.Client(w.reopen(0),w.transport)
+            manager=agent_peer_compute.Client(w.leads["engineering"],w.transport)
+            other=agent_peer_compute.Client(w.leads["marketing"],w.transport)
+            manager_id=w.leads["engineering"].work.sync()["actor"]
+            with w.db(write=True) as db:
+                sample.sample(db,w.now)
+                sample.authorize(db,w.now,deployment=deployment,actor=actor)
+            token=client.status()["grants"][0]["grant"]
+            job=client.submit(grant=token,operation="inspect-current",purpose=sample.PURPOSE,
+                              program=sample.PROGRAM)
+            database=store.database
+
+            def measure(expected=None):
+                work=[]
+                @contextmanager
+                def counted(path,write=False):
+                    with database(path,write=write) as db:
+                        db.set_progress_handler(lambda:work.append(1) or 0,100)
+                        try:
+                            yield db
+                        finally:
+                            db.set_progress_handler(None,0)
+                with patch.object(store,"database",counted), patch.object(
+                        cpu,"_View",wraps=cpu._View) as views:
+                    result=manager.inspect(job["id"])
+                builds=[call.args[2] if len(call.args)>2 else call.kwargs.get("deployment","")
+                        for call in views.call_args_list]
+                self.assertEqual(builds.count(deployment),1)
+                if expected is not None:
+                    self.assertEqual(builds,expected)
+                with w.db() as db:
+                    db.execute("PRAGMA query_only=ON")
+                    self.assertEqual(result,cpu.inspect(db,w.now,job["id"],actor=manager_id,
+                                                       deployment=deployment))
+                return result,len(work)
+
+            def retained():
+                with w.db() as db:
+                    return ([tuple(r) for r in db.execute("SELECT * FROM org_peer_cpu_jobs")],
+                            [tuple(r) for r in db.execute("SELECT * FROM org_peer_cpu_grants")])
+
+            before=retained()
+            queued,queued_work=measure([deployment,""])
+            self.assertEqual(queued["state"],"queued")
+            self.assertEqual(queued["grant_state"],"active")
+            self.assertEqual(retained(),before)
+            self.assertEqual(measure([deployment,""])[0],queued)
+            with self.assertRaises((ValueError,HTTPStatusError)):
+                other.inspect(job["id"])
+            self.assertEqual(retained(),before)
+            with w.db(write=True) as db:
+                task=cpu.claim(db,w.now,sample.SLOT,1,sample.IMAGE,deployment=deployment)
+                self.assertEqual(task["job"],job["id"])
+                w.now=cpu._job(db,job["id"])["deadline"]
+            # Inspect itself settles the elapsed claim, before reading the
+            # exact receipt. No runner or provider was invoked.
+            cancelled,_=measure()
+            self.assertEqual(cancelled["state"],"cancelled")
+            self.assertEqual(cancelled["finished"],w.now)
+            before=retained()
+            terminal,terminal_work=measure([deployment])
+            self.assertEqual(terminal,cancelled)
+            self.assertEqual(retained(),before)
+            print(f"exact signed CPU inspect work: queued {queued_work}, terminal {terminal_work}")
+            # A later server or permission change must be reflected by a
+            # fresh signed invocation, not a cached inspection scope.
+            with w.db() as db:
+                stale=cpu.inspect(db,w.now,job["id"],deployment=deployment+"-other")
+                self.assertEqual(stale["grant_state"],"stale")
+            with w.db(write=True) as db:
+                sample.sample(db,w.now,image="sha256:"+"b"*64)
+            revoked,_=measure([deployment])
+            self.assertEqual(revoked["grant_state"],"revoked")
+            chart=w.founder.work.placements()
+            plan=current(chart["packet"])
+            plan[w.names[0]].update(manager=plan["Community lead"]["application"],sector="community")
+            self.assertEqual(w.founder.work.place(chart,dict(placements=list(plan.values())),
+                                                  operation="inspect-move")["changed"],1)
+            with self.assertRaises((ValueError,HTTPStatusError)):
+                manager.inspect(job["id"])
+            with w.db() as db:
+                owner=cpu.inspect(db,w.now,job["id"],deployment=deployment)
+                self.assertEqual(owner,revoked)
+                self.assertEqual(agent_peer_compute.verify(owner,workspace=client.workspace,job=job["id"])["state"],
+                                 "cancelled")
+            w.service.swarm.org_api_request.assert_not_called()
+
+    def test_exact_supervisor_inspection_reuses_current_signed_view(self):
+        self._exact_supervisor_inspection(False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL.")
+    def test_exact_supervisor_inspection_reuses_current_signed_view_postgres(self):
+        self._exact_supervisor_inspection(True)
+
     def test_signed_idle_and_terminal_deadlines_skip_unused_expiry_view(self):
         self.exercise(False)
 

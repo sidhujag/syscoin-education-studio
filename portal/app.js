@@ -1226,8 +1226,30 @@ function memberName(id){
   return roster.get(id)?.name||briefing?.retired.find(p=>p.id===id)?.name||
     (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
 }
-let openingHistory;
+let openingHistory,historyPager;
+function clearHistoryPager(){historyPager?.reader?.close();historyPager=null;}
+// A later deliberate focus on the temporary status does not inherit the
+// launcher's reveal entitlement. Repair only an exact focused retiring node.
+function retiringHistoryFocus(pager){
+  const active=document.activeElement;
+  return pager?.current()&&pager.loading.contains(active)?active:null;
+}
+function retireHistoryFocus(pager,prior,target){
+  if(!prior||prior.isConnected||!pager.current()||document.activeElement!==document.body||
+     !target.getClientRects().length||target.disabled)return false;
+  target.focus({preventScroll:true});
+  return document.activeElement===target;
+}
+function parkHistoryPage(preferred,origin,loading,current,mount,finish){
+  clearHistoryPager();
+  const reader=origin&&ownedReader(origin,{port:$("chat"),current});
+  mount();
+  const lock=()=>{finish?.();$("pages").inert=true;};
+  if(reader)reader.park(loading.firstChild,lock);else lock();
+  if(preferred)historyPager={preferred,reader,current,loading};
+}
 function resetThread(){
+  clearHistoryPager();
   delete $("reports").dataset.pairSource;
   draftTouched=false;
   apps?.leave();
@@ -1272,14 +1294,31 @@ function loadingMessages(){
 function chatUnavailable(){
   const loading=$("messages").querySelector(".chat-loading");
   if(!loading)return;
+  const pager=historyPager?.loading===loading&&historyPager.current()?historyPager:null;
+  if(pager&&loading.querySelector(".read-retry"))return;
+  const retiring=retiringHistoryFocus(pager);
+  pager?.reader?.beforeApply();
   const line=node("div","read-retry"),retry=node("button","","Retry");
   retry.type="button";
-  retry.onclick=()=>{
-    loading.replaceWith(loadingMessages());
+  retry.onclick=e=>{
+    if(pager&&(!loading.isConnected||!pager.current()))return;
+    const next=loadingMessages();
+    if(pager)parkHistoryPage(pager.preferred,e.detail===0?retry:null,next,pager.current,()=>loading.before(next),()=>loading.remove());
+    else loading.replaceWith(next);
     requestHistory();
   };
   line.append("Couldn’t load messages.",retry);
   loading.replaceChildren(line);
+  if(pager){
+    pager.reader?.handoff(retry);pager.reader?.close();
+    // A newer focus on the retiring status gets a nonrevealing Retry, not
+    // renewed ownership of the original navigation on passive recovery.
+    const retired=retireHistoryFocus(pager,retiring,retry);
+    // A later authorized poll may recover without pressing Retry. Track
+    // an originally owned keyboard stop without replacing or disabling it.
+    pager.reader=retired?null:ownedReader(retry,{port:$("chat"),current:pager.current});
+    pager.reader?.park(retry,()=>retry.removeAttribute("tabindex"));
+  }
 }
 function openConversation(fresh=false){
   if(!$("detail").open){
@@ -2092,15 +2131,22 @@ function openQuote(id,reply){
   inboxTarget={thread:conversation(),id,quote:true};
   openPage(id+1,[...pageTrail,{cursor:messageCursor,id:Number(reply.dataset.message),offset,pageStart,pageEnd}]);
 }
-function openPage(cursor,trail=[]){
+function openPage(cursor,trail=[],preferred=null,keyboard=false){
   pageTrail=trail;
   meetRead=null;
   clearSchedule();
   text("latest","Back to latest");
-  // Preserve the log height. Loading a page must not look like a resize
-  // at the end of an empty chat when Back will restore the very top.
-  chat.page();messageCursor=cursor;version++;$("pages").inert=true;
-  $("messages").replaceChildren(loadingMessages());
+  // Preserve the log height and the exact keyboard launcher before it
+  // becomes inert. Quote and inbox routes own their own source focus.
+  const v=version+1,member=selected,loading=loadingMessages();
+  const current=()=>v===version&&member===selected&&cursor===messageCursor&&owner()&&!retired&&$("detail").open&&!document.hidden;
+  const replace=()=>{
+    chat.page();messageCursor=cursor;version++;
+    if(!preferred)$("pages").inert=true;
+    $("messages").replaceChildren(loading);
+  };
+  if(preferred)parkHistoryPage(preferred,keyboard?preferred:null,loading,current,replace);
+  else{clearHistoryPager();replace();}
   requestHistory();
 }
 function setFormer(value){
@@ -2221,6 +2267,9 @@ function stoppedReceipt(ids){
 }
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
+  const pager=historyPager;historyPager=null;
+  const retiring=retiringHistoryFocus(pager);
+  if(pager?.current())pager.reader?.beforeApply();else pager?.reader?.close();
   // Showing the first history controls shrinks the message pane. Capture
   // the reading position before that resize, including an owner at the end.
   const hidePages=!list.before&&!messageCursor;
@@ -2259,13 +2308,13 @@ function drawMessages(list,auth=session){
   const previous=pageTrail.at(-1);
   $("newer").hidden=!previous?.id&&!previous?.cursor;
   text("newer",previous?.id?"Back to reply":"Newer");
-  $("older").onclick=()=>openPage(list.before,[...pageTrail,{cursor:messageCursor}]);
-  $("newer").onclick=()=>{
+  $("older").onclick=e=>openPage(list.before,[...pageTrail,{cursor:messageCursor}],$("older"),e.detail===0);
+  $("newer").onclick=e=>{
     if(!previous)return;
     if(previous.id)inboxTarget={thread:conversation(),...previous};
-    openPage(previous.cursor,pageTrail.slice(0,-1));
+    openPage(previous.cursor,pageTrail.slice(0,-1),previous.id?null:$("newer"),e.detail===0);
   };
-  $("latest").onclick=()=>openPage(null);
+  $("latest").onclick=e=>openPage(null,[],$("latest"),e.detail===0);
   const last=list.reports?.[0];
   const expanded=$("recent").querySelector(".learning")?.open;
   $("recent").replaceChildren();
@@ -2309,6 +2358,17 @@ function drawMessages(list,auth=session){
     chat.draw(list,tools.decoratePosts);
     restore?.();
   }
+  if(pager?.reader&&pager.current()){
+    // A disappearing action must not turn into its opposite on repeated Enter.
+    // The nearby neutral pager group remains reachable even in short chats.
+    const next=[pager.preferred,$("pages")].find(el=>el.getClientRects().length)||$("messages");
+    if(next===$("messages"))next.tabIndex=-1;
+    pager.reader.handoff(next);
+  }
+  if(retiring&&!retiring.isConnected&&pager.current()&&document.activeElement===document.body){
+    const next=$("messages");next.tabIndex=-1;retireHistoryFocus(pager,retiring,next);
+  }
+  pager?.reader?.close();
   tools.updateSide(list);
   apps?.check();
   inbox.seen();
@@ -2400,7 +2460,11 @@ function watchReply(member,id,responders){
 // A reader moving away (even back later) releases that ownership.
 let workRetryOwner=null;
 function clearWorkRetryOwner(){
-  if(workRetryOwner)$("workspace-notice").removeEventListener("blur",workRetryOwner.moved);
+  const held=workRetryOwner;
+  if(held){
+    $("workspace-notice").removeEventListener("blur",held.moved);
+    held.reader?.close();window.removeEventListener("resize",held.sample);
+  }
   workRetryOwner=null;
 }
 function parkWorkRetry(retry){
@@ -2409,19 +2473,42 @@ function parkWorkRetry(retry){
   const status=$("workspace-notice"),held={reveal:visibleWorkRead(retry),scroll:scrollY,version,
     moved:()=>{if(workRetryOwner===held)clearWorkRetryOwner();}};
   status.tabIndex=-1;status.focus({preventScroll:true});
-  if(document.activeElement===status){workRetryOwner=held;status.addEventListener("blur",held.moved);}
+  if(document.activeElement===status){
+    workRetryOwner=held;status.addEventListener("blur",held.moved);
+    // The same offset can be revisited while this exact read is pending.
+    // Record real reader travel, not a layout anchor moving the page.
+    const position=()=>({y:scrollY,w:innerWidth,h:innerHeight,top:status.getBoundingClientRect().top});
+    let last=position();
+    held.sample=()=>{
+      const next=position();
+      if(next.w===last.w&&next.h===last.h&&next.y!==last.y&&Math.abs(next.top-last.top)>.5)held.readerMoved=true;
+      last=next;
+    };
+    held.reader=watchReaderScroll({events:document,scrollEvents:window,
+      focused:()=>workRetryOwner===held&&held.version===version&&document.activeElement===status?status:null,
+      position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),sampled:held.sample});
+    window.addEventListener("resize",held.sample);
+  }
 }
 function takeWorkRetry(){
   if(view!=="activity"||!$("activity").hasAttribute("aria-busy")){clearWorkRetryOwner();return null;}
   const active=document.activeElement;
   if(active.matches("#workspace-notice [data-work-retry]"))parkWorkRetry(active);
-  const held=workRetryOwner;
-  const owned=held&&held.version===version&&document.activeElement===$("workspace-notice");
+  const held=workRetryOwner,status=$("workspace-notice");
+  const owned=held&&held.version===version&&document.activeElement===status;
+  const refocused=active===status&&status.querySelector("[data-work-retry]:disabled");
+  if(owned){if(held.reader.snapshot())held.readerMoved=true;held.sample();}
   clearWorkRetryOwner();
-  return owned?{reveal:held.reveal&&scrollY===held.scroll}:null;
+  return owned?{reveal:held.reveal&&!held.readerMoved&&scrollY===held.scroll}:
+    refocused?{reveal:false,retiredOnly:true}:null;
 }
 function returnWorkRetry(owned,target){
-  if(owned&&[document.body,$("workspace-notice")].includes(document.activeElement))focusWorkRead(target,owned.reveal);
+  const status=$("workspace-notice"),active=document.activeElement;
+  if(!owned||![document.body,status].includes(active))return;
+  // A deliberate later focus on the status has no old reveal entitlement.
+  // Keep it if an error retains the status; otherwise avoid losing focus.
+  if(owned.retiredOnly&&active===status&&status.getClientRects().length&&status.textContent)return;
+  focusWorkRead(target,owned.reveal);
 }
 async function refresh(verified,overview=false,signal,skipMessages=false){
   if(retired||document.hidden)return;

@@ -4,6 +4,7 @@ The caller authenticates the actor and owns the workspace transaction. A card
 points to a published receipt or a blank form, never a copy of private inputs.
 """
 import re
+from heapq import merge
 
 from . import org_agent_history, org_arrival_mail, org_channel_media, org_chat, org_discussions
 from . import org_founder, org_groups, org_peer_access, org_people, org_people_chat, org_people_view
@@ -461,9 +462,18 @@ def _page(view, data):
     if updates:
         after = store.integer(data.get("after", 0), 0, _MAX, "update position")
         apps = view.hub.subscriptions(db, view.now, view.actor)
-        floor = max(after, min(apps.values(), default=0))
-        rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?",
-                     (store.compact(sorted(apps)), floor), "ORDER BY c.seq") if apps else ()
+        # Equal effective floors share the same indexed range and ordered
+        # cursor. Different floors must not backfill unrelated old cards.
+        floors = {max(after, value) for value in apps.values()}
+        if len(floors) == 1:
+            rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?",
+                         (store.compact(sorted(apps)), floors.pop()), "ORDER BY c.seq")
+        else:
+            live = db.execute("""SELECT key,max(?,value) FROM json_each(?) f WHERE EXISTS(
+                SELECT 1 FROM org_app_cards c WHERE c.app=f.key AND c.seq>max(?,f.value)) ORDER BY key""",
+                (after,store.compact(apps),after)) if apps and org_peer_access.installed(db,"org_app_cards") else ()
+            rows = merge(*(_rows(db,"c.app=? AND c.seq>?",(app,floor),"ORDER BY c.seq")
+                           for app,floor in live),key=lambda row:row["seq"])
         terms = []
     else:
         thread, root = _address(data["destination"])

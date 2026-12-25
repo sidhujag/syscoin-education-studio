@@ -1,8 +1,10 @@
 """Admin review is independent of personal use, grant issuance and provider effects."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, app_native, cloud_apps, org_apps, org_store as store
 from tests import test_studio_apps as setup
@@ -79,6 +81,52 @@ class SharedApps(TestCase):
         self.t.transport.assert_not_called()
         self.assertEqual(self.api(dict(setup.CALL, **self.open()))["item"]["state"], "succeeded")
         self.assertEqual(len(self.t.calls), 1)
+
+    def test_current_catalog_seeks_exact_installation_journal_and_keeps_old_requests(self):
+        from studio import app_directory
+        from tests.test_event_replay_scale import instruction_count
+        original=self.plan()
+        installed=self.api(original)["receipt"]
+        target=self.open()
+        prior_catalog={who:self.api(_CATALOG,who) for who in ("owner","member")}
+        with self.p.db() as db:
+            current=db.execute("SELECT * FROM org_app_installations").fetchone()
+            def state():
+                hub=self.service.apps.read()
+                view=app_directory.Installations(db,hub)
+                return (view.active,view.stamp)
+            expected,small=instruction_count(db,state)
+            count=30000
+            db.executemany("""INSERT INTO org_app_installations(app,policy,installed,epoch,curator,request,checksum,updated)
+                VALUES(?,?,?,?,?,?,?,?)""",((f"archived-{i%101}",current["policy"],i%2,str(i),current["curator"],
+                f"archived_{i:016d}",current["checksum"],current["updated"]) for i in range(count)))
+            actual,large=instruction_count(db,state)
+            self.assertEqual(actual,expected)
+            self.assertLess(large,small*2+30)
+            # No explicit INDEXED BY: a historical schema without the index
+            # still has the same exact current installation and policy.
+            db.execute("DROP INDEX org_app_latest")
+            self.assertEqual(state(),expected)
+            db.execute("CREATE INDEX org_app_latest ON org_app_installations(app,id)")
+        self.assertEqual({who:self.api(_CATALOG,who) for who in prior_catalog},prior_catalog)
+        self.api(self.plan(False, request=_REQUEST+"remove"))
+        self.entry["id"]="fresh"
+        self.t.install()
+        self.assertFalse(self.api(_CATALOG)["items"])
+        # No current configured ID has a journal record, but the original
+        # curator/request is still reserved by the withdrawn installation.
+        self.assertRaises(_DENIED,self.api,self.plan(app="fresh",request=_REQUEST))
+        self.assertTrue(self.api(self.plan(app="fresh",request=_REQUEST+"fresh"))["receipt"]["installed"])
+        self.entry["id"]="resources"
+        self.t.install()
+        self.assertFalse(self.api(_CATALOG)["items"])
+        self.assertEqual(self.api(original)["receipt"],installed)
+        self.assertFalse(self.api(_CATALOG)["items"]) # Historical receipt, never reactivation.
+        self.api(self.plan(request=_REQUEST+"restore"))
+        row,=self.api(_CATALOG)["items"]
+        self.assertNotEqual(row["revision"],target["revision"])
+        self.assertFalse(row["enabled"] or row["subscribed"])
+        self.t.transport.assert_not_called()
 
     def test_owner_fresh_and_no_ambient_parameters(self):
         self.fresh = False
@@ -459,3 +507,18 @@ class SharedApps(TestCase):
             self.assertTrue(rows["items"])
             self.assertNotIn("manage", rows)
             self.assertEqual(len(statements), 1)
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
+class PostgresInstallJournal(TestCase):
+    def test_current_catalog_and_original_requests(self):
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        method="test_current_catalog_seeks_exact_installation_journal_and_keeps_old_requests"
+        f=SharedApps(method)
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        pool=self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=f.p.path.read_bytes()):
+            f.p.path=f.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        getattr(f,method)()

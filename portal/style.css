@@ -659,6 +659,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #peers .buttons button{padding-inline:10px}
 #peers #peer-counts{color:var(--mint);font-size:14px;margin:10px 0;max-width:none}
 #peers .peer-text{white-space:pre-wrap;color:var(--fg);margin:10px 0}
+#peer-uses :is(button,summary,a),#uses-status{scroll-margin-block:4px}
+@media(pointer:coarse){
+  #peer-uses :is(button,summary),#uses-confirm a{min-height:44px}
+  #uses-confirm a{display:inline-flex;align-items:center}
+}
 /* A shared method may alternate languages paragraph by paragraph.
    Keep each reading step's native punctuation and numbering direction. */
 #peer-records .peer-text{unicode-bidi:plaintext}

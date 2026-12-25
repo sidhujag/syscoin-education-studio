@@ -673,7 +673,15 @@ def catch_up(agent,transport=None):
         unresolved=bool(_quiet_intents(db,scope))
     if unresolved:
         from . import agent_chat
-        agent_chat.Client(agent,transport).contacts()
+        try:
+            agent_chat.Client(agent,transport).contacts()
+        except agent_arrival.ResponseRejected:
+            raise
+        except OSError:
+            # A missing preference receipt leaves its peer's local wake
+            # fence in place. It must not stall unrelated event delivery;
+            # ordinary replay still requires all its own signed checks.
+            pass
     for _ in range(_OBSERVATION_PAGES):
         page=events(agent,transport,limit=20,
                     before_dispatch=lambda db:_active(db,agent,scope))

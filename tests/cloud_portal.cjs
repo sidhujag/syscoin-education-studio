@@ -29513,3 +29513,64 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+// A deliberate newer focus on a temporary history status must not escape the modal.
+for(const width of [320,1180])for(const mode of ["success","failure","retry","newer","switch","close"])test("Independent owner pager transient status deliberate refocus "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});await p.setViewportSize({width,height:width===320?420:680});
+ const pending=Promise.withResolvers(),started=Promise.withResolvers(),requests=[];let hold=true;
+ const response=(member,cursor)=>({member,before:cursor?null:42,items:[{id:cursor?12:42,member_id:member,body:"Synthetic exact note from "+member,created_at:now-30}]});
+ handlers.messages=(member,before)=>{
+   const cursor=before?String(before):null;requests.push([member,cursor]);
+   if(member==="eng"&&cursor==="42"&&hold){hold=false;started.resolve();return pending.promise;}
+   return response(member,cursor);
+ };
+ t.after(()=>pending.resolve(response("eng","42")));await open();await p.locator('[data-member="eng"]').first().click();await p.waitForSelector('#messages [data-message="42"]');
+ const chat=p.locator("#chat"),draft=p.locator("#draft"),older=p.locator("#older"),status=p.locator("#messages .chat-loading span"),pages=p.locator("#pages"),detail=p.locator("#detail");
+ const pointer=width===320?"tap":"click";
+ const geo=()=>p.evaluate(async()=>{const el=document.activeElement,d=document.querySelector("#detail"),r=el.getBoundingClientRect(),c=document.querySelector("#chat"),m=document.querySelector("#messages");return {active:el.id||el.className||el.tagName,inside:d.contains(el),chat:c.contains(el),y:c.scrollTop,log:m.scrollTop,visible:!!(await import("/ui.js")).elementPlacement(el)?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),modal:d.open,neutral:el===m||el===document.querySelector("#pages"),value:document.querySelector("#draft").value};});
+ await draft.fill("Retain exact synthetic draft.");await draft.focus();
+ for(let i=0;i<24&&!await older.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+ assert.ok(await older.evaluate(async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el).full));
+ await p.keyboard.press("Enter");await started.promise;await status.waitFor();assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const startedGeo=await geo();
+ await draft[pointer]();assert.ok(await draft.evaluate(el=>el===document.activeElement),"real first blur to draft");
+ // Native pointer intentionally returns to the still-connected temporary loading status, not keyboard launcher.
+ await status[pointer]();assert.ok(await status.evaluate(el=>el===document.activeElement),"actual pointer re-focuses the temporary status");
+ const refocused=await geo();
+ await p.evaluate(()=>{window.refocusReveal=[];const old=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest("#chat"))refocusReveal.push(this.id||this.className||this.tagName);return old.apply(this,args);};});
+ if(mode==="newer"){await draft[pointer]();await p.keyboard.press("End");await p.keyboard.type(" Newer.");}
+ if(mode==="switch"||mode==="close"){
+   await p.locator("#close")[pointer]();await detail.waitFor({state:"hidden"});
+   if(mode==="switch"){await p.locator('[data-member="coordinator"]').first().click();await p.waitForSelector('#messages [data-message="42"]');await draft.fill("Different synthetic draft.");await draft[pointer]();}
+ }
+ const before=await geo(),count=requests.length;
+ pending.resolve(["failure","retry"].includes(mode)?{status:503,error:"Synthetic read unavailable"}:response("eng","42"));
+ if(mode==="close"||mode==="switch")await p.waitForTimeout(250);
+ else if(mode==="failure"||mode==="retry")await p.locator("#messages .read-retry button").waitFor();
+ else await p.waitForSelector('#messages [data-message="12"]');
+ const after=await geo(),reveals=await p.evaluate(()=>refocusReveal);
+ console.log("OWNER_REFOCUS_PRESSURE",JSON.stringify({width,mode,startedGeo,refocused,before,after,reveals,requests}));
+ assert.deepEqual(posts,[]);assert.equal(requests.length,count);
+ if(mode==="close"){assert.equal(after.modal,false);assert.equal(after.active,before.active);return;}
+ if(mode==="switch"){assert.equal(after.active,"draft");assert.equal(after.value,"Different synthetic draft.");assert.match(await p.locator("#messages").innerText(),/coordinator/);return;}
+ if(mode==="newer"){assert.equal(after.active,"draft");assert.equal(after.value,"Retain exact synthetic draft. Newer.");assert.deepEqual(reveals,[]);return;}
+ assert.equal(after.value,"Retain exact synthetic draft.");assert.ok(after.inside&&after.chat,"removal of deliberately refocused transient status must not lose modal focus");
+ assert.deepEqual(reveals,[],"first blur permanently relinquishes automatic reader reveal");
+ if(mode==="success"){assert.ok(after.neutral,"disappearing status gets neutral existing log or pager group, never an active opposite action");await p.keyboard.press("Enter");await p.waitForTimeout(150);assert.equal(requests.length,count);}
+ else{
+   const retry=p.locator("#messages .read-retry button");
+   if(mode==="retry"){
+     // Explicit current Retry remains operable; exactly the original cursor, not an implicit replay.
+     for(let i=0;i<16&&!await retry.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+     assert.ok(await retry.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")),"native Tab can reach exact Retry");
+     await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="12"]');
+     assert.deepEqual(requests.slice(count),[["eng","42"]]);assert.ok((await geo()).inside);
+   }else{
+     // Read recovery without deliberate launcher is allowed from a current poll; no extra cursor or mutation.
+     await p.clock.fastForward(17000);await p.waitForSelector('#messages [data-message="12"]');
+     assert.deepEqual(requests.slice(count),[["eng","42"]]);assert.ok((await geo()).inside);
+     assert.deepEqual(await p.evaluate(()=>refocusReveal),[],"passive recovery must not reacquire old reveal after first blur");
+   }
+ }
+ assert.deepEqual(posts,[]);
+});

@@ -1213,6 +1213,18 @@ function memberName(id){
 }
 let openingHistory,historyPager;
 function clearHistoryPager(){historyPager?.reader?.close();historyPager=null;}
+// A later deliberate focus on the temporary status does not inherit the
+// launcher's reveal entitlement. Repair only an exact focused retiring node.
+function retiringHistoryFocus(pager){
+  const active=document.activeElement;
+  return pager?.current()&&pager.loading.contains(active)?active:null;
+}
+function retireHistoryFocus(pager,prior,target){
+  if(!prior||prior.isConnected||!pager.current()||document.activeElement!==document.body||
+     !target.getClientRects().length||target.disabled)return false;
+  target.focus({preventScroll:true});
+  return document.activeElement===target;
+}
 function parkHistoryPage(preferred,origin,loading,current,mount,finish){
   clearHistoryPager();
   const reader=origin&&ownedReader(origin,{port:$("chat"),current});
@@ -1268,6 +1280,7 @@ function chatUnavailable(){
   if(!loading)return;
   const pager=historyPager?.loading===loading&&historyPager.current()?historyPager:null;
   if(pager&&loading.querySelector(".read-retry"))return;
+  const retiring=retiringHistoryFocus(pager);
   pager?.reader?.beforeApply();
   const line=node("div","read-retry"),retry=node("button","","Retry");
   retry.type="button";
@@ -1282,9 +1295,12 @@ function chatUnavailable(){
   loading.replaceChildren(line);
   if(pager){
     pager.reader?.handoff(retry);pager.reader?.close();
+    // A newer focus on the retiring status gets a nonrevealing Retry, not
+    // renewed ownership of the original navigation on passive recovery.
+    const retired=retireHistoryFocus(pager,retiring,retry);
     // A later authorized poll may recover without pressing Retry. Track
-    // the same visible keyboard stop without replacing or disabling it.
-    pager.reader=ownedReader(retry,{port:$("chat"),current:pager.current});
+    // an originally owned keyboard stop without replacing or disabling it.
+    pager.reader=retired?null:ownedReader(retry,{port:$("chat"),current:pager.current});
     pager.reader?.park(retry,()=>retry.removeAttribute("tabindex"));
   }
 }
@@ -2178,6 +2194,7 @@ function stoppedReceipt(ids){
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
   const pager=historyPager;historyPager=null;
+  const retiring=retiringHistoryFocus(pager);
   if(pager?.current())pager.reader?.beforeApply();else pager?.reader?.close();
   // Showing the first history controls shrinks the message pane. Capture
   // the reading position before that resize, including an owner at the end.
@@ -2273,6 +2290,9 @@ function drawMessages(list,auth=session){
     const next=[pager.preferred,$("pages")].find(el=>el.getClientRects().length)||$("messages");
     if(next===$("messages"))next.tabIndex=-1;
     pager.reader.handoff(next);
+  }
+  if(retiring&&!retiring.isConnected&&pager.current()&&document.activeElement===document.body){
+    const next=$("messages");next.tabIndex=-1;retireHistoryFocus(pager,retiring,next);
   }
   pager?.reader?.close();
   tools.updateSide(list);

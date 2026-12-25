@@ -540,7 +540,7 @@ function clean(){
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
   notice();
   returnMemberFocus=null;
-  expandedBranches.clear();reportsByManager.clear();teamRendered=null;sharedRowsRendered.clear();
+  expandedBranches.clear();reportsByManager.clear();teamRendered=directoryRendered=null;sharedRowsRendered.clear();
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
@@ -733,6 +733,12 @@ function directory(){
     (state.members.length===1?" member":" members");
   if($("directory-count").textContent!==count)text("directory-count",count);
   $("directory-clear").hidden=!filtered;
+  const empty=team.length?"No matching members.":filter?"No members in this department yet.":"No agents have joined yet.";
+  // An unrelated roster change need not recreate the visible viewer
+  // directory. Keep all owner/task controls on the existing rebuild path.
+  const visibleMark=!owner()&&!hasRail()?JSON.stringify([people.map(cardState),empty]):null;
+  if(visibleMark!==null&&visibleMark===directoryRendered&&$("people").childElementCount)return;
+  directoryRendered=null;
   $("people").replaceChildren(...people.map(p=>{
     const person=personCard(p);
     if(!hasRail()||!p.assignment?.key)return person;
@@ -745,8 +751,8 @@ function directory(){
     };
     row.append(person,task);return row;
   }));
-  if(!people.length)$("people").append(node("p","",team.length?"No matching members.":
-    filter?"No members in this department yet.":"No agents have joined yet."));
+  if(!people.length)$("people").append(node("p","",empty));
+  directoryRendered=visibleMark;
 }
 function selectDepartment(group){
   filter=group;
@@ -784,7 +790,7 @@ function sharedRows(id,rows,empty){
 }
 // A refresh can replace the member buttons. The same person can appear in
 // the org chart, directory and shared Work, so restore the original row too.
-let returnMemberFocus=null,teamRendered=null;
+let returnMemberFocus=null,teamRendered=null,directoryRendered=null;
 function memberFocus(){
   const button=document.activeElement,section=button?.closest("#root,#branches,#people,#filters,#timeline,#jobs");
   if(!section)return;

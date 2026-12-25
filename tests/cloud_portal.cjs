@@ -15237,3 +15237,34 @@ for(const width of [320,1180])test("Learning keyboard · read-only refresh retur
   assert.ok(await alternate.evaluate(el=>document.activeElement===el),"refresh stole deliberate focus");
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Team directory · filtered passive rows survive unrelated roster update at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width});
+  const roster=handlers.snapshot().members;
+  for(let i=0;i<25;i++)roster.push({id:"reader-"+i,name:"Reader QA "+i,sector:"testing",manager_id:"coordinator",role:"Reviewer"});
+  await open();await p.fill("#find","Reader QA");
+  const rows=p.locator("#people > button");assert.equal(await rows.count(),25);
+  const focused=p.locator("#people [data-member=reader-12]");await focused.focus();
+  const old=await focused.elementHandle();
+  await p.evaluate(()=>{
+    window.directoryRemoved=0;
+    new MutationObserver(rs=>window.directoryRemoved+=rs.reduce((n,r)=>n+[...r.removedNodes].filter(e=>e.nodeName==="BUTTON").length,0))
+      .observe(document.querySelector("#people"),{childList:true});
+  });
+  const before=reads.length,stamp=await p.textContent("#sync");
+  roster.find(m=>m.id==="dev-1").name="Updated unrelated member";
+  await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById("sync").textContent!==s,stamp);
+  assert.equal(await p.evaluate(()=>directoryRemoved),0);
+  assert.ok(await old.evaluate(el=>el.isConnected&&document.activeElement===el));
+  assert.equal(await rows.count(),25);assert.equal(await p.textContent("#directory-count"),"25 of 28 members");
+  assert.deepEqual(reads.slice(before),["session","snapshot"]);
+  const member=roster.find(m=>m.id==="reader-12");
+  member.name="Reader QA revised";
+  await p.clock.fastForward(5200);await focused.getByText("Reader QA revised",{exact:true}).waitFor();
+  assert.ok(!await old.evaluate(el=>el.isConnected));
+  assert.ok(await focused.evaluate(el=>el===document.activeElement));
+  member.name="Different name";
+  await p.clock.fastForward(5200);await p.waitForSelector("#directory-count:text-is('24 of 28 members')");
+  assert.equal(await focused.count(),0);assert.ok(await p.locator("#find").evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts,[]);
+});

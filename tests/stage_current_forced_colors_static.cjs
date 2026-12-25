@@ -2,6 +2,7 @@
 const {before,after,test}=require('node:test');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {chromium}=require('playwright-core');
+const {rasterChange,restoredRaster}=require('./support/static_raster.cjs');
 const css=['style','stage'].map(f=>fs.readFileSync(path.resolve(__dirname,'../portal',f+'.css'),'utf8')).join('\n');
 let browser;
 before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));
@@ -28,8 +29,10 @@ test(`Stage current step ${width} ${scale}x ${variant} ${forcedColors} ${colorSc
   }else{
     assert.notEqual(current.background,baseline.background);assert.equal(current.outline,baseline.outline);
   }
-  assert.notDeepEqual(markedPixels,oldPixels,'native image changes when step is current');
+  const marked=await rasterChange(page,oldPixels,markedPixels);
+  assert.ok(marked.sameSize&&marked.changed>3&&marked.maxRGB>2,JSON.stringify(marked));
   await step.evaluate(e=>e.classList.remove('current'));
-  assert.deepEqual(await panel.screenshot({animations:'disabled'}),oldPixels,'marker clears when the current class is removed');
+  assert.deepEqual(await measure(),baseline,'marker style and geometry clear when the current class is removed');
+  restoredRaster(await rasterChange(page,oldPixels,await panel.screenshot({animations:'disabled'})));
   assert.deepEqual(requests,[]);
 });

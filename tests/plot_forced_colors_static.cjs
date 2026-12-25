@@ -3,6 +3,7 @@
 const {before,after,test}=require("node:test");
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium}=require("playwright-core");
+const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
 const css=["style","apps"].map(name=>fs.readFileSync(path.resolve(__dirname,"../portal/"+name+".css"),"utf8")).join("\n");
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 const documentFor=host=>'<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style>'+ (host==="panel"?'<section class="ap-panel">':'<section id="participant-home"><article class="ap-card">') +'<div class="ap-result"><div class="ap-series"><div class="ap-plot" aria-hidden="true"><div class="ap-range"><span>98</span><span>12</span></div><svg viewBox="0 0 300 100" preserveAspectRatio="none"><polyline stroke="currentColor" vector-effect="non-scaling-stroke" points="4,50 150,50 296,50" stroke-width="2"/><path stroke="currentColor" vector-effect="non-scaling-stroke" d="M296,50h0.01" stroke-width="6"/></svg></div><ol role="list" aria-label="3 values in order"><li>12</li><li>55</li><li>98</li></ol></div></div>'+(host==="panel"?'':'</article>')+'</section>';
@@ -45,9 +46,10 @@ for(const host of ["panel","participant"])for(const width of [320,1180])for(cons
   // The endpoint witness is independent of the underlying 2px line.
   const marker=svg.locator("path");
   await marker.evaluate(e=>e.style.display="none");
-  assert.notDeepEqual(await svg.screenshot({animations:"disabled",scale:"css"}),raster);
+  const hidden=await rasterChange(p,raster,await svg.screenshot({animations:"disabled",scale:"css"}));
+  assert.ok(hidden.sameSize&&hidden.changed>3&&hidden.maxRGB>2,JSON.stringify(hidden));
   await marker.evaluate(e=>e.style.removeProperty("display"));
-  assert.deepEqual(await svg.screenshot({animations:"disabled",scale:"css"}),raster);
+  restoredRaster(await rasterChange(p,raster,await svg.screenshot({animations:"disabled",scale:"css"})));
   assert.deepEqual(await p.locator(".ap-range span").allTextContents(),["98","12"]);
   assert.deepEqual(await p.locator(".ap-series li").allTextContents(),["12","55","98"]);
   assert.ok((await p.locator(".ap-series ol").ariaSnapshot()).includes("3 values in order"));

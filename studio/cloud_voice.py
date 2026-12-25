@@ -148,7 +148,7 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
                  tools=tools)
     media=org_appearance.persona(db,actor)
     voice=client_live.media_id(media) if media else org_pods.settings(db,actor).speaker
-    config=dict(model="anam" if media else MODEL,store=False,speech_eagerness="low" if shared else "medium",
+    config=dict(model=client_live.render_model(media) if media else MODEL,store=False,speech_eagerness="low" if shared else "medium",
                 instructions=guide,input=items,
                 audio={"output":{"voice":voice}},
                 delegation=dict(type="responses",responses=backend,acknowledgement_delay_ms=600))
@@ -408,7 +408,8 @@ def start(service,data,*,session_end=None,session_scope=None):
     creating=False
     from . import org_appearance, cloud_operator_live
     try:
-        if bool(media)!=(config["model"]=="anam") or media and config["audio"]["output"]["voice"]!=client_live.media_id(media):
+        if (config["model"]!=(client_live.render_model(media) if media else MODEL)
+                or media and config["audio"]["output"]["voice"]!=client_live.media_id(media)):
             raise store.Conflict("The appearance changed before opening.")
         if data.get("demos"):
             from . import org_portraits

@@ -17,6 +17,36 @@ SOURCE="https://syscoin.org/learn"
 COPY="Try a local example before connecting to a test network."
 
 
+def historical_post(db,now,*,provider="x",prior=0,body=COPY,stage="guide",source=SOURCE,
+                    publication=None,state="review",binding=None,citations=None):
+    """Seed a previously saved publication receipt; no current authoring or approval."""
+    from studio import org_public_media, org_reference_sources
+    account=ledger.account(db,provider)
+    author=account["member_id"]
+    reviewer=store.member(db,author)["parent_id"]
+    # Saved grant identity is an archival fact, even if now unavailable.
+    permission=ledger._permission(db,now,account,"correct" if prior else "publish")
+    grant,revision=(permission["id"],permission["revision"]) if permission else (21,1)
+    label=ledger.STAGES[stage]
+    header=("Correction to "+db.execute("SELECT url FROM org_public_posts WHERE id=?",(prior,)).fetchone()[0]+"\n" if prior else "")
+    header+=label+" · Syscoin automated project update"
+    title=("Correction · " if prior else "")+label+" · "+body[:95]
+    text=header+"\n"+body+"\n"+source
+    parts=[ledger.target(account),account["revision"],author,reviewer,stage,title,text,prior,grant,revision,now]
+    digest=ledger.digest(parts+(publication or [])+([binding] if binding else []))
+    key=db.execute("""INSERT INTO org_public_posts(provider,account_id,subreddit,revision,author,reviewer,
+        stage,source,title,text,copy,prior,digest,state,created,reviewed,grant_id,grant_revision)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",(provider,account["account_id"],account["subreddit"].lower(),
+        account["revision"],author,reviewer,stage,source,title,text,body,prior or None,digest,state,now,
+        now if state!="review" else None,grant,revision)).lastrowid
+    if binding is not None:
+        db.execute(org_public_media._SCHEMA)
+        db.execute("INSERT INTO org_public_media(post,binding) VALUES(?,?)",(key,store.compact(binding)))
+    if citations is not None:
+        org_reference_sources.bind_public(db,key,account["revision"],citations)
+    return key
+
+
 class Permissions:
     def __init__(self):
         self.allowed={"social_read","publish","correct"}
@@ -70,14 +100,6 @@ class Public(unittest.TestCase):
     def view(self):
         with store.database(self.f.path) as db:return ledger.view(db,self.f.now)
 
-    def record_mentions(self,page,*,since=0):
-        """Explicit confirmed prior public sample. Actual parser, no provider I/O."""
-        with store.database(self.f.path,write=True) as db:
-            account=ledger.account(db,"x")
-            with patch.object(org_social,"_get",return_value=json.loads(json.dumps(page))):
-                rows=list(org_social._x_items(TOKEN,account,since))
-            return ledger.collect(db,account,rows,self.f.now)
-
     def calls(self):
         return [c for c in self.http.request.call_args_list if c.args[0]=="POST"]
 
@@ -89,24 +111,15 @@ class Public(unittest.TestCase):
         self.f.update("UPDATE org_public_accounts SET state='ready',checked=? WHERE provider=?",self.f.now,p)
         self.assertEqual(self.view()["accounts"][0]["state"],"ready")
 
-    def action(self,actor,op,*,expected=None,**kw):
+    def draft(self,p="x",prior=0,body=COPY,*,stage="guide",source=SOURCE,publication=None,state="review",binding=None,citations=None):
         with store.database(self.f.path,write=True) as db:
-            who=store.member(db,actor)
-            c={}
-            s={"required":[],"properties":{}}
-            ledger.offer(db,who,c,s,self.f.now)
-            d=dict(action=op,post_id=0,stage="guide",provider="x",source=SOURCE,copy=COPY,digest="")
-            d.update(kw)
-            result=ledger.apply(db,who,c,{"public_post":d},self.f.now)
-            if expected:self.assertIn(expected,result)
-            return result
-
-    def draft(self,p="x",prior=0,body=COPY):
-        self.action("marketing","correct" if prior else "draft",expected="review",provider=p,post_id=prior,copy=body)
-        return self.view()["posts"][0]
+            ident=historical_post(db,self.f.now,provider=p,prior=prior,body=body,stage=stage,source=source,
+                                  publication=publication,state=state,binding=binding,citations=citations)
+        return next(post for post in self.view()["posts"] if post["id"]==ident)
 
     def approve(self,row):
-        self.action("coordinator","approve",expected="queued",post_id=row["id"],digest=row["digest"])
+        # Restore an already reviewed record, not a new approval action.
+        self.f.update("UPDATE org_public_posts SET state='queued',reviewed=? WHERE id=?",self.f.now,row["id"])
 
     def budgets(self,*,total=400000,daily=5,reads=5):
         from tests.test_org_grants import TARGETS, payload
@@ -119,12 +132,6 @@ class Public(unittest.TestCase):
                 org_grants.manage(db,self.f.now,grant,TARGETS)
         self.f.update("UPDATE org_public_accounts SET state='ready',checked=? WHERE provider='x'",self.f.now)
 
-    def permissions(self):
-        with store.database(self.f.path) as db:
-            c={}
-            ledger.offer(db,store.member(db,"marketing"),c,dict(properties={},required=[]),self.f.now)
-            return c["project_accounts"][0]["permissions"]
-
     def prior_charge(self,at):
         # Recreate a queue or review saved before drafts checked the remaining allowance.
         with store.database(self.f.path,write=True) as db:
@@ -132,16 +139,19 @@ class Public(unittest.TestCase):
             self.assertTrue(org_grants.finish(db,at,key,"succeeded",receipt="older"))
 
 
-    def test_exhausted_review_cannot_be_approved(self):
+    def authorized(self,row):
+        with store.database(self.f.path) as db:
+            post=db.execute("SELECT * FROM org_public_posts WHERE id=?",(row["id"],)).fetchone()
+            return ledger.authorization(db,self.f.now,ledger.account(db,post["provider"]),post)
+
+    def test_exhausted_historical_review_cannot_authorize_a_write(self):
         self.budgets()
         p=self.draft()
+        self.assertIsNotNone(self.authorized(p))
         self.prior_charge(self.f.now)
-        self.action("coordinator","approve",post_id=p["id"],digest=p["digest"],expected="held")
+        self.assertIsNone(self.authorized(p))
         self.assertEqual(self.view()["posts"][0]["state"],"review")
         self.assertFalse(worker.tick(self.s,lambda:self.f.now))
-
-
-
 
     def release_sample(self,*,age=90,tag="v5.0.1",preview=False,issue=""):
         from datetime import datetime,timezone
@@ -156,84 +166,62 @@ class Public(unittest.TestCase):
             cloud_readings._save(db,(repo,"releases"),self.f.now,entries,issue,0)
         return link
 
-    def test_release_draft_needs_a_current_published_source_and_stable_publication(self):
+    def test_release_historical_digest_needs_current_published_source_and_stable_publication(self):
         self.ready()
         self.enterContext(patch.dict(os.environ,{"STUDIO_PUBLIC_READINGS":"1"}))
         url=self.release_sample(preview=True)
-        def attempt(expect):
-            self.action("marketing","draft",stage="release",source=url,expected=expect)
-        attempt("held")
+        def checked():
+            with store.database(self.f.path) as db:
+                return ledger._publication(db,self.f.now,"release",url)
+        self.assertIsNone(checked())
         self.release_sample(tag="v5.0.2")
-        attempt("held")
+        self.assertIsNone(checked())
         self.release_sample(issue="stale")
-        attempt("held")
+        self.assertIsNone(checked())
         self.release_sample()
         self.f.now+=7200
-        attempt("held")
+        self.assertIsNone(checked())
         self.release_sample()
-        attempt("review")
-        post=self.view()["posts"][0]
-        self.release_sample(age=45)  # Same tag, different published revision.
-        self.action("coordinator","approve",post_id=post["id"],digest=post["digest"],expected="held")
+        self.assertEqual(checked(),[url,self.f.now-90])
+        row=self.draft(stage="release",source=url,publication=checked())
+        self.assertIsNotNone(self.authorized(row))
+        self.release_sample(age=45)
+        self.assertIsNone(self.authorized(row))
+        result=worker.edit(self.s,dict(action="cancel",post_id=row["id"],digest=row["digest"],approved=True,remote=""))
+        self.assertEqual(result["posts"][0]["state"],"declined")
         self.assertFalse(self.calls())
-        self.action("coordinator","decline",post_id=post["id"],digest=post["digest"],expected="declined")
 
-    def test_release_link_in_guide_needs_evidence_and_an_exact_version(self):
+    def test_release_links_in_historical_guide_preserve_exact_version_and_publication(self):
         self.ready()
         url=self.release_sample()
         with patch.dict(os.environ,{"STUDIO_PUBLIC_READINGS":"0"}):
-            self.action("marketing","draft",stage="guide",source=url,expected="held")
+            with store.database(self.f.path) as db:
+                self.assertIsNone(ledger._publication(db,self.f.now,"guide",url))
         self.enterContext(patch.dict(os.environ,{"STUDIO_PUBLIC_READINGS":"1"}))
         for copy in ("Version 5.0.2 is out.","Lee las notas de la versión 5.0.2.",
                      "Core v5.0.2 ships with the new instructions.","v5.0.1 is deployed on mainnet."):
-            self.action("marketing","draft",stage="release",source=url,copy=copy,expected="held")
-        self.action("marketing","draft",stage="guide",source=url,copy="See the v5.0.1 notes.",expected="review")
-        def details():
-            with store.database(self.f.path) as db:
-                ctx={}
-                ledger.offer(db,store.member(db,"coordinator"),ctx,dict(properties={},required=[]),self.f.now)
-                return ctx["post_reviews"][0]["release_reading"]
-        self.assertEqual(details(),dict(tag="v5.0.1",published_at=self.f.now-90,checked_at=self.f.now))
+            with self.assertRaises(ValueError): ledger._check_version(url,copy)
+        post=self.draft(stage="guide",source=url,body="See the v5.0.1 notes.",publication=[url,self.f.now-90])
+        self.assertIsNotNone(self.authorized(post))
         self.release_sample(preview=True)
-        self.assertEqual(details(),dict(unavailable=True))
+        self.assertIsNone(self.authorized(post))
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    def test_simulations_missing_disclosure_unsupported_claims_and_reassignment(self):
+    def test_historical_authorization_validates_disclosure_source_and_current_account(self):
         for fields in (dict(approved=False),dict(fee=0),dict(custodian=""),dict(member_id="inactive")):
             with self.assertRaises(ValueError):self.connect(**fields)
         self.ready()
-        with store.database(self.f.path) as db:
-            for ctx in (dict(huddle={}),dict(voice_request={}),dict(simulation=True),dict(group_request={})):
-                schema={"properties":{},"required":[]}
-                self.assertFalse(ledger.offer(db,store.member(db,"marketing"),ctx,schema,self.f.now))
-                self.assertEqual(schema["properties"],{})
-        for invalid in (dict(copy="@PublicReader Click now."),dict(copy="This fix shipped."),
-                        dict(source="https://other.example/path"),dict(stage="release"),dict(copy="Sponsored offer"),
-                        dict(copy="https://syscoin.org/"),dict(copy="We need u/Reader to try this")):
-            self.action("marketing","draft",expected="held",**invalid)
-        p=self.draft()
+        for copy in ("@PublicReader Click now.","This fix shipped.","Sponsored offer","https://syscoin.org/","We need u/Reader to try this"):
+            with self.assertRaises(ValueError): ledger._copy("guide",copy)
+        for stage,source in (("guide","https://other.example/path"),("release",SOURCE)):
+            with self.assertRaises(ValueError): ledger.source_url(stage,source)
+        row=self.draft()
+        self.assertIsNotNone(self.authorized(row))
         self.connect(rev=2)
-        self.action("coordinator","approve",expected="held",digest=p["digest"],post_id=p["id"])
+        self.assertIsNone(self.authorized(row))
         self.assertFalse(self.calls())
 
-
-
-    def test_operator_cannot_publish_on_read_only_connection(self):
+    def test_read_only_connection_cannot_authorize_historical_write(self):
         self.ready(writable=False)
-        self.action("marketing","draft",expected="held")
-        self.assertFalse(self.view()["posts"])
+        row=self.draft()
+        self.assertIsNone(self.authorized(row))
         self.assertFalse(self.calls())

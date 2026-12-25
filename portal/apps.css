@@ -164,6 +164,12 @@
   display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;
 }
 .ap-row .ap-copy strong{-webkit-line-clamp:2}
+/* Exact lesson titles distinguish otherwise similar educational results.
+   Only relax their preview cap when the actual text column is narrow. */
+.ap-row[data-return-key^='["solution",'] .ap-copy{container:lesson-match / inline-size}
+@container lesson-match (max-width:16em){
+  .ap-row[data-return-key^='["solution",'] .ap-copy strong{-webkit-line-clamp:unset}
+}
 .ap-row svg{width:16px;color:var(--ap-note)}
 .ap-kind{display:block;color:var(--ap-accent);font-size:13px;font-weight:550;line-height:1.4}
 .ap-copy .ap-kind{margin-bottom:4px}
@@ -297,6 +303,10 @@
 .ap-card .ap-hint{font-size:12px}
 .ap-card .ap-foot{border-top:1px solid var(--ap-line);padding-top:8px;margin-bottom:-6px}
 .ap-foot small{font-size:12px}
+/* Keep a localized saved date readable beside Open. When the intrinsic
+   timestamp and button no longer fit, give each its own reading line. */
+.ap-card:has(>.ap-card-head>.ap-snapshot)>.ap-foot:has(>small+.ap-open){flex-wrap:wrap;justify-content:flex-end}
+.ap-card:has(>.ap-card-head>.ap-snapshot)>.ap-foot>small:has(+.ap-open){margin-inline-end:auto}
 .ap-blank{justify-self:start}
 .ap-inline{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--ap-line);padding-top:12px}
 .ap-inline .ap-form{grid-template-columns:minmax(0,1fr);gap:10px}
@@ -369,6 +379,13 @@
 }
 @container app (max-height:260px){
   .ap-panel .ap-bar:not(:empty){max-height:62px}
+}
+@container app (max-height:260px) and (max-width:459px){
+  /* A private provider review can wrap the actions, not the whole enlarged
+     primary control, into the compact scrollable footer. */
+  .ap-panel:has(>.ap-scroll>.ap-view)>.ap-bar .ap-btn{scroll-margin-block:4px}
+  .ap-panel:has(>.ap-scroll>.ap-view)>.ap-bar .ap-actions{display:flex;flex-wrap:wrap;gap:6px}
+  .ap-panel:has(>.ap-scroll>.ap-view)>.ap-bar .ap-actions .ap-btn{height:auto;flex:1 1 auto}
 }
 
 .ap-panel .ap-effect{display:block;color:var(--ap-accent);font-size:12px;font-weight:600;margin-bottom:2px}

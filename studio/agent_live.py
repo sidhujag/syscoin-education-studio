@@ -160,6 +160,7 @@ def _authorization(db, agent, cfg, record, child, media_id=""):
     row, keys = _source(db, agent, cfg)
     instructions = _private(db) if record["channel"] == "Studio call" else ""
     _require(not any(key in instructions for key in keys))
+    _require(not media_id or media_id.startswith("anam-"))  # Reference worker installs only Anam.
     account = agent_anam_account.current(db) if media_id else None
     media = agent_anam_account.selected(db,account,media_id) if account else None
     _require(not media_id or account and media)
@@ -526,9 +527,9 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
     if packet is not None:
         _require(record["content"]==digest(packet))
         try:
-            if packet["session"]["model"]=="anam":
+            if client_live.rendered(packet["session"]["model"]):
                 media_id=packet["session"]["audio"]["output"]["voice"]
-                _require(isinstance(media_id,str) and re.fullmatch(r"anam-[a-f0-9]{64}",media_id))
+                _require(client_live.rendered_id(media_id) and media_id.startswith(packet["session"]["model"]+"-"))
         except (KeyError,TypeError):
             raise ValueError(_DENIED) from None
     slot, connection = cfg.parent, None

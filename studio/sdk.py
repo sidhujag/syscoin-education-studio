@@ -83,6 +83,7 @@ class Message(TypedDict):
     reply_to: NotRequired[int | None]
     quote: NotRequired[QuotedPost]
     manual_only: NotRequired[bool]
+    quiet: NotRequired[Literal[True]]  # Recipient-only notification suppression.
     group_id: NotRequired[int]
     revision: NotRequired[int]
     human_participants: NotRequired[bool]
@@ -157,6 +158,7 @@ class Event(TypedDict):
     subject: NotRequired[str]
     topic: NotRequired[str]
     coordination: NotRequired[CoordinationEvent]
+    quiet: NotRequired[Literal[True]]  # Not a content/recall restriction.
     attachment: NotRequired[InteractiveAttachment]
     card_content: NotRequired[CardContent]
     reply_to: NotRequired[int]

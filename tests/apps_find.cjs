@@ -32,7 +32,7 @@ async function mount(t,width=390,height=844,guest=false,controlledClock=false){
   if(guest)rows.splice(1);
   rows.push({...hit,id:app.id,kind:"app",title:app.name,description:app.description},
     {...hit,id:"opaque-ID",kind:"operation",operation:tool.name,title:tool.name,description:"Find a release date."});
-  const state={rows,app,tool,...(controlledClock?{appRevision:1}:{})};
+  const state={rows,app,tool,members,...(controlledClock?{appRevision:1}:{})};
   const channel={id:3,title:"Releases",latest:2,revision:1,updated_at:now};
   const history=[{id:2,member_id:"sam",created_at:now,body:"Do not ship today."}];
   async function respond(op,u,data){
@@ -676,4 +676,182 @@ for(const width of [320,1180])test("Independent passive Find delayed appended Re
    assert.ok(after.y===0&&after.focus.includes('ap-row'),JSON.stringify(after));
  }finally{held.resolve({items:[],next:null});}
  assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
+  [320,240,2],[568,220,2]])test("Find lessons · distinguish exact educational title endings at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,panel,directory,find,pick,rows,calls}=await mount(t,width,height);
+  const titles=["Reading public educational references in English","Reading public educational references in Spanish"];
+  rows.splice(0,rows.length,...titles.map((title,i)=>({id:"report:"+(20+i),reference:"report:"+(20+i),kind:"solution",title,
+    description:"Introductory educational notes.",source:"Public educational topic",author:"lin",byline:"Lin",status:"reference"})),
+    {id:"guide:21:1",reference:"guide:21:1",kind:"guide",title:"Reference checklist",description:"Ordinary reading notes.",source:"Public guide",author:"lin",byline:"Lin",status:"reference"});
+  await directory();await find("release");
+  await pick(titles[0]).waitFor();await pick(titles[1]).waitFor();await pick("Reference checklist").waitFor();
+  const list=panel.locator(".ap-list");
+  if(scale===2)await list.evaluate(box=>{
+    const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
+  });
+  // Keep the existing title and description preview behavior of other
+  // discovery kinds; only the constrained static lesson title may expand.
+  assert.equal(await pick("Reference checklist").locator("strong").evaluate(el=>getComputedStyle(el).webkitLineClamp),"2");
+  for(const title of titles){
+    const row=pick(title),name=row.locator("strong");await row.focus();
+    const seen=await name.evaluate(el=>{
+      const row=el.closest("button"),body=row.closest(".ap-scroll"),text=el.firstChild,word=el.textContent.split(" ").at(-1),
+        range=document.createRange();range.setStart(text,text.length-word.length);range.setEnd(text,text.length);
+      const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height);
+      const rect=el.getBoundingClientRect();
+      const complete=pieces().length>0&&pieces().every(r=>r.top>=rect.top-.5&&r.bottom<=rect.bottom+.5&&r.left>=rect.left-.5&&r.right<=rect.right+.5);
+      for(let i=0;i<pieces().length;i++){
+        const r=pieces()[i],b=body.getBoundingClientRect(),top=b.top+body.clientTop,bottom=top+body.clientHeight;
+        const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+        if(delta)body.scrollBy({top:delta,behavior:"instant"});
+      }
+      const bounds=body.getBoundingClientRect(),top=Math.max(0,bounds.top+body.clientTop),bottom=Math.min(innerHeight,bounds.top+body.clientTop+body.clientHeight);
+      return {title:el.textContent,complete,visible:pieces().every(r=>r.top>=top-.5&&r.bottom<=bottom+.5&&row.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))),
+        focused:row===document.activeElement,horizontal:body.scrollWidth<=body.clientWidth&&document.documentElement.scrollWidth<=innerWidth};
+    });
+    assert.equal(seen.title,title);
+    assert.ok(seen.complete&&seen.visible&&seen.focused&&seen.horizontal,JSON.stringify(seen));
+    assert.equal(await row.locator(".ap-copy small").evaluate(el=>getComputedStyle(el).webkitLineClamp),"3");
+  }
+  assert.ok(calls.every(row=>["catalog","discover"].includes(row.action)),JSON.stringify(calls));
+  assert.equal(calls.filter(row=>row.action==="discover").length,1);
+});
+
+for(const width of [320,1180])test("Find · contact a current contribution author and keep past contributors readable at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,calls,rows,shot}=await mount(t,width,width===320?640:800);
+  rows.push({id:"former",kind:"person",title:"Former public contributor",description:"Published contributor",
+    evidence:[{reference:"tool:former",title:"Older verified method",status:"checked",checks:2,uses:1,version:1}]});
+  await directory();await find();
+  await pick("Former public contributor").waitFor();
+  assert.equal(await button("Message Former public contributor").count(),0);
+  await shot("former-current");
+  await pick("Former public contributor").press("Enter");
+  await panel.getByText("This published contributor is not currently in the Team.",{exact:true}).waitFor();
+  assert.equal(await button("Open profile").count(),0);
+  assert.ok(await button("Published methods & tools").isVisible());
+  await button("Back").click();
+  for(const [title,key] of [["The first release","report:7"],["Starting a release","guide:5:2"]]){
+    rows.find(row=>row.id===key).author="sam";
+    await pick(title).press("Enter");await panel.getByText("Current text for "+key).waitFor();
+    assert.equal(await button("Message Sam Ray").count(),0);
+    await button("Back").click();
+  }
+  await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray");
+  assert.ok(await contact.isVisible());
+  assert.ok((await contact.boundingBox()).height>=44);
+  await shot("published-contact");
+  assert.ok(await button("Open in Knowledge").isVisible());
+  // Recheck the selected source and the exact current person, not a name.
+  const source=rows.find(row=>row.id==="tool:1"),before=calls.length;
+  source.author="coordinator";
+  await contact.press("Enter");
+  await panel.getByText("This result changed or is no longer available.",{exact:true}).waitFor();
+  assert.deepEqual(calls.slice(before),[{action:"knowledge",key:"tool:1"}]);
+  assert.ok(!await p.isVisible("#detail"));
+  source.author="sam";
+  const start=calls.length;
+  await contact.press("Enter");await p.waitForSelector("#messages article");
+  assert.equal(await p.innerText("#person"),"Sam Ray");
+  assert.deepEqual(calls.slice(start).filter(x=>["knowledge","discover"].includes(x.action)),[
+    {action:"knowledge",key:"tool:1"},{action:"discover",query:"sam",kinds:["person"],cursor:0}]);
+  assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
+});
+
+for(const width of [320,1180])test("Find · author contact preserves another exact chat draft and refuses stale identity at "+width,async t=>{
+  const {p,panel,find,pick,button,calls,rows,state}=await mount(t,width,width===320?760:856);
+  await p.locator('#root [data-member="coordinator"]').click();
+  const draft=p.locator("#draft");await draft.fill("Keep this private coordinator draft.");
+  await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+  await find();await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray");
+  const person=rows.find(r=>r.id==="sam"),oldName=person.title;
+  person.title="Renamed current record";
+  await contact.press("Enter");await panel.getByText("This result changed or is no longer available.",{exact:true}).waitFor();
+  assert.equal(await p.innerText("#person"),"Aster");assert.equal(await draft.inputValue(),"Keep this private coordinator draft.");
+  person.title=oldName;
+  await contact.press("Enter");await p.locator("#person:has-text('Sam Ray')").waitFor();
+  assert.equal(await draft.inputValue(),"");
+  await p.locator("#close").click();await p.locator('#root [data-member="coordinator"]').click();
+  await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this private coordinator draft.");
+  assert.doesNotMatch(JSON.stringify(calls),/private coordinator draft/);
+  assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
+});
+
+for(const width of [320,1180])test("Find · passive roster withdrawal removes only the stale contact action at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,calls,state}=await mount(t,width,width===320?640:800,false,true);
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray");await contact.focus();
+  const before=calls.filter(c=>c.action==="knowledge"||c.action==="discover").length;
+  state.members.splice(state.members.findIndex(m=>m.id==="sam"),1);
+  await p.clock.fastForward(16000);
+  await panel.getByText("This contact changed. Refresh results.",{exact:true}).waitFor();
+  assert.ok(!await contact.isVisible());
+  assert.ok(await panel.getByText("This contact changed. Refresh results.",{exact:true}).evaluate(el=>el===document.activeElement));
+  assert.ok(await button("Open in Knowledge").isVisible());
+  assert.equal(calls.filter(c=>c.action==="knowledge"||c.action==="discover").length,before);
+  assert.ok(!await p.isVisible("#detail"));
+  assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
+});
+
+for(const [width,height] of [[320,340],[568,300],[320,240]])test("Find · enlarged short author contact keeps owned pending and error readable at "+width+"x"+height,async t=>{
+  const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,height);
+  await p.addStyleTag({content:".ap-panel .ap-hint{font-size:26px!important}.ap-panel .ap-reading{font-size:30px!important}.ap-panel .ap-btn{font-size:28px!important}"});
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+  await contact.focus();await contact.evaluate(e=>{const b=e.closest(".ap-scroll");b.scrollTop+=e.getBoundingClientRect().bottom-b.getBoundingClientRect().bottom+2;});
+  const placement=el=>el.evaluate(async e=>(await import("/ui.js")).elementPlacement(e));
+  assert.ok((await placement(contact)).full);
+  let begin,resolve;
+  const held=new Promise(r=>begin=r);
+  state.hook=d=>d.action==="discover"&&d.query==="sam"?new Promise(r=>{resolve=r;begin();}):null;
+  try{
+    await contact.press("Enter");await held;
+    const info=panel.getByRole("status").filter({hasText:"Opening…"});
+    await info.waitFor();
+    assert.ok((await placement(info)).full,JSON.stringify(await placement(info)));
+    resolve({syntheticReadFailure:true});
+    const error=panel.getByText("Couldn’t load this right now. Check your connection and try again.",{exact:true});
+    await error.waitFor();
+    const geo=await error.evaluate(e=>{const b=e.closest(".ap-scroll").getBoundingClientRect(),r=e.getBoundingClientRect();return {height:r.height,available:b.height,visible:Math.min(b.bottom,r.bottom)-Math.max(b.top,r.top)};});
+    assert.ok(geo.visible>=Math.min(geo.height,geo.available)-1,JSON.stringify(geo));
+  }finally{resolve?.({syntheticReadFailure:true});}
+  assert.equal(calls.filter(d=>d.action==="discover"&&d.query==="sam").length,1);
+  assert.ok(await contact.isEnabled());
+  assert.ok(!await p.isVisible("#detail"));
+});
+
+for(const width of [320,1180])for(const move of ["scroll","focus"])test("Find · late author contact error honors deliberate "+move+" at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,340);
+  await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important;min-height:400px}"});
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+  await contact.focus();await contact.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  let begin,resolve;
+  const held=new Promise(r=>begin=r);
+  state.hook=d=>d.action==="discover"&&d.query==="sam"?new Promise(r=>{resolve=r;begin();}):null;
+  try{
+    await contact.press("Enter");await held;
+    if(move==="scroll"){
+      const b=await pane.boundingBox();
+      await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-10000);
+      await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop===0);
+    }else await button("Back").focus();
+    const before=await pane.evaluate(e=>e.scrollTop);
+    resolve({syntheticReadFailure:true});
+    const error=panel.getByText("Couldn’t load this right now. Check your connection and try again.",{exact:true});
+    await error.waitFor();
+    assert.equal(await pane.evaluate(e=>e.scrollTop),before);
+    if(move==="focus")assert.ok(await button("Back").evaluate(e=>e===document.activeElement));
+    else assert.ok(await error.evaluate(e=>e===document.activeElement));
+  }finally{resolve?.({syntheticReadFailure:true});}
+  assert.equal(calls.filter(d=>d.action==="discover"&&d.query==="sam").length,1);
+  assert.ok(!await p.isVisible("#detail"));
 });

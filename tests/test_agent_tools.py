@@ -136,6 +136,40 @@ class Registry(TestCase):
         tools.approve(self.db, "checker", key, version, now=NOW, reason="Unseen outputs matched.")
         return key, version
 
+    def test_personal_inventory_reuses_the_selected_version_rows(self):
+        ids = []
+        for i in range(6):
+            proposal = dict(copy_tool(), name=f"echo-{i}", purpose=f"Inspection {i % 2}",
+                            tests=[dict(input="sample", output="sample")])
+            receipt = tools.author(self.db, "maker", proposal, objective="inspection",
+                                   request_id=f"author-{i}", now=NOW+i)
+            self.assertTrue(receipt["ok"])
+            ids.append(receipt["id"])
+        tools.withdraw(self.db, "maker", ids[3], 1, now=NOW+7, reason="Retired tool")
+        # A historical version with invalid evidence is still excluded, not
+        # treated as verified just because the inventory query selected it.
+        self.db.execute("UPDATE agent_tool_versions SET digest='changed' WHERE tool=?", (ids[4],))
+        self.db.commit()
+        self.db.execute("PRAGMA query_only=ON")
+        queries = []
+        self.db.set_trace_callback(queries.append)
+        try:
+            self.assertEqual([card["id"] for card in tools.discover(self.db, "maker")],
+                             [ids[i] for i in (5,2,1,0)])
+            self.assertEqual([card["id"] for card in tools.discover(self.db, "maker", "Inspection 1")],
+                             [ids[i] for i in (5,1,2,0)])
+            cards = tools.versions(self.db, "maker")
+            self.assertEqual([card["id"] for card in cards], [ids[i] for i in (5,3,2,1,0)])
+            self.assertEqual([(card["state"], card["personal"]) for card in cards],
+                             [("private", True), ("withdrawn", False)] + [("private", True)] * 3)
+        finally:
+            self.db.set_trace_callback(None)
+        # Every joined row already contains the full manifest. These simple
+        # private versions have no historical lineage that needs a point read.
+        self.assertFalse(any("WHERE t.id=" in sql for sql in queries), queries)
+        with self.assertRaises(ValueError):
+            tools.implementation(self.db, "maker", ids[4], 1)
+
     def test_complete_contract_author_tests_and_different_runtime_output(self):
         key, version = self.candidate()
         artifact = tools.publish(self.db, "maker", key, version)

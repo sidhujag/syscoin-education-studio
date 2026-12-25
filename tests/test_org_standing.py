@@ -95,6 +95,143 @@ class Standing(TestCase):
         c.a.withdraw(key, grant=c.grant_a, operation="remove")
         self.assertEqual(counts(), (1, 0))
 
+    def test_current_owner_evidence_is_independent_of_retired_roster_size(self):
+        self._bounded_owner_evidence(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_current_owner_evidence_is_independent_of_retired_roster_size_postgres(self):
+        self._bounded_owner_evidence(postgres=True)
+
+    def _bounded_owner_evidence(self, *, postgres):
+        from studio import org_library_view, org_peer_access, org_peers
+        c=records.SignedRecords()
+        self.addCleanup(c.doCleanups)
+        c.start(postgres=postgres)
+        w=c.w
+        actor=w.members[0]
+        ref=c.a.publish(tasks.recipe(c.offer()),grant=c.grant_a,operation="contribution")["id"]
+        check=tasks.evidence(ref,"pass","original-check")
+        check_id=c.b.publish(check,grant=c.grant_b,operation="check")["id"]
+        use_id=c.b.publish(tasks.evidence(ref,"used","original-use",validation=check["receipt"]),
+                           grant=c.grant_b,operation="use")["id"]
+
+        def project(db):
+            return dict(standing=org_standing.view(db,actor,w.now),
+                        work=org_worklog.View(db,w.now,"owner").page(),
+                        library=org_library_view.page(db,w.now),
+                        detail=org_library_view.page(db,w.now,item=f"method:{ref}"),
+                        peer=org_peers.owner(db,w.now))
+
+        def profile():
+            with w.db() as db:
+                db.execute("PRAGMA query_only=ON")
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    view=project(db)
+                finally:
+                    db.set_progress_handler(None,0)
+                # Placement and succession still use the full revision map.
+                # All four read projections must retain exact owner bytes.
+                broad=org_peer_access.Scope
+                with patch.object(org_peer_access,"Scope",side_effect=lambda *args,**kw:
+                                  broad(*args,**(kw|{"read_only":False}))):
+                    self.assertEqual(view,project(db))
+                return view,len(ticks)
+
+        original, baseline=profile()
+        self.assertEqual(tuple(original["standing"]["work"][k] for k in ("contributions","checked","used","adopters")),(1,1,1,1))
+        count=12000
+        with w.db(write=True) as db:
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(?,?,'engineering','staff',?,'Prior role','Global','','',0,1,2)""",
+                ((f"standing-archive-{i}",actor,f"Former standing member {i}") for i in range(count)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'left',?,?,?,1)""",
+                ((w.batch,f"standing-archive-{i}",f"standing-prior-{i}","old") for i in range(count)))
+            db.executemany("INSERT INTO org_peer_positions VALUES(?,1)",((f"standing-archive-{i}",) for i in range(count)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",((f"standing-archive-{i}",) for i in range(count)))
+        unchanged, work=profile()
+        self.assertEqual(unchanged,original)
+        self.assertLessEqual(work,baseline+80)
+        # An older restored snapshot may not have the optional active-role
+        # index. Reads must keep the same authorization without upgrading it.
+        if not postgres:
+            import sqlite3
+            from contextlib import closing
+            from hashlib import sha256
+            from tempfile import TemporaryDirectory
+            from pathlib import Path
+            with w.db() as db:
+                image=db.serialize()
+            with TemporaryDirectory() as root:
+                path=Path(root)/"restored.db"
+                with closing(sqlite3.connect(":memory:")) as copy:
+                    copy.deserialize(image)
+                    copy.execute("DROP INDEX org_active_role")
+                    path.write_bytes(copy.serialize())
+                before=sha256(path.read_bytes()).digest()
+                with closing(sqlite3.connect(path.as_uri()+"?mode=ro&immutable=1",uri=True)) as restored:
+                    restored.row_factory=sqlite3.Row
+                    restored.execute("PRAGMA query_only=ON")
+                    self.assertEqual(project(restored),original)
+                    self.assertFalse(restored.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+                self.assertEqual(sha256(path.read_bytes()).digest(),before)
+        with w.db(write=True) as db:
+            db.execute("DROP INDEX org_active_role")
+        self.assertEqual(profile()[0],original)
+        with w.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+        with w.db(write=True) as db:
+            db.execute("CREATE INDEX org_active_role ON org_members(sector,rank) WHERE active=1")
+        # A move retires the validator's prior signed receipt without changing
+        # attribution or deleting the original public contribution/history.
+        c.move_reader("marketing")
+        after,_=profile()
+        self.assertEqual(tuple(after["standing"]["work"][k] for k in ("contributions","checked","used","adopters")),(1,0,0,0))
+        self.assertEqual(after["standing"]["joined_at"],original["standing"]["joined_at"])
+        with w.db() as db:
+            broad=org_peers.Board(org_peer_access.Scope(db,w.now,"owner",owner=True))
+            current=org_peers.Board(org_peer_access.Scope(db,w.now,"owner",owner=True,read_only=True))
+            for ident in (ref,check_id,use_id):
+                self.assertEqual(broad.records[ident],current.records[ident])
+            self.assertEqual(current.records[ref]["actor"],actor)
+            self.assertEqual([current.records[k]["state"] for k in (check_id,use_id)],["held","held"])
+        # Fresh valid work from the same signer at its new stay can earn
+        # current evidence without restoring the old placement grant.
+        grant=c.b.sync()["grant"]
+        fresh=tasks.evidence(ref,"pass","new-check")
+        c.b.publish(fresh,grant=grant,operation="new-check")
+        use=c.b.publish(tasks.evidence(ref,"used","new-use",validation=fresh["receipt"]),
+                        grant=grant,operation="new-use")["id"]
+        current,_=profile()
+        self.assertEqual(tuple(current["standing"]["work"][k] for k in ("checked","used","adopters")),(1,1,1))
+        c.b.withdraw(use,grant=grant,operation="withdraw-new")
+        withdrawn,_=profile()
+        self.assertEqual(tuple(withdrawn["standing"]["work"][k] for k in ("checked","used","adopters")),(1,0,0))
+        # An archived contributor's public receipt remains attributed to its
+        # original member, never promoted into a surviving worker's standing.
+        from studio import agent_arrival
+        other=c.b.publish(dict(tasks.recipe(c.offer()),title="Alternative finding",
+                               body="A separate reproducible method."),grant=grant,
+                          operation="alternative")["id"]
+        other_check=tasks.evidence(other,"pass","alternative-check")
+        c.a.publish(other_check,grant=c.grant_a,operation="alternative-check")
+        other_use=c.a.publish(tasks.evidence(other,"used","alternative-use",validation=other_check["receipt"]),
+                              grant=c.grant_a,operation="alternative-use")["id"]
+        profile()
+        departed=w.members[1]
+        self.assertEqual(agent_arrival.call(c.b.agent,"leave",{},w.transport)["state"],"left")
+        profile()
+        with w.db() as db:
+            broad=org_peers.Board(org_peer_access.Scope(db,w.now,"owner",owner=True))
+            current=org_peers.Board(org_peer_access.Scope(db,w.now,"owner",owner=True,read_only=True))
+            self.assertEqual(broad.records[other],current.records[other])
+            self.assertEqual(broad.records[other_use],current.records[other_use])
+            self.assertEqual((current.records[other]["actor"],current.records[other]["state"]),(departed,"held"))
+            self.assertEqual(current.records[other_use]["state"],"held")
+
     def test_current_tenure_is_the_same_for_owner_colleague_and_placement_review(self):
         self._tenure(postgres=False)
 

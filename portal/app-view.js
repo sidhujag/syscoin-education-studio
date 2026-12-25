@@ -1,4 +1,4 @@
-import {node,showProgress,button as control} from "./ui.js";
+import {node,showProgress,elementPlacement,button as control} from "./ui.js";
 
 // A deliberately small MCP Apps host. The relay is the only frame Studio
 // talks to. The view never receives a workspace handle or a transport.
@@ -187,8 +187,15 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
   }
   document.addEventListener("focusin",protectEditor);
   protectEditor();
+  function focusFeedback(target,reveal){
+    if(!target||!target.getClientRects().length)return;
+    if(document.activeElement!==target)target.focus({preventScroll:true});
+    if(reveal&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
+  }
   function suspend(){
     if(!live()||suspended)return;
+    const prior=document.activeElement,owned=main.contains(prior)||bar.contains(prior);
+    const reveal=owned&&elementPlacement(prior)?.full;
     suspended=true;
     // Keep the private frame mounted but out of layout. An unrelated
     // snapshot must never restore these inputs or dispatch a request.
@@ -201,20 +208,35 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     main.append(notice);
     const retry=button("Try again",async()=>{
       if(!live()||retry.disabled)return;
-      retry.disabled=true;
+      let follows=document.activeElement===retry;
+      const wasVisible=follows&&elementPlacement(retry)?.full,moved=()=>{follows=false;};
       showProgress(message,"Checking access…","Still checking access. Nothing will be sent.",{announce:false});
-      const checked=await recheck();
+      if(follows){
+        message.tabIndex=-1;focusFeedback(message,wasVisible);
+        follows=document.activeElement===message;
+        if(follows)message.addEventListener("blur",moved,{once:true});
+      }
+      retry.disabled=true;
+      const pane=main.parentElement,reading=pane.scrollTop,actions=bar.scrollTop;
+      let checked;
+      try{checked=await recheck();}
+      finally{message.removeEventListener("blur",moved);}
       if(!live())return;
-      if(!checked){wait();return;}
+      const focused=document.activeElement===message,stayed=follows&&focused;
+      const visible=focused&&elementPlacement(message)?.full;
+      const show=wasVisible&&pane.scrollTop===reading&&bar.scrollTop===actions;
+      if(!checked){wait();if(stayed)focusFeedback(retry,show);return;}
       suspended=false;
       main.classList.remove("ap-view-paused");
       notice.remove();
       bar.replaceChildren(...controls);
       protectEditor();
-      if(document.activeElement===document.body){
+      // Recovery removes even a deliberately re-focused status. Only that
+      // actually removed focus gets the current, non-dispatching target.
+      if(focused&&[message,document.body].includes(document.activeElement)){
         const target=main.querySelector(".ap-view-review strong")||bar.querySelector("button")||
           main.querySelector(".ap-view-summary button")||slot.querySelector("iframe");
-        target?.focus({preventScroll:true});
+        focusFeedback(target,stayed?show:visible);
       }
     },"ap-primary");
     function wait(){
@@ -223,7 +245,8 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     }
     bar.replaceChildren(button("Back to Studio",exit),retry);
     wait();
-    if(document.activeElement===document.body)retry.focus({preventScroll:true});
+    if(owned&&[prior,document.body].includes(document.activeElement)&&!prior.getClientRects().length)
+      focusFeedback(retry,reveal);
   }
   function request(args){
     if(slot.hidden||suspended)return;
@@ -243,18 +266,19 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
         if(!live()||run.disabled||suspended)return;
         // Disabling a focused button sends focus to the document body.
         // Keep it on the status unless the user moves on while waiting.
+        const reveal=document.activeElement===run&&elementPlacement(run)?.full;
         showProgress(banner,"Sending…","Still waiting. Check My results if you leave.",{announce:false});
         if(document.activeElement===run){
           banner.tabIndex=-1;
-          banner.focus({preventScroll:true});
+          focusFeedback(banner,reveal);
         }
         edit.disabled=run.disabled=true;
         const result=await submit(args);
         if(!live())return;
         if(result?.suspended){
           edit.disabled=run.disabled=false;
-          banner.replaceChildren();
           suspend();
+          banner.replaceChildren();
           return;
         }
         finish(result);

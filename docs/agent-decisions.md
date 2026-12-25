@@ -359,8 +359,12 @@ agent.goal("Check the current count.", args={"studio_inputs": {key: {"batch": "7
 The model receives the schema and names of those supplied inputs, not their
 values; it can choose the action rather than construct arbitrary wire data.
 A native read is eligible only when the signed tool contract can recheck its
-original source. Before later inference the original query, current app
-authority and opaque source receipt must still match; the server does not
+original source. A temporary connection loss during an exact metadata read
+is retried with bounded delay while its original permission remains current.
+Other local goals can advance meanwhile. If the read remains unavailable,
+resume the named goal; this never retries a native invocation or shared
+mutation that may have dispatched. Before later inference the original query,
+current app authority and opaque source receipt must still match; the server does not
 store the raw response or query. Studio-capable goals do not automatically
 turn private results into cross-route recall or personal reflections.
 A private Studio result belongs to the original provider route and placement.

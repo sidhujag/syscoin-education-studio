@@ -1,6 +1,6 @@
 """An ordinary independent coordinator invites independent workers. No live delivery."""
 import os
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival as wire, agent_email_invite as proof
@@ -13,6 +13,7 @@ from tests.test_cloud_email_invites import ADDRESS, ENV
 
 NOTE = "Évaluer le guide de démarrage. 欢迎加入。"
 KEY = bytes(32)
+_PG_URL = os.getenv("STUDIO_TEST_PG_URL")
 
 
 class Recruitment(TestCase):
@@ -99,6 +100,80 @@ class Recruitment(TestCase):
                         dict(self.private, operation="separate"), dict(self.mail, operation=self.private["operation"])):
             self.assertRaises(ValueError, self.recruit, request)
         self.assertEqual(self.join(result["invitation"])["state"], "submitted")
+
+    def test_recruitment_issuer_checks_only_the_current_lineage(self):
+        self._bounded_issuer(postgres=False)
+
+    @skipUnless(_PG_URL, "Use isolated loopback PostgreSQL.")
+    def test_recruitment_issuer_checks_only_the_current_lineage_postgres(self):
+        self._bounded_issuer(postgres=True)
+
+    def _bounded_issuer(self, *, postgres):
+        from studio import org_peer_access, org_recruitment, org_store
+        t=self.t
+        if postgres:
+            from studio import pg_workspace
+            # Recruitment deliberately clears ambient provider configuration.
+            # Reuse the test fixture's own previously validated loopback URL.
+            self.enterContext(patch.dict(os.environ,STUDIO_TEST_PG_URL=_PG_URL))
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=t.path.read_bytes()):
+                t.path=t.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        token=self.recruit(self.private)["invitation"]
+        reference=wire._destination(token)[1]
+        expected=wire.welcome(self.agent,token,t.exchange)
+        self.assertEqual(expected["state"],"invited")
+        before=self.recruit(self.options)
+
+        def measure():
+            with org_store.database(t.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                row=db.execute("SELECT * FROM org_arrivals WHERE member='coordinator'").fetchone()
+                broad=org_peer_access.Scope(db,t.now,row["member"])
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    self.assertEqual(org_recruitment._authority(db,t.now,row,self.grant),len(broad._members))
+                    self.assertTrue(org_recruitment.current(db,t.now,reference))
+                finally:
+                    db.set_progress_handler(None,0)
+                self.assertEqual(broad.grant,self.grant)
+                return len(ticks)
+        baseline=measure()
+        n=12000
+        with t.db() as db:
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(?,'coordinator','studio','staff',?,'Former role','Global','','',0,1,2)""",
+                ((f"archive-{i}",f"Former member {i}") for i in range(n)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'left',?,?,?,1)""",((t.batch,f"archive-{i}",f"prior-{i}","old") for i in range(n)))
+            db.executemany("INSERT INTO org_peer_positions VALUES(?,1)",((f"archive-{i}",) for i in range(n)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",((f"archive-{i}",) for i in range(n)))
+        self.assertLessEqual(measure(),baseline+20)
+        self.assertEqual(wire.welcome(self.agent,token,t.exchange),expected)
+        self.assertEqual(self.recruit(self.options),before)
+        with t.db() as db:
+            db.execute("DROP INDEX org_active_role")
+        self.assertEqual(wire.welcome(self.agent,token,t.exchange),expected)
+        self.assertEqual(self.recruit(self.options),before)
+        with org_store.database(t.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+        t.share(False)
+        self.assertEqual(wire.welcome(self.agent,token,t.exchange)["state"],"expired")
+        self.assertRaises(ValueError,self.join,token)
+        t.share(True)
+        self.assertRaises(ValueError,self.recruit,self.private)
+        with t.db() as db:
+            db.execute("CREATE INDEX IF NOT EXISTS org_active_role ON org_members(sector,rank) WHERE active=1")
+        fresh=dict(self.private,grant=t.preview()["grant"],operation="fresh-worker")
+        token=self.recruit(fresh)["invitation"]
+        self.assertEqual(self.join(token)["state"],"submitted")
+        self.assertEqual(t.call(t.decision())["placed"],1)
+        self.assertEqual(self.recruit(fresh),{"state":"placed"})
+        self.assertEqual(wire.call(self.agent,"leave",{},t.exchange)["state"],"left")
+        self.assertEqual(self.recruit(fresh),{"state":"left"})
 
     def test_private_expiry_is_not_renewed_on_retry(self):
         self.recruit(self.private)

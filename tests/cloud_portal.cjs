@@ -1296,6 +1296,28 @@ test("A failed Settings refresh removes stale service status until a new read",a
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Studio services · failed read clears previous attachment usage at "+width,async t=>{
+  const {p,open,config,handlers,posts}=await portal(t,{width});
+  config.media={bytes:2*1048576,limit:10*1048576};
+  await open("/#settings");
+  await p.waitForSelector("#media-usage:visible");
+  assert.equal(await p.textContent("#media-usage"),"Chat attachments · 2.0 of 10 MiB");
+  await p.focus("#prefs");
+  handlers.settings=()=>({status:503,error:"Unavailable"});
+  await p.clock.fastForward(5100);
+  await p.waitForFunction(()=>!document.querySelector("#settings").dataset.ready);
+  assert.ok(await p.isHidden("#media-usage"),"prior usage is not presented as current after a failed read");
+  config.media={bytes:3*1048576,limit:10*1048576};
+  handlers.settings=()=>config;
+  await p.clock.fastForward(5100);
+  await p.waitForSelector('#settings[data-ready="true"]');
+  assert.equal(await p.textContent("#media-usage"),"Chat attachments · 3.0 of 10 MiB");
+  assert.ok(await p.isVisible("#media-usage"));
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"prefs");
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+
 test("The same account losing the owner role closes private coordination Settings",async t=>{
   const {p,open,user,posts,reads}=await portal(t);
   await open("/#settings");

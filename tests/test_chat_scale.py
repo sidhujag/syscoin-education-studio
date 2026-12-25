@@ -106,6 +106,41 @@ class ChatScale(TestCase):
             self.assertEqual(chat.inbox(db, self.now), inbox)
             self.assertEqual(chat.unseen(db), 130)
 
+    def test_history_previews_only_project_the_selected_page(self):
+        with store.database(self.path, write=True) as db:
+            for i in range(300):
+                actor=f"former-{i}"
+                db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,created_at,active,retired_at)
+                    VALUES(?,'coordinator','studio','staff',?,'Research','Global','','',?,0,?)""",
+                    (actor,actor,self.now-1,self.now))
+                store.event(db,self.now,actor,"owner","Report",f"Historical preview {i} · "+"é🙂"*100)
+            room=chat.change(db,self.now,dict(action="create_group",title="Empty discussion",
+                              members=["engineering","marketing"]))["group_id"]
+            db.execute("INSERT INTO org_chat_seen SELECT thread,event_id FROM org_chat_log")
+        with store.database(self.path) as db:
+            projected=[]
+            def text(raw):
+                value=raw.decode()
+                if value.startswith("Historical preview "):projected.append(value)
+                return value
+            db.text_factory=text
+            try:
+                first=chat.index(db,self.now,kind="dm")
+                self.assertTrue(first["more"])
+                expected=[(f"Historical preview {i} · "+"é🙂"*100)[:140] for i in range(299,171,-1)]
+                self.assertEqual([item["preview"] for item in first["items"]],expected)
+                self.assertCountEqual(projected,expected)
+                projected.clear()
+                self.assertEqual(chat.index(db,self.now,kind="group")["items"],
+                    [dict(id=room,title="Empty discussion",revision=1,created_at=self.now,
+                          stale=False,archived=False,concluded=False,thread=f"group:{room}",last=0,unread=0,preview="")])
+                self.assertEqual(projected,[])
+                self.assertEqual(chat.index(db,self.now,kind="dm",page=4)["items"],[])
+                self.assertEqual(projected,[])
+            finally:
+                db.text_factory=str
+
     def test_inbox_counts_all_replies_without_loading_bodies_or_older_room_titles(self):
         heads = []
         with store.database(self.path, write=True) as db:

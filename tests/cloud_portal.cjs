@@ -6612,6 +6612,50 @@ test("A changed whole-team selection has to be opened and checked again",async t
   assert.equal(await p.locator("#group-people input:checked").count(),0);
 });
 
+for(const [width,height] of [[320,340],[568,300],[1180,340]])for(const scale of [1,2])
+test("Channel picker · focused manager identity at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=()=>{const data=snapshot();return {...data,members:data.members.map(member=>member.id==="eng"?
+    {...member,name:"María del Carmen",role:"Reference reviewer"}:member)};};
+  await open("/#activity");await enterNewChannel(p);
+  const dialog=p.locator("#group-picker"),find=p.locator("#group-find");
+  const pick=p.getByRole("checkbox",{name:"María del Carmen",exact:true});
+  const team=p.getByRole("checkbox",{name:"Include María del Carmen’s team",exact:true});
+  await pick.waitFor();
+  if(scale===2)await dialog.evaluate(d=>{
+    const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)el.style.setProperty("font-size",size*2+"px","important");
+  });
+  await find.focus();
+  for(let i=0;i<12&&!await pick.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+  const placement=await pick.evaluate(el=>{
+    const list=el.closest("#group-people"),d=el.closest("dialog"),name=el.parentElement.querySelector("strong");
+    const r=el.getBoundingClientRect(),b=list.getBoundingClientRect(),q=d.getBoundingClientRect();
+    const top=Math.max(0,b.top,q.top),bottom=Math.min(innerHeight,b.bottom,q.bottom);
+    const left=Math.max(0,b.left,q.left),right=Math.min(innerWidth,b.right,q.right);
+    const range=document.createRange();range.selectNodeContents(name);
+    const lines=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+    const visible=lines.filter(r=>r.bottom>top&&r.top<bottom&&r.right>left&&r.left<right);
+    range.setStart(name.firstChild,0);range.setEnd(name.firstChild,5);
+    return {focus:document.activeElement===el,hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el,
+      lines:visible.length,full:visible.filter(r=>r.top>=top-1&&r.bottom<=bottom+1&&r.left>=left-1&&r.right<=right+1).length,
+      wordFragments:[...range.getClientRects()].filter(r=>r.width>0&&r.height>0).length,
+      overflow:Math.max(list.scrollWidth-list.clientWidth,d.scrollWidth-d.clientWidth)};
+  });
+  assert.ok(placement.focus&&placement.hit&&placement.lines>0&&placement.wordFragments===1&&placement.overflow<=1,JSON.stringify(placement));
+  if(width===320&&scale===2)assert.ok(placement.full>0,JSON.stringify(placement));
+  await p.keyboard.press("Space");assert.ok(await pick.isChecked());
+  await p.keyboard.press("Tab");assert.ok(await team.evaluate(el=>document.activeElement===el));
+  await p.keyboard.press("Space");assert.ok(await team.isChecked()&&await pick.isChecked());
+  await p.keyboard.press("Shift+Tab");assert.ok(await pick.evaluate(el=>document.activeElement===el));
+  await p.keyboard.press("Space");assert.ok(!await pick.isChecked()&&!await team.isChecked());
+  await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const failure of [503,409])test("Channel picker · keyboard recovery after "+failure+" at "+width,async t=>{
   const {p,open,handlers,user,posts}=await portal(t,{width});
   user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});

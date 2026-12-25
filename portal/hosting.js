@@ -261,7 +261,21 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   window.addEventListener("scroll",sampleGoalViewport,{passive:true});
   window.addEventListener("resize",sampleGoalViewport,{passive:true});
   let latest=null, edited=null, checking=null, suspended=null;
-  const goalDraft=()=>edited!==null&&goal.value.trim()!==team?.access?.goal;
+  const goalInput=()=>{
+    const raw=goal.value;
+    // The server checks controls and lone surrogates before Python strip.
+    // For accepted text Unicode White_Space is that trim set (including
+    // NEL, not FEFF). Keep invalid drafts intact for correction or reset.
+    const invalid=/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ud800-\udfff]/u.test(raw);
+    if(invalid)return {draft:raw,invalid};
+    const space=/\p{White_Space}/u;
+    let first=0,last=raw.length;
+    // White_Space is BMP. Scan each edge once, even on a long pasted draft.
+    while(first<last&&space.test(raw[first]))first++;
+    while(last>first&&space.test(raw[last-1]))last--;
+    return {draft:raw.slice(first,last),invalid};
+  };
+  const goalDraft=()=>edited!==null&&goalInput().draft!==team?.access?.goal;
   const hasDraft=()=>Boolean(goalDraft()||checking||suspended&&(suspended.edited!==null||suspended.checking));
   function preserveGoal(){
     if(team?.access&&!founder()&&(goalDraft()||checking))
@@ -305,17 +319,17 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     goal.disabled=false;
     const stale=latest?.revision>a.revision;
     const writable=recent()&&settings()&&!checking&&!stale&&a.can_change===true&&typeof a.preview==="string"&&a.preview;
-    const draft=goal.value.trim(), changed=draft!==a.goal;
+    const {draft,invalid}=goalInput(), changed=draft!==a.goal;
     // Count the server's trimmed Unicode characters, not UTF-16 units.
     // Keep an oversized draft readable instead of truncating its direction.
     const limit=1200, tooLong=draft.length>2*limit||[...draft].length>limit;
-    const lengthHint=tooLong?"Use up to "+limit+" characters for the shared goal.":"";
-    goal.setCustomValidity(lengthHint);
+    const draftHint=invalid?"Use plain text for the shared goal.":tooLong?"Use up to "+limit+" characters for the shared goal.":"";
+    goal.setCustomValidity(draftHint);
     const conflict=changed&&edited!==null&&edited!==a.revision;
     goal.readOnly=!writable||!a.can_edit_goal||inFlight;
     save.hidden=a.enabled&&a.explicit&&!a.can_edit_goal;
     save.textContent=!a.enabled?"Open shared work":a.explicit?"Save goal":"Keep open independently";
-    save.disabled=!writable||inFlight||conflict||!draft||tooLong||
+    save.disabled=!writable||inFlight||conflict||!draft||invalid||tooLong||
       (changed?!a.can_edit_goal:a.enabled&&a.explicit);
     pause.hidden=!a.enabled;
     pause.disabled=!writable||inFlight||!a.goal;
@@ -326,7 +340,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
        conflict?"Your draft is here. Check the saved goal above before editing again.":
        !a.can_change?"Changes are currently unavailable.":
        !a.can_edit_goal?"The saved goal is currently read-only.":
-       tooLong?lengthHint:
+       draftHint?draftHint:
        !a.enabled?"Set a goal and select Open shared work when you’re ready.":
 
        !a.explicit?"Opening or pausing here makes shared work independent of the host.":
@@ -351,7 +365,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       checking=suspended.checking;
       suspended=null;
     }
-    if(edited===null||a.goal===goal.value.trim()){
+    if(edited===null||a.goal===goalInput().draft){
       edited=null;
       goal.value=a.goal;
     }
@@ -367,7 +381,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     lockShared();
     const button=enabled?save:pause, a=team?.access;
     if(!a||founder()||button.disabled||button.hidden)return;
-    request("assembly",{action:"access",preview:a.preview,enabled,goal:enabled?goal.value.trim():a.goal});
+    request("assembly",{action:"access",preview:a.preview,enabled,goal:enabled?goalInput().draft:a.goal});
   }
   goal.oninput=()=>{
     edited=team?.access?.revision??null;

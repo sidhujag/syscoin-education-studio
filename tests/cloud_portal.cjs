@@ -16784,6 +16784,87 @@ for(const width of [320,1180])test("Shared goal authoring exact characters · ov
  assert.ok(await save.isEnabled());assert.equal(posts.length,1);
 });
 
+// Shared goal authoring uses the server's accepted Unicode whitespace, not
+// ECMAScript trim. The exact draft and the actual submitted goal are distinct.
+for(const width of [320,1180])for(const mode of ["NEL padding","all allowed padding","FEFF exact","FEFF overlimit","NEL only","interior whitespace","internal spacer overlimit"])test("Shared goal authoring exact whitespace · "+mode+" at "+width,async t=>{
+ const access={...accessView,enabled:false,explicit:true,goal:"Original direction"};
+ const f=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}}),{p,posts,team}=f;
+ f.submit=body=>commitAccess(team,body);
+ const field=p.locator("#shared-goal"),save=p.locator("#shared-save");
+ const boundary="𠮷"+"A".repeat(1198)+"Z",feff="\ufeff";
+ const whitespace="\t\n \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+ const expected=mode==="FEFF exact"?feff+"A".repeat(1198)+feff:
+   mode==="interior whitespace"?"Read\tcaption\nnext\u0085review\ufeffdone":boundary;
+ if(mode==="all allowed padding"){
+   // Exhaust the actual browser's Unicode White_Space property. CR is
+   // normalized by a native textarea; VT/FF are server-rejected controls.
+   const points=await p.evaluate(()=>{const found=[];for(let c=0;c<=0x10ffff;c++)if(/\p{White_Space}/u.test(String.fromCodePoint(c)))found.push(c);return found;});
+   assert.deepEqual(points,[...whitespace+"\r\v\f"].map(c=>c.codePointAt(0)).sort((a,b)=>a-b));
+ }
+ const value=mode==="NEL padding"?"\u0085"+boundary+"\u0085":mode==="all allowed padding"?whitespace+boundary+whitespace:
+   mode==="FEFF overlimit"?feff+boundary:mode==="NEL only"?"\u0085":mode==="internal spacer overlimit"?"A"+" ".repeat(24000)+"Z":expected;
+ await p.setViewportSize({width,height:440});await field.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText(value);
+ const raw=await field.inputValue(),enabled=await save.isEnabled();
+ console.log("P387_GOAL_WHITESPACE",JSON.stringify({width,mode,rawPoints:[...raw].length,first:raw.codePointAt(0),last:[...raw].at(-1)?.codePointAt(0),enabled}));
+ assert.equal(raw,value,"native insertion must retain the complete draft");
+ const valid=!mode.endsWith("overlimit")&&mode!=="NEL only";
+ assert.equal(enabled,valid);
+ if(valid){
+   await save.focus();await p.keyboard.press("Enter");await p.locator("#shared-state").filter({hasText:"Open"}).waitFor();
+   assert.deepEqual(posts,[{op:"assembly",body:{action:"access",preview:"shared-1",enabled:true,goal:expected}}]);
+   assert.equal(await field.inputValue(),expected);assert.equal(await p.textContent("#shared-overview"),expected);
+ }else{assert.deepEqual(posts,[]);if(mode.endsWith("overlimit"))assert.match(await p.textContent("#shared-hint"),/1200 characters/);}
+});
+
+for(const width of [320,1180])for(const mode of ["saved FEFF","draft FEFF","draft NEL"])test("Shared goal authoring exact whitespace · "+mode+" compare and reset at "+width,async t=>{
+ const plain="Current direction",access={...accessView,enabled:true,explicit:true,goal:mode==="saved FEFF"?"\ufeff"+plain+"\ufeff":plain};
+ const {p,posts,reads}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});
+ const field=p.locator("#shared-goal"),save=p.locator("#shared-save"),reset=p.locator("#shared-reset");
+ await p.setViewportSize({width,height:440});
+ assert.equal(await field.inputValue(),access.goal);assert.ok(await save.isDisabled()&&await reset.isHidden());
+ if(mode==="saved FEFF")return;
+ const changed=mode==="draft FEFF",value=changed?"\ufeff"+plain:"\u0085"+plain+"\u0085";
+ await field.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText(value);
+ assert.equal(await field.inputValue(),value);assert.equal(await save.isEnabled(),changed);assert.equal(await reset.isVisible(),changed);
+ const count=reads.filter(op=>op==="assembly").length;
+ await p.locator("#hosting-refresh").click();await p.waitForFunction(()=>!document.getElementById("hosting-refresh").disabled);
+ assert.equal(await field.inputValue(),changed?value:plain);
+ assert.equal(await save.isEnabled(),changed);assert.equal(reads.filter(op=>op==="assembly").length,count+1);assert.deepEqual(posts,[]);
+ if(changed){await reset.focus();await p.keyboard.press("Enter");assert.equal(await field.inputValue(),plain);assert.ok(await save.isDisabled()&&await reset.isHidden());}
+});
+
+for(const width of [320,1180])test("Shared goal authoring exact whitespace · control rejection preserves draft and Pause at "+width,async t=>{
+ const access={...accessView,enabled:true,explicit:true,goal:"Current direction"};
+ const f=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}}),{p,posts,team}=f;
+ f.submit=body=>commitAccess(team,body);
+ const field=p.locator("#shared-goal"),save=p.locator("#shared-save"),pause=p.locator("#shared-pause"),reset=p.locator("#shared-reset");
+ await p.setViewportSize({width,height:440});
+ const value="\u000b"+access.goal+"\u000c";
+ await field.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText(value);
+ const raw=await field.inputValue();console.log("P387_GOAL_CONTROL",JSON.stringify({width,first:raw.codePointAt(0),last:[...raw].at(-1)?.codePointAt(0),save:await save.isEnabled(),reset:await reset.isVisible()}));
+ assert.equal(raw,value);assert.ok(await save.isDisabled()&&await pause.isEnabled()&&await reset.isVisible());
+ assert.match(await p.textContent("#shared-hint"),/plain text/);
+ await pause.focus();await p.keyboard.press("Enter");await p.locator("#shared-state").filter({hasText:"Paused"}).waitFor();
+ assert.deepEqual(posts,[{op:"assembly",body:{action:"access",preview:"shared-1",enabled:false,goal:access.goal}}]);
+ assert.equal(await field.inputValue(),value);assert.ok(await save.isDisabled());
+ await reset.focus();await p.keyboard.press("Enter");assert.equal(await field.inputValue(),access.goal);assert.ok(await save.isEnabled());assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])test("Shared goal authoring exact whitespace · all invalid raw controls stay unsendable at "+width,async t=>{
+ const access={...accessView,enabled:false,explicit:true,goal:"Current direction"};
+ const {p,posts}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});
+ // DOM-value control, separate from the genuine keyboard insertion above:
+ // a script or accessibility paste can leave an unmatched surrogate.
+ const result=await p.locator("#shared-goal").evaluate(el=>{
+   const forbidden=[...Array.from({length:32},(_,i)=>i).filter(c=>![9,10,13].includes(c)),127,0xd800,0xdfff];
+   return forbidden.map(c=>{
+     const raw=String.fromCodePoint(c)+" Current direction ";el.value=raw;el.dispatchEvent(new Event("input",{bubbles:true}));
+     return {c,retained:el.value===raw,disabled:document.getElementById("shared-save").disabled,plain:el.validationMessage.includes("plain text")};
+   });
+ });
+ assert.ok(result.every(x=>x.retained&&x.disabled&&x.plain),JSON.stringify(result));assert.deepEqual(posts,[]);
+});
+
 test("Shared work · lost pause preserves edits and a later refresh retires the pause receipt",async t=>{
   const access={...accessView,enabled:true,explicit:true,goal:"Track releases"};
   const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,team,config,posts}=f;

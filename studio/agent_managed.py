@@ -290,6 +290,17 @@ def _step(agent, job, *, brief=None, current=None):
                                (agent_local.now()+seconds,agent.actor,job["request"]))
         pools.throttle(response.status_code,response.headers,slow)
 
+    def original(db):
+        live = db.execute(_QUERY,(agent.actor,job["request"])).fetchone()
+        if (live and live["lease"]==job["lease"] and live["state"]=="unknown"
+                and _credentials(db,live)==keys):
+            return live
+
+    def current_lease(db):
+        live = original(db)
+        if live and live["due"]>agent_local.now():
+            return live
+
     receipt = {}
     creating = brief is not None
     try:
@@ -306,15 +317,16 @@ def _step(agent, job, *, brief=None, current=None):
             # A multi-account worker must never attach another project's ambient identity.
             client.organization = client.project = None
             api = client.beta.agents.sessions
-            if creating:
-                with agent.store() as db:
-                    live = db.execute(_QUERY,(agent.actor,job["request"])).fetchone()
-                    if (not live or live["lease"]!=job["lease"] or live["state"]!="unknown"
-                            or not _live(db,live) or _credentials(db,live)!=keys or not current(db)
-                            or live["due"]<=agent_local.now()
-                            or _cooling(db,live,agent_local.now())):
+            with agent.store() as db:
+                # Receipt recovery survives a pause/cancel but not a replaced
+                # lease or retired provider key. Creation needs live authority.
+                live = current_lease(db)
+                if not live or creating and (not _live(db,live) or not current(db)
+                                             or _cooling(db,live,agent_local.now())):
+                    if creating:
                         receipt.update(state="failed",spent=0)
-                        return
+                    return
+            if creating:
                 try:
                     remote = api.create(**plan.request(job,settings))
                 except Exception as exc:
@@ -349,10 +361,13 @@ def _step(agent, job, *, brief=None, current=None):
                 if db is None:
                     with agent.store() as store:
                         return authorized(store)
-                active = db.execute(_QUERY,(agent.actor,job["request"])).fetchone()
-                return bool(active and active["state"]=="unknown" and active["lease"]==job["lease"]
-                            and active["due"]>agent_local.now() and active["session"]==session
-                            and _live(db,active) and _credentials(db,active)==keys)
+                active = current_lease(db)
+                return bool(active and active["session"]==session and _live(db,active))
+
+            def receipt_current():
+                with agent.store() as db:
+                    active = current_lease(db)
+                    return bool(active and active["session"]==session)
 
             def cooling_now():
                 with agent.store() as db:
@@ -367,8 +382,27 @@ def _step(agent, job, *, brief=None, current=None):
                 if cooling:
                     return
                 expected = controls.expected(agent,job)
+                interrupted = False
+
+                def result_current():
+                    nonlocal interrupted
+                    with agent.store() as db:
+                        active = original(db)
+                        if not active or active["session"]!=session or not _live(db,active):
+                            return False
+                        if active["due"]<=agent_local.now():
+                            # No invalid provider result: only this worker's
+                            # otherwise-authorized receipt window ended.
+                            interrupted = True
+                            return False
+                        return True
+
                 report = client_agents._result(api,remote,directions=len(expected),expected=expected,
-                    brief=settings["brief"],helpers=settings["helpers"],web=settings["kind"]=="research")
+                    brief=settings["brief"],helpers=settings["helpers"],web=settings["kind"]=="research",
+                    read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=result_current,**kw))
+                if interrupted:
+                    receipt["delay"] = 0
+                    return
                 if report:
                     receipt["report"] = report
                     answer = report.get("text","")
@@ -396,7 +430,7 @@ def _step(agent, job, *, brief=None, current=None):
                     receipt["confirmed"] = agent_local.now()
             if stop and remote.status not in ("budget_reached","failed"):
                 receipt["cancel"] = _STOPPING
-                if matched and job["cancel"] != _ACKNOWLEDGED:
+                if matched and job["cancel"] != _ACKNOWLEDGED and receipt_current():
                     client_agents.cancel(api,dict(nonce=job["nonce"]),client_agents.Observation("running",session))
                     receipt["cancel"] = _ACKNOWLEDGED
     except Exception:

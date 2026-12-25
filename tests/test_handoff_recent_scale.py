@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_messages, org_store as store
+from studio import agent_messages, org_agent_history, org_store as store
 from studio.agent_store import digest
 from tests.peer_workspace import peer_workspace
 from tests.test_peer_records import HTTPStatusError
@@ -112,6 +112,9 @@ class HandoffHistory(TestCase):
         # The first successful cold writer installs the sparse exact seek;
         # subsequent full signed posts no longer scan the unrelated age suffix.
         self.assertLessEqual(duplicate_work,small_duplicate+20,(small_duplicate,duplicate_work))
+        # The acknowledged exact authored observation is also a bounded
+        # point read, even with the thread's mature historical statistics.
+        self.assertLessEqual(work,small+100,(small,work))
         self.assertTrue(any(f"INDEXED BY {index}" in q for q in queries))
         self.assertFalse(any(f"CREATE INDEX IF NOT EXISTS {index}" in q for q in queries))
         with w.db() as db:
@@ -143,6 +146,45 @@ class HandoffHistory(TestCase):
                              (recipient,question))
         ack(b,reply["event"])
         w.service.swarm.org_api_request.assert_not_called()
+
+    def quote(self, postgres=False):
+        w=self.enterContext(peer_workspace(postgres=postgres))
+        actor=w.members[0]
+        with w.db(write=True) as db:
+            quoted=store.event(db,w.now,"owner","message","Original reference",
+                "Use the amber revision identifier.",peer=actor)
+            for i in range(40):
+                store.event(db,w.now+i+1,"owner","message","Earlier note",
+                    f"Archived ordinary note {i}.",peer=actor)
+            w.now+=42
+            event=store.event(db,w.now,"owner","message","Review question",
+                "Can you verify this detail?",peer=actor,notify=True,reply_to=quoted)
+            db.execute("ANALYZE")
+        # The current signed worker's exact owner question predates none of
+        # those notes; the quoted source must survive the four-line cutoff.
+        self.assertEqual(next(m["id"] for m in agent_messages.poll(
+            w.reopen(0),w.transport)["result"]["messages"] if m["id"]==event),event)
+        with w.db() as db:
+            db.execute("PRAGMA query_only=ON")
+            question,=org_agent_history.anchors(db,w.now,actor,event,[event])
+            self.assertEqual(question["reply_to"],quoted)
+            self.assertEqual([r["id"] for r in question["earlier"]],[quoted,event-4,event-3,event-2,event-1])
+            self.assertTrue(question["earlier"][0]["quoted"])
+            self.assertEqual(question["earlier"][0]["text"],"Use the amber revision identifier.")
+        with w.db(write=True) as db:
+            db.execute("INSERT INTO org_held_events VALUES(?,?)",(quoted,w.now+1))
+        with w.db() as db:
+            db.execute("PRAGMA query_only=ON")
+            question,=org_agent_history.anchors(db,w.now,actor,event,[event])
+            self.assertNotIn("earlier",question)
+            self.assertNotIn("reply_to",question)
+
+    def test_current_quote_uses_exact_original_thread(self):
+        self.quote()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_current_quote_uses_exact_original_thread_postgres(self):
+        self.quote(postgres=True)
 
     def test_current_signed_handoff_bounds_duplicate_history(self):
         self.exercise()

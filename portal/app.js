@@ -6,7 +6,7 @@ import { chatPanel, roleGuidance } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
-import { drawWork, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, decisionWait, decisionPrompt } from "./work.js";
+import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, decisionWait, decisionPrompt } from "./work.js";
 import { voicePanel } from "./voice.js";
 import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
@@ -1646,6 +1646,7 @@ function drawBriefing(next){
   const same=briefing&&briefingCoordinator===coordinator&&JSON.stringify(briefing)===JSON.stringify(next);
   briefingCoordinator=coordinator;
   briefing=next;
+  if(view==="activity")reconcileWorkContacts(id=>roster.has(id));
   if(view==="activity"&&same&&$("initiatives").childNodes.length){
     refreshWorkTimes(elapsed);
     decisionWait(next.owner_wait,state.now,memberName,true);
@@ -1659,6 +1660,7 @@ function drawBriefing(next){
     details:item=>api("briefing",null,"&item="+item.category.toLowerCase()+":"+item.id),
     review:id=>{focusJob=id;issues.select(id);location.hash="engineering";},
     ask(actor,ref,title,prompt){
+      if(!roster.has(actor))return;
       inspect(actor);
       $("draft").value=prompt||"Catch me up on "+ref+" — "+title+".";
       chat.resize();$("draft").focus();

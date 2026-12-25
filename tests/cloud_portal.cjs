@@ -29583,3 +29583,74 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+for(const width of [320,1180])for(const mode of ["lead","manager","manager wheel","manager newer","role change","rejoin"])test("Independent Project draft target retirement "+mode+" at "+width,async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width});user.briefing=true;
+ const card={id:7,category:"Project",lead_id:"dev-1",title:"Checkout",status:"done",updated_at:now,revision:3};
+ const actor=mode==="lead"?"dev-1":"eng",note={stage:"submit",actor,notice:"Credit needs an explicit submission.",
+   draft:"Check Work #11 (v2) and explicitly attach it to Project #7 if appropriate."};
+ const item={manager_id:"eng",work:{id:11,version:2,title:"Receipt",body:"Matched twice."},unconfirmed_work:true,reconfirmation:note};
+ let detailReads=0;const snap=handlers.snapshot(),retired=[];
+ handlers.snapshot=()=>snap;
+ handlers.briefing=(_a,_b,_c,q)=>{if(q.has("item")){detailReads++;return {...card,...item};}return {items:[card],threads:[],retired};};
+ await open("/#activity");const project=p.locator('#initiatives [data-key="Project-7"]'),summary=project.locator("details > summary");
+ await summary.press("Enter");const action=project.getByRole("button",{name:"Draft resubmission request"});await action.waitFor();await action.focus();
+ const old=await action.elementHandle(),priorReads=reads.filter(op=>op==="briefing").length;
+ const former=snap.members.find(m=>m.id===actor);
+ if(mode==="manager wheel"){
+   await action.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+   const box=await action.boundingBox(),from=await p.evaluate(()=>scrollY);
+   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+   await p.mouse.wheel(0,-100);await p.waitForFunction(y=>scrollY<y,from);await p.waitForTimeout(150);
+ }
+ if(mode==="manager newer")await p.locator("#work-back").focus();
+ const chosen=await p.evaluate(()=>scrollY);
+ if(mode==="manager wheel")await p.evaluate(()=>{window.contactReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest("#initiatives")||this.id==="initiatives-title")contactReveals.push(this.textContent);return native.apply(this,args);};});
+ if(mode==="role change")former.role="Current team reviewer";
+ else{
+   snap.members=snap.members.filter(m=>m.id!==actor);retired.push({id:actor,name:"Former colleague"});
+   if(mode==="rejoin")snap.members.push({...former,id:"replacement"});
+ }
+ await passiveBriefingTick(p);await p.waitForTimeout(100);
+ assert.ok(reads.filter(op=>op==="briefing").length>priorReads);assert.equal(detailReads,1);
+ const stale=await action.count()>0&&await action.isVisible(),focus=await old.evaluate(el=>el===document.activeElement);
+ let before=await p.inputValue("#draft"),after=before,chatOpen=await p.locator("#detail").evaluate(el=>el.open);
+ if(mode==="role change"){
+   assert.ok(stale);await action.press("Enter");await p.getByText("Private note for "+actor).waitFor();
+   assert.equal(await p.inputValue("#draft"),note.draft);assert.deepEqual(posts,[]);return;
+ }
+ if(stale){await action.press("Enter");after=await p.inputValue("#draft");chatOpen=await p.locator("#detail").evaluate(el=>el.open);}
+ console.log("RECONFIRM_STALE",JSON.stringify({width,mode,stale,focus,detailReads,before,after,chatOpen,posts}));
+ assert.deepEqual(posts,[]);assert.equal(after,before);assert.ok(!stale);
+ if(mode==="manager newer")assert.ok(await p.locator("#work-back").evaluate(el=>el===document.activeElement));
+ else assert.ok(await summary.evaluate(el=>el===document.activeElement));
+ if(mode==="manager wheel"){
+   const end=await p.evaluate(()=>({y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,reveals:contactReveals}));
+   assert.deepEqual(end.reveals,[]);assert.ok(Math.abs(end.y-Math.min(chosen,end.max))<=1,JSON.stringify({chosen,end}));
+ }
+ assert.match(await project.innerText(),/Matched twice/);
+ if(mode==="rejoin"){
+   card.revision++;note.actor="replacement";note.draft="Check current review under the new exact assignment.";
+   await passiveBriefingTick(p);await action.waitFor();
+   await action.press("Enter");await p.getByText("Private note for replacement").waitFor();
+   assert.equal(await p.inputValue("#draft"),note.draft);assert.equal(detailReads,2);assert.deepEqual(posts,[]);
+ }
+});
+
+for(const width of [320,1180])test("Independent Storyboard contact retirement preserves reading at "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await storyboardPage(t,width);
+ const snap=handlers.snapshot();handlers.snapshot=()=>snap;
+ const original=handlers.briefing;let detailReads=0;
+ handlers.briefing=(...args)=>{if(args[3].has("item"))detailReads++;return original(...args);};
+ await open("/#activity");const project=p.locator('#initiatives [data-key="Project-3"]'),summary=project.locator("details > summary");
+ await summary.press("Enter");
+ const panel=project.locator(".storyboard"),action=panel.getByRole("button",{name:"Ask for revision",exact:true});await action.waitFor();
+ const originalPanel=await panel.elementHandle();await action.focus();
+ snap.members=snap.members.filter(m=>m.id!=="eng");
+ await passiveBriefingTick(p);
+ assert.equal(await action.count(),0);assert.ok(await originalPanel.evaluate(el=>el.isConnected));
+ assert.ok(await summary.evaluate(el=>el===document.activeElement));
+ assert.equal(await p.inputValue("#draft"),"");assert.equal(detailReads,1);
+ assert.match(await panel.textContent(),/Start/);assert.equal(await panel.getByRole("button",{name:"Preview",exact:true}).count(),1);
+ assert.deepEqual(posts,[]);
+});

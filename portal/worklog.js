@@ -41,22 +41,30 @@ function browser({root,api,name,openChat,current,changed}){
   function action(caption,run,key,cls){
     const b=button(caption,run,cls);b.dataset.workControl=key;return b;
   }
-  function position(box,at,focusPage){
+  function inView(el){
+    const r=el.getBoundingClientRect(),area=embedded?{top:0,bottom:innerHeight}:root.getBoundingClientRect();
+    return r.height>0&&r.top>=Math.max(0,area.top)&&r.bottom<=Math.min(innerHeight,area.bottom);
+  }
+  function focusControl(el,reveal){
+    el.focus({preventScroll:true});
+    if(reveal)el.scrollIntoView({block:"nearest",behavior:"instant"});
+  }
+  function position(box,at,focusPage,reveal=true){
     if(!root.getClientRects().length)return;
     const row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation,[data-work-control]")).find(el=>
       at.key?el.dataset.key===at.key:at.source?el.dataset.source===at.source:at.action&&el.dataset.workControl===at.action);
     if(row){
-      scroller.scrollTop+=offset(row)-at.y;
+      if(reveal)scroller.scrollTop+=offset(row)-at.y;
       row.focus({preventScroll:true});
       const y=offset(row),height=embedded?innerHeight:root.clientHeight;
-      if(y>=height||y+row.offsetHeight<=0)row.scrollIntoView({block:"nearest",behavior:"instant"});
+      if(reveal&&(y>=height||y+row.offsetHeight<=0))row.scrollIntoView({block:"nearest",behavior:"instant"});
       return;
     }
     if(at?.action){
       // Removed or changed controls are not interchangeable. Keep one safe
       // way to continue reading rather than selecting another action.
       const safe=box.querySelector(".task-refresh");
-      if(safe){safe.focus({preventScroll:true});safe.scrollIntoView({block:"nearest",behavior:"instant"});}
+      if(safe)focusControl(safe,reveal);
       return;
     }
     if(embedded){
@@ -284,18 +292,26 @@ function browser({root,api,name,openChat,current,changed}){
       else list(box,data);
       const top=root.scrollTop,focus=document.activeElement;
       const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focus):null;
+      // Recover Retry, Tasks or Back without revealing deliberately offscreen
+      // focus from the failed view. Explicit navigation keeps its usual reveal.
+      const reveal=!active||!signature.startsWith("error:")||inView(focus);
       root.replaceChildren(box);
       if(quiet&&!active){
         root.scrollTop=top;
-      }else if(!firstIndex&&(quiet||focus===origin||focus===document.body))position(box,active||at,focusPage);
+      }else if(!firstIndex&&(quiet||focus===origin||focus===document.body))position(box,active||at,focusPage,reveal);
       signature=mark;
     }catch(e){
       if(valid()){
-        signature="";
-        root.replaceChildren(node("p","task-caption",e.status?e.message:"Couldn’t refresh this view."),
-          button("Retry",()=>load(next,false,at)),
-          next.parent?backButton(next):button("Tasks",()=>{selection=null;load(home());}));
-        if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,focusPage);
+        const message=e.status?e.message:"Couldn’t refresh this view.",mark="error:"+message;
+        if(quiet&&previous===page&&signature===mark)return;
+        signature=mark;
+        const focus=document.activeElement,owned=quiet&&root.contains(focus),reveal=owned&&inView(focus);
+        const retry=action("Retry",()=>load(next,false,at),"retry");
+        const back=next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
+        const actions=node("div","buttons task-error-actions");actions.append(retry,back);
+        root.replaceChildren(node("p","task-caption",message),actions);
+        if(owned)focusControl(focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);
+        else if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,focusPage);
       }
     }finally{
       if(valid()){busy=false;root.removeAttribute("aria-busy");}

@@ -799,6 +799,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-choose,.task-kicker{font-size:12px;color:var(--mint)}
 .task-caption,.task-empty,.task-warning{margin:12px 0;font-size:13px}
 .task-warning{color:#ffd4a5}
+@media(any-pointer:coarse){.task-error-actions>button{min-height:44px;min-width:44px}}
 .task-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px;container:task-facts / inline-size}
 .task-facts dt{color:var(--muted)}
 .task-facts dd{margin:0}

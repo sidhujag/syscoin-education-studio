@@ -106,8 +106,8 @@ def status(db,agent,run):
 
 
 def hold(db,agent,run,reason,*,expired=None):
-    """Retire an idle exact assignment, without touching its execution receipts."""
-    return _hold(db,agent.actor,run and run.get("work_offer"),reason,expired=expired)
+    """Retire an idle exact assignment, including a now-settled unknown step."""
+    return _hold(db,agent.actor,run and run.get("work_offer"),reason,expired=expired,settled=True)
 
 
 def _settled_unknown(db,actor,goal):

@@ -1437,12 +1437,15 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[320,260,2],[320,261,
   await directory();await find();const row=pick("The first release");await row.waitFor();await row.focus();await p.keyboard.press("Enter");
   const reading=panel.locator(".ap-reading"),pane=panel.locator(".ap-scroll"),open=button("Open in Knowledge");
   await reading.waitFor();
-  if(scale===2)await panel.evaluate(()=>{
+  if(scale===2)await panel.evaluate(forceWrap=>{
     const selectors=[".ap-panel",".ap-panel .ap-heading",".ap-panel .ap-title",".ap-panel .ap-kind",".ap-panel .ap-reading",".ap-panel .ap-btn.ap-primary"];
     const sizes=selectors.map(s=>[s,parseFloat(getComputedStyle(document.querySelector(s)).fontSize)]);
     const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
     for(const [s,size] of sizes)sheet.insertRule(s+"{font-size:"+2*size+"px!important}",sheet.cssRules.length);
-  });
+    // System font metrics vary by platform; force the compact enlarged action
+    // to genuinely wrap rather than relying on its default font near the boundary.
+    if(forceWrap)sheet.insertRule(".ap-panel .ap-btn.ap-primary{font-family:monospace!important;letter-spacing:.12em!important}",sheet.cssRules.length);
+  },width===320);
   for(let i=0;i<10&&!await pane.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
   assert.ok(await pane.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
   await p.keyboard.press("End");

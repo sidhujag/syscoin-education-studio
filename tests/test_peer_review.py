@@ -459,6 +459,8 @@ class Review(TestCase):
                 batch=sum("WITH pairs(actor,resource,binding)" in sql for sql in statements)
                 scalar=sum("FROM org_peer_use WHERE id=coalesce(" in sql for sql in statements)
                 self.assertEqual((batch,scalar),(1,0) if "current" in present else (0,3))
+                heads=sum("org_peer_use_latest" in sql and "LIMIT 16" in sql for sql in statements)
+                self.assertEqual(heads,3 if "latest" in present else 0)
                 self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
                 resources._install(db)
 

@@ -279,11 +279,12 @@ def _current_overview(db, view, members):
             (SELECT 1 FROM json_each(supervisors) WHERE key=:manager AND value=:key)"""
     # Preserve the exact bounded ID-head seek and time/clock correction
     # fallback for each current actor/category binding.
-    head = (f"""(SELECT id FROM (
+    head = (f"""SELECT id FROM (
         SELECT id,at,supervisors FROM org_peer_use INDEXED BY org_peer_use_latest
         WHERE {match} ORDER BY id DESC LIMIT 16)
-        WHERE {current} ORDER BY id DESC LIMIT 1)""" if "org_peer_use_latest" in indexes else "NULL")
-    selected = f"coalesce({head},(SELECT max(id) FROM org_peer_use{seek} WHERE {match} AND {current}))"
+        WHERE {current} ORDER BY id DESC LIMIT 1""" if "org_peer_use_latest" in indexes else "")
+    candidate = ("("+head+")" if head else "NULL") if indexed else ":head"
+    selected = f"coalesce({candidate},(SELECT max(id) FROM org_peer_use{seek} WHERE {match} AND {current}))"
 
     def pairs():
         for member in members:
@@ -305,9 +306,10 @@ def _current_overview(db, view, members):
         args = dict(after=view.now-86400,now=view.now,manager=view.actor,key=manager.key)
         if not indexed:
             actor,resource,binding,_ = batch[0]
+            args.update(actor=actor,resource=resource,binding=binding)
+            hit = db.execute(head,args).fetchone() if head else None
             candidates = db.execute(f"""SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors
-                FROM org_peer_use WHERE id={selected}""",
-                dict(args,actor=actor,resource=resource,binding=binding))
+                FROM org_peer_use WHERE id={selected}""",dict(args,head=hit[0] if hit else None))
         else:
             candidates = db.execute(f"""WITH pairs(actor,resource,binding) AS (
                 SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]')

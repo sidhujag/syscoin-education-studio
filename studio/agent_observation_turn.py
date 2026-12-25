@@ -14,6 +14,7 @@ _CALL_CHANNELS={"studio_calls":"Studio call","meet_calls":"Meet"}
 OBJECTIVE="Consider your own pending local observations and decide what to retain. Leave others pending."
 _MAX_ITEMS=20
 _MAX_BYTES=8000
+BUDGET_REASON="The exact local observation page exceeds its original spend allowance; smaller pages may still fit."
 
 
 def sources(spec):
@@ -319,10 +320,41 @@ def _pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         yield page()
 
 
+def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
+    """Split an exact page only after a confirmed, zero-dispatch size hold.
+
+    The original approval, scope and receipt-bound item pins do not change.
+    Reopening the same page uses the same partition, and a single item which
+    cannot fit remains pending rather than hiding later independent items.
+    """
+    from . import agent_iterative as loop
+    saved=loop._standing(db)
+    placement=scope(db)
+    oversized=set()
+    if saved and placement:
+        oversized={row[0] for row in db.execute("""SELECT json_extract(l.config,'$.attention_page')
+            FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
+            WHERE json_extract(l.config,'$.local_attention')=1
+              AND json_extract(l.config,'$.standing')=?
+              AND json_extract(l.config,'$.attention_scope')=?
+              AND g.state='help' AND g.step=0 AND g.reason=?""",
+            (saved["generation"],agent_store.encode(list(placement)),BUDGET_REASON))}
+    def split(page):
+        items=page["items"]
+        if len(items)>1 and agent_store.digest(pin(page)) in oversized:
+            middle=len(items)//2
+            yield from split(dict(page,items=items[:middle]))
+            yield from split(dict(page,items=items[middle:]))
+        else:
+            yield page
+    for page in _pages(db,agent,config,byte_limit=byte_limit):
+        yield from split(page)
+
+
 def offer(db,agent,config,*,byte_limit=_MAX_BYTES):
     """Resolve only the exact page chosen for this private attention goal."""
     wanted=config.get("attention_page")
-    return next((page for page in _pages(db,agent,config,byte_limit=byte_limit)
+    return next((page for page in _affordable_pages(db,agent,config,byte_limit=byte_limit)
                  if wanted==agent_store.digest(pin(page))),None)
 
 
@@ -576,7 +608,7 @@ def plan(db,agent,route,generation):
         if not retired or not receipt or receipt["state"] not in ("completed","failed"):
             return None
     # Unconsidered exact pages remain available, across the durable mixed inbox.
-    for page in _pages(db,agent,base):
+    for page in _affordable_pages(db,agent,base):
         fingerprint=agent_store.digest(pin(page))
         if db.execute(prior+"json_extract(l.config,'$.attention_page')=?",(*keys,fingerprint)).fetchone():
             continue
@@ -641,7 +673,7 @@ def wake(agent):
         # money available. The exact final input and reservation are checked
         # again at dispatch; no speculative provider call is made here.
         option=ai.choose(db,agent.actor,route=route,effort=base["effort"],context="private",
-                         now=agent_local.now(),for_decision=True,input_bound=1,output_limit=1)
+                         now=agent_local.now(),for_decision=True,input_bound=1)
         if not option["available"] or option["reserve_micros"]>base["budget_micros"]:
             return "idle"
         if not (pending:=plan(db,agent,route,generation)):

@@ -336,7 +336,8 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
     if(retired||!owner()||tools.busy()||tools.hasDraft())return false;
     if(conversation()===key)return !busy;
     if(busy&&key.startsWith("decision:"))return false;
-    if(switchReason()||chat.hasDraft()||profileEdits()||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")){
+    if(switchReason()||profileEdits()||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")||
+       chat.hasDraft()&&(!(key.startsWith("dm:")||key.startsWith("group:"))||!parkPlain())){
       if($("detail").open)text("receipt","New message in your inbox. Finish here to open it.");
       return false;
     }

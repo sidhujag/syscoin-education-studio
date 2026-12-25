@@ -28890,3 +28890,45 @@ for(const [width,height] of [[320,340],[568,300],[1180,340]])test("Inbox identit
   await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
   assert.match(await p.innerText("#messages"),new RegExp("Private note for "+ids[1]));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["direct","channel","changed channel","quote","mention","attachment","decision"])test("Inbox navigation · exact draft guard "+mode+" at "+width,async t=>{
+  const {p,start,handlers,posts,rail,aster,channel}=await chatDesk(t,width);
+  const group=mode==="changed channel"||mode==="mention",toChannel=mode==="channel",decision=mode==="decision";
+  const thread=toChannel?"group:7":decision?"decision:10":"dm:eng",source=group?channel:aster;
+  const blocked=["quote","mention","attachment","decision"].includes(mode);
+  handlers.inbox=()=>({unread:1,latest:[{thread,id:99,kind:toChannel?"mention":decision?"decision":"dm",sender:"eng",title:toChannel?"Wallet beta":decision?"Review the evidence":"",count:1}]});
+  handlers.seen=body=>body;
+  if(mode==="attachment"){
+    handlers.snapshot().members[0].independent=true;
+    const read=handlers.messages;handlers.messages=member=>({...read(member),media_previews:member==="coordinator"});
+  }
+  await start();await p.click(source);await p.waitForSelector("#messages article");
+  if(mode==="quote")await p.locator("#messages article .reply-action").first().click();
+  if(mode==="attachment"){await pasteMedia(p,false);await p.waitForSelector(".thumb img[src]");}
+  const draft=mode==="mention"?"@Sam review the current evidence":"Keep this exact unfinished draft.";
+  await p.fill("#draft",draft);await p.locator("#draft").evaluate(el=>el.setSelectionRange(5,16));
+  await rail();await p.click("#rail-inbox");
+  const row=p.locator('#inbox-items [data-thread="'+thread+'"]');
+  if(width===320)await row.tap();else{await row.focus();await p.keyboard.press("Enter");}
+  if(blocked){
+    assert.match(await p.textContent("#inbox-hint"),/Finish the current conversation/);
+    assert.equal(await p.textContent("#person"),group?"Wallet beta":"Aster");
+    await p.click("#inbox-close");
+    if(width===320&&await p.isVisible("#rail-close"))await p.click("#rail-close");
+    assert.equal(await p.inputValue("#draft"),draft);
+    if(mode==="quote")assert.ok(await p.isVisible("#quote"));
+    if(mode==="attachment")assert.ok(await p.isVisible("#attachments"));
+  }else{
+    await p.waitForSelector("#messages:has-text('"+(toChannel?"Test on Android":"Hello from eng")+"')");
+    assert.ok(await p.isHidden("#chat-inbox"));assert.equal(await p.inputValue("#draft"),"");
+    if(mode==="changed channel"){const g=handlers.conversation("group:7").group;g.revision++;g.members.push("coordinator");}
+    // Return by the ordinary rail. The parked draft belongs to the original
+    // exact thread, not the just-opened recipient or a replacement audience.
+    await rail();await p.click(source);await p.waitForSelector("#messages:has-text('"+(group?"Test on Android":"Hello from coordinator")+"')");
+    assert.deepEqual(await p.locator("#draft").evaluate(el=>({value:el.value,range:[el.selectionStart,el.selectionEnd]})),{value:draft,range:[5,16]});
+    if(mode==="changed channel"){
+      await p.waitForSelector("#audience:visible");assert.ok(await p.isDisabled("#post"));assert.match(await p.textContent("#receipt"),/Membership changed/);
+    }
+  }
+  assert.deepEqual(posts,[]);
+});

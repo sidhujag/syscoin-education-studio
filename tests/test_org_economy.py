@@ -218,21 +218,23 @@ class Economy(TestCase):
             self.assertEqual(store.settings(db)["budget"],4)
             self.assertEqual(org_turn_history.allowance(db,NOW)["calls"],0)
 
-    def test_agent_offer_adoption_grant_and_scope(self):
+    def test_archived_adoption_receipt_grant_and_scope(self):
         with store.database(self.path,write=True) as db:
             trial = run(db,self.old)
-            def choose(actor,action,ident,objective=""):
-                who = store.member(db,actor)
-                context,schema = {},{"properties":{}}
-                eco.offer(db,who,context,schema,NOW)
-                self.assertNotIn("inputs",json.dumps(context))
-                proposal = dict(action=action,id=ident,objective=objective,reason="A useful checked result.",replace=0)
-                return eco.apply(db,who,context,{"economy":proposal},NOW)
-            self.assertIn("Adopted",choose("rpc","adopt",trial,"max"))
-            self.assertIn("held",choose("auxpow","allocate",1))
-            self.assertIn("allocated",choose("coordinator","allocate",1))
-            self.assertIn("withdrawn",choose("rpc","withdraw",1))
-            self.assertEqual(eco.offer(db,store.member(db,"rpc"),dict(simulation=True),{},NOW),"")
+            db.execute("INSERT INTO org_reading(member_id) VALUES('rpc')")
+            with self.assertRaises(ValueError):
+                eco.adopt(db,"rpc",NOW,trial,"max","Simulated participant.")
+            db.execute("DELETE FROM org_reading WHERE member_id='rpc'")
+            receipt = eco.adopt(db,"rpc",NOW,trial,"max","A useful checked result.")
+            self.assertEqual(receipt["outcome"],"adopted")
+            self.assertNotIn('"inputs"',json.dumps([receipt,eco.overview(db,NOW),eco.recent(db,"rpc",NOW)]))
+            with self.assertRaises(ValueError):
+                eco.allocate(db,"auxpow",NOW,receipt["id"],"Not the coordinator.",revision=eco.revision(db))
+            grant=allocate(db,receipt)
+            self.assertEqual([r["id"] for r in eco.overview(db,NOW)["allocations"]],[grant])
+            withdrawn=eco.withdraw(db,"rpc",NOW,receipt["id"],"No longer useful.")
+            self.assertEqual(withdrawn["status"],"withdrawn")
+            self.assertFalse(eco.overview(db,NOW)["allocations"])
 
     def test_restored_tool_keeps_its_reputation_but_needs_a_new_grant(self):
         with store.database(self.path,write=True) as db,patch.object(checks,"_timed",clock):
@@ -261,15 +263,26 @@ class Economy(TestCase):
             self.assertEqual(len(eco.evidence(db,NOW)),2)
 
     def test_forged_fields_cannot_supply_costs_or_claims(self):
+        from studio import cloud_learning, organization
         with store.database(self.path,write=True) as db:
             trial = run(db,self.old)
-            who = store.member(db,"rpc")
-            context = {}
-            eco.offer(db,who,context,{"properties":{}},NOW)
-            forged = dict(action="adopt",id=trial,objective="max",replace=0,reason="A use.",
-                          cents=0,passed=10,saved_percent=100)
-            self.assertIn("held",eco.apply(db,who,context,{"economy":forged},NOW))
+            forged = dict(action="economy",id=trial,objective="max",replace=0,reason="A use.",
+                          cents=0,passed=10,saved_percent=100,request_id="forged-credit")
+            count=db.execute("SELECT count(*) FROM org_receipts").fetchone()[0]
+            # No live owner action dispatches a retired model credit choice.
+            with self.assertRaisesRegex(ValueError,"Choose one owner decision"):
+                cloud_learning.decide(db,NOW,forged)
+            with self.assertRaisesRegex(ValueError,"Unknown owner action"):
+                organization._modify(db,store.settings(db),forged,NOW)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_receipts").fetchone()[0],count)
             self.assertFalse(eco.evidence(db,NOW))
+            # Historical offline measurement derives its proof and cost
+            # from the exact run, not arbitrary reported fields.
+            result=eco.adopt(db,"rpc",NOW,trial,"max","A useful checked result.")
+            self.assertEqual(result["passed"],6)
+            self.assertEqual(result["checks"],6)
+            self.assertIsNone(result["saved_cents"])
+            self.assertIsNone(result["saved_percent"])
 
     def benchmark(self,db,at,turn_id):
         from studio import org_compute, org_fleet
@@ -303,7 +316,9 @@ class Economy(TestCase):
         with store.database(self.path,write=True) as db:
             fresh=self.benchmark(db,NOW+60,2)
             trial=run(db,ident,now=NOW+62,refs=[str(fresh)])
-            self.assertEqual([r["trial_id"] for r in eco._uses(db,"rpc")],[trial])
+            current=skills.trial(db,"rpc",trial)
+            self.assertTrue(current["active"])
+            self.assertEqual(current["refs"],[str(fresh)])
             with self.assertRaises(ValueError):
                 eco.adopt(db,"rpc",NOW+63,trial,"mean","Different objective.")
             restored=eco.adopt(db,"rpc",NOW+63,trial,"max","A new batch.")
@@ -331,7 +346,8 @@ class Economy(TestCase):
             skills.adopt(db,"engineering-team",NOW+5,ident,2,"promote","Independent review.")
             second=self.benchmark(db,NOW+60,2)
             skills.call(db,"rpc",NOW+62,ident,2,[str(second)])
-            use,=eco._uses(db,"rpc")
+            use=next(r for r in skills.recent(db,"rpc",NOW+62) if r["phase"]=="run" and r["revision"]==2)
+            self.assertEqual(skills.trial(db,"rpc",use["trial_id"])["refs"],[str(second)])
             v2=eco.adopt(db,"rpc",NOW+63,use["trial_id"],"max","New measurement.")
             self.assertTrue(v2["earned"])
             skills.adopt(db,"engineering-team",NOW+65,ident,2,"rollback","Restore the prior version.")

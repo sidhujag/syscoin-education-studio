@@ -59,8 +59,48 @@ class DirectorySnapshot:
 
         original=read()
         self.assertTrue(all(len(row["management_chain"])==15 for row in original))
+
+        def pressure():
+            with org_store.database(t.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                version=db.execute("PRAGMA schema_version").fetchone()[0]
+                work=[]
+                # ANALYZE can load retained planner statistics on the first
+                # statement of a fresh connection. Measure both cold and
+                # repeated lookup, without changing the reader or its schema.
+                for _ in range(2):
+                    trace,ticks=[],[]
+                    db.set_trace_callback(trace.append)
+                    db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                    try:
+                        self.assertEqual(org_directory.lookup(db,"Evidence auditor"),original)
+                    finally:
+                        db.set_trace_callback(None)
+                        db.set_progress_handler(None,0)
+                    self.assertEqual(len(trace),1)
+                    work.append(len(ticks))
+                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],version)
+                return work
+        baseline=pressure()
+        with t.db() as db:
+            # Former identities may share a role with live auditors, but
+            # neither their names nor their lineage enter the current lookup.
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                personality,interests,active,created_at,retired_at)
+                VALUES(?,?,'engineering','staff',?,'Evidence auditor','Global','','',0,1,2)""",
+                ((f"old-auditor-{i}",manager,f"Former auditor {i:05d}") for i in range(12000)))
+        fresh=pressure()
+        for work,small in zip(fresh,baseline):
+            self.assertLessEqual(work,small+2)
+        with t.db() as db:
+            db.execute("ANALYZE")
+        analyzed=pressure()
+        self.assertLessEqual(analyzed[1],baseline[1]+2)
         with t.db() as db:
             db.execute("DROP INDEX org_active_role")
+        indexless=pressure()
+        for indexed,unindexed in zip(analyzed,indexless):
+            self.assertLess(indexed*4,unindexed)
         self.assertEqual(read(),original)
         # A later current signed move must be reflected in the next read.
         founder=agent_peers.Client(t.agent,t.exchange)

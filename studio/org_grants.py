@@ -135,6 +135,11 @@ def find(db, now, actor, action, target):
         path = _path(db, actor)
     except ValueError:
         return None
+    return _find_on_path(db, now, actor, action, target, path)
+
+
+def _find_on_path(db, now, actor, action, target, path):
+    """Exact grant lookup after validating this actor's current reporting path."""
     row = db.execute("""SELECT g.* FROM org_grant_members m JOIN org_grants g ON m.grant_id=g.id
         WHERE m.member=? AND m.path=? AND g.action=? AND g.target=? AND g.status='active'
         AND g.created_at<=? AND ?<g.expires_at""", (actor, path, action, target, now, now)).fetchone()

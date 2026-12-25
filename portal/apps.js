@@ -601,20 +601,21 @@ export function createApps(host){
     view?.responseDraft?.draft.clear();
     if(view)delete view.responseDraft;
   }
-  function stopMatchFocus(){matchFocus?.abort();matchFocus=null;}
-  function watchMatchFocus(control){
+  function stopMatchFocus(){matchFocus?.finish();}
+  function watchMatchFocus(control,allowed=true){
     stopMatchFocus();
-    const guard=matchFocus=new AbortController(),prior=document.activeElement;
-    let owned=prior===control||prior===document.body||prior===host.root;
+    const guard=new AbortController(),prior=document.activeElement;
+    let owned=allowed&&(prior===control||prior===document.body||prior===host.root);
     const abandon=()=>{owned=false;};
     if(owned){
       prior?.addEventListener("blur",abandon,{once:true,signal:guard.signal});
       document.addEventListener("focusin",e=>{if(e.target!==prior)abandon();},{signal:guard.signal});
     }
-    return {
+    const opening={
       owned:()=>owned&&!guard.signal.aborted&&document.activeElement===prior,
-      finish:()=>{if(matchFocus===guard)stopMatchFocus();else guard.abort();}
+      finish:()=>{guard.abort();if(matchFocus===opening)matchFocus=null;}
     };
+    return matchFocus=opening;
   }
   function close(){
     if(!stack.length)return;
@@ -840,6 +841,13 @@ export function createApps(host){
     if(reloadSearch?.())return;
     if(main.childElementCount)remember();
     delete v.result;delete v.viewStamp;
+    if(v.kind==="match"&&matchFocus){
+      const follow=matchFocus.owned();
+      // Reauthorize the exact opening under the new access revision, but a
+      // background refresh does not make a previously abandoned focus owned.
+      if(v.openNative)v.matchFollow=follow;
+      return retainMatchFocus(follow,focus=>paint(true,focus));
+    }
     paint(true);
   }
   function manageControl(allowed){
@@ -1428,19 +1436,24 @@ export function createApps(host){
     contactChecks.set(direct,check);
     return [direct,info];
   }
-  function resolvedMatch(view,opening){
-    const prior=document.activeElement,follow=opening.owned(),inside=frame.contains(prior);
+  function retainMatchFocus(follow,render){
+    const prior=document.activeElement,inside=frame.contains(prior);
     // A newer toolbar choice has the same action on the freshly authorized
     // view. Do not move to its heading merely because the old node is gone.
     const control=prior===top.firstElementChild?"back":prior===top.lastElementChild?"close":
       prior?.matches(".ap-size")?"size":null;
-    host.rememberApp?.(view.app);
-    push(view,true,follow);
+    render(follow);
     if(!follow&&inside&&!prior.isConnected&&[document.body,host.root].includes(document.activeElement)){
       const target=control==="back"?top.firstElementChild:control==="close"?top.lastElementChild:
         top.querySelector(control==="size"?".ap-size":".ap-heading");
       target?.focus({preventScroll:true});
     }
+  }
+  function resolvedMatch(view,opening){
+    retainMatchFocus(opening.owned(),focus=>{
+      host.rememberApp?.(view.app);
+      push(view,true,focus);
+    });
   }
   async function openMatch(hit,token,opening){
     const {kind,id}=hit,changed=changedMatch;
@@ -1462,8 +1475,8 @@ export function createApps(host){
     const tool={name,version,title:toolTitle,effect,fresh};
     resolvedMatch({kind:"tool",title:app.name,app,tool,prepared:item},opening);
   }
-  async function matchPage({ref,openNative},token){
-    const {kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
+  async function matchPage(v,token){
+    const {ref,openNative}=v,{kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
     function action(title,go){
       const info=status(),open=button(title,async()=>{
         if(!live(token)||open.disabled)return;
@@ -1510,7 +1523,8 @@ export function createApps(host){
       return;
     }
     if(openNative){
-      const opening=watchMatchFocus(top.querySelector(".ap-heading"));
+      const opening=watchMatchFocus(top.querySelector(".ap-heading"),v.matchFollow);
+      delete v.matchFollow;
       try{
         const hit=await exact();
         if(!live(token))return;

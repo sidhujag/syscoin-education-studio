@@ -16,8 +16,8 @@ _TASK_PAGE = 40
 def _members(db):
     if org_founder.pending(db):
         return {}
-    return {row["id"]:dict(row) for row in db.execute("""SELECT id,name,role FROM org_members m
-        WHERE active AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)
+    return {row["id"]:dict(row) for row in db.execute("""SELECT id,name,role FROM org_members m INDEXED BY org_active_role
+        WHERE active=1 AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)
         ORDER BY m.rowid""")}
 
 

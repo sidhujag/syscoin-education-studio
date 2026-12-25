@@ -1395,6 +1395,70 @@ class Scenarios:
         self.assertIn(dm,[r["id"] for r in items])
         self.assertNotIn(group,[r["id"] for r in items])
 
+    def test_communication_scope_ignores_retired_roster_history(self):
+        from studio import org_agent_history, org_peer_access
+        actor=self.ids["Bob"]
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.ada.chat.post(self.ada.chat.get(room),"Shared result.",operation="bounded-replay")
+        with self.team.db() as db:
+            store.event(db,self.team.now,"owner","message","Question","Check today?",peer=actor,notify=True)
+
+        def read(db):
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(actor,)).fetchone()
+            def measured():
+                scope=org_peer_access.Scope(db,self.team.now,actor,read_only=True)
+                return ([scope.seat(member) for member in self.ids.values()],
+                        org_agent_history.events(db,self.team.now,applicant,dict(after=0,limit=20)))
+            measured()
+            ticks=[]
+            db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+            try:
+                result=measured()
+            finally:
+                db.set_progress_handler(None,0)
+            broad=org_peer_access.Scope(db,self.team.now,None,owner=True)
+            self.assertEqual(result[0],[broad.seat(member) for member in self.ids.values()])
+            return result,len(ticks)
+
+        expected_events=self.bob.events(after=0)
+        expected_contacts=self.bob.chat.contacts()
+        with self.team.db() as db:
+            initial,baseline=read(db)
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+                ((f"archive-scope-{i}",self.ids["Ada"],f"Archived member {i}") for i in range(12000)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'placed',?,?,?,1)""",
+                ((self.team.batch,f"archive-scope-{i}",f"ref-scope-{i}","old") for i in range(12000)))
+            db.executemany("INSERT INTO org_peer_positions VALUES(?,1)",
+                ((f"archive-scope-{i}",) for i in range(12000)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",
+                ((f"archive-scope-{i}",) for i in range(12000)))
+            current,work=read(db)
+            self.assertEqual(current,initial)
+            self.assertLessEqual(work,baseline+20)
+            # Placement offers still bind the original full revision map.
+            broad=org_peer_access.Scope(db,self.team.now,None,owner=True)
+            self.assertEqual(broad._changes["archive-scope-11999"],1)
+            # The latest application is authoritative even when an older
+            # application was placed. Neither scope may revive its seat.
+            db.execute("SAVEPOINT superseded_scope")
+            db.execute("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(?,'left',?,'superseded-scope-ref','old',1)""",(self.team.batch,self.ids["Cam"]))
+            self.assertIsNone(org_peer_access.Scope(db,self.team.now,actor,read_only=True).seat(self.ids["Cam"]))
+            self.assertIsNone(org_peer_access.Scope(db,self.team.now,None,owner=True).seat(self.ids["Cam"]))
+            db.execute("ROLLBACK TO superseded_scope")
+            db.execute("RELEASE superseded_scope")
+        self.assertEqual(self.bob.events(after=0),expected_events)
+        self.assertEqual(self.bob.chat.contacts(),expected_contacts)
+        self.team.share(False)
+        self.assertEqual(self.bob.events(after=0)["events"],expected_events["events"])
+        self.restart_workspace()
+        cold=sdk.Client(self.bob.path,self.team.exchange)
+        self.assertEqual(cold.events(after=0)["events"],expected_events["events"])
+
     def test_mixed_signed_events_lost_reply_and_exact_typed_local_copy(self):
         from studio import agent_messages
         room=self.create()

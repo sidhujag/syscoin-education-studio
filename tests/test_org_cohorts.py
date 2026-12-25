@@ -1,7 +1,7 @@
 """Opt-in two-week comparisons. Synthetic participants, a fake clock and no service calls."""
 from unittest import TestCase
 
-from studio import cloud_learning, model, org_experiments as experiments, org_learning as studies
+from studio import cloud_learning, org_learning as studies
 from studio import org_store as store
 from tests import test_org_experiments as agents, test_org_learning as learning
 from tests import seeded_roster
@@ -19,19 +19,19 @@ class CohortTiming(TestCase):
         f.now+=7*store.DAY
         self.project=f.invite(self.people[0],baseline=previous)
         with store.database(f.path,write=True) as db:
-            experiments.install(db)
+            studies.install(db)
             db.execute("UPDATE org_control SET enabled=1")
 
     def choices(self):
+        # The actual per-measure observation boundary, not a model menu.
         with store.database(self.f.path) as db:
-            return {m for p in experiments._subjects(db,self.f.now)
-                    if p["subject"]==self.project for m in p["metrics"]}
+            evidence=studies._evidence(db,self.f.now,new_cohort=True)
+            return {metric for metric in studies.METRICS
+                    if not evidence.get((self.project,metric),{}).get("withdrawn")
+                    and not studies.measurement_started(evidence.get((self.project,metric)))}
 
-    def test_discovery_limit_counts_eligible_cohorts_only(self):
+    def test_exact_cohort_proposal_is_independent_of_unrelated_older_observations(self):
         f=self.f
-        actor="community-spanish"
-        with store.database(f.path) as db:
-            earlier=agents.packet(db,f.now,actor)[0]
         for person in self.control:
             f.now+=1
             f.invite(person,baseline=self.baseline)
@@ -39,23 +39,13 @@ class CohortTiming(TestCase):
             f.submit(person,"attempt")
             f.submit(person,"question",body="Which network should I choose?")
         seeded_roster.init(f.path,f.now)
+        design=dict(agents.DESIGN,source="community",subject=self.project)
+        for key in ("baseline","baseline_ref","direction"):
+            del design[key]
         with store.database(f.path,write=True) as db:
-            for member in (actor,"coordinator"):
-                info=agents.packet(db,f.now,member)[0]["experiments"]
-                self.assertEqual([p["subject"] for p in info["cohorts"]],[self.project])
-            design=dict(agents.DESIGN,source="community",subject=self.project)
-            for key in ("baseline","baseline_ref","direction"):
-                del design[key]
-            result=experiments.apply(db,store.member(db,actor),f.now,earlier,dict(study=design))
-            self.assertIn("recorded",result)
-        newest=[]
-        for person in self.control:
-            f.now+=1
-            newest.append(f.invite(person,baseline=self.baseline))
-        with store.database(f.path) as db:
-            self.assertEqual([p["subject"] for p in experiments._subjects(db,f.now)],newest[::-1])
-            named=experiments._subjects(db,f.now,self.project)
-            self.assertEqual([p["subject"] for p in named],[self.project,*newest[:0:-1]])
+            row=studies.act(db,f.now,"community-spanish",design)
+            self.assertEqual(row["subject"],self.project)
+            self.assertFalse(row["registration_closed"])
 
     def test_consent_is_not_an_attempt_but_a_pending_attempt_closes_registration(self):
         f=self.f
@@ -85,43 +75,32 @@ class CohortTiming(TestCase):
             self.assertEqual(final["status"],"inconclusive")
             self.assertEqual((final["observed"]["missing"],final["observed"]["denominator"]),(1,0))
 
-    def test_start_offer_survives_join_only_and_expires_on_first_attempt(self):
+    def test_start_registration_survives_join_only_and_closes_on_first_attempt(self):
         f=self.f
         leader="spanish-examples"
         design=dict(agents.DESIGN,source="community",subject=self.project)
         for field in ("baseline","baseline_ref","direction"):
             del design[field]
         with store.database(f.path,write=True) as db:
-            ctx,schema,_=agents.packet(db,f.now,leader)
-            self.assertTrue(model._matches({"study":design},schema))
-            self.assertIn("recorded",experiments.apply(db,store.member(db,leader),f.now,ctx,{"study":design}))
-            ctx=agents.packet(db,f.now,leader)[0]
-            start=dict(action="start",reviewers=ctx["experiments"]["task"]["candidates"][:1])
+            row=studies.act(db,f.now,leader,design)
         f.submit(self.people[0],"join",consent=True)
         with store.database(f.path) as db:
-            self.assertTrue(experiments.current(db,f.now,ctx))
-            self.assertEqual(experiments.due(db,f.now),{leader})
+            self.assertFalse(studies.get(db,f.now,row["id"])["registration_closed"])
         f.submit(self.people[0],"attempt")
         with store.database(f.path,write=True) as db:
-            self.assertFalse(experiments.current(db,f.now,ctx))
-            self.assertFalse(experiments.due(db,f.now))
-            self.assertIn("held",experiments.apply(db,store.member(db,leader),f.now,ctx,{"study":start}))
-            self.assertIsNone(studies.get(db,f.now,1)["started"])
+            current=studies.get(db,f.now,row["id"])
+            self.assertTrue(current["registration_closed"])
+            # Explicit descriptive tracking may start; it cannot acquire the
+            # predeclared status or outcome credit after the first attempt.
+            started=studies.act(db,f.now,leader,dict(action="start",id=current["id"],revision=current["revision"],reviewers=["protocol-research"]))
+            self.assertFalse(started["predeclared"])
+        f.now=started["end"]
+        self.assertFalse(self.read(started)["verified"])
 
-    def test_pending_attempt_between_offer_and_proposal_holds_exactly_that_measure(self):
+    def test_pending_attempt_closes_exactly_that_measure(self):
         f=self.f
-        actor="spanish-examples"
-        design=dict(agents.DESIGN,source="community",subject=self.project)
-        for field in ("baseline","baseline_ref","direction"):
-            del design[field]
-        with store.database(f.path) as db:
-            packet,schema,_=agents.packet(db,f.now,actor)
-            self.assertTrue(model._matches({"study":design},schema))
         f.submit(self.people[0],"join",consent=True)
         f.submit(self.people[0],"attempt")
-        with store.database(f.path,write=True) as db:
-            self.assertIn("held",experiments.apply(db,store.member(db,actor),f.now,packet,{"study":design}))
-            self.assertFalse(studies.view(db,f.now))
         self.assertEqual(self.choices(),{"question_resolution","repeat_questions"})
         f.submit(self.people[0],"withdraw")
         self.assertFalse(self.choices())
@@ -222,7 +201,6 @@ class CohortTiming(TestCase):
         self.assertFalse(stopped["verified"])
         self.assertIsNone(stopped["cost_per_success_micros"])
         with store.database(self.f.path) as db:
-            self.assertFalse(experiments.due(db,self.f.now))
             self.assertFalse(studies.lessons(db,self.f.now))
 
     def test_old_review_without_cost_table_and_competing_final_receipts(self):
@@ -264,9 +242,8 @@ class CohortTiming(TestCase):
         self.assertTrue(latest["contested"])
         self.assertFalse(latest["verified"])
         with store.database(self.f.path) as db:
-            self.assertEqual(experiments.due(db,self.f.now),{"coordinator"})
-            context=agents.packet(db,self.f.now,"coordinator")[0]
-            self.assertEqual(context["experiments"]["task"]["dissent"],
+            current=studies.get(db,self.f.now,latest["id"],"coordinator")
+            self.assertEqual([v["reason"] for v in current["reviewers"] if v["decision"]=="reject"],
                              ["The comparison does not isolate just one change."])
         with self.assertRaises(store.Conflict):
             self.fixture.action("spanish-examples","decide",latest,**learning.LEARN)
@@ -274,8 +251,7 @@ class CohortTiming(TestCase):
     def test_negative_findings_do_not_wait_for_spend_and_cannot_be_adopted(self):
         row=self.finish(self.begin(0),completions=1)
         self.assertFalse(row["meets_threshold"])
-        with store.database(self.f.path) as db:
-            self.assertEqual(experiments.due(db,self.f.now),{"protocol-research"})
+        self.assertEqual(row["assigned_reviewers"],["protocol-research"])
         checked=self.vote(row)
         self.assertTrue(checked["verified"])
         with self.assertRaises(store.Conflict):

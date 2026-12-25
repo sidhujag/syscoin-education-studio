@@ -1249,10 +1249,11 @@ class AutomaticHandoffs(TestCase):
     def test_automatic_structured_tail_does_not_survive_pause(self):
         self._structured_tail_after_recovery(named=False,pause=True)
 
+    def test_named_structured_tail_does_not_survive_pause(self):
+        self._structured_tail_after_recovery(named=True,pause=True)
+
     def test_named_structured_tail_does_not_survive_explicit_recovery(self):
-        for pause in (True,False):
-            with self.subTest(pause=pause):
-                self._structured_tail_after_recovery(named=True,pause=pause)
+        self._structured_tail_after_recovery(named=True,pause=False)
 
     def test_named_structured_tail_adopts_the_current_marker(self):
         f=self.fixture(Decisions)

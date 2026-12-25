@@ -6818,6 +6818,17 @@ for(const width of [320,1180]){
  });
 }
 
+
+for(const width of [320,1180])for(const mode of ["owned","moved"])test("Independent recovery · withdrawn role guidance leaves safe current profile focus "+mode+" at "+width,async t=>{
+ const {p,scope,posts}=await guidanceChat(t,width);await p.fill("#draft","Unsent independent DM");await p.fill("#role-brief","Previous private guidance");
+ if(mode==="moved")await p.focus("#draft");
+ scope.current=null;await p.clock.fastForward(4100);await p.waitForSelector("#member-guidance",{state:"hidden"});
+ assert.equal(await p.inputValue("#role-brief"),"");assert.equal(await p.inputValue("#draft"),"Unsent independent DM");assert.deepEqual(posts,[]);
+ const id=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+ assert.ok(mode==="owned"?id==="side-close":id==="draft",id);
+ if(mode==="owned")assert.ok(await p.locator("#side-close").evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+});
+
 async function preferenceChat(t,width=390){
   const page=await portal(t,{width}),{p,open,handlers}=page;
   handlers.snapshot().members[1].independent=true;

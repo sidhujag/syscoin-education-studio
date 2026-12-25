@@ -56,7 +56,14 @@ export function roleGuidance(api,member){
     controls();
   }
   function draw(row){
-    if(!valid(row)){reset();return;}
+    if(!valid(row)){
+      const focused=document.activeElement,owned=saved&&saved.member===member()&&panel.contains(focused);
+      reset();
+      // Withdrawal must erase the old scope, including its focused editor.
+      // The same current profile retains a safe navigation control.
+      if(owned&&[focused,document.body].includes(document.activeElement))focusOn($("side-close"),false);
+      return;
+    }
     if(saved&&row.revision<saved.revision)return;
     const changed=saved&&row.assignment!==saved.assignment;
     if(!saved||changed){

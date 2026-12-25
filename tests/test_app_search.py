@@ -507,6 +507,101 @@ class Search(TestCase):
 
 
 class PublishedExpertise(TestCase):
+    def test_explicit_public_verification_is_generic(self):
+        self._public_verification(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_explicit_public_verification_postgres(self):
+        self._public_verification(postgres=True)
+
+    def _public_verification(self, *, postgres):
+        from studio import app_native, org_apps, org_agent_library as library, org_peer_dialogue, client_dialogue
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w,a,b=f.w,f.a,f.b
+        w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
+            app_native.App("studio.fixture","Fixture","Test",lambda ctx:iter(())),))
+        w.service.swarm.org_index=object()
+        # An independently enrolled SDK colleague in a different department.
+        reader=w.leads["marketing"]
+        self.assertEqual(reader.status()["state"],"placed")
+
+        target=f.offer()
+        topics=("Juniper artifact verification", "Orchard compiler verification", "Verificación de facturas",
+                "Token metadata and asset verification")
+        hidden=("Cobalt verification code 456123", "Verificación de código 456123", "Quartz verification 456123",
+                "Verification number 456123", "Verification: 456123", "Verification is 456123",
+                "Artifact verification and PIN", "Artifact verification and login", "Artifact verification and account number",
+                "Artifact verification sk-synthetic-placeholder", "Private artifact verification")
+        def publish(title,operation,root=target):
+            key=a.publish(dict(recipe(root),title=title),grant=f.grant_a,operation=operation)["id"]
+            return key
+        keys=[publish(title,"generic-public-"+str(i)) for i,title in enumerate(topics)]
+        # Retained explicitly shared notes also need to remain screened;
+        # some of these examples are correctly rejected by the SDK before signing.
+        with w.db(write=True) as db:
+            screened=[org_knowledge.remember(db, now=w.now, sector="engineering",kind="note",title=title,
+                body="Synthetic retained example.",source="Public report",shared=True) for title in hidden]
+            long_public=org_knowledge.remember(db,now=w.now,sector="engineering",kind="note",title="Maple report",
+                body="Artifact verification. "+"Review evidence. "*120,source="Public report",shared=True)
+        private=a.publish(need(audience="team"),grant=f.grant_a,operation="generic-team-root")["id"]
+        restricted=publish("Juniper team verification","generic-team-method",private)
+        check=evidence(keys[0],"pass","generic-check")
+        b.publish(check,grant=f.grant_b,operation="generic-check")
+        b.publish(evidence(keys[0],"used","generic-use",validation=check["receipt"]),grant=f.grant_b,operation="generic-use")
+        def owner_search(query,**options):
+            with w.db() as db:
+                ctx=Context(db,w.now,"owner")
+                plan=app_search.prepare(ctx,dict(action="discover",query=query,**options),[])
+                return plan.finish(ctx,[],None)
+        for title,key in zip(topics,keys):
+            for search in (owner_search,reader.apps.discover):
+                card,=search(f"method:{key}",kinds=["method"])["items"]
+                self.assertEqual(card["title"],title)
+            self.assertTrue(library._safe(title))
+        for title,key in zip(hidden,screened):
+            self.assertFalse(library._safe(title),title)
+            for search in (owner_search,reader.apps.discover):
+                self.assertFalse(search(f"knowledge:{key}")["items"],title)
+        for search in (owner_search,reader.apps.discover):
+            person,=search("Juniper",kinds=["person"])["items"]
+            self.assertEqual(person["id"],w.members[0])
+            self.assertEqual(person["evidence"][0]["reference"],f"method:{keys[0]}")
+            self.assertEqual({item["id"] for item in search("Juniper",kinds=["method"])["items"]},{f"method:{keys[0]}"})
+            self.assertFalse(search(f"method:{restricted}")["items"])
+        # The private content/query/intro defaults remain exactly as strict.
+        for text in topics[:3]:
+            self.assertTrue(client_dialogue.confidential(text))
+            self.assertTrue(client_dialogue.reference_confidential(text))
+            self.assertFalse(org_peer_dialogue.reference_safe(text))
+        for text in hidden:
+            self.assertTrue(client_dialogue.reference_confidential(text,public_source=True),text)
+        # Long public text follows the same boundary before excerpting.
+        self.assertTrue(library._safe("Artifact verification. "+"Review evidence. "*120))
+        self.assertFalse(library._safe("Review evidence. "*120+"Verification code 456123"))
+        for search in (owner_search,reader.apps.discover):
+            card,=search(f"knowledge:{long_public}")["items"]
+            self.assertEqual(card["title"],"Maple report")
+        # A public reference is still not authorization to use a held grant.
+        from studio import org_peer_resources
+        used=reader.work.knowledge(query="Maple",purpose="Review the public report",grant=reader.work.catalog()["resources"]["knowledge"])["use"]
+        with w.db(write=True) as db:
+            org_peer_resources.restrict(db,None,w.now,used,"hold-generic-reference","Review")
+        self.assertFalse(reader.apps.discover(f"method:{keys[0]}")["items"])
+        self.assertTrue(owner_search(f"method:{keys[0]}")["items"])
+        with w.db(write=True) as db:
+            org_peer_resources.restrict(db,None,w.now,used,"restore-generic-reference","Reviewed",restore=True)
+        self.assertTrue(reader.apps.discover(f"method:{keys[0]}")["items"])
+        f.move_reader("marketing")
+        for search in (owner_search,reader.apps.discover):
+            card,=search(f"method:{keys[0]}")["items"]
+            self.assertEqual((card["checks"],card["uses"]),(0,0))
+            self.assertFalse(search("Juniper",kinds=["person"])["items"])
+        a.withdraw(keys[0],grant=f.grant_a,operation="generic-withdraw")
+        for search in (owner_search,reader.apps.discover):
+            self.assertFalse(search(f"method:{keys[0]}")["items"])
+
     def test_independent_checked_and_used_author_search_and_receipt(self):
         self._checked_and_used(postgres=False)
 

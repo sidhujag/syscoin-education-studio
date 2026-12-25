@@ -102,7 +102,7 @@ def _public(match):
 
 def _safe(text):
     if len(text) <= org_meet_memory.MAX_CHARS:
-        return org_peer_dialogue.reference_safe(text)
+        return org_peer_dialogue.reference_safe(text,public_source=True)
     # Notes may exceed the chat length limit. Apply the same screens to the
     # full text so an identifier or a qualification cannot straddle excerpts.
     try:
@@ -111,7 +111,7 @@ def _safe(text):
         return False
     return not (org_meet_history._PRIVATE.search(text) or org_meet_memory._PRIVATE.search(text)
                 or org_meet_memory._DOMAIN.search(org_meet_memory._SOURCE_FILE.sub(" ", text))
-                or org_delivery.REFERENCE.search(text) or org_peer_dialogue.reference_confidential(text))
+                or org_delivery.REFERENCE.search(text) or org_peer_dialogue.reference_confidential(text,public_source=True))
 
 
 def _item(row, fields, *, search=None):

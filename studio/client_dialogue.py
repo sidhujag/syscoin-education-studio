@@ -219,18 +219,26 @@ def account_label(value, limit):
     return label
 
 
-_PRIVATE = re.compile(
+_PRIVATE_TERMS = (
     r"\b(?:private|privately|confidential|in confidence|secrets?|sensitive|off the record|between us|"
     r"(?:don t|dont|do not|never) (?:share|repeat|mention|tell|disclose|save|remember)|"
     r"keep (?:it |this )?to yourself|only for you|for your eyes|between you and me|not for sharing|"
     r"privad[oa]s?|confidencial\w*|secret[oa]s?|"
     r"entre nosotros|no (?:lo )?(?:compart\w*|digas|divulg\w*|repit\w*|guard\w*)|"
-    r"password\w*|passcode|passphrase|login|sign in|authentication|verification|"
+    r"password\w*|passcode|passphrase|login|sign in|authentication|"
     r"credentials?|access code|tokens?|api key|seed|pin|otp|sms|ssn|passport|password reset|account number|"
     r"social security|phone|mobile number|telephone|address|email|birthday|birth|"
     r"bank account|credit card|card number|cvv|contrase\w*|claves?|cuenta bancaria|"
-    r"tarjeta|semilla|telefono|direccion|correo|acceso|verificacion|autenticacion|"
+    r"tarjeta|semilla|telefono|direccion|correo|acceso|autenticacion|"
     r"inicio de sesion|pasaporte|recuperacion|nacimiento)\b")
+_PRIVATE = re.compile(_PRIVATE_TERMS + r"|\b(?:verification|verificacion)\b")
+_PUBLIC_REFERENCE_PRIVATE = re.compile(_PRIVATE_TERMS)
+_VERIFICATION_WORD = re.compile(r"\b(?:verification|verificacion)\b")
+_VERIFICATION_CREDENTIAL = re.compile(
+    r"\b(?:verification|verificacion) (?:of |de )?(?:codes?|codigos?|numbers?|numeros?|values?|valores?|"
+    r"phrases?|frases?|(?:(?:is|es) )?[a-z0-9]*[0-9][a-z0-9]*)\b"
+    r"|\b(?:codes?|codigos?) (?:of |de )?(?:verification|verificacion)\b")
+_VERIFICATION_ASSIGNMENT = re.compile(r"\b(?:verification|verificaci[oó]n)\b\s*[:=]", re.I)
 
 
 def _words(text):
@@ -254,14 +262,25 @@ def technical_topic(text):
     return subjects[0] if len(subjects) == 1 else None
 
 
-def reference_confidential(text):
-    """Disambiguate technical terms only on a member's own requested reference page."""
-    if not confidential(text):
+def reference_confidential(text, *, public_source=False):
+    """Screen references without treating a neutral published verification as a credential."""
+    # Ordinary private lookups and onboarding text retain their stricter
+    # vocabulary. A current explicitly public publication has its own ACL;
+    # the neutral topic of verification is not itself sensitive data.
+    words = _words(text)
+    private = _PUBLIC_REFERENCE_PRIVATE if public_source else _PRIVATE
+    if public_source and _VERIFICATION_WORD.search(words):
+        remaining = _TECHNICAL.sub("subject", text)
+        if (_VERIFICATION_CREDENTIAL.search(words)
+                or _VERIFICATION_ASSIGNMENT.search(unicodedata.normalize("NFKC", text))
+                or _LABEL_PRIVATE.search(unicodedata.normalize("NFKC", remaining))):
+            return True
+    if not private.search(words):
         return False
     # An unqualified token, a verification code, a credential assignment or
     # any other private material in the same record still excludes the record.
     rest, count = _TECHNICAL.subn("subject", text)
-    return (not count or confidential(rest)
+    return (not count or bool(private.search(_words(rest)))
             or bool(_LABEL_PRIVATE.search(unicodedata.normalize("NFKC", rest)))
             or bool(re.search(r"\b(?:api|auth|access|refresh|session|bearer|login|reset|one[ -]time)[ _-]+tokens?\b"
                               r"|\bverification\b[\s:=-]*(?:is\s+)?\d", text, re.I)))

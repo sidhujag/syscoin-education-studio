@@ -142,7 +142,10 @@ def _jobs(scope, offer):
     # Seek only today's eligible actor/grant pairs using the admission index,
     # retaining all old receipts and the final exact per-job authority check.
     candidates=[]
-    for actor,row in org_coord_events.placements(db,scope._members,scope).items():
+    audience=set(json.loads(offer["audience"]))
+    for actor,row in org_coord_events.current_placements(db,scope._members).items():
+        if row["public_key"] not in audience:
+            continue
         if grant := _grant(offer,row,uses._token(db,scope,"services",actor=actor)):
             candidates.append([actor,grant])
     for job in db.execute("""SELECT j.* FROM json_each(?) p CROSS JOIN org_peer_host_jobs j

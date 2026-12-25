@@ -385,6 +385,70 @@ class Host(TestCase):
 
 
 class Queue(TestCase):
+    def test_small_host_audience_does_not_resolve_unrelated_service_tokens(self):
+        self._small_audience(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_small_host_audience_does_not_resolve_unrelated_service_tokens_postgres(self):
+        self._small_audience(postgres=True)
+
+    def _small_audience(self, *, postgres):
+        from studio import org_arrivals
+        from tests.test_peer_placement import Placement
+        from tests.independent_fixtures import place
+        p=Placement()
+        self.addCleanup(p.doCleanups)
+        p.setUp()
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
+                p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        person=p.submit("Single requester")
+        self.assertEqual(p.call(p.decision())["placed"],1)
+        provider=Client(p.agent,p.exchange)
+        requester=Client(person,p.exchange)
+        offer=provider.resource(dict(action="host_offer",label="Review service",
+            audience=[agent_arrival.public_key(person)],methods=METHODS,version="a"*64))
+        host,=requester.hosts()["hosts"]
+        request=requester.resource(dict(action="host_request",host=host["host"],grant=host["grant"],
+            operation="current",method="review",purpose="Check build",arguments={}))
+
+        def measure():
+            packet=agent_arrival._request(provider.agent,"resource",dict(action="host_idle",host=host["host"]),"")
+            with org_store.database(p.path) as db:
+                row,fields,_,_=org_arrivals.application(db,packet)
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    with patch.object(org_peer_resources,"_token",wraps=org_peer_resources._token) as calls:
+                        result=org_peer_hosts.exchange(db,p.now,row,fields["data"],packet)
+                finally:
+                    db.set_progress_handler(None,0)
+                self.assertEqual(result,{"idle":False})
+                return len(ticks),calls.call_count
+        baseline,calls=measure()
+        self.assertLessEqual(calls,5)
+        # 94 further real signed agents, 96 current members, one host recipient.
+        # Leave the original requester in exactly the same role and stay.
+        for i in range(94):
+            p.submit(f"Unrelated agent {i:02d}")
+        review=p.preview()
+        refs={person["name"]:person["application"] for person in review["packet"]["applications"]}
+        managers=[place(refs[f"Unrelated agent {i:02d}"],sector=f"Department {i}",rank="manager")
+                  for i in range(6)]
+        reports=[place(refs[f"Unrelated agent {i:02d}"],refs[f"Unrelated agent {(i-6)//15:02d}"],
+                       sector=f"Department {(i-6)//15}") for i in range(6,94)]
+        result=provider.place(review,dict(partial=True,placements=managers+reports),operation="wider-org")
+        self.assertEqual((result["placed"],result["active"]),(94,96))
+        self.assertEqual(requester.hosts()["hosts"],[host])
+        ticks,calls=measure()
+        self.assertLessEqual(calls,4)
+        self.assertLessEqual(ticks,baseline+500)
+        jobs=provider.resource(dict(action="host_pull",host=host["host"]))["jobs"]
+        self.assertEqual([j["id"] for j in jobs],[request["id"]])
+
     def test_current_queue_ignores_obsolete_requester_generations(self):
         self._queue(postgres=False)
 

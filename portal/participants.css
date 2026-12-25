@@ -117,6 +117,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
    stays in the workspace row, accessible heading and composer label. */
 #participant-home .ph-chat>.ph-head .ph-heading{min-width:0}
 #participant-home .ph-chat>.ph-head h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#participant-home .ph-chat .ph-thread-context{display:flex;align-items:baseline;gap:.35em;min-width:0}
+#participant-home .ph-thread-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#participant-home .ph-thread-key{flex:none;max-width:100%;overflow-wrap:anywhere}
 #participant-home :is(.ph-people,.ph-control){flex:none;min-width:40px;min-height:40px;padding:6px}
 #participant-home .ph-control{color:var(--muted)}
 #participant-home .ph-people{gap:7px;padding-inline:9px}

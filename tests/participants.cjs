@@ -1981,3 +1981,27 @@ for(const width of [320,1180])test("Participant channel labels · nested authore
  await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="Exact draft 1");
  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
 });
+
+for(const [width,height,title] of [[320,310,"Release planning · cross-team curriculum source validation and evidence."],[1180,380,"Release planning with curriculum research, cross-team source validation, documentation quality and interoperability evidence now"]])for(const duplicate of [false,true])test("Participant thread compact channel context "+width+"x"+height+" duplicate="+duplicate,async t=>{
+ const p=await mount(t,width,undefined,{height});await p.emulateMedia({forcedColors:"active"});
+ await p.evaluate(async ({title,duplicate})=>{fixture.info.channels[0].title=title;if(duplicate)fixture.info.channels[1].title=title;await home.refresh();},{title,duplicate});
+ const main=p.locator(".ph-main textarea");await main.fill("Keep main draft");
+ await p.locator("[data-message='40'] .ph-reply").click();
+ const side=p.locator(".ph-side"),draft=side.locator("textarea");await draft.waitFor();
+ const head=side.locator(".ph-head");await head.locator("h2,small").evaluateAll(nodes=>nodes.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
+ const geo=await side.evaluate(el=>{
+  const box=n=>n.getBoundingClientRect().toJSON(),head=el.querySelector(".ph-head"),feed=el.querySelector(".ph-feed"),draft=el.querySelector("textarea"),marker=head.querySelector(".ph-thread-key");
+  let id=null;if(!marker.hidden){const r=new Range();r.selectNodeContents(marker);id=[...r.getClientRects()].map(x=>({rect:x.toJSON(),hit:marker.contains(document.elementFromPoint(x.x+x.width/2,x.y+x.height/2))}));}
+  return {head:box(head),feed:box(feed),draft:box(draft),text:head.innerText,id,viewport:[innerWidth,innerHeight]};
+ });
+ console.log("THREAD_LONG_BOUNDED",JSON.stringify({width,height,titleLength:title.length,duplicate,geo}));
+ assert.equal(await head.locator(".ph-thread-title").textContent(),"# "+title);
+ assert.ok(geo.feed.height>=60&&geo.draft.top>=0&&geo.draft.bottom<=height,JSON.stringify(geo));
+ if(duplicate){assert.match(await head.locator("h2").getAttribute("aria-label"),/Channel #1/);assert.ok(geo.id?.length&&geo.id.every(({rect:r,hit})=>r.top>=0&&r.bottom<=height&&r.left>=0&&r.right<=width&&hit),JSON.stringify(geo));}
+ else assert.equal(geo.id,null);
+ await draft.fill("Preserve thread draft");await draft.evaluate(e=>e.setSelectionRange(2,9));
+ await button(p,"Back").click();assert.equal(await main.inputValue(),"Keep main draft");
+ await p.locator("[data-message='40'] .ph-reply").click();await draft.waitFor();
+ assert.equal(await draft.inputValue(),"Preserve thread draft");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});

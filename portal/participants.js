@@ -568,11 +568,25 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const write=composer(entry);
     let snapshot,appRevision,headerVersion,serial=0,items=[],before,loading,people={},drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
-    const subtitle=(sub="")=>thread?"# "+channelName(channel(id)):[channelKey(id),sub].filter(Boolean).join(" · ");
+    const subtitle=(sub="")=>thread?"# "+channel(id).title:[channelKey(id),sub].filter(Boolean).join(" · ");
     function identifyHeading(header){
       const title=header.querySelector("h2"),identity=channelKey(id);
       if(identity)title.ariaLabel=visibleName(title.textContent)+" · "+identity;
       else title.removeAttribute("aria-label");
+      if(thread){
+        // The secondary channel title in a thread is also a chat heading.
+        // Isolate the exact ID from its long authored title, without making
+        // either one a new control or a reason for another read.
+        const caption=header.querySelector("small"),name=identity?visibleName(channel(id).title):channel(id).title;
+        let context=caption.querySelector(".ph-thread-title"),marker=caption.querySelector(".ph-thread-key");
+        if(!context){
+          caption.classList.add("ph-thread-context");
+          context=node("span","ph-thread-title");marker=node("span","ph-thread-key");caption.replaceChildren(context,marker);
+        }
+        if(context.textContent!=="# "+name)context.textContent="# "+name;
+        if(marker.textContent!==(identity||""))marker.textContent=identity||"";
+        marker.hidden=!identity;
+      }
       return header;
     }
     const title=(sub="")=>identifyHeading(heading(thread?"Thread":"# "+channel(id).title,subtitle(sub),!!thread));
@@ -701,7 +715,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(entry.room?.title===current.title){
         const sub=el.querySelector(".ph-heading small");
         const label=subtitle(count(1+entry.room.members.length+entry.room.people.length,"member")+" · Studio channel");
-        if(sub&&sub.textContent!==label)sub.textContent=label;
+        if(!thread&&sub&&sub.textContent!==label)sub.textContent=label;
         identifyHeading(el.firstChild);
       }
       const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,

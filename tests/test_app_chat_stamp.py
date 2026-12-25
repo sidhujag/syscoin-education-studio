@@ -12,6 +12,84 @@ from tests.test_studio_apps import ANSWER, CALL, GRANT, REQ, TOOL, reviewed_pref
 
 
 class Refresh:
+    def test_empty_external_installations_skip_retained_form_witnesses(self):
+        from studio import agent_chat, app_native
+        from studio.agent_store import digest
+
+        with peer_workspace(postgres=self.postgres) as w:
+            worker=w.agents[0]
+            chat=agent_chat.Client(worker,w.transport)
+            room=chat.create("Shared forms",operation="archive-form-room")["group_id"]
+            with w.db(write=True) as db:
+                guest = org_people.change(db,w.now,dict(action="add",group_id=room,revision=1,
+                    email="reader@example.invalid",name="Human Reader"),owner="owner@example.invalid")["id"]
+                rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+                root=org_chat.post(db,w.now,dict(group_id=room,revision=rev,body="Can you share the form?",
+                    mentions=[w.members[0]]))["event_id"]
+            key = "agent:" + agent_arrival.public_key(worker)
+            config = w.root/"apps.json"
+            entry=dict(id="forms",name="Form",description="Optional form.",provider="Local fixture",
+                       revision="1",server=dict(command=["/opt/test-fixture"]),
+                       access={"owner":GRANT,guest:GRANT,key:GRANT})
+            config.write_text(json.dumps(dict(installations=[entry])))
+            w.service.apps=w.service.swarm.org_apps=org_apps.Hub(config)
+            apps=agent_apps.Client(worker,w.transport)
+            dest=dict(thread=f"group:{room}",root=root)
+            with (patch.object(cloud_apps,"time",SimpleNamespace(time=lambda:w.now)),
+                  patch.object(app_mcp,"discovery",return_value=[dict(TOOL,version="a"*64)]),
+                  patch.object(app_mcp,"invoke",side_effect=AssertionError("No provider call"))):
+                app,=apps.catalog()["items"]
+                app=apps.preferences(app,enabled=True)
+                tool,=apps.tools(app)["items"]
+                preview=apps.preview_form(app,apps.describe(app,tool),dict(dest,reply_to=root))
+                request=agent_apps.request_id()
+                form=apps.share(preview,mode="form",request_id=request)
+                self.assertEqual(apps.share(preview,mode="form",request_id=request),form)
+                self.assertEqual(apps.shared(dest)["items"],[form])
+                interactive=chat.interactive(chat.get(room),dict(title="Choose",text="Release update.",
+                    data={"status":"ready"},receiver=w.members[0],expires=w.now+3600,
+                    actions=[dict(id="choose",label="Choose",inputSchema=dict(type="object",
+                        properties={"note":dict(type="string")},required=["note"],additionalProperties=False))]),
+                    operation="interactive-stamp")["event_id"]
+
+                def stamps(witnesses):
+                    with w.db() as db:
+                        original=org_app_chat._form_keys
+                        with patch.object(org_app_chat,"_form_keys",wraps=original) as keys:
+                            hub=w.service.apps.read()
+                            owner=org_app_chat.stamp(db,w.now,hub,"owner",None)
+                            channel=org_app_chat.channel_stamps(db,w.now,hub,guest,[
+                                dict(id=room,joined_after=org_app_chat._stay(db,guest,room))])[room]
+                        latest=form["event"] if witnesses else interactive
+                        seq=db.execute("SELECT seq FROM org_app_cards WHERE event=?",(latest,)).fetchone()[0]
+                        expected=tuple(digest([hub.policy(db,w.now,actor),seq]+witnesses)
+                                       for actor in ("owner",guest))
+                        self.assertEqual((owner,channel),expected)
+                        return (owner,channel),keys.call_count
+
+                current,count=stamps([[[w.members[0],"forms"]]])
+                self.assertEqual(count,2)
+                config.write_text(json.dumps(dict(installations=[])))
+                retired,count=stamps([])
+                self.assertNotEqual(retired,current)
+                self.assertEqual(count,0)
+                # Native adapters cannot back a shared external blank form.
+                w.service.apps=w.service.swarm.org_apps=org_apps.Hub(config,native=app_native.registry())
+                self.assertEqual(stamps([]),(retired,0))
+                self.assertEqual(apps.shared(dest)["items"],[])
+                self.assertEqual([item["event"] for item in apps.shared(dict(dest,root=0))["items"]],[interactive])
+                with w.db() as db:
+                    self.assertTrue(db.execute("SELECT 1 FROM org_app_posts WHERE event=? AND request=?",
+                                               (form["event"],request)).fetchone())
+                    self.assertTrue(db.execute("SELECT 1 FROM org_app_cards WHERE event=? AND mode='form'",
+                                               (form["event"],)).fetchone())
+                # The original non-managed installation can be restored from
+                # the same config; the current form again affects the stamp.
+                config.write_text(json.dumps(dict(installations=[entry])))
+                restored,count=stamps([[[w.members[0],"forms"]]])
+                self.assertEqual(restored,current)
+                self.assertEqual(count,2)
+
     def test_signed_shared_pages_reuse_one_current_history_roster(self):
         from studio import org_agent_history, org_roster
         try:

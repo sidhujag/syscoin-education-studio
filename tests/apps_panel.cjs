@@ -1403,3 +1403,43 @@ for(const width of [320,1180])test("Interactive card · changed or revoked inlin
  await p.evaluate(()=>{fx.shared=[];fx.panel.clear();});
  assert.equal(await p.locator("#chat .ap-card").count(),0);
 });
+for(const width of [320,1180])for(const guest of [false,true])for(const mode of ["same","changed","revoked","other audience","read-only","new session","closed"])test("Interactive card · hidden full editor reauthorizes exact local draft at "+width+" guest="+guest+" "+mode,async t=>{
+ const p=await mount(t,width,760,{guest});
+ await p.evaluate(guest=>{
+   if(!guest){fx.ctx.destination={thread:"owner:ada",root:0};fx.ctx.label="Ada";}
+   const card={event:31,app:"",mode:"interactive",revision:"fixed",name:"Review card",summary:"Current request.",author:"Ada",data:{status:"ready"},receiver:"ada",sent:false,
+     actions:[{id:"choose",label:"Choose next",inputSchema:{type:"object",additionalProperties:false,properties:{note:{type:"string",title:"Your note"}},required:["note"]}}],
+     can_respond:true,audience:guest?"Release · 2 members":"Private to Ada",stamp:"s1",destination:fx.ctx.destination};
+   fx.original=structuredClone(card);fx.shared=[card];const slot=document.createElement("div");document.querySelector("#chat").append(slot);fx.slot=slot;fx.panel.card(slot,card);
+   fx.hook=d=>{if(d.action==="respond"){fx.writes.set(d.request_id,{event:card.event,submitted:true});return fx.writes.get(d.request_id);}};
+ },guest);
+ await click(p,"Open");const panel=p.locator(".apps-host"),choose=panel.getByRole("button",{name:"Choose next",exact:true});await choose.click();
+ const note=panel.getByLabel("Your note",{exact:true});const original="Keep the unfinished response";await note.fill(original);
+ const prior=await note.elementHandle(),submit=await panel.getByRole("button",{name:"Send privately",exact:true}).elementHandle();
+ const before=await p.evaluate(()=>fx.calls.length);
+ await p.evaluate(()=>{Object.defineProperty(document,"hidden",{get:()=>fx.hidden,configurable:true});fx.hidden=true;document.dispatchEvent(new Event("visibilitychange"));fx.panel.refresh();});
+ assert.equal(await note.count(),0);assert.equal(await prior.evaluate(e=>e.isConnected),false);assert.equal(await p.evaluate(()=>fx.calls.length),before);
+ await submit.evaluate(e=>e.click());assert.equal((await calls(p,"respond")).length,0);
+ if(mode==="new session"||mode==="closed"){
+   await p.evaluate(mode=>{if(mode==="new session"){fx.panel.clear();fx.ctx.epoch++;}else fx.panel.close();fx.hidden=false;document.dispatchEvent(new Event("visibilitychange"));if(mode==="new session")fx.panel.card(fx.slot,fx.original);},mode);
+   await click(p,"Open");await choose.click();assert.equal(await note.inputValue(),"");
+ }else{
+   await p.evaluate(mode=>{fx.hook=d=>{if(d.action==="shared")return new Promise(resolve=>fx.release=()=>resolve({items:fx.shared}));if(d.action==="respond"){fx.writes.set(d.request_id,{event:fx.original.event,submitted:true});return fx.writes.get(d.request_id);}};if(mode==="changed")fx.shared[0].stamp="s2";if(mode==="revoked")fx.shared=[];if(mode==="other audience")fx.shared[0].destination={thread:"group:99",root:0};if(mode==="read-only")fx.shared[0].can_respond=false;fx.hidden=false;document.dispatchEvent(new Event("visibilitychange"));},mode);
+   await p.waitForFunction(()=>!!fx.release);assert.equal(await note.count(),0);assert.equal((await calls(p,"respond")).length,0);
+   await p.evaluate(()=>fx.release());
+   if(mode==="same"){
+     await note.waitFor();assert.equal(await note.inputValue(),original);
+     await choose.click();assert.equal(await note.inputValue(),original);
+     assert.equal((await calls(p,"respond")).length,0);
+     await panel.getByRole("button",{name:"Send privately",exact:true}).press("Enter");await panel.getByText("Sent privately.").waitFor();
+     const sent=await calls(p,"respond");assert.equal(sent.length,1);assert.deepEqual(sent[0].values,{note:original});assert.equal(sent[0].stamp,"s1");assert.equal(sent[0].event,31);assert.equal(sent[0].button,"choose");assert.ok(sent[0].request_id);assert.equal(await p.evaluate(()=>fx.writes.size),1);
+   }else{
+     if(mode==="revoked"||mode==="other audience")await panel.getByText("This shared item is no longer available.").waitFor();else await choose.waitFor();
+     assert.equal(await note.count(),0);assert.equal(await panel.getByRole("button",{name:"Send privately",exact:true}).count(),0);
+     // Even a later identical-looking projection cannot resurrect a retired draft.
+     await p.evaluate(()=>{fx.shared=[structuredClone(fx.original)];fx.hook=null;return fx.panel.refresh();});await choose.click();assert.equal(await note.inputValue(),"");
+   }
+ }
+ if(mode!=="same")assert.equal((await calls(p,"respond")).length,0);
+ assert.equal((await calls(p,"call")).length,0);assert.equal((await calls(p,"describe")).length,0);
+});

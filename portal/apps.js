@@ -595,8 +595,13 @@ export function createApps(host){
     if(document.activeElement===document.body&&control?.isConnected&&!document.hidden)
       control.focus({preventScroll:true});
   }
+  function dropResponse(view){
+    view?.responseDraft?.draft.clear();
+    if(view)delete view.responseDraft;
+  }
   function close(){
     if(!stack.length)return;
+    stack.forEach(dropResponse);
     stopProvider();
     finishCheck(true);
     serial++;clearTimeout(timer);stack.length=0;origin=null;reloadSearch=null;
@@ -622,7 +627,7 @@ export function createApps(host){
     origin=host.origin(launcher);
     if(!valid(origin))return;
     finishCheck(true);
-    stack.length=0;expanded=false;frame.classList.remove("ap-wide");
+    stack.forEach(dropResponse);stack.length=0;expanded=false;frame.classList.remove("ap-wide");
     host.show(false,launcher);
     document.addEventListener("visibilitychange",visibility);
     push(view);
@@ -637,13 +642,13 @@ export function createApps(host){
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
   }
   function push(view,replace=false){
-    if(replace)stack.pop();
+    if(replace)dropResponse(stack.pop());
     else remember();
     stack.push(view);paint(Boolean(view.scroll),stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body);
   }
   function back(){
     if(stack.length<2)return close();
-    const from=stack.pop();
+    const from=stack.pop();dropResponse(from);
     // A provider view checks its own operation. Its prior page can still
     // hold old preferences, even the opposite value of Enabled.
     if(from.kind==="provider"&&current()?.app?.id){
@@ -743,10 +748,10 @@ export function createApps(host){
         if(c&&v.projection===JSON.stringify(c)&&main.querySelector(".ap-slot"))return;
         serial++;main.replaceChildren();bar.replaceChildren();
         if(c)presentCard(v,c);
-        else {delete v.projection;main.append(hint("This shared item is no longer available."));}
+        else {dropResponse(v);delete v.projection;main.append(hint("This shared item is no longer available."));}
       }catch(e){
         if(!relevant())return;
-        serial++;delete v.projection;bar.replaceChildren();
+        serial++;dropResponse(v);delete v.projection;bar.replaceChildren();
         main.replaceChildren(hint(message(e)),button("Try again",()=>refresh(),"ap-retry"));
       }
       return;
@@ -2266,18 +2271,22 @@ export function createApps(host){
   }
   function presentCard(v,c){
     if(c.mode==="interactive"){
-      v.card=c;v.projection=JSON.stringify(c);
+      // A hidden full card keeps only its existing local editor map. Never
+      // restore fields until this exact current projection is reauthorized.
+      const projection=JSON.stringify(c);
+      if(v.projection!==projection||!c.can_respond)dropResponse(v);
+      v.card=c;v.projection=projection;
     }
     if(v.justShared)main.append(div("private",icon("ok"),"Shared in chat"));
     main.append(hint(line("Shared by "+c.author,c.audience)));
     const slot=div("slot");main.append(slot);
-    card(slot,c,true);
+    card(slot,c,true,v);
   }
   async function detail(v,token){
     const c=await currentCard(v.card);
     if(!live(token))return;
     if(!c){
-      main.append(hint("This shared item is no longer available."));return;
+      dropResponse(v);main.append(hint("This shared item is no longer available."));return;
     }
     presentCard(v,c);
     if(c.mode==="interactive")return;
@@ -2380,7 +2389,7 @@ export function createApps(host){
   }
   // An inline card receives only the current chat projection. Reading or
   // voting on it never calls a provider. Reuse the same ID after a lost ACK.
-  function card(slot,c,full=false){
+  function card(slot,c,full=false,view){
     // A chat draw can register several slots in a detached fragment before
     // inserting any of them. Prune once the current draw has finished.
     if(!pruning){
@@ -2394,7 +2403,7 @@ export function createApps(host){
     slot.dataset.appEvent=String(c.event);
     slot.dataset.appStamp=c.stamp;
     slot.dataset.appFull=String(full);
-    if(c.mode==="interactive")return interactiveCard(slot,c,full,entry);
+    if(c.mode==="interactive")return interactiveCard(slot,c,full,entry,view);
     const livePoll=c.mode==="live",blank=c.mode==="form";
     const source=appSource(c);
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),node("small","",source)),
@@ -2504,7 +2513,7 @@ export function createApps(host){
   }
   // A generic attachment submits one answer to its signed author. No app
   // lookup, tool execution, provider view, or room-visible form result.
-  function interactiveCard(slot,c,full,entry){
+  function interactiveCard(slot,c,full,entry,view){
     const interactive=!!c.actions?.length;
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),
       node("small","",c.author)),node("span","ap-snapshot",interactive?"Interactive":"Read-only"));
@@ -2522,13 +2531,20 @@ export function createApps(host){
     }
     cards.set(slot,render);
     render();
+    const restored=view?.responseDraft;
+    if(restored){
+      const index=c.actions?.findIndex(action=>action.id===restored.action);
+      if(index>=0&&mounted()&&!bound.readOnly&&c.can_respond&&!votes.get(c.event))
+        choose(c.actions[index],buttons[index],restored.draft);
+      else dropResponse(view);
+    }
     function focus(control,reveal=true){
       if(mounted()&&control?.getClientRects().length){
         control.focus({preventScroll:true});
         if(reveal)control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       }
     }
-    function choose(action,trigger){
+    function choose(action,trigger,restoredDraft){
       const job=votes.get(c.event),context=host.origin(slot);
       if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done)return;
       if(editing?.action===action.id&&editing.fields.form.isConnected){
@@ -2542,7 +2558,8 @@ export function createApps(host){
       }
       if(job?.done)votes.delete(c.event);
       notice.textContent="";
-      const draft=new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
+      if(!restoredDraft)dropResponse(view);
+      const draft=restoredDraft||new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
         draft,values=>{
           if(!fields.form.isConnected||!mounted())return;
           // Match the signed response bound before removing the editable form.
@@ -2552,9 +2569,10 @@ export function createApps(host){
           send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
         },null,{author:c.author,again:sent});
       const cancel=button("Cancel",()=>{
-        const owned=editor.contains(document.activeElement);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
+        const owned=editor.contains(document.activeElement);dropResponse(view);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
       },"ap-link");
       editing={action:action.id,draft,fields,cancel};
+      if(view)view.responseDraft={action:action.id,draft};
       editor.replaceChildren(fields.form);
       if(fields.run)editor.append(fields.run);
       editor.append(cancel);
@@ -2573,7 +2591,7 @@ export function createApps(host){
         return;
       }
       if(job.done)sent=true;
-      editing=null;editor.replaceChildren();
+      dropResponse(view);editing=null;editor.replaceChildren();
       notice.textContent=job.done?"Sent privately.":job.pending?"Sending privately…":"Delivery unconfirmed.";
       let retry;
       if(!job.done&&!job.pending){

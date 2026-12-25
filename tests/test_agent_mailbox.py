@@ -945,7 +945,7 @@ class Mailbox(TestCase):
             def decide(route,prompt,**kw):
                 packet=json.loads(prompt)
                 self.assertEqual(packet["local_observations"][0]["text"],body)
-                self.assertNotIn(CONTACT,prompt)
+                self.assertEqual(packet["local_observations"][0]["claimed_sender"],CONTACT)
                 return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                     consider=[dict(id=packet["local_observations"][0]["id"],retain=True)])),(40,12)
             model.side_effect=decide

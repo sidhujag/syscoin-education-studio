@@ -61,7 +61,11 @@ class Recall(TestCase):
             legacy="mem1_"+base64.urlsafe_b64encode(agent_store.encode([binding,rank]).encode()).decode().rstrip("=")
             with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
                 agent_recall.page(db,"Syscoin Core",agent=a,cursor=legacy,limit=6)
-            self.assertTrue(old["cursor"].startswith("mem2_"))
+            previous="mem2_"+old["cursor"][5:]
+            with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
+                agent_recall.page(db,"Syscoin Core",agent=a,cursor=previous,limit=6)
+            self.assertEqual(agent_recall.restore_page(db,a,selector,dict(pin,cursor=previous)),dict(old,cursor=previous))
+            self.assertTrue(old["cursor"].startswith("mem3_"))
             more=agent_recall.page(db,"Syscoin Core",agent=a,cursor=old["cursor"],limit=6)
             self.assertEqual(len(more["items"]),2)
             self.assertEqual(agent_recall.restore_page(db,a,selector,dict(pin,cursor=legacy)),dict(old,cursor=legacy))

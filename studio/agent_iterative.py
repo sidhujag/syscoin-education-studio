@@ -862,7 +862,11 @@ class Iterative(agent_local.Personal):
         if previous is not None:
             prompt["previous_decision"] = previous
         if local_pin:
-            prompt["local_observations"]=[i["body"] for i in local_page["items"]] if local_page else []
+            bodies=[i["body"] for i in local_page["items"]] if local_page else []
+            # A possible external reply still uses the isolated original
+            # screened source and opaque recipient binding, not routing data.
+            prompt["local_observations"]=([{k:v for k,v in body.items() if k!="claimed_sender"}
+                                          for body in bodies] if choices.local_reply_ids else bodies)
         if memory_page is not None:
             prompt["local_history"]=memory_page
         try:

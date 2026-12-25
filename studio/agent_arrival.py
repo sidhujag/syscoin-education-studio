@@ -185,6 +185,8 @@ def _request(agent, action, data, invitation, origin="", *, observe=False, intro
         message = _signed(key, b"request", fields)
         raw = _packet(message)
         if not observe:
+            if requested:=getattr(agent,"_requested",None):
+                requested(db,message)
             db.execute("UPDATE arrival_link SET serial=serial+1")
     return json.loads(raw)
 

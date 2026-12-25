@@ -508,6 +508,7 @@ def events(db, now, applicant, data):
     from . import org_interactive
     if org_shared_work.access(db)["enabled"]:
         org_interactive.pointers(db,now,actor,visible.values())
+    org_arrival_mail.quiet_events(db,applicant,visible.values())
     items, more = [], False
     for _,item in sorted(visible.items()):
         if len(items) == limit or len(encode([*items, item]).encode()) > 54000:

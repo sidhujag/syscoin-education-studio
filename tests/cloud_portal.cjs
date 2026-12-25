@@ -24270,10 +24270,22 @@ test("Knowledge filter keyboard · deliberate horizontal wheel stays put until n
   // Trusted no-motion scroll at the boundary is not a new focus choice.
   await p.mouse.wheel(90,0);await p.waitForFunction(()=>window.filterWheel!==null);
   assert.deepEqual(await p.evaluate(()=>window.filterWheel),{trusted:true,delta:90});
-  assert.equal(await strip.evaluate(el=>el.scrollLeft),prior.scroll);
+  // Dispatch acknowledgement precedes native compositor scrolling. Hold the
+  // actual boundary through a quiet interval before reversing direction,
+  // including platforms where a boundary wheel has no scrollend event.
+  const settleBoundary=async expected=>{
+    for(let frame=0;frame<5;frame++){
+      await p.waitForTimeout(60);
+      assert.equal(await strip.evaluate(el=>el.scrollLeft),expected);
+    }
+  };
+  await settleBoundary(prior.scroll);
   await strip.evaluate(el=>{window.filterWheel=null;el.addEventListener("wheel",e=>{window.filterWheel={trusted:e.isTrusted,delta:e.deltaX};},{once:true,capture:true,passive:true});});
-  await p.mouse.wheel(-120,0);await p.waitForFunction(()=>document.getElementById("knowledge-filters").scrollLeft===0);
+  await p.mouse.wheel(-120,0);await p.waitForFunction(()=>window.filterWheel!==null);
   assert.deepEqual(await p.evaluate(()=>window.filterWheel),{trusted:true,delta:-120});
+  await p.waitForFunction(previous=>document.getElementById("knowledge-filters").scrollLeft<previous,prior.scroll);
+  await p.waitForFunction(()=>document.getElementById("knowledge-filters").scrollLeft===0);
+  await settleBoundary(0);
   const deliberate=await filterPosition(guides);assert.ok(deliberate.focus&&!deliberate.visible&&deliberate.scroll===0,JSON.stringify(deliberate));
   await guides.evaluate(el=>el.focus({preventScroll:true}));
   await p.clock.fastForward(5200);

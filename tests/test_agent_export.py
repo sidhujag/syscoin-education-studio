@@ -223,6 +223,19 @@ class Export(TestCase):
         for script in (self.worker / "ops/agent").glob("*.sh"):
             self.command("sh", "-n", script)
 
+    def test_worker_host_operator_commands_ignore_bad_poll_interval(self):
+        # A scheduler typo must not prevent an operator from inspecting or
+        # pausing a slot while repairing the host's polling configuration.
+        self.env["AGENT_POLL_SECONDS"] = "bad"
+        host = (sys.executable, "-B", "ops/agent/worker_host.py")
+        agent = (*host, "agent", "--db", str(self.home / "repair.db"))
+        who = json.loads(self.command(*agent, "init", "Operator recovery"))
+        self.assertEqual(who["name"], "Operator recovery")
+        self.assertTrue(json.loads(self.command(*agent, "pause"))["paused"])
+        self.assertEqual(json.loads(self.command(*agent, "inspect"))["person"]["name"], "Operator recovery")
+        self.command(*host, "health", result=2)
+        self.command(*host, "serve", "one", result=2)
+
     def stub_docker(self):
         # No Docker, real key or system command lookup outside this stub directory.
         bin_dir = self.home / "bin"

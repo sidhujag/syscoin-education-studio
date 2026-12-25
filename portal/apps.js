@@ -202,6 +202,37 @@ function resultBody(result,choose){
     if(!entries.length)return node("span","ap-empty",array?"No items":"No fields");
     if(depth>=6||entries.length>remaining)return node("span","ap-empty","See JSON for details");
     remaining-=entries.length;
+    // A small explicit columns/rows data shape is a presentation block,
+    // never a control. Keep the ordinary renderer for every other shape
+    // and for native receipts that bind choices to particular rows.
+    if(!array&&!actions.length&&entries.length===2&&Array.isArray(value.columns)&&Array.isArray(value.rows)){
+      const {columns,rows}=value,cells=columns.length*(rows.length+1);
+      const scalar=v=>v===null||typeof v==="string"||typeof v==="boolean"||
+        typeof v==="number"&&Number.isFinite(v)||exact(v);
+      if(columns.length>=2&&columns.length<=6&&rows.length>=1&&rows.length<=24&&
+         cells+rows.length<=remaining&&columns.every(v=>typeof v==="string"&&v.trim()&&v.length<=80)&&
+         new Set(columns).size===columns.length&&rows.every(r=>Array.isArray(r)&&r.length===columns.length&&r.every(scalar))){
+        remaining-=cells+rows.length;
+        const headers=node("tr"),head=node("thead"),body=node("tbody"),table=node("table");
+        table.ariaLabel=group?label(group):"Data table";
+        for(const title of columns){
+          const cell=node("th","",title);cell.scope="col";headers.append(cell);
+        }
+        head.append(headers);
+        for(const row of rows){
+          const tr=node("tr");
+          for(const v of row){
+            const cell=node("td");cell.append(render(v,depth+1,true));tr.append(cell);
+          }
+          body.append(tr);
+        }
+        table.append(head,body);
+        const scroll=div("table",table);
+        scroll.tabIndex=0;scroll.role="region";scroll.ariaLabel=table.ariaLabel+" scroll area";
+        return div("table-wrap"+(columns.length>=4?" ap-table-wide":""),scroll,
+          node("small","ap-table-hint","Scroll sideways to see more columns."));
+      }
+    }
     if(array){
       const records=value.some(v=>v&&typeof v==="object");
       const ordered=!inArray&&value.length>=4&&value.length<=64&&entries.length===value.length&&value.every(Number.isFinite);
@@ -2300,13 +2331,14 @@ export function createApps(host){
   // A generic attachment submits one answer to its signed author. No app
   // lookup, tool execution, provider view, or room-visible form result.
   function interactiveCard(slot,c,full,entry){
+    const interactive=!!c.actions?.length;
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),
-      node("small","",c.author)),node("span","ap-snapshot","Interactive"));
+      node("small","",c.author)),node("span","ap-snapshot",interactive?"Interactive":"Read-only"));
     const box=div("card",header,resultBody(c),hint(c.audience));
     box.setAttribute("role","group");box.ariaLabel=line(c.name,"Shared by "+c.author);
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
     let sent=c.sent===true;
-    box.append(actions,editor,notice);
+    if(interactive)box.append(actions,editor,notice);
     if(!full)box.append(button("Open",e=>openCard(c,false,e.currentTarget),"ap-open"));
     slot.replaceChildren(box);
     const bound=host.origin(slot);

@@ -1275,3 +1275,26 @@ for(const width of [320,1180])test("Interactive form does not dispatch over the 
   assert.equal((await calls(p,"respond")).length,1);
   assert.deepEqual((await calls(p,"respond"))[0].values,corrected);
 });
+
+
+test("Read-only agent card displays data without response or provider operations",async t=>{
+  const p=await mount(t,320,760);
+  await p.evaluate(()=>{
+    const card={event:62,app:"",mode:"interactive",revision:"fixed",name:"Team checkpoint",
+      summary:"Current overview",author:"Ada",data:{columns:["Name","Status"],rows:[["Aster","Working"],["Kai","Idle"]]},
+      receiver:"ada",sent:false,actions:[],can_respond:false,audience:"Release · 2 members",stamp:"s1",
+      destination:fx.ctx.destination};
+    fx.shared=[card];
+    const slot=document.createElement("div");document.querySelector("#chat").append(slot);fx.panel.card(slot,card);
+  });
+  await p.getByText("Read-only",{exact:true}).waitFor();
+  const table=p.getByRole("table",{name:"Data table"});await table.waitFor();
+  assert.deepEqual(await table.getByRole("cell").allTextContents(),["Aster","Working","Kai","Idle"]);
+  assert.equal(await p.locator("#chat .ap-choice,#chat .ap-inline,#chat [role=status]").count(),0);
+  assert.deepEqual(await p.evaluate(()=>fx.calls),[]);
+  await click(p,"Open");
+  await p.locator(".apps-host").getByText("Read-only",{exact:true}).waitFor();
+  assert.equal(await p.locator(".apps-host .ap-choice,.apps-host .ap-inline").count(),0);
+  assert.equal((await calls(p,"respond")).length,0);
+  assert.equal((await calls(p,"call")).length,0);
+});

@@ -167,3 +167,36 @@ test("An inline summary remains compact and the authorized detail shows the supp
   assert.equal(await p.locator("#reading .ap-series").count(),0);
   assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
 });
+
+
+// Explicit, ordinary columns/rows remain the exact typed payload, not
+// markup, a guessed metric or a provider/tool action.
+for(const width of [320,1320])test("Data-only tables preserve cells and exact source at "+width,async t=>{
+  const data={comparison:{columns:["Agent","Status","Checks","Note"],rows:[
+    ["Aster","Working",0,null],["Ada","Waiting",false,"<img src=/unwanted>"],
+    ["Kai","Idle",7,""]]}};
+  const p=await mount(t,width,{summary:"Team overview",data});
+  const table=p.getByRole("table",{name:"Comparison"});
+  await table.waitFor();
+  assert.deepEqual(await table.getByRole("columnheader").allTextContents(),data.comparison.columns);
+  assert.deepEqual(await table.getByRole("cell").allTextContents(),[
+    "Aster","Working","0","Not provided","Ada","Waiting","No","<img src=/unwanted>",
+    "Kai","Idle","7","Empty text"]);
+  assert.equal(await table.locator("img,a,script,button").count(),0);
+  await check(p,"table-"+width);
+  await p.getByRole("region",{name:"Comparison scroll area"}).focus();
+  assert.equal(await p.evaluate(()=>document.activeElement.getAttribute("role")),"region");
+  await p.locator(".ap-json summary").click();
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["tools","describe","call"]);
+});
+test("Unknown and mismatched table shapes stay ordinary exact data",async t=>{
+  const data={wrongWidth:{columns:["A","B"],rows:[[1]]},
+    duplicate:{columns:["A","A"],rows:[[1,2]]},
+    extra:{columns:["A","B"],rows:[[1,2]],extra:true},
+    nonscalar:{columns:["A","B"],rows:[[1,{x:2}]]}};
+  const p=await mount(t,390,{summary:"Other data",data});
+  assert.equal(await p.getByRole("table").count(),0);
+  await p.locator(".ap-json summary").click();
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+});

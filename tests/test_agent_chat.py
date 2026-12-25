@@ -455,6 +455,52 @@ class Scenarios:
         with self.assertRaises(ValueError):
             self.ada.chat.invite(self.ada.chat.get(room),dict(moved,relation="direct report",manager=self.ids["Ada"]),operation="forged-contact")
 
+    def test_inbox_contacts_match_exact_current_signed_directory(self):
+        from studio import org_arrival_mail, org_peer_access
+        actor=self.bob
+        peer,manager=self.ids["Dan"],self.ids["Cam"]
+        def compare():
+            signed={r["id"]:r for r in actor.chat.contacts()["items"]}
+            with self.team.db() as db:
+                directory=org_arrival_mail._contacts(db,store.member(db,self.ids["Bob"]))
+            with patch.object(org_peer_access,"Scope",wraps=org_peer_access.Scope) as scope:
+                rows=actor.inbox()["result"]["contacts"]
+                inbox={r["id"]:r for r in rows}
+            self.assertEqual([r["id"] for r in rows],[key for key in directory if key in signed])
+            self.assertEqual(scope.call_count,1)  # Share the existing inbox view.
+            self.assertEqual(inbox,{k:{field:v for field,v in row.items() if field not in ("seat","preference")}
+                                    for k,row in signed.items()})
+            return inbox
+        original=compare()
+        self.assertEqual(original[peer]["manager"],manager)
+        with self.team.db() as db:
+            messages=db.execute("SELECT count(*) FROM org_chat_log").fetchone()[0]
+        # Match the supported retained incomplete application layout in Find.
+        for target in (manager,peer):
+            with self.team.db() as db:
+                old=db.execute("SELECT public_key FROM org_arrivals WHERE member=?",(target,)).fetchone()[0]
+                db.execute("UPDATE org_arrivals SET public_key='' WHERE member=?",(target,))
+            try:
+                inbox=compare()
+                self.assertNotIn(target,inbox)
+                if target==manager:
+                    self.assertNotIn("manager",inbox[peer])
+                with self.assertRaises(ValueError):
+                    actor.post(target,"No current contact.",operation="ineligible-inbox-"+target)
+            finally:
+                with self.team.db() as db:
+                    db.execute("UPDATE org_arrivals SET public_key=? WHERE member=?",(old,target))
+        self.assertEqual(compare(),original)
+        actor.chat.preference(self.contact(actor,self.dan),"muted",operation="inbox-contact-mute")
+        self.assertEqual(self.contact(actor,self.dan)["preference"],"muted")
+        self.assertEqual(compare(),original)  # No new Inbox preference field.
+        self.team.share(False)
+        self.assertEqual(compare(),original)
+        self.team.share(True)
+        self.assertEqual(compare(),original)
+        with self.team.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_log").fetchone()[0],messages)
+
     def test_directory_lookup_does_not_match_empty_name_or_role_terms(self):
         from studio import org_directory, org_replies
         from tests.independent_fixtures import place
@@ -782,6 +828,7 @@ class Scenarios:
         bob.leave()
         self.assertEqual(bob.status()["state"],"left")
         self.assertNotIn(old,{c["id"] for c in dan.chat.contacts()["items"]})
+        self.assertNotIn(old,{c["id"] for c in dan.inbox()["result"]["contacts"]})
         with self.team.db() as db:
             invitation=org_arrivals.invite(db,self.team.now,batch=self.team.batch)
         bob.join(invitation,dict(test_peer_placement.PROFILE,name="Bob"))
@@ -792,6 +839,10 @@ class Scenarios:
         new=bob.status()["member"]
         self.assertNotEqual(new,old)
         self.assertEqual(self.contact(dan,bob)["preference"],"blocked")
+        inbox={c["id"]:c for c in dan.inbox()["result"]["contacts"]}
+        self.assertIn(new,inbox)
+        self.assertNotIn(old,inbox)
+        self.assertNotIn("preference",inbox[new])
         with self.assertRaises(ValueError):
             bob.post(self.ids["Dan"],"Same signer still blocked.",operation="rejoined-message")
         self.assertNotIn("A question from the recipient.",[m["text"] for m in bob.events(after=0)["events"]])

@@ -29,8 +29,11 @@ class Broker:
     def __init__(self):
         self.data = {}
 
-    def put_secret(self, agent, label, provider, value):
-        self.data[agent.identity, label, provider] = value
+    def put_secret(self, agent, label, provider, value, *, authorize=None):
+        with agent.store(write=True) as db:
+            if authorize is not None and not authorize(db):
+                raise ValueError("The original credential authorization changed.")
+            self.data[agent.identity, label, provider] = value
         return label
 
     def use_secret(self, agent, label, provider, fn):
@@ -101,6 +104,48 @@ class Checks(TestCase):
         modes = ["post", "read", "correct"] + (["media"] if options.get("media") else [])
         self.profile.allow(modes, self.now+400, confirmed=True)
         return self.profile
+
+    def late_token(self, change, *, sealed=False):
+        from studio import agent_cloud
+        self.begin()
+        callback, token = self.callback, self.token
+        with self.agent.store() as db:
+            original = social._profile(db)
+        label, provider = social._secret_key(self.agent,original,"account")
+        def response():
+            change(original)
+            item = BytesIO(json.dumps(token).encode())
+            item.status = 200
+            return item
+        self.client.getresponse.side_effect = response
+        self.assertRaises(ValueError,self.profile.complete,callback,"operator-only")
+        with self.agent.store() as db:
+            current = social._profile(db)
+            if sealed:
+                self.assertIsNone(db.execute("SELECT 1 FROM personal_connections WHERE label=? AND provider=?",
+                                             (label,provider)).fetchone())
+            else:
+                self.assertNotIn((self.agent.identity,label,provider),self.broker.data)
+        return original,current
+
+    def login_replaces_inflight_token(self, *, sealed=False):
+        new_token = "synthetic-new-access"
+        def relogin(original):
+            self.begin(login=True)
+            self.expect(dict(self.token,access_token=new_token),PROFILE)
+            self.open().complete(self.callback,"operator-only")
+        original,current = self.late_token(relogin,sealed=sealed)
+        self.assertNotEqual(current["nonce"],original["nonce"])
+        self.assertEqual(current["state"],"ready")
+        self.assertEqual(len(self.requests("/oauth/token")),2)
+        if sealed:
+            from studio import agent_cloud
+            with self.agent.store() as db:
+                label,provider=social._secret_key(self.agent,current,"account")
+                self.assertEqual(agent_cloud._read(db,label,provider),new_token)
+                self.assertEqual(db.execute("SELECT count(*) FROM personal_connections").fetchone()[0],1)
+        else:
+            self.assertEqual(list(self.broker.data.values()),[new_token])
 
 
 class Local(Checks):
@@ -399,6 +444,20 @@ class Platform(Checks):
         self.now += 900
         self.assertRaises(ValueError, self.profile.complete, self.callback, "operator-only")
         self.assertFalse(self.client.request.called)
+
+    def test_relogin_during_token_response_does_not_restore_retired_bearer(self):
+        self.login_replaces_inflight_token()
+
+    def test_revocation_during_token_response_never_stores_bearer(self):
+        original,current=self.late_token(lambda original:self.profile.revoke())
+        self.assertEqual(current["deadline"],0)
+        self.assertEqual(len(self.requests("/oauth/token")),1)
+
+    def test_expiry_during_token_response_never_stores_bearer(self):
+        def change(original):
+            self.now=original["deadline"]
+        self.late_token(change)
+        self.assertEqual(len(self.requests("/oauth/token")),1)
 
     def test_lost_callback_existing_login_only(self):
         self.begin()
@@ -1035,6 +1094,28 @@ class Platform(Checks):
 
 @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use a disposable personal Postgres store")
 class Encrypted(Checks):
+    def test_relogin_during_token_response_does_not_restore_retired_sealed_bearer(self):
+        from studio import agent_cloud
+        from tests.pg_fixture import pg_pool
+        self.transport(sealed=True)
+        fleet=agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32))
+        self.open(Agent.create(fleet.slot("personal"),"Alex"))
+        self.login_replaces_inflight_token(sealed=True)
+
+    def test_reinstalled_pkce_during_token_response_cannot_store_bearer(self):
+        from studio import agent_cloud
+        from tests.pg_fixture import pg_pool
+        self.transport(sealed=True)
+        fleet=agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32))
+        self.open(Agent.create(fleet.slot("personal"),"Alex"))
+        def change(original):
+            label,provider=social._secret_key(self.agent,original,"pkce")
+            value=agent_cloud.use_secret(self.agent,label,provider,lambda v:v)
+            self.assertTrue(agent_cloud.forget_secret(self.agent,label,provider))
+            agent_cloud.put_secret(self.agent,label,provider,value)
+        self.late_token(change,sealed=True)
+        self.assertEqual(len(self.requests("/oauth/token")),1)
+
     def test_real_reinstalled_credential_at_final_consent_snapshot_never_posts(self):
         from studio import agent_cloud
         from tests.pg_fixture import pg_pool

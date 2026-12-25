@@ -15575,3 +15575,42 @@ for(const width of [320,1180])test("Historical recording receipt · mixed timest
   assert.ok(await p.getByText("Retained recording metadata.",{exact:true}).isVisible());
   assert.equal(await p.locator("audio,video").count(),0);assert.ok(!reads.includes("media"));assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])test("Earlier research disclosure · summary disappears after exact empty replacement at "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
+ let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
+ handlers.briefing=()=>({items:[],threads:[],retired:[],research});
+ await open("/#activity");
+ const panel=p.locator("#research-scopes"),summary=panel.locator("summary");await summary.waitFor();
+ await summary.press("Enter");await panel.getByText("Member or supporting evidence no longer available.").waitFor();
+ assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
+ const focused=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,visible:document.activeElement.getClientRects().length>0}));
+ assert.equal(focused.id,"initiatives-title",JSON.stringify(focused));
+ assert.ok(await p.locator("#initiatives-title").evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}));
+ assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Earlier research disclosure · disappearance preserves intentional outside focus at "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
+ let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
+ handlers.briefing=()=>({items:[],threads:[],retired:[],research});
+ await open("/#activity");
+ const panel=p.locator("#research-scopes"),summary=panel.locator("summary");await summary.waitFor();
+ await summary.press("Enter");const outside=p.locator("#workspace-work");await outside.focus();
+ research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
+ assert.ok(await outside.evaluate(e=>document.activeElement===e));assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[1180,280]])for(const position of ["offscreen","clipped"])test("Earlier research disclosure · disappearance preserves deliberately "+position+" scroll at "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;await p.setViewportSize({width,height});
+ let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
+ const items=Array.from({length:6},(_,i)=>({id:i+1,category:"Project",lead_id:"eng",title:"Historical release notes and independent documentation summary ".repeat(4)+i,status:"active",updated_at:now-i}));
+ handlers.briefing=()=>({items,threads:[],retired:[],research});
+ await open("/#activity");const panel=p.locator("#research-scopes"),summary=panel.locator("summary");await summary.waitFor();await summary.press("Enter");
+ const before=await summary.evaluate((el,position)=>{
+   const r=el.getBoundingClientRect();if(position==="offscreen")scrollTo(0,0);else scrollBy(0,r.top+r.height/2);
+   const b=el.getBoundingClientRect();return {y:scrollY,top:b.top,bottom:b.bottom,height:innerHeight,focused:el===document.activeElement};
+ },position);
+ assert.ok(before.focused&&(position==="offscreen"?before.top>before.height||before.bottom<0:before.top<0&&before.bottom>0),JSON.stringify(before));
+ research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
+ const after=await p.locator("#initiatives-title").evaluate(e=>({y:scrollY,focused:e===document.activeElement}));
+ assert.ok(after.focused&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});

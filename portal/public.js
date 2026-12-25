@@ -201,19 +201,24 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     const current=()=>start===epoch&&visible()&&section.open&&fresh()&&id===provider();
     const load=page=>api("public",{action:"questions",provider:id,page});
     const list=$("project-receipts"),position=list.querySelector("[data-question-position]"),source=document.activeElement;
-    const follow=source.dataset.questionDirection===direction&&source.parentElement===position?.parentElement;
-    const wasVisible=follow&&elementPlacement(source)?.full,caption=position?.textContent;
-    let parkedScroll,settledScroll,reveal=false,restore=false,restarted=false;
-    if(follow){
+    const parked=source.dataset.questionDirection===direction&&source.parentElement===position?.parentElement;
+    const wasVisible=parked&&elementPlacement(source)?.full,caption=position?.textContent;
+    let ownsPark=parked,parkedScroll,settledScroll,reveal=false,restore=false,newerPosition=false,restarted=false;
+    const abandon=()=>{ownsPark=false;};
+    if(parked){
       // Keep the owned read launcher beside the questions while native
-      // paging buttons are disabled. A new focus or scroll wins over it.
+      // paging buttons are disabled. A first blur ends this ownership, even
+      // if the reader deliberately focuses this status again.
       showProgress(position,"Loading questions…","Still loading questions…");
       position.focus({preventScroll:true});
+      ownsPark=document.activeElement===position;
+      if(ownsPark)position.addEventListener("blur",abandon,{once:true});
       if(wasVisible&&!elementPlacement(position)?.full)position.scrollIntoView({block:"nearest",behavior:"instant"});
       parkedScroll=scrollY;
     }
     const settle=()=>{
-      restore=follow&&document.activeElement===position&&position.isConnected;
+      const focused=parked&&document.activeElement===position&&position.isConnected;
+      restore=focused&&ownsPark;newerPosition=focused&&!ownsPark;
       settledScroll=scrollY;reveal=wasVisible&&settledScroll===parkedScroll;
     };
     saving(true);
@@ -236,12 +241,21 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
         settle();pageFeedback("Could not load that page. Refresh Resources and try again.");
       }
     }finally{
-      if(follow&&position.isConnected)position.textContent=caption;
+      if(parked){
+        position.removeEventListener("blur",abandon);
+        if(position.isConnected)position.textContent=caption;
+      }
       if(start===epoch)saving(false);
-      if(restore&&current()&&(document.activeElement===position||document.activeElement===document.body)){
+      const pagePosition=()=>list.querySelector("[data-question-position]")||section.querySelector(":scope > summary");
+      if(newerPosition&&current()&&!position.isConnected&&document.activeElement===document.body){
+        // This is a newer reading focus, not the old paging action. If the
+        // page was replaced, keep it on the corresponding status without
+        // replaying the old reveal. A failed read keeps the existing node.
+        const target=pagePosition();
+        if(target.getClientRects().length)target.focus({preventScroll:true});
+      }else if(restore&&current()&&(document.activeElement===position||document.activeElement===document.body)){
         // Never turn a missing Older button into the opposite action.
-        const target=(!restarted&&list.querySelector(`[data-question-direction="${direction}"]:enabled`))||
-          list.querySelector("[data-question-position]")||section.querySelector(":scope > summary");
+        const target=(!restarted&&list.querySelector(`[data-question-direction="${direction}"]:enabled`))||pagePosition();
         if(target.getClientRects().length){
           target.focus({preventScroll:true});
           if(reveal&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});

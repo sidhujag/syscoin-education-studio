@@ -22,8 +22,8 @@ def _words(line):
 
 def _rank(route, prompt, effort):
     """A query on line one, material to rank on subsequent lines. Keep evidence verbatim."""
-    query, _, material = prompt.strip().partition("\n")
-    material = material.strip() or query
+    query, *rest = prompt.strip().splitlines(keepends=True)
+    material = "".join(rest).strip() or query
     # A tool's serialized list is one observation. Ranking sentences inside
     # its strings can produce incomplete JSON even when the tool succeeded.
     if material.startswith("[") and material.endswith("]") and "\n" not in material:
@@ -35,8 +35,11 @@ def _rank(route, prompt, effort):
             if isinstance(items, list) and all(isinstance(item, str) for item in items):
                 return material, (len(_words(prompt)), len(_words(material)))
     paragraphs = route == "bm25:passages"
-    lines = [s.strip() for s in re.split(r"\n+" if paragraphs else r"\n+|(?<=[.!?])\s+(?=[A-Z])", material)
-             if s.strip()]
+    # Match source_ref's logical lines without rewriting any selected text.
+    lines = material.splitlines()
+    if not paragraphs:
+        lines = [s for line in lines for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", line)]
+    lines = [s.strip() for s in lines if s.strip()]
     vectors = [Counter(_words(s)) for s in lines]
     df = Counter(word for vector in vectors for word in vector)
     n = len(vectors)

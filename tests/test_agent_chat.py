@@ -728,6 +728,70 @@ class Scenarios:
     def callbacks(self,client):
         return [e for e in self.typed(client) if e["coordination"]["type"]=="card.response"]
 
+    def test_exact_signed_group_history_seeks_current_stay(self):
+        from contextlib import contextmanager
+        from studio import org_agent_history as history
+        room=self.create()
+        self.join(room,self.ada,self.cam,"current-history-cam")
+        root=self.ada.chat.post(self.ada.chat.get(room),"Before admission.",operation="history-root")["event_id"]
+        self.join(room,self.ada,self.bob,"current-history-bob")
+        initial=self.ada.chat.post(self.ada.chat.get(room),"Initial stay.",operation="history-initial")["event_id"]
+        read=lambda **kw:self.bob.history(group=str(room),**kw)
+        def measure(read):
+            work=[]
+            database=store.database
+            @contextmanager
+            def count(path,write=False):
+                with database(path,write=write) as db:
+                    db.set_progress_handler(lambda:work.append(1) or 0,100)
+                    try:yield db
+                    finally:db.set_progress_handler(None,0)
+            with patch.object(store,"database",count):
+                page=read()
+            return page,len(work)
+        small,small_work=measure(lambda:read(query="No matching phrase."))
+        self.assertEqual(small,dict(items=[],before=0))
+        self.assertEqual([r["id"] for r in read()["items"]],[initial])
+        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="history-exit")
+        with self.team.db() as db:
+            sample=dict(db.execute("SELECT * FROM org_events WHERE id=?",(root,)).fetchone())
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            db.executemany("INSERT INTO org_events("+",".join(sample)+") VALUES("+",".join(":"+k for k in sample)+")",
+                           (dict(sample,id=base+i+1) for i in range(12000)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(?,?,0)",
+                           ((base+i+1,"group:"+str(room)) for i in range(12000)))
+        self.join(room,self.ada,self.bob,"current-history-bob-again")
+        view=self.ada.chat.get(room)
+        with self.team.db() as db:
+            self.assertGreaterEqual(db.execute("SELECT joined_after FROM org_chat_members WHERE group_id=? AND member_id=?",
+                (room,self.ids["Bob"])).fetchone()[0],base+12000)
+            child=org_chat.post(db,self.team.now,dict(group_id=room,revision=view["revision"],
+                body="New child of hidden branch.",reply_to=root),actor="owner",answer=True)["event_id"]
+        current=[self.ada.chat.post(self.ada.chat.get(room),f"Current root {i}.",operation=f"history-current-{i}")["event_id"]
+                 for i in range(7)]
+        miss,large_work=measure(lambda:read(query="No matching phrase."))
+        self.assertEqual(miss,small)
+        self.assertLessEqual(large_work,small_work+500,f"exact current-stay history work: {small_work} -> {large_work}")
+        full=read()
+        self.assertEqual([r["id"] for r in full["items"]],current[::-1])
+        self.assertEqual(self.bob.history(group="Release discussion"),full)
+        first=read(limit=3);second=read(limit=3,before=first["before"]);third,last_work=measure(lambda:read(limit=3,before=second["before"]))
+        self.assertEqual(first["items"]+second["items"]+third["items"],full["items"])
+        self.assertEqual(third["before"],0)
+        self.assertLessEqual(last_work,small_work+500)
+        self.assertEqual([r["id"] for r in self.cam.history(group=str(room),query="New child")["items"]],[child])
+        self.assertEqual(self.dan.history(group=str(room)),dict(items=[],before=0))
+        with self.team.db() as db:
+            db.execute("DROP INDEX org_active_role")
+            schema=db.execute("PRAGMA schema_version").fetchone()[0]
+            self.assertEqual(history.page(db,self.team.now,self.ids["Bob"],"",group=str(room),wire=True),full)
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+        self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="history-exit-again")
+        self.assertEqual(read(),dict(items=[],before=0))
+        self.join(room,self.ada,self.bob,"current-history-bob-third")
+        newest=self.ada.chat.post(self.ada.chat.get(room),"Third stay.",operation="history-third")["event_id"]
+        self.assertEqual([r["id"] for r in read()["items"]],[newest])
+
     def test_amendment_cannot_reveal_prejoin_message_or_replace_another_author(self):
         room=self.create()
         self.join(room,self.ada,self.bob)

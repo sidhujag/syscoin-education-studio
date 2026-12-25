@@ -2436,6 +2436,81 @@ test("Inbox opens a buried mention before reading it and preserves counts beyond
   assert.deepEqual(posts,[{op:"seen",body:{thread:"group:1",through:100}}]);
 });
 
+async function inboxAlertPermissionFixture(t,width,height,rows=0){
+ const x=await inboxFixture(t,width),{p,open,handlers}=x,latest=Array.from({length:rows},(_,i)=>({thread:"group:"+(i+1),id:120-i,title:"Sample channel "+(i+1),sender:"eng",kind:"mention",count:1}));handlers.inbox=()=>({unread:latest.length,latest});
+ await p.addInitScript(()=>{
+   window.requestedAlerts=[];window.notices=[];
+   window.Notification=class{
+     static permission="default";
+     static requestPermission(){return new Promise((resolve,reject)=>requestedAlerts.push({resolve,reject}));}
+     constructor(title,options){notices.push({title,options});}
+   };
+   window.finishAlertPermission=value=>{Notification.permission=value;for(const item of requestedAlerts)item.resolve(value);};
+   window.failAlertPermission=()=>{for(const item of requestedAlerts)item.reject(Error("Synthetic permission unavailable"));};
+ });
+ await open("/#activity");await p.click("#open-inbox");await p.setViewportSize({width,height});await pauseAfterSetup(p);
+ const notify=p.locator("#inbox-notify"),hint=p.locator("#inbox-hint"),close=p.locator("#inbox-close");
+ return {...x,notify,hint,close};
+}
+async function alertGeometry(p,target){return target.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {text:e.textContent,tag:e.tagName,focus:e===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,hit:e===h||e.contains(h),full:r.top>=Math.max(0,d.top)&&r.bottom<=Math.min(innerHeight,d.bottom),top:r.top,bottom:r.bottom,role:e.getAttribute("role"),disabled:e.disabled,ariaDisabled:e.getAttribute("aria-disabled")};});}
+for(const width of [320,1180])for(const mode of ["pending repeated","denied"])test("Pass24 alert opt-in owned keyboard "+mode+" at "+width,async t=>{
+ const {p,notify,hint,posts,reads}=await inboxAlertPermissionFixture(t,width,340),before=reads.length;
+ await notify.focus();const prior=await alertGeometry(p,notify);assert.ok(prior.focus&&prior.full&&prior.hit,JSON.stringify(prior));
+ await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length>=1);
+ const pending=await alertGeometry(p,notify),promptCount=await p.evaluate(()=>requestedAlerts.length);
+ if(mode==="pending repeated"){await p.keyboard.press("Enter");await p.keyboard.press("Space");const r=await notify.boundingBox();await p.mouse.click(r.x+r.width/2,r.y+r.height/2);}
+ const requests=await p.evaluate(()=>requestedAlerts.length);await p.evaluate(value=>finishAlertPermission(value),mode==="denied"?"denied":"granted");
+ if(mode==="denied")await p.waitForSelector("#inbox-notify:disabled");else await p.waitForSelector('#inbox-notify[aria-pressed="true"]');
+ await p.waitForTimeout(100);const after=await alertGeometry(p,mode==="denied"?hint:notify);
+ console.log("ALERT PERMISSION OWNERSHIP",JSON.stringify({width,mode,prior,pending,after,promptCount,requests,storage:await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),reads:[before,reads.length],posts}));
+ assert.deepEqual(posts,[]);assert.equal(reads.length,before);assert.equal(await p.evaluate(()=>notices.length),0);
+ if(mode==="pending repeated"){assert.equal(requests,1,"one explicit opt-in must not launch another pending browser permission prompt");assert.equal(pending.ariaDisabled,"true");assert.ok(after.focus&&after.hit&&after.full);}
+ else{assert.ok(after.focus&&after.hit&&after.full,"Denial retires the original control; its actual guidance must retain keyboard focus");assert.equal(after.role,"status");assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);await p.keyboard.press("Tab");assert.ok(await p.locator("#organize > summary").evaluate(e=>e===document.activeElement));}
+});
+for(const width of [320,1180])for(const mode of ["dismiss retry","reject retry","denied newer focus","grant newer focus","close reopen","retired owner","denied enlarged"])test("Pass24 alert permission recovery owns only current intent "+mode+" at "+width,async t=>{
+ const {p,notify,hint,close,posts,reads,handlers}=await inboxAlertPermissionFixture(t,width,340),before=reads.length;
+ if(mode==="denied enlarged")await hint.evaluate(e=>e.style.setProperty("font-size",parseFloat(getComputedStyle(e).fontSize)*2+"px","important"));
+ await notify.focus();const prior=await alertGeometry(p,notify);assert.ok(prior.focus&&prior.full&&prior.hit,JSON.stringify(prior));
+ await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length===1);assert.equal(await notify.getAttribute("aria-disabled"),"true");
+ if(mode==="retired owner"){
+   // Keep the exact retired document alive after a synthetic logout failure.
+   handlers.logout=()=>({status:503,error:"Synthetic logout unavailable"});await close.click();await p.click("#logout");await p.waitForSelector("#alert:has-text('Could not confirm sign-out')");
+   await p.evaluate(()=>finishAlertPermission("granted"));await p.waitForTimeout(100);
+   assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);assert.equal(await p.evaluate(()=>requestedAlerts.length),1);assert.ok(await p.isHidden("#chat-inbox"));assert.ok(!await hint.evaluate(e=>e===document.activeElement));assert.deepEqual(posts.map(r=>r.op),["logout"]);return;
+ }
+ if(mode==="close reopen"){
+   await close.click();await p.waitForSelector("#chat-inbox",{state:"hidden"});await p.click("#open-inbox");await p.waitForSelector('#inbox-notify[aria-disabled="true"]');await notify.focus();await p.keyboard.press("Enter");assert.equal(await p.evaluate(()=>requestedAlerts.length),1);
+ }
+ const newer=mode.endsWith("newer focus");if(newer)await close.focus();
+ if(mode==="reject retry")await p.evaluate(()=>failAlertPermission());
+ else await p.evaluate(value=>finishAlertPermission(value),mode.startsWith("denied")?"denied":mode.startsWith("grant")?"granted":"default");
+ await p.waitForFunction(()=>!document.querySelector("#inbox-notify").hasAttribute("aria-disabled"));
+ if(mode.startsWith("denied")){
+   assert.ok(await notify.isDisabled());assert.match(await hint.innerText(),/browser’s site settings/);
+   const expected=newer?close:hint,after=await alertGeometry(p,expected);assert.ok(after.focus&&after.hit&&after.full,JSON.stringify(after));
+   assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);
+ }else if(mode==="grant newer focus"){
+   assert.ok(await close.evaluate(e=>e===document.activeElement));assert.equal(await notify.getAttribute("aria-pressed"),"true");assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),"1");
+ }else{
+   assert.ok(await notify.isEnabled());assert.equal(await notify.getAttribute("aria-pressed"),"false");assert.ok(await notify.evaluate(e=>e===document.activeElement));
+   assert.match(await hint.innerText(),mode==="reject retry"?/unavailable/:/not enabled/);assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);
+   await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length===2);await p.evaluate(()=>finishAlertPermission("granted"));await p.waitForSelector('#inbox-notify[aria-pressed="true"]');
+   assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),"1");await p.keyboard.press("Enter");assert.equal(await notify.getAttribute("aria-pressed"),"false");assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);assert.equal(await p.evaluate(()=>requestedAlerts.length),2);
+ }
+ assert.equal(await p.evaluate(()=>notices.length),0);assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Pass24 alert denial preserves newer actual inbox reader scroll at "+width,async t=>{
+ const {p,notify,hint,posts,reads}=await inboxAlertPermissionFixture(t,width,340,12),before=reads.length,dialog=p.locator("#chat-inbox");
+ await hint.evaluate(e=>e.style.setProperty("font-size",parseFloat(getComputedStyle(e).fontSize)*2+"px","important"));
+ await notify.focus();await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length===1);
+ const start=await dialog.evaluate(e=>e.scrollTop),r=await notify.boundingBox();assert.ok(start>=16,JSON.stringify({start,r}));
+ await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-16);await p.waitForFunction(y=>document.querySelector("#chat-inbox").scrollTop<y,start);await p.waitForTimeout(120);
+ const chosen=await dialog.evaluate(e=>e.scrollTop);assert.ok(chosen<start);assert.ok(await notify.evaluate(e=>e===document.activeElement));
+ await p.evaluate(()=>{window.alertReveals=[];const reveal=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){alertReveals.push(this.id||this.tagName);return reveal.apply(this,args);};});
+ await p.evaluate(()=>finishAlertPermission("denied"));await p.waitForSelector("#inbox-notify:disabled");const after=await alertGeometry(p,hint),reveals=await p.evaluate(()=>window.alertReveals);console.log("ALERT READER MOVEMENT",JSON.stringify({width,start,chosen,final:await dialog.evaluate(e=>e.scrollTop),after,reveals,posts}));
+ assert.ok(after.focus);assert.deepEqual(reveals,[]);assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+});
+
 for(const lost of [false,true])test("Inbox alerts require opt-in and keep a newer DM after a "+(lost?"lost":"late")+" read receipt",async t=>{
   const {p,open,handlers,posts}=await inboxFixture(t,1180);
   await p.addInitScript(()=>{

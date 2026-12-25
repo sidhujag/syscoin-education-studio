@@ -11,38 +11,56 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   const dialog=$("chat-inbox"),alerts=new Map(),reads=new Map(),sent=new Map();
   const opt="studio.chat.alerts",mark="studio.chat.last",list=$("inbox-items"),readingMarks=new WeakMap();
   let current=[],ready=false,hiddenTimer,serial=0,rendered="",cleanupSeq=0;
-  let unavailable=false,watching=null,releaseLock,offpage=0;
+  let unavailable=false,watching=null,releaseLock,offpage=0,permissionRequest=null;
   function supported(){return !unavailable&&typeof Notification==="function"&&typeof Notification.requestPermission==="function";}
   function enabled(){
     try{return supported()&&Notification.permission==="granted"&&localStorage.getItem(opt)==="1";}catch{return false;}
   }
-  function permissions(){
-    const btn=$("inbox-notify");
-    const ok=supported()&&Notification.permission!=="denied";
-    btn.disabled=!ok;
-    btn.setAttribute("aria-pressed",String(enabled()));
-    btn.textContent=enabled()?"Alerts on":"Enable alerts";
-    text("inbox-hint",unavailable?"Browser alerts are unavailable. Your inbox still works.":
+  function permissions(message="",allowReveal=true){
+    const btn=$("inbox-notify"),hint=$("inbox-hint"),pending=!!permissionRequest;
+    const ok=supported()&&Notification.permission!=="denied",on=enabled();
+    const retiring=!pending&&!ok&&dialog.open&&document.activeElement===btn;
+    const wasVisible=retiring&&allowReveal&&fullyVisible(btn);
+    btn.disabled=!pending&&!ok;
+    if(pending)btn.setAttribute("aria-disabled","true");else btn.removeAttribute("aria-disabled");
+    btn.setAttribute("aria-pressed",String(on));
+    btn.textContent=pending?"Waiting…":on?"Alerts on":"Enable alerts";
+    const note=pending?"Waiting for browser notification permission…":
+      unavailable?"Browser alerts are unavailable. Your inbox still works.":
       !supported()?"Use this inbox to see new messages.":
       !ok?"Allow notifications in your browser’s site settings to enable alerts.":
-      "Browser alerts work while Studio is open. Message text stays private.");
+      message||"Browser alerts work while Studio is open. Message text stays private.";
+    if(hint.textContent!==note)hint.textContent=note;
+    // A denial can retire the exact focused control; do not follow a reader
+    // who already moved to another part of the inbox or closed it.
+    if(retiring&&[btn,document.body].includes(document.activeElement)){
+      hint.focus({preventScroll:true});if(wasVisible&&document.activeElement===hint)reveal(hint);
+    }
   }
   $("inbox-notify").onclick=async()=>{
-    if(!owner())return;
+    if(!owner()||permissionRequest)return;
+    const failed="Browser alerts are unavailable. Your inbox still works.";
+    if(enabled()){
+      try{localStorage.removeItem(opt);closeAlerts();permissions();}
+      catch{permissions(failed);}
+      return;
+    }
+    if(!supported()||Notification.permission==="denied"){permissions();return;}
+    const request={};permissionRequest=request;permissions();
+    const scroll=dialog.scrollTop;let message="";
     try{
-      if(enabled()){
-        localStorage.removeItem(opt);
-        closeAlerts();
-      }else{
-        const granted=Notification.permission==="granted"||await Notification.requestPermission()==="granted";
-        if(!owner())return;
-        if(granted){
-          localStorage.setItem(mark,String(current[0]?.id||0));
-          localStorage.setItem(opt,"1");
-        }
+      const granted=Notification.permission==="granted"||await Notification.requestPermission()==="granted";
+      if(permissionRequest!==request||!owner())return;
+      if(granted){
+        localStorage.setItem(mark,String(current[0]?.id||0));
+        localStorage.setItem(opt,"1");
+      }else message="Alerts were not enabled. Try again when you’re ready.";
+    }catch{message=failed;}
+    finally{
+      if(permissionRequest===request){
+        permissionRequest=null;if(owner())permissions(message,dialog.scrollTop===scroll);
       }
-      permissions();
-    }catch{text("inbox-hint","Browser alerts are unavailable. Your inbox still works.");}
+    }
   };
   function closeAlerts(){
     for(const alert of alerts.values())alert.close();
@@ -461,7 +479,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   $("organize").ontoggle=()=>review();
   return {update,seen,visibility,release,clear(){
     release();
-    serial++;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
+    serial++;permissionRequest=null;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
     $("inbox-window").hidden=true;text("inbox-window","");
     dialog.close();list.replaceChildren();$("open-inbox").hidden=true;
   }};

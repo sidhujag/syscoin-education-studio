@@ -433,6 +433,108 @@ class MetadataRecovery(TestCase):
         self.assertEqual(self.attempt(goal),("prepared",""))
         self.turn.model.assert_called_once()
 
+    def https_fixture(self,connect):
+        from email.message import Message
+        from studio import agent_arrival
+        wire=agent_arrival.https(ORIGIN)
+        # The signed local fixture omits the default port, while the real
+        # HTTP transport pins it. Both identify this synthetic host only.
+        wire.studio_origin=ORIGIN
+        connection=connect.return_value
+        response=connection.getresponse.return_value
+        response.status=200
+        response.headers=Message()
+        response.headers["Content-Type"]="application/json"
+        response.read.side_effect=lambda limit:json.dumps(self.turn.f.exchange(
+            json.loads(connection.request.call_args.kwargs["body"]))).encode()
+        self.turn.wire.return_value=wire
+        return connection,response
+
+    def test_definitive_https_rejections_hold_without_scheduling_metadata_read(self):
+        from studio import agent_arrival
+        cases=((400,"application/json",b"{}"),(403,"application/json",b"{}"),(409,"application/json",b"{}"),
+               (307,"application/json",b"{}"),(200,"text/html",b"<html>"),
+               (200,"application/json",b"not JSON"),(200,"application/json",b"x"*(agent_arrival._RESPONSE+1)),
+               (200,"application/json",b"{}"))  # Valid JSON, invalid signed reply.
+        for status,mime,body in cases:
+            with self.subTest(status=status,mime=mime,size=len(body)):
+                goal=self.turn.app_goal()
+                self.choose(goal,"catalog")
+                now=agent_local.now()
+                with patch("http.client.HTTPSConnection") as connect:
+                    connection,response=self.https_fixture(connect)
+                    response.status=status
+                    response.headers.replace_header("Content-Type",mime)
+                    response.read.side_effect=None
+                    response.read.return_value=body
+                    self.assertEqual(self.run_at(now,goal=goal)["state"],"held")
+                    connection.request.assert_called_once()
+                    self.assertEqual(self.attempt(goal),("prepared",""))
+                self.turn.wire.return_value=self.turn.f.exchange
+                self.assertEqual(self.run_at(now+900)["state"],"idle")
+        self.assertEqual(self.turn.model.call_count,len(cases))
+        self.assertFalse(self.turn.calls)
+        self.assertFalse(self.turn.f.calls)
+
+    def test_temporary_https_failures_recover_exact_metadata_without_new_inference(self):
+        from http.client import IncompleteRead
+        for failure in (408,429,503,TimeoutError("Synthetic timeout"),IncompleteRead(b"{")):
+            with self.subTest(failure=type(failure).__name__ if isinstance(failure,Exception) else failure):
+                goal=self.turn.app_goal()
+                self.choose(goal,"catalog")
+                calls=self.turn.model.call_count
+                now=agent_local.now()
+                with patch("http.client.HTTPSConnection") as connect:
+                    connection,response=self.https_fixture(connect)
+                    original_read=response.read.side_effect
+                    if isinstance(failure,Exception):
+                        response.read.side_effect=failure
+                    else:
+                        response.status=failure
+                    result=self.run_at(now,goal=goal)
+                    self.assertEqual((result["state"],result["retry_at"]),("ready",now+30))
+                    self.assertEqual(self.attempt(goal),("prepared",'{"read_checks":1}'))
+                    self.assertEqual(self.run_at(now+1)["state"],"idle")
+                    connection.request.assert_called_once()
+                    response.status=200
+                    response.read.side_effect=original_read
+                    self.assertEqual(self.run_at(now+30)["state"],"ready")
+                    self.assertEqual(self.attempt(goal)[0],"completed")
+                    self.assertEqual(connection.request.call_count,2)
+                    self.assertEqual(self.turn.model.call_count,calls)
+                self.turn.wire.return_value=self.turn.f.exchange
+                self.turn.model.side_effect=lambda *a,**kw:(json.dumps(dict(action="answer",text="Done.",next="keep")),(25,8))
+                self.assertEqual(self.run_at(now+30,goal=goal)["state"],"completed")
+        self.assertFalse(self.turn.calls)
+        self.assertFalse(self.turn.f.calls)
+
+    def test_exact_unknown_write_receipt_keeps_existing_recovery_on_http_rejection(self):
+        goal=self.agent.goal("Open a project room.",args={"studio_release":{"kind":"create","title":"HTTP receipt room"}})
+        self.choose(goal,"create")
+        now=agent_local.now()
+        with patch("http.client.HTTPSConnection") as connect:
+            connection,response=self.https_fixture(connect)
+            original_read=response.read.side_effect
+            def lose(limit):
+                original_read(limit)  # The actual signed create committed.
+                raise TimeoutError("Lost original acknowledgement")
+            response.read.side_effect=lose
+            result=self.run_at(now)
+            self.assertEqual((result["state"],result["retry_at"]),("ready",now+30))
+            response.status=409
+            result=self.run_at(now+30)
+            self.assertEqual((result["state"],result["retry_at"]),("ready",now+90))
+            self.assertEqual(self.attempt(goal),("unknown",'{"receipt_checks":1}'))
+            response.status=200
+            response.read.side_effect=original_read
+            self.assertEqual(self.run_at(now+90)["state"],"ready")
+            actions=[json.loads(item.kwargs["body"])["data"]["action"] for item in connection.request.call_args_list]
+            self.assertEqual(actions,["create","receipt","receipt"])
+        self.turn.model.assert_called_once()
+        with org_store.database(self.turn.f.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_groups WHERE title='HTTP receipt room'").fetchone()[0],1)
+
+
     def test_native_invocation_preflight_outage_does_not_schedule_effect_retry(self):
         goal=self.turn.app_goal()
         for name in ("catalog","inspect_app","inspect_operation"):

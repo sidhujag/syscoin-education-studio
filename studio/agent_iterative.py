@@ -1122,9 +1122,11 @@ class Iterative(agent_local.Personal):
                         # receipt, under a durable bounded backoff.
                         delay=studio_turn.defer_check(db,self.goal,step.key)
                 elif pending and pending["state"]=="prepared" and isinstance(error,OSError) and current(db):
-                    # No effect started. Repeat only the exact approved
-                    # metadata read, never a preflight for a shared write.
-                    delay=studio_turn.defer_check(db,self.goal,step.key,metadata=True)
+                    from .agent_arrival import ResponseRejected
+                    # No effect started. Retry only temporary transport loss,
+                    # not a definite denial, invalid reply or effect preflight.
+                    if not isinstance(error,ResponseRejected):
+                        delay=studio_turn.defer_check(db,self.goal,step.key,metadata=True)
             if pending and pending["state"]=="unknown":
                 if delay:
                     raise _Wait("ready","Reconcile the original signed Studio operation; no new invocation.",

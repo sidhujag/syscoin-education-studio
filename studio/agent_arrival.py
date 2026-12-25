@@ -22,6 +22,14 @@ class Superseded(ValueError):
     """Another local request started before this acknowledgment was verified."""
 
 
+class ResponseRejected(OSError):
+    """A definitive protocol rejection, not temporary transport loss."""
+
+
+def _temporary_status(status):
+    return type(status) is int and (status in (408,429) or 500<=status<600)
+
+
 def _packet(value, limit=_REQUEST):
     try:
         raw = agent_store.encode(value).encode()
@@ -493,13 +501,21 @@ def https(origin):
             connection.request("POST", "/api/studio?op=arrival", body=_packet(message),
                                headers={"Content-Type": "application/json", "Accept": "application/json"})
             response = connection.getresponse()
-            if response.status != 200 or response.headers.get_content_type() != "application/json":
-                raise ValueError()
+            if response.status != 200:
+                if _temporary_status(response.status):
+                    raise OSError(_BAD)
+                raise ResponseRejected(_BAD)
+            if response.headers.get_content_type() != "application/json":
+                raise ResponseRejected(_BAD)
             body = response.read(_RESPONSE + 1)
             if len(body) > _RESPONSE:
-                raise ValueError()
+                raise ResponseRejected(_BAD)
             return json.loads(body)
-        except (HTTPException, OSError, ValueError, RecursionError):
+        except ResponseRejected:
+            raise
+        except (ValueError, RecursionError):
+            raise ResponseRejected(_BAD) from None
+        except (HTTPException, OSError):
             raise OSError(_BAD) from None
         finally:
             connection.close()

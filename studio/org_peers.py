@@ -512,7 +512,7 @@ def _receipt(db, principal, operation, checksum):
 
 def _live_receipt(scope, prior):
     """Keep the original acknowledgement but return only its current lease."""
-    if prior and "lease" in prior and (not scope or Board(scope).claims.get(prior["id"])!=prior["lease"]):
+    if prior and "lease" in prior and (not scope or Board(scope,opportunities=[prior["id"]]).claims.get(prior["id"])!=prior["lease"]):
         prior.pop("lease")
     return prior
 

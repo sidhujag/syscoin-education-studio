@@ -8,18 +8,20 @@ import os
 
 from studio import agent_arrival, app_meet, cloud_apps, cloud_meet, cloud_operator_live, cloud_voice
 from studio import org_apps, org_attendance, org_voice_access
+from studio.app_native import Context
+from tests.independent_fixtures import current as current_roles
 from tests.meet_fixtures import event
 from tests.peer_workspace import peer_workspace
 
 
 class ConsentFollow(TestCase):
-    def exercise(self, postgres, *, blocked=False):
+    def exercise(self, postgres, *, blocked=False, invalidation="", scale=False):
         with peer_workspace(postgres=postgres) as w:
             service = w.service
             agent, actor = w.agents[0], w.members[0]
             self.enterContext(patch("time.time", side_effect=lambda: w.now))
             self.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1", STUDIO_LIVE_OPERATOR="synthetic"))
-            self.enterContext(patch.object(cloud_operator_live, "route", return_value="synthetic-paired"))
+            route = self.enterContext(patch.object(cloud_operator_live, "route", return_value="synthetic-paired"))
             self.enterContext(patch.object(cloud_operator_live, "operator", return_value=agent_arrival.public_key(agent)))
             service.vault = SimpleNamespace(metadata=lambda: dict(configured=True, revision=1),
                 for_sector=Mock(side_effect=AssertionError("No hosted provider")))
@@ -81,6 +83,64 @@ class ConsentFollow(TestCase):
             self.assertEqual(before["actions"], ["leave"] if blocked else ["leave", "join"])
             owner(action="preferences", **app, subscribed=True)
             self.assertEqual(changes(), [])
+            if scale:
+                def measure():
+                    with w.db() as db:
+                        db.execute("PRAGMA query_only=ON")
+                        ctx = Context(db, w.now, "owner", service=service, deployment=service.config.deployment)
+                        ticks = []
+                        db.set_progress_handler(lambda: ticks.append(1) or 0, 100)
+                        try:
+                            stamp = app_meet._attendance_stamp(ctx)
+                        finally:
+                            db.set_progress_handler(None, 0)
+                        return stamp, len(ticks)
+                old_grant = consent(None)
+                stamp, small = measure()
+                with w.db(write=True) as db:
+                    db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                        personality,interests,active,created_at,retired_at)
+                        VALUES(?,'coordinator','studio','staff',?,'Former role','Global','','',0,1,2)""",
+                        ((f"retired-position-{i}", f"Former member {i}") for i in range(12000)))
+                    db.execute("""INSERT INTO org_peer_positions SELECT id,1 FROM org_members
+                        WHERE id LIKE 'retired-position-%'""")
+                current_stamp, large = measure()
+                print("MEET_CONSENT_POSITION_WORK", postgres, small, large)
+                self.assertEqual(current_stamp, stamp)
+                self.assertEqual(consent(None), old_grant)
+                self.assertEqual(page(), [before])
+                self.assertEqual(changes(), [])
+                self.assertLessEqual(large, small+30)
+                return
+            if invalidation:
+                initial = state()
+                if invalidation == "role":
+                    chart = w.founder.work.placements()
+                    roles = current_roles(chart["packet"])
+                    roles[w.names[0]].update(role="Release compatibility")
+                    self.assertEqual(w.founder.work.place(chart, dict(placements=list(roles.values())),
+                                                        operation="new-role")["changed"], 1)
+                else:
+                    route.return_value = "different-synthetic-paired"
+                self.assertEqual(page(), [dict(before, actions=["leave"])])
+                self.assertEqual(state(), initial)
+                acknowledge()
+                if invalidation == "role":
+                    # Returning to the former label is not renewed consent.
+                    chart = w.founder.work.placements()
+                    roles = current_roles(chart["packet"])
+                    roles[w.names[0]].update(role="Build verification")
+                    self.assertEqual(w.founder.work.place(chart, dict(placements=list(roles.values())),
+                                                        operation="restore-role-label")["changed"], 1)
+                    self.assertEqual(page(), [dict(before, actions=["leave"])])
+                    self.assertEqual(changes(), [])
+                else:
+                    route.return_value = "synthetic-paired"
+                    self.assertEqual(page(), [before])
+                    acknowledge()
+                service.vault.for_sector.assert_not_called()
+                service.swarm.org_api_request.assert_not_called()
+                return
             self.assertFalse(consent(False)["enabled"])
             paused, = page()
             held = "prior departure unconfirmed" if blocked else "staying out"
@@ -132,3 +192,24 @@ class ConsentFollow(TestCase):
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
     def test_prior_departure_postgres(self):
         self.exercise(True, blocked=True)
+
+    def test_role_invalidation_sqlite(self):
+        self.exercise(False, invalidation="role")
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
+    def test_role_invalidation_postgres(self):
+        self.exercise(True, invalidation="role")
+
+    def test_route_invalidation_sqlite(self):
+        self.exercise(False, invalidation="route")
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
+    def test_route_invalidation_postgres(self):
+        self.exercise(True, invalidation="route")
+
+    def test_retired_positions_sqlite(self):
+        self.exercise(False, scale=True)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
+    def test_retired_positions_postgres(self):
+        self.exercise(True, scale=True)

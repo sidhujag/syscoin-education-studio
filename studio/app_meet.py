@@ -123,9 +123,9 @@ def _attendance_stamp(ctx):
     # the same physical-visit fence as org_attendance._another_visit.
     stamp = sha256()
     if org_attendance.installed(ctx.db):
-        # An initial or renewed consent can restore an entry action without
-        # changing the visit. Read only the current signed Meet-consent bit,
-        # not the grant details or every placement's full authority checks.
+        # Consent can change entry actions without changing the visit.
+        # Seek only possible Meet grants of current visits; validate actual
+        # authority below, not the rest of the voice roster.
         consent = "0"
         if org_voice_access._offered(ctx.deployment) and org_peer_access.installed(ctx.db, "org_voice_grants"):
             consent = """EXISTS (SELECT 1 FROM org_arrivals r JOIN org_voice_grants g ON g.applicant=r.id
@@ -149,7 +149,8 @@ def _attendance_stamp(ctx):
             # Use the same entry choices as the visible row, without
             # reprojecting it. A prior unconfirmed departure suppresses entry.
             consented = (row["consent"] and not row["prior_departure"]
-                         and any(action != "leave" for action in org_attendance._choices(row, True)))
+                         and any(action != "leave" for action in org_attendance._choices(row, True))
+                         and org_voice_access._active(ctx.db, row["actor"], ctx.deployment, meeting=True))
             stamp.update(store.compact(tuple(row)[:-3] + ((True,) if consented else ())).encode())
     return stamp.hexdigest()
 

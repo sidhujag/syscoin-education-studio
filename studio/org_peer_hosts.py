@@ -2,7 +2,7 @@
 from itertools import islice
 import json
 
-from . import org_arrivals, org_peer_access as seats, org_peer_resources as uses, org_store as store
+from . import org_arrivals, org_coord_events, org_peer_access as seats, org_peer_resources as uses, org_store as store
 from .agent_store import _check, digest, encode, identifier
 
 
@@ -133,9 +133,22 @@ def _pending(db, now, offer, job):
     return row,grant,job["method"],json.loads(job["arguments"]),job["operation"]
 
 
-def _jobs(db, now, offer):
-    for job in db.execute("SELECT * FROM org_peer_host_jobs WHERE host=? AND state='queued' ORDER BY id",
-                          (offer["host"],)):
+def _jobs(scope, offer):
+    db,now=scope.db,scope.now
+    if not db.execute("SELECT 1 FROM org_peer_host_jobs WHERE host=? AND state='queued' LIMIT 1",
+                      (offer["host"],)).fetchone():
+        return
+    # An obsolete requester permission can never become current again.
+    # Seek only today's eligible actor/grant pairs using the admission index,
+    # retaining all old receipts and the final exact per-job authority check.
+    candidates=[]
+    for actor,row in org_coord_events.placements(db,scope._members,scope).items():
+        if grant := _grant(offer,row,uses._token(db,scope,"services",actor=actor)):
+            candidates.append([actor,grant])
+    for job in db.execute("""SELECT j.* FROM json_each(?) p CROSS JOIN org_peer_host_jobs j
+        WHERE j.host=? AND j.state='queued' AND j.actor=json_extract(p.value,'$[0]')
+        AND j.permission=json_extract(p.value,'$[1]') ORDER BY j.id""",
+                          (encode(candidates),offer["host"])):
         try:
             requester,_,method,arguments,operation=_pending(db,now,offer,job)
         except store.Conflict:
@@ -299,14 +312,14 @@ def exchange(db, now, row, data, signed):
         # ordered refresh to fence it. Never deliver a job on a repeatable read.
         idle = (signed["serial"] == row["serial"] and offer is not None
                 and offer["provider"] == row["id"] and offer["expires"] > now + 90
-                and next(_jobs(db, now, offer), None) is None)
+                and next(_jobs(scope, offer), None) is None)
         return dict(idle=idle)
     if action=="hosts":
         return uses.inventory_page(list(offers(scope,row,binding)),binding,"peer-hosts",data,"hosts")
     if action=="host_pull":
         if not offer or offer["provider"]!=row["id"]:
             raise store.Conflict(_CHANGED)
-        return dict(jobs=list(islice(_jobs(db, now, offer),_PULL)))
+        return dict(jobs=list(islice(_jobs(scope, offer),_PULL)))
     if not data["grant"] or _grant(offer,row,binding)!=data["grant"]:
         raise store.Conflict(_CHANGED)
     return _request(db,now,row,scope,data,signed,offer)

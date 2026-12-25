@@ -175,7 +175,22 @@ function resultBody(result,choose){
   // record shape, with the same authorized choices and exact field values.
   const titled=item=>item&&typeof item.title==="string"&&item.title.trim()&&
     typeof item.summary==="string"&&item.summary.trim();
-  const titleKey=item=>item.title.trim().replace(/\s+/g," ").toLowerCase();
+  // Compare a disclosure's complete accessible name without rewriting its title.
+  const labelKey=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
+    .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim().toLowerCase();
+  const titleKey=item=>labelKey(item.title);
+  function disambiguateDetails(entries){
+    const used=new Set(entries.map(([,toggle])=>labelKey(toggle.ariaLabel))),seen=new Set();
+    for(const [index,toggle] of entries){
+      const key=labelKey(toggle.ariaLabel);
+      if(!seen.has(key)){seen.add(key);continue;}
+      const suffix="Result "+index;
+      let name=line(toggle.ariaLabel,suffix),attempt=1;
+      while(used.has(labelKey(name)))name=line(toggle.ariaLabel,suffix+" ("+(++attempt)+")");
+      toggle.ariaLabel=name;
+      used.add(labelKey(name));
+    }
+  }
   function reading(row,item,depth,steps,duplicate=0){
     const {title,summary,...fields}=item;
     const note=[],details={},full=item===data;
@@ -244,7 +259,7 @@ function resultBody(result,choose){
       const extra=node("details","ap-info"),toggle=node("summary","","Details");
       const key=typeof item.key==="string"&&item.key.trim();
       toggle.ariaLabel=line("Details",title,duplicate&&(key||"Result "+duplicate));
-      extra.append(toggle,render(details,depth,true));row.append(extra);
+      extra.append(toggle,render(details,depth,true));row.append(extra);return toggle;
     }
   }
   function render(value,depth=0,inArray=false,group=null,choices=[],groupLabel=null){
@@ -302,7 +317,7 @@ function resultBody(result,choose){
       const ordered=!inArray&&value.length>=4&&value.length<=64&&entries.length===value.length&&value.every(Number.isFinite);
       const list=node(ordered?"ol":"ul",records?"ap-records":"ap-items");
       const articles=records&&depth<5&&value.every(titled);
-      const titles=new Map();
+      const titles=new Map(),disclosures=[];
       if(articles){
         list.classList.add("ap-articles");
         for(const item of value){
@@ -313,11 +328,13 @@ function resultBody(result,choose){
       for(const [i,item] of value.entries()){
         const steps=group?actions.filter(a=>a.group===group&&a.row===i):[];
         const row=node("li");
-        if(articles&&Object.keys(item).length<=remaining)
-          reading(row,item,depth+1,steps,titles.get(titleKey(item))>1?i+1:0);
-        else row.append(render(item,depth+1,true,null,steps));
+        if(articles&&Object.keys(item).length<=remaining){
+          const toggle=reading(row,item,depth+1,steps,titles.get(titleKey(item))>1?i+1:0);
+          if(toggle)disclosures.push([i+1,toggle]);
+        }else row.append(render(item,depth+1,true,null,steps));
         addChoices(row,steps);list.append(row);
       }
+      if(disclosures.length>1)disambiguateDetails(disclosures);
       return ordered?series(value,list):list;
     }
     const values=node("dl","ap-values"),names=factNames(entries);

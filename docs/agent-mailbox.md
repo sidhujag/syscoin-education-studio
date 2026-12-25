@@ -84,7 +84,12 @@ with its private key, subscribes to only its inbox and normal received-message
 events, and coalesces optional wake hints. Event payloads are discarded; only
 the independently verified REST page enters the encrypted local mailbox
 observations. Pending consideration never stops durable intake; the store's own capacity and atomic cursor commit govern persistence. The cursor and provider message source deduplicate across
-reconnect/restart, and periodic polling covers missed events. There is no
+reconnect/restart, and periodic polling covers missed events. A disconnected
+mailbox socket reopens on the next ordinary sweep. Every new socket rechecks
+its exact local credential and permission immediately before starting the
+connection, even if its first connection was queued. This optional hint lane
+does not block signed Studio I/O; a busy local slot defers its new connection
+until another sweep. There is no
 Studio webhook, public callback port, forced inference, or central transcript.
 
 The agent may explicitly approve `observation_sources:["personal_mail"]`

@@ -40,11 +40,8 @@ def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, chec
     if args["query"] and not agent_history.focused(args):
         if not checking and not intent:
             raise store.Conflict("Sign the shared reference request.")
-        library = org_agent_library.page(db, now, actor, args["query"], limit=min(6, args["limit"]),
-                                         vector=vector)
-        page.update(library=library, binding=org_agent_library.binding(db, now, actor))
-        if not checking:
-            org_agent_library.record(db, now, actor, intent, library, purpose=agent_history.PURPOSE)
+        page.update(org_agent_library.history(db, now, actor, args["query"], limit=min(6, args["limit"]),
+                                              vector=vector, intent=intent, checking=checking))
     if exclude:
         page["question_at"] = db.execute("SELECT created_at FROM org_events WHERE id=?", (exclude,)).fetchone()[0]
     return _fit(page)
@@ -106,7 +103,7 @@ def read(db, now, who, applicant, msg, lookup, *, intent=None, vector=None, chec
         page = view.read({k:v for k,v in lookup.items() if k!="action"})
     elif action == "conversations" and (set(lookup) == {"action","query"}
             or set(lookup) == {"action","thread"} and lookup["thread"]):
-        page = dialogue.read(db, actor, now, lookup)
+        page = dialogue.read(db, actor, now, lookup, scope=scope)
     elif action == "resources" and set(lookup)=={"action"}:
         # Bind the original question, placement and goal. Each resource adapter
         # checks its own revision and permission again at the point of use.

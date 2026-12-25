@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -44,29 +44,27 @@ const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCas
 // saved keys into the same visible name (or an empty-looking field name).
 function factNames(entries){
   const names=entries.map(([key])=>[key,label(key)]);
-  // Canonically equivalent text and default-ignorable characters can
-  // produce indistinguishable labels. Keep the raw keys in the data and
-  // use visible JSON escapes only when an exact quoted label is needed.
-  const visible=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
+  // Keep raw keys in the data and use visible JSON escapes only when
+  // an exact quoted label is needed.
   // Space is escaped in exact labels too: accessible names collapse
   // repeated spaces even when the visible quoted text differs.
   const exactName=key=>JSON.stringify(key).replace(/[^\x21-\x7e]/g,ch=>
     "\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"));
   const counts=new Map(),quoted=new Set(),used=new Set();
   for(const [,name] of names){
-    const text=visible(name);counts.set(text,(counts.get(text)||0)+1);
+    const text=visibleName(name);counts.set(text,(counts.get(text)||0)+1);
   }
   for(const [key,name] of names){
-    const text=visible(name);
-    if(!text||counts.get(text)>1){quoted.add(key);used.add(visible(exactName(key)));}
+    const text=visibleName(name);
+    if(!text||counts.get(text)>1){quoted.add(key);used.add(visibleName(exactName(key)));}
   }
   // Literal quotation marks can themselves appear in a key. Don't let a
   // humanized label collide with one of the newly explicit exact names.
   let changed;
   do{
     changed=false;
-    for(const [key,name] of names)if(!quoted.has(key)&&used.has(visible(name))){
-      quoted.add(key);used.add(visible(exactName(key)));changed=true;
+    for(const [key,name] of names)if(!quoted.has(key)&&used.has(visibleName(name))){
+      quoted.add(key);used.add(visibleName(exactName(key)));changed=true;
     }
   }while(changed);
   return new Map(names.map(([key,name])=>[key,quoted.has(key)?{name:exactName(key),exact:true}:{name,exact:false}]));
@@ -175,25 +173,37 @@ function resultBody(result,choose){
   // record shape, with the same authorized choices and exact field values.
   const titled=item=>item&&typeof item.title==="string"&&item.title.trim()&&
     typeof item.summary==="string"&&item.summary.trim();
-  // Compare a disclosure's complete accessible name without rewriting its title.
+  // Compare complete accessible names without rewriting visible labels.
   const labelKey=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
     .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim().toLowerCase();
   const titleKey=item=>labelKey(item.title);
-  function disambiguateDetails(){
-    // All Details disclosures belong to the same saved result, including
-    // root and independently nested summary arrays.
-    const entries=[...body.querySelectorAll(".ap-info > summary")];
+  function disambiguateLabels(entries,context){
     if(entries.length<2)return;
-    const used=new Set(entries.map(toggle=>labelKey(toggle.ariaLabel))),seen=new Set();
-    for(const [index,toggle] of entries.entries()){
-      const key=labelKey(toggle.ariaLabel);
-      if(!seen.has(key)){seen.add(key);continue;}
-      const suffix="Result "+(index+1);
-      let name=line(toggle.ariaLabel,suffix),attempt=1;
-      while(used.has(labelKey(name)))name=line(toggle.ariaLabel,suffix+" ("+(++attempt)+")");
-      toggle.ariaLabel=name;
+    const keys=entries.map(el=>labelKey(el.ariaLabel)),used=new Set(keys),seen=new Set(),repeated=new Set();
+    if(context){
+      for(const key of keys){if(seen.has(key))repeated.add(key);seen.add(key);}
+      seen.clear();
+    }
+    for(const [index,el] of entries.entries()){
+      const key=keys[index],duplicate=context?repeated.has(key):seen.has(key);
+      seen.add(key);
+      if(!duplicate)continue;
+      const base=context?context(el):el.ariaLabel,suffix="Result "+(index+1);
+      let name=base,attempt=1;
+      if(used.has(labelKey(name)))name=line(base,suffix);
+      while(used.has(labelKey(name)))name=line(base,suffix+" ("+(++attempt)+")");
+      el.ariaLabel=name;
       used.add(labelKey(name));
     }
+  }
+  function tableContext(table){
+    // Existing visible fact labels give repeated tables reading context.
+    // An anonymous array item can still share a path: use result order then.
+    const parents=[],own=table.closest(".ap-table-wrap").parentElement;
+    for(let field=table.closest("dd");field;field=field.parentElement.closest("dd")){
+      if(field!==own)parents.unshift(field.previousElementSibling.textContent);
+    }
+    return line(table.ariaLabel,...parents);
   }
   function reading(row,item,depth,steps,duplicate=0){
     const {title,summary,...fields}=item;
@@ -300,7 +310,7 @@ function resultBody(result,choose){
         }
         table.append(head,body);
         const scroll=div("table",table),tip=node("small","ap-table-hint","Scroll sideways to see more columns.");
-        scroll.tabIndex=0;scroll.role="region";scroll.ariaLabel=table.ariaLabel+" scroll area";
+        scroll.tabIndex=0;scroll.role="region";
         tip.id="table-hint-"+id();tip.hidden=true;
         const wrap=div("table-wrap",scroll,tip);
         // Column count is not a measure of overflow. The panel can resize,
@@ -349,7 +359,7 @@ function resultBody(result,choose){
       if(!depth&&choose&&key==="before"&&typeof item==="string"&&(!item||actions.some(a=>a.arguments.before===item)))continue;
       const detail=node("dd"),fact=names.get(key);
       const time=(!depth||depth===2&&inArray)&&times.has(key)&&timestamp(item);
-      detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null,undefined,depth===0?fact.name:null));
+      detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null,undefined,fact.name));
       const plain=key==="items"&&!fact.exact&&detail.firstElementChild?.classList.contains("ap-articles");
       values.append(node("dt",[plain?"ap-articles-label":"",fact.exact?"ap-exact-key":""].filter(Boolean).join(" "),fact.name),detail);
     }
@@ -369,7 +379,11 @@ function resultBody(result,choose){
     if(raw.open&&!raw.querySelector("pre"))raw.append(node("pre","",JSON.stringify(data,null,2)));
   };
   body.append(values);
-  disambiguateDetails();
+  // Names are unique within the rendered result, across nested groups.
+  disambiguateLabels([...body.querySelectorAll(".ap-info > summary")]);
+  const tables=[...body.querySelectorAll(".ap-table > table")];
+  disambiguateLabels(tables,tableContext);
+  for(const table of tables)table.parentElement.ariaLabel=table.ariaLabel+" scroll area";
   addChoices(body,actions.filter(a=>a.row==null));
   body.append(raw);
   return body;
@@ -387,8 +401,29 @@ function decimalKey(text){
   const significant=digits.replace(/0+$/,"");
   return (base.startsWith("-")?"-":"")+significant+"e"+(Number(power)-fraction.length+digits.length-significant.length);
 }
+// Inherited constraints are resolved by the exact signed server contract,
+// not by guessing from the sibling fields of an unresolved schema.
+const referenceApplicators=["$ref","$dynamicRef","$recursiveRef","allOf"];
+// Object-wide branches, dynamic/overlapping names and whole-object
+// choices are outside the named-property editor's representable shapes.
+const objectApplicators=["anyOf","oneOf","not","if","then","else","dependentSchemas","dependentRequired","dependencies",
+  "propertyNames","patternProperties","enum","const"];
+const hasApplicator=(schema,keys)=>keys.some(key=>Object.hasOwn(schema,key));
+function composedInput(schema){
+  const pending=[schema];
+  while(pending.length){
+    const s=pending.pop();
+    if(!s||typeof s!=="object")continue;
+    if(hasApplicator(s,referenceApplicators))return true;
+    // Walk field applicator branches, not unrelated local definitions.
+    // Nullable alternatives and conditional schemas can hide a reference.
+    for(const key of ["anyOf","oneOf"])if(Array.isArray(s[key]))for(const branch of s[key])pending.push(branch);
+    for(const key of ["not","if","then","else"])if(s[key]&&typeof s[key]==="object")pending.push(s[key]);
+  }
+  return false;
+}
 function field(schema,required,native,textBytes=0){
-  if(!schema||typeof schema!=="object")return;
+  if(!schema||typeof schema!=="object"||composedInput(schema))return;
   const options=(schema.anyOf||schema.oneOf)?.filter(v=>v.type!=="null");
   if(options?.length===1)schema={...schema,...options[0]};
   const type=Array.isArray(schema.type)?schema.type.filter(v=>v!=="null"): [schema.type];
@@ -451,14 +486,21 @@ function selectedTarget(choice,app=null,tool=null){
   }
   return target;
 }
+const draft3Schema=schema=>schema.$schema==="http://json-schema.org/draft-03/schema"||schema.$schema==="http://json-schema.org/draft-03/schema#";
 function requiredInputs(schema){
-  const draft3=schema.$schema==="http://json-schema.org/draft-03/schema"||schema.$schema==="http://json-schema.org/draft-03/schema#";
-  if(!draft3)return schema.required===undefined?[]:Array.isArray(schema.required)?schema.required:null;
+  if(!draft3Schema(schema)){
+    const keys=schema.required===undefined?[]:Array.isArray(schema.required)?schema.required:null;
+    // The named-field editor has no object branch selector, inherited
+    // property resolver or conditional required-input state. These object
+    // applicators can require inputs that the local properties don't list.
+    return !keys||composedInput(schema)||hasApplicator(schema,objectApplicators)||
+      keys.some(key=>composedInput(schema.properties?.[key]))?null:keys;
+  }
   const properties=Object.entries(schema.properties||{});
   // Draft-03 marks properties as required. References and inheritance can
   // supply different fields; let the SDK and Studio resolve those contracts.
   const unresolved=s=>s&&(Object.hasOwn(s,"$ref")||Object.hasOwn(s,"extends"));
-  if((schema.required!==undefined&&typeof schema.required!=="boolean")||unresolved(schema)||
+  if((schema.required!==undefined&&typeof schema.required!=="boolean")||unresolved(schema)||hasApplicator(schema,["dependencies","patternProperties","enum"])||
      properties.some(([,s])=>unresolved(s)))return null;
   return properties.filter(([,s])=>s?.required===true).map(([key])=>key);
 }
@@ -504,6 +546,10 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     if(s.description)wrap.append(node("small","ap-detail",s.description));
     form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
   }
+  // A named-field editor cannot supply a required minimum number of keys
+  // beyond its actual controls and the exact already selected arguments.
+  if(!draft3Schema(schema)&&Number.isSafeInteger(schema.minProperties)&&
+     new Set([...Object.keys(choice?.arguments||{}),...controls.map(([key])=>key)]).size<schema.minProperties)supported=false;
   if(!supported){
     form.append(hint("This operation needs an input that Studio can’t display yet."));
     return {form};
@@ -2717,7 +2763,18 @@ export function createApps(host){
   // A generic attachment submits one answer to its signed author. No app
   // lookup, tool execution, provider view, or room-visible form result.
   function interactiveCard(slot,c,full,entry,view){
-    const interactive=!!c.actions?.length;
+    const choices=c.actions||[],interactive=!!choices.length;
+    // The signed IDs select the responses. Keep authored labels unless two
+    // choices look alike; then make their exact IDs visible in both places.
+    const suffixes=identitySuffixes(choices,a=>a.label,a=>a.id);
+    function labelAction(el,action){
+      const suffix=suffixes.get(action.id);
+      if(!suffix)return;
+      const name=authoredDisplayName(action.label),text=node("span");
+      if(name)text.append(node("bdi","",name)," · ");
+      const marker=node("bdi","",suffix);marker.dir="ltr";text.append(marker);
+      el.replaceChildren(text);
+    }
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),
       node("small","",c.author)),node("span","ap-snapshot",interactive?"Interactive":"Read-only"));
     const box=div("card",header,resultBody(c),hint(c.audience));
@@ -2732,8 +2789,8 @@ export function createApps(host){
     slot.replaceChildren(box);
     const bound=host.origin(slot);
     const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&valid(bound);
-    for(const action of c.actions||[]){
-      const b=button(action.label,()=>choose(action,b),"ap-choice");
+    for(const action of choices){
+      const b=button(action.label,()=>choose(action,b),"ap-choice");labelAction(b,action);
       b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
     }
     cards.set(slot,render);
@@ -2775,6 +2832,7 @@ export function createApps(host){
           }
           send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
         },null,{author:c.author,again:sent});
+      labelAction(fields.form.firstElementChild,action);
       const cancel=button("Cancel",()=>{
         const owned=editor.contains(document.activeElement);dropResponse(view);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
       },"ap-link");

@@ -81,7 +81,7 @@ def _event(row):
             ("id","target","actor","name","at","step","member","body","output","submission")}
 
 
-def attach(board, *, opportunities=None):
+def attach(board, *, opportunities=None, actions=True):
     """One read for the entire board. The parent already enforced its audience."""
     board.task_log, board.outputs = defaultdict(list), defaultdict(list)
     for entry in board.records.values():
@@ -121,7 +121,7 @@ def attach(board, *, opportunities=None):
             board.task_log[row["target"]].append(row)
     for key in roots:
         entry = board.records[key]
-        entry["task"] = _project(board,entry)
+        entry["task"] = _project(board,entry,actions=actions)
 
 
 def _timeline(events, outputs):
@@ -194,7 +194,7 @@ def _choices(board, entry, work, curation):
     return offers
 
 
-def _project(board,entry):
+def _project(board,entry,*,actions=True):
     scope, key = board.scope, entry["id"]
     state = entry["state"]
     closed = state=="closed"
@@ -349,7 +349,7 @@ def _project(board,entry):
         state = "closed"
     if entry.get("historical") and not closed:
         state = "held"
-    offers = {} if closed or entry.get("historical") else _choices(board,entry,work,status)
+    offers = {} if not actions or closed or entry.get("historical") else _choices(board,entry,work,status)
     recipients = {m:scope.seat(m).key for ids in offers.values() for m in ids if m}
     version = [entry["id"],entry["state"],lease,log[-1]["id"] if log else 0,
                [(r["id"],r["state"],r["contested"],r["checks"],r["uses"]) for r in outputs]]

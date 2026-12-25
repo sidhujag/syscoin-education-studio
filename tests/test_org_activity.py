@@ -96,12 +96,12 @@ class Activity(TestCase):
         self.assertIn(f"project:{new}", self.keys())
         self.assertFalse(org_lineage._state(db, now, old)[0])
         self.assertTrue(org_lineage._state(db, now, new)[0])
-        context = dict(projects=[dict(id=old, body=request["body"]), dict(id=new, body="Fresh.")],
-                       messages=[dict(project_id=old, body=request["body"])])
-        org_coordination.attach(db, self.p.person("coordinator"), now, context)
-        self.assertNotIn(request["body"], str(context))
-        self.assertEqual([item["issue"] for item in context["studio"]["briefs"]], ["source", ""])
-        self.assertEqual(context["projects"][1]["body"], "Fresh.")
+        # The live owner detail and source fence, not a retired hosted
+        # context, must withhold the old brief and preserve the current one.
+        self.assertEqual(org_coordination.evidence_issue(db,now,org_coordination.brief(db,old)),"source")
+        self.assertEqual(org_coordination.evidence_issue(db,now,org_coordination.brief(db,new)),"")
+        self.assertNotIn(request["body"],str(activity.cards(db,now)))
+        self.assertEqual(self.detail(f"project:{new}")["summary"],"Fresh.")
         db.execute("UPDATE org_briefs_workflow SET source_id='' WHERE project_id=?", (old,))
         self.hidden(f"project:{old}")
         self.assertFalse(org_lineage._state(db, now, old)[0])

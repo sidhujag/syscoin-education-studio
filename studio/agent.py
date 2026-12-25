@@ -179,7 +179,7 @@ class Agent:
         from .client_terms import _terms
         terms = set(_terms(plain(query, 2000)))
         with self.store() as db:
-            profile = json.loads(db.execute("SELECT preferences FROM person").fetchone()[0])
+            profile = agent_store.preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0])
             matches = []
             for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
                 # Expand the note only. A phrase in the query stays one concept.
@@ -197,9 +197,8 @@ class Agent:
         if "voice" in changes:
             plain(changes["voice"], 32, empty=True)
         with self.store(write=bool(changes)) as db:
-            current = json.loads(db.execute("SELECT preferences FROM person").fetchone()[0])
+            current = agent_store.preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0], **changes)
             if changes:
-                current.update(changes)
                 db.execute("UPDATE person SET preferences=?", (encode(current),))
             return current
 
@@ -477,12 +476,14 @@ class Agent:
     def provide(self, goal, text, *, selection=None):
         """Supply missing evidence for an unanswered local question."""
         with self.store(write=True) as db:
-            row=db.execute("""SELECT id,phase,step FROM goals
+            row=db.execute("""SELECT id,phase,step,brief FROM goals
                     WHERE id=? AND state='help' AND lease='' AND (phase='answer'
-                        OR (trim(brief)='' AND memories='[]' AND
+                        OR (memories='[]' AND
                             ((phase='plan' AND arguments='null')
                               OR (phase='learn' AND json_extract(arguments,'$.input') IS NULL))))""",(goal,)).fetchone()
-            if not row:
+            # SQLite trim only removes spaces; use the same whitespace rule
+            # as the ordinary text input validation for an empty brief.
+            if not row or (row["phase"] != "answer" and row["brief"].strip()):
                 raise ValueError("Choose a question that needs evidence.")
             # The receipt can commit before the goal moves out of help.
             # Replacing its input would make cold recovery answer a new brief
@@ -543,7 +544,7 @@ class Agent:
         """Read the local snapshot, or just the person record after init/restore."""
         with self.store() as db:
             person = dict(db.execute("SELECT actor,identity,name,paused,preferences FROM person").fetchone())
-            person.update(paused=bool(person["paused"]), preferences=json.loads(person["preferences"]))
+            person.update(paused=bool(person["paused"]), preferences=agent_store.preference_profile(person["preferences"]))
             if person_only:
                 return dict(person=person)
             goals = [dict(r, memories=json.loads(r["memories"])) for r in db.execute(
@@ -579,7 +580,7 @@ class Agent:
                     # A named ordinary run can follow a failed decision at
                     # the same step. Its receipt then owns recovery.
                     retry = agent_local.decision_retry(db, goal)
-                    if ((retry or agent_local.initial_plan(db, goal) and goal["state"] != "ready")
+                    if ((retry or goal["state"] != "ready" and agent_local.initial_plan(db, goal))
                             and not agent_inference.receipt(db, self.actor, goal["request_id"])):
                         key = agent_local.decision_key(self.identity, goal["id"], goal["step"])
                         if retry or goal["state"] == "deciding" or agent_inference.receipt(db, self.actor, key):

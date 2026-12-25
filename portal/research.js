@@ -1,4 +1,4 @@
-import { $, node, button, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, button, elementPlacement, ownedReader, watchReaderScroll } from "./ui.js";
 
 const checks={observe:"Observe results",equal_output:"Match outputs",target:"Numeric target",
   meet_target:"Meet benchmark",miss_target:"Miss benchmark"};
@@ -153,7 +153,8 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
     const control=field==="criterion"&&amend?fields.elements.namedItem(field):
       field==="benchmark_minimums"&&minima.length?minima[0][1]:minimum?count:check;
     control.after(warning);
-    if(reveal){control.focus();control.parentElement.scrollIntoView({block:"nearest"});}
+    if(typeof reveal==="function")reveal(control);
+    else if(reveal){control.focus();control.parentElement.scrollIntoView({block:"nearest"});}
     return false;
   }
   return {group,explain,apply(body){
@@ -316,17 +317,17 @@ function runPreview({api,form,fields,evidence,item,decision,registry,current,cha
 // Work is polled. Keep edits and the exact request for an unconfirmed save
 // outside the refreshed list. A newer version can never inherit an old vote.
 export function researchPanel({api,refresh,ready,version,memberName}){
-  let dialog,receiptDialog,shown,benchmarks=[],registry,rendered;
+  let dialog,receiptDialog,shown,benchmarks=[],registry,rendered,renderedContext;
   const outdated=new Map();
-  const panel=$("research-scopes");
+  const panel=$("research-scopes"),rowKeys=new WeakMap();
   function clear(){
-    shown=null;receiptDialog=null;benchmarks=[];registry=null;rendered=null;
+    shown=null;receiptDialog=null;benchmarks=[];registry=null;rendered=renderedContext=null;
     outdated.clear();
     if(dialog){dialog.close();dialog.remove();dialog=null;}
     panel.hidden=true;
     panel.replaceChildren();
   }
-  function edit(items,decision,item){
+  function edit(decision,item){
     // A dialog closes synchronously, but the browser can fire its close
     // event after the next activation of the button on the board.
     if(dialog&&!dialog.open){dialog.remove();dialog=null;}
@@ -335,8 +336,9 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     const caption={confirm:"Confirm subjects",amend:"Save new version",decline:"Close assignment",verify:"Confirm original terms"}[decision];
     const modal=dialog=node("dialog","learn review-editor research-editor"),form=node("form"),fields=node("fieldset");
     const body=node("div","review-body"),title=node("h2","",caption);
+    let correcting=false;
     body.addEventListener("focusin",e=>{
-      if(e.target.matches("input,select,textarea"))e.target.scrollIntoView({block:"nearest"});
+      if(!correcting&&e.target.matches("input,select,textarea"))e.target.scrollIntoView({block:"nearest"});
     });
     if(item){title.tabIndex=-1;title.autofocus=true;}
     modal.setAttribute("aria-label",caption);
@@ -376,11 +378,11 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     const cancel=button("Cancel",()=>modal.close());
     body.append(fields);buttons.append(save,cancel);form.append(body,status,buttons);modal.append(form);
     let waiting=false,pending;
-    function invalid(field,message){
+    function invalid(field,message,focus=control=>{
+      control.focus();control.scrollIntoView({block:"center"});
+    }){
       status.textContent=message;
-      const control=form.elements.namedItem(field);
-      control.focus();
-      control.scrollIntoView({block:"center"});
+      focus(form.elements.namedItem(field));
     }
     fields.addEventListener("input",()=>{if(!pending)status.textContent="";});
     modal.onclose=()=>{
@@ -436,8 +438,35 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         pending={...body,decision,version:at,request_id:crypto.randomUUID()};
         receiptDialog=modal;
       }
-      waiting=fields.disabled=save.disabled=cancel.disabled=true;
+      const origin=document.activeElement;
+      const reader=origin===save||fields.contains(origin)?ownedReader(origin,{port:body,current:()=>dialog===modal&&modal.open}):null;
       status.textContent="Saving…";
+      const lock=()=>{waiting=fields.disabled=save.disabled=cancel.disabled=true;};
+      if(reader)reader.park(status,lock);else lock();
+      status.tabIndex=0;
+      let preservedControl;
+      const correctionAnchor=()=>{
+        const pane=elementPlacement(body);
+        if(!pane)return null;
+        const top=Math.max(pane.rect.top,pane.clip.top),bottom=Math.min(pane.rect.bottom,pane.clip.bottom);
+        let partial;
+        for(const label of fields.querySelectorAll("label")){
+          const r=label.getBoundingClientRect();
+          if(!r.height||r.bottom<=top||r.top>=bottom)continue;
+          const mark={label,offset:r.top-pane.rect.top};
+          if(r.top>=top&&r.bottom<=bottom)return mark;
+          partial??=mark;
+        }
+        return partial;
+      };
+      const correct=(control,container=control,block="center")=>{
+        // The owned handoff, not the native input-focus handler, decides
+        // whether a submitted correction may reveal its field.
+        correcting=true;
+        try{reader?.handoff(control,()=>{preservedControl=control;});}
+        finally{correcting=false;}
+        if(!preservedControl&&document.activeElement===control)container.scrollIntoView({block});
+      };
       try{
         const result=await api("research-scope",pending);
         if(dialog!==modal)return;
@@ -445,14 +474,18 @@ export function researchPanel({api,refresh,ready,version,memberName}){
            (item&&result.scope_id!==item.scope_id)||result.scope_revision!==(item?.scope_revision||0)+(verify?0:1)||
            (verify&&(result.job!==item.job||typeof result.accepted!=="boolean")))
           throw Error("Unconfirmed");
+        reader?.beforeApply();
         if(verify){
           status.textContent=result.accepted?"The saved receipts meet the confirmed terms.":
             "The saved receipts do not meet the confirmed terms. This work remains uncredited.";
-          waiting=cancel.disabled=false;save.hidden=true;cancel.textContent="Done";cancel.focus();
+          waiting=cancel.disabled=false;save.hidden=true;cancel.textContent="Done";reader?.handoff(cancel);
         }else modal.close();
         refresh();
       }catch(error){
         if(dialog!==modal)return;
+        reader?.beforeApply();
+        const anchor=error.status===400&&["trial_rule","research_subjects"].includes(error.code)&&
+          reader&&document.activeElement===status?correctionAnchor():null;
         if(error.status===409||error.status===403){
           save.textContent=caption;
           status.textContent=error.status===403?"Only the owner can edit research. Close this form and check your access.":
@@ -461,18 +494,28 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         }else if(error.status===400){
           pending=null;receiptDialog=null;fields.disabled=save.disabled=false;save.textContent=caption;
           if(evidence&&error.code==="trial_rule"){
-            status.textContent="";
-            evidence.explain(error.message,error.field);
+            evidence.explain(error.message,error.field,control=>correct(control,control.parentElement,"nearest"));
+            // A deliberately refocused status is still a reader's control.
+            // Do not hide it merely because the detailed warning is inline.
+            status.textContent=document.activeElement===status?error.message:"";
           }else if(error.code==="research_subjects"&&["subjects","criterion"].includes(error.field)&&form.elements.namedItem(error.field)){
-            invalid(error.field,error.message);
+            invalid(error.field,error.message,correct);
           }else status.textContent="Check the fields and limits, then try again.";
         }else{
           status.textContent="Save unconfirmed. Retry to check the same request.";
           save.textContent="Check save";save.disabled=false;
         }
         waiting=cancel.disabled=false;
-        if(save.disabled)cancel.focus();
-        else if(pending)save.focus();
+        reader?.handoff(save.disabled?cancel:save);
+        // An inline warning can shift a later visible field even when the
+        // browser elects not to anchor it. Preserve that semantic position
+        // only for the same nonrevealing owned correction.
+        if(anchor&&preservedControl&&preservedControl===document.activeElement&&body.contains(anchor.label)&&anchor.label.getClientRects().length){
+          const delta=anchor.label.getBoundingClientRect().top-body.getBoundingClientRect().top-anchor.offset;
+          if(Math.abs(delta)>1)body.scrollTop+=delta;
+        }
+      }finally{
+        reader?.close();status.tabIndex=-1;
       }
     };
     document.body.append(modal);modal.showModal();
@@ -505,7 +548,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         }
         return;
       }
-      shown=null;benchmarks=[];registry=null;rendered=null;outdated.clear();
+      shown=null;benchmarks=[];registry=null;rendered=renderedContext=null;outdated.clear();
       panel.hidden=true;panel.replaceChildren();
       return;
     }
@@ -517,35 +560,48 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     // Other Work updates need not replace this historical reading pane.
     // Compare the complete scope/registry and displayed roster labels so an
     // unchanged projection keeps its text selection and existing controls.
-    const projection=JSON.stringify([items,benchmarks,registry,[...outdated],items.map(item=>[
-      memberName(item.author),item.reason?(item.reviewer==="owner"?"You":memberName(item.reviewer)):null])]);
+    const context=JSON.stringify([benchmarks,registry]);
+    const entries=items.map(item=>{
+      const author=memberName(item.author),reviewer=item.reason?(item.reviewer==="owner"?"You":memberName(item.reviewer)):null;
+      return {item,author,reviewer,key:JSON.stringify([item,author,reviewer,outdated.has(item.scope_id)])};
+    });
+    const projection=JSON.stringify([context,entries.map(entry=>entry.key)]);
     if(rendered===projection&&!panel.hidden&&panel.childElementCount)return;
     rendered=null;
-    const focused=panel.contains(document.activeElement)?document.activeElement.dataset.action||"":"";
+    const active=document.activeElement,focused=panel.contains(active)?active.dataset.action||"":"";
+    const prior=[...panel.children].filter(row=>rowKeys.has(row)),selection=document.getSelection();
+    // An unrelated assignment can change while a reader selects this exact
+    // card. Leave only that owned, unambiguous card physically connected.
+    const reading=(selection?.rangeCount===1&&!selection.isCollapsed&&prior.find(row=>
+      row.contains(selection.anchorNode)&&row.contains(selection.focusNode)))||prior.find(row=>row.contains(active));
+    const key=rowKeys.get(reading),anchor=renderedContext===context&&key&&
+      prior.filter(row=>rowKeys.get(row)===key).length===1&&entries.filter(entry=>entry.key===key).length===1?reading:null;
     function action(label,decision,item,cls){
-      const el=button(label,()=>edit(items,decision,item),cls);
+      const el=button(label,()=>edit(decision,item),cls);
       el.dataset.action=decision+"-"+(item?.scope_id||0);
       return el;
     }
     const review=items.filter(v=>v.decision==="propose"||v.decision==="verify").length;
     panel.hidden=false;
     const heading=node("summary","","Earlier research assignments"+(review?" · "+review+" awaiting review":""));
-    heading.dataset.action="heading";panel.replaceChildren(heading);
-    for(const item of items){
+    heading.dataset.action="heading";const desired=[heading];
+    for(const {item,author,reviewer,key:identity} of entries){
+      if(anchor&&identity===key){desired.push(anchor);continue;}
       const row=node("article","initiative"),buttons=node("div","buttons");
+      rowKeys.set(row,identity);
       row.append(node("strong","",item.title),
-        node("small","",memberName(item.author)+" · #"+item.scope_id+" v"+item.scope_revision));
+        node("small","",author+" · #"+item.scope_id+" v"+item.scope_revision));
       if(item.decision==="verify"){
         row.append(node("small","needed","Past work #"+item.job+" · Confirm the original requirements to check credit."),
           action("Review earlier evidence","verify",item));
-        panel.append(row);
+        desired.push(row);
         continue;
       }
       if(outdated.has(item.scope_id)){
         const retry=button("Refresh assignments",()=>refresh());
         retry.dataset.action="refresh-"+item.scope_id;
         row.append(node("small","","Assignment changed. Refresh to see the latest version."),retry);
-        panel.append(row);
+        desired.push(row);
         continue;
       }
       if(item.decision==="unavailable"){
@@ -557,15 +613,22 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         row.append(node("p","",item.brief),node("p","","Success criterion · "+item.criterion),
           node("p","",(proposed?"Proposed":"Required")+" subjects · "+item.subjects.join(", ")));
         researchEvidence(row,item,registry);
-        if(item.reason)row.append(node("small","",(item.reviewer==="owner"?"You":memberName(item.reviewer))+" · "+item.reason));
+        if(item.reason)row.append(node("small","",reviewer+" · "+item.reason));
         if(proposed&&!item.trial_rule_error)buttons.append(action("Review subjects","confirm",item,"primary"));
         buttons.append(action("Amend scope","amend",item));
       }
       buttons.append(action("Close assignment","decline",item));
-      row.append(buttons);panel.append(row);
+      row.append(buttons);desired.push(row);
     }
-    if(focused)restore(focused);
-    rendered=projection;
+    if(anchor){
+      for(const child of [...panel.children])if(child!==anchor)child.remove();
+      const at=desired.indexOf(anchor);
+      desired.forEach((row,i)=>{if(row!==anchor)panel.insertBefore(row,i<at?anchor:null);});
+    }else{
+      panel.replaceChildren();for(const row of desired)panel.append(row);
+    }
+    if(focused&&document.activeElement!==active)restore(focused);
+    rendered=projection;renderedContext=context;
   }
   return {draw,clear};
 }

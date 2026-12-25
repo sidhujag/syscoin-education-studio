@@ -362,9 +362,10 @@ class _View:
         source = self.source(row)
         if not source:
             return
-        viewer = self.hub.viewer(db, now, actor, app, tool=source["tool"])
-        eligible = bool(viewer and viewer["revision"] == row["revision"] and viewer["permissions"]["invoke"])
-        full = eligible and viewer["enabled"]
+        viewer = self.hub.access(db, now, actor, app)
+        eligible = bool(viewer and viewer.install.profile["revision"] == row["revision"]
+                        and viewer.permits("invoke", source["tool"]))
+        full = eligible and viewer.enabled
         card = dict(event=event, app=app, revision=row["revision"], name=source["name"],
                     provider=source["provider"], tool=source["tool"], summary=source["summary"],
                     author=audience.names[author], destination=dict(thread=audience.thread, root=audience.root),
@@ -372,7 +373,7 @@ class _View:
         if source.get("form"):
             card["version"] = source["version"]
             if full:
-                card.update(can_fill=True, present=viewer["permissions"]["present"])
+                card.update(can_fill=True, present=viewer.permits("present", source["tool"]))
             elif eligible:
                 card["can_enable"] = True
         elif eligible and source.get("data") is not None:
@@ -391,10 +392,12 @@ class _View:
                 if member == actor:
                     selected, own = choice, seq
             card.update(choices=choices, counts=counts, choice=selected)
-        # A different voter changing their mind need not invalidate my own intent.
+        # A different voter changing their mind need not invalidate my own
+        # intent. A new form or vote decision does belong to the viewer's
+        # current grant, even after access is turned off and on again.
         access = "disabled" if card.get("can_enable") else full
-        if card.get("can_fill"):
-            access = self.hub.access(db, now, actor, app).authority
+        if card.get("can_fill") or card.get("choices"):
+            access = viewer.authority
         card["stamp"] = digest([actor, event, audience.revision, row["checksum"], access, own])
         if full and not self.agent and "data" in card and card["mode"] != "form":
             from . import org_app_views
@@ -475,17 +478,37 @@ def _page(view, data):
     if updates:
         after = store.integer(data.get("after", 0), 0, _MAX, "update position")
         apps = view.hub.subscriptions(db, view.now, view.actor)
+        destination_filter, destination_args = "", ()
+        if apps and view.actor != "owner":
+            # Seek each post-floor candidate's exact current destination,
+            # never all of the viewer's unrelated channel memberships. Keep
+            # the app/sequence index driving the poll (unary + is a no-op on
+            # thread text). The original per-card authority checks remain.
+            if view.agent:
+                destination_filter = """ AND (+c.thread=? OR EXISTS (
+                    SELECT 1 FROM org_chat_members m WHERE m.group_id=CAST(substr(c.thread,7) AS INTEGER)
+                    AND m.member_id=? AND c.thread='group:'||m.group_id))"""
+                destination_args = ("owner:" + view.actor, view.actor)
+            elif org_people._installed(db):
+                # LIMIT 1 keeps the membership lookup correlated before a
+                # newer SQLite planner can flatten it into the log join.
+                destination_filter = """ AND EXISTS (
+                    SELECT 1 FROM org_people_channels m WHERE m.group_id=CAST(substr(c.thread,7) AS INTEGER)
+                    AND m.person=? AND c.thread='group:'||m.group_id LIMIT 1)"""
+                destination_args = (view.actor,)
+            else:
+                destination_filter = " AND 0"
         # Equal effective floors share the same indexed range and ordered
         # cursor. Different floors must not backfill unrelated old cards.
         floors = {max(after, value) for value in apps.values()}
         if len(floors) == 1:
-            rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?",
-                         (store.compact(sorted(apps)), floors.pop()), "ORDER BY c.seq")
+            rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?" + destination_filter,
+                         (store.compact(sorted(apps)), floors.pop(), *destination_args), "ORDER BY c.seq")
         else:
             live = db.execute("""SELECT key,max(?,value) FROM json_each(?) f WHERE EXISTS(
                 SELECT 1 FROM org_app_cards c WHERE c.app=f.key AND c.seq>max(?,f.value)) ORDER BY key""",
                 (after,store.compact(apps),after)) if apps and org_peer_access.installed(db,"org_app_cards") else ()
-            rows = merge(*(_rows(db,"c.app=? AND c.seq>?",(app,floor),"ORDER BY c.seq")
+            rows = merge(*(_rows(db,"c.app=? AND c.seq>?" + destination_filter,(app,floor,*destination_args),"ORDER BY c.seq")
                            for app,floor in live),key=lambda row:row["seq"])
         terms = []
     else:

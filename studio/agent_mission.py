@@ -3,6 +3,7 @@
 This board cannot grant access or execute commands. Each adapter must still
 check resource permissions. Only selected contributions belong here.
 """
+from collections import Counter
 from dataclasses import asdict, dataclass
 import json
 from uuid import uuid4
@@ -128,11 +129,22 @@ class Mission:
             return True
 
     @staticmethod
-    def _rank(history, offer):
+    def _scores(db, objective):
+        # Each retained judgment contributes once, within this selection.
+        scores = Counter()
+        weights = {"verified": 1, "rejected": -1}
+        for data, in db.execute("""SELECT data FROM agent_missions
+                WHERE json_extract(data,'$.objective')=?""", (objective,)):
+            for job in json.loads(data)["jobs"]:
+                score = weights.get(job["state"], 0)
+                if score:
+                    scores[job["member"], job["need"], job["method"]] += score
+        return scores
+
+    @staticmethod
+    def _rank(scores, offer):
         # A sustained independently checked improvement can displace a cheaper trial.
-        prior = [j for j in history if (j["member"], j["need"], j["method"]) ==
-                 (offer.member, offer.need, offer.method) and j["state"] != "withdrawn"]
-        quality = sum({"verified": 1, "rejected": -1}.get(j["state"], 0) for j in prior)
+        quality = scores[offer.member, offer.need, offer.method]
         # Across the shared budget, equally proven, equally priced work
         # takes precedence over a fallback, regardless of task names.
         return (-quality, offer.peak, offer.fallback, offer.need, offer.member, offer.method)
@@ -145,9 +157,7 @@ class Mission:
             if digest(plan) != version or any(j["state"] in ("reserved", "running") for j in plan["jobs"]):
                 raise ValueError("Refresh the mission and reconcile any outstanding work.")
             current = _latest(plan)
-            history = [j for row in db.execute("""SELECT data FROM agent_missions
-                       WHERE json_extract(data,'$.objective')=?""", (plan["objective"],))
-                       for j in json.loads(row[0])["jobs"]]
+            scores = None
             available = plan["limit"] - _tally(plan)
             eligible = []
             for offer in offers:
@@ -168,7 +178,9 @@ class Mission:
                     if item not in plan["considered"]:
                         plan["considered"].append(item)
                     continue
-                eligible.append((self._rank(history, offer), offer, parents))
+                if scores is None:
+                    scores = self._scores(db, plan["objective"])
+                eligible.append((self._rank(scores, offer), offer, parents))
             row = None
             if eligible:
                 rank, selected, parents = min(eligible, key=lambda e: (e[0], encode(e[1].record())))

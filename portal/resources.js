@@ -70,7 +70,7 @@ export function resourcePanel({api,visible,expires,members}){
     $("ssh-key").value=$("ssh-phrase").value="";
   }
   let loginRevision;
-  function showLogin(replace=false){
+  function showLogin(replace=false,focus=false){
     if(!fresh()||requesting||!inventory)return;
     placeStatus();
     const server=inventory.servers[$("server").value];
@@ -91,6 +91,7 @@ export function resourcePanel({api,visible,expires,members}){
     $("ssh").hidden=false;
     hideResources();
     resourceControls();
+    if(focus)focusEditor($(replace?"ssh-host":"ssh-label"));
   }
   function syncServers(selected=$("server").value){
     const control=$("server");
@@ -159,9 +160,18 @@ export function resourcePanel({api,visible,expires,members}){
     }
   }
   $("ssh").onsubmit=connectServer;
-  $("ssh-open").onclick=()=>showLogin();
-  $("ssh-cancel").onclick=()=>{closeLogin();drawResources();nextReport();};
-  $("ssh-replace").onclick=()=>showLogin(true);
+  const keyboardOwned=e=>e.isTrusted&&e.detail===0&&document.activeElement===e.currentTarget;
+  function focusEditor(target){
+    if(!resourceVisible()||target.disabled||!target.getClientRects().length)return;
+    target.focus({preventScroll:true});
+    if(document.activeElement===target&&!elementPlacement(target)?.full)revealResourceControl(target);
+  }
+  $("ssh-open").onclick=e=>showLogin(false,keyboardOwned(e));
+  $("ssh-cancel").onclick=e=>{
+    const focused=keyboardOwned(e);closeLogin();drawResources();nextReport();
+    if(focused)focusEditor($("ssh-open"));
+  };
+  $("ssh-replace").onclick=e=>showLogin(true,keyboardOwned(e));
   $("ssh-remove").onclick=()=>resourcesRequest("revoke");
   // A report can confirm capacity, but cannot confirm the outcome of a lost
   // preparation request. Keep that receipt with its server and login revision.
@@ -590,10 +600,16 @@ export function resourcePanel({api,visible,expires,members}){
     if(resourceVisible())resourcesRequest();
     else resetResources();
   };
-  for(const id of ["server","provider"])$(id).onchange=()=>{
+  let serverKeyboard=false;
+  serverControl.addEventListener("keydown",e=>{serverKeyboard=e.isTrusted&&!e.isComposing&&e.key!=="Tab"&&e.key!=="Escape";});
+  for(const type of ["pointerdown","blur"])serverControl.addEventListener(type,()=>{serverKeyboard=false;});
+  for(const id of ["server","provider"])$(id).onchange=e=>{
+    const adding=id==="server"&&serverControl.value==="new";
+    const focus=adding&&e.isTrusted&&serverKeyboard&&document.activeElement===serverControl;
+    if(id==="server")serverKeyboard=false;
     if(id==="provider")$("inbox-token").value=$("compute-key").value="";
     placeStatus();closeLogin();hideResources();text("resource-status","");drawResources();nextReport();
-    if(id==="server"&&$("server").value==="new")showLogin();
+    if(adding)showLogin(false,focus);
   };
   $("inbox-token").onchange=()=>{
     if(tokenFile())$("compute-key").value="";

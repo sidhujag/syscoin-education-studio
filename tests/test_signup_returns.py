@@ -31,6 +31,9 @@ class SignupReturns(History):
                     question INTEGER,voice INTEGER,handoff INTEGER,checks TEXT NOT NULL,notice INTEGER)""")
                 db.execute("INSERT INTO org_signup_returns VALUES(?,?,?,NULL,NULL,'[]',NULL)",(actor,recipient,question))
 
+    def test_inactive_registration_view_skips_unrecorded_roster(self):
+        check_registration_view(self,self.path,self.now,"visual")
+
     def tick(self):
         result=cloud_signup.tick(self.service,clock=lambda:self.now)
         self.restart()
@@ -105,3 +108,49 @@ class SignupReturns(History):
             card=ledger.view(db,self.now,{},only="visual")["visual"]
             self.assertFalse(card["can_approve"])
             self.assertEqual(card["status"],"expired")
+
+
+def check_registration_view(test,path,now,actor):
+    """A passive read may not inspect every unrelated reporting chain."""
+    from studio import org_capacity, org_roster
+    with store.database(path,write=True) as db:
+        count=db.execute("SELECT count(*) FROM org_members WHERE active=1").fetchone()[0]
+        for i in range(96-count):
+            member=f"signup-fixture-{i:02d}"
+            parent="coordinator" if i%16==0 else f"signup-fixture-{i//16*16:02d}"
+            rank="manager" if i%16==0 else "staff"
+            db.execute(org_roster._INSERT,(member,parent,f"Registration fixture {i//16}",rank,
+                       f"Registration fixture {i:02d}","Review","Global","","",now))
+        test.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active=1").fetchone()[0],96)
+        test.assertFalse(ledger.run(db))
+    with store.database(path) as db, patch.object(ledger,"_path",wraps=ledger._path) as lineage:
+        test.assertEqual(ledger.view(db,now,{}),{})
+        lineage.assert_not_called()
+    with store.database(path,write=True) as db:
+        ledger.install(db)
+        pin,_=ledger._path(db,actor)
+        test.assertTrue(pin)
+        db.execute("""INSERT INTO org_agent_signup(actor,revision,status,username,path,approved_at,
+                   expires_at,epoch,deployment,deadline,sent_at)
+                   VALUES(?,2,'unknown','archived',?,?,?,1,'previous',?,?)""",
+                   (actor,pin,now-90,now-30,now-1,now-60))
+    with store.database(path) as db, patch.object(ledger,"_path",wraps=ledger._path) as lineage:
+        card=ledger.view(db,now,{})
+        test.assertEqual(set(card),{actor})
+        lineage.assert_called_once_with(db,actor)
+        test.assertEqual(card[actor],dict(actor=actor,
+            name=db.execute("SELECT name FROM org_members WHERE id=?",(actor,)).fetchone()[0],
+            status="unknown",revision=2,scope=ledger._hash(actor,pin,None,"unknown",2),
+            can_approve=False,username="archived",expires_at=now-30))
+        test.assertEqual(ledger.view(db,now,{},only="coordinator"),{})
+        test.assertEqual(ledger.view(db,now,{},only=actor),card)
+    # Explicitly restore legacy active metadata, not a hosted execution path.
+    with store.database(path,write=True) as db:
+        db.execute("DELETE FROM org_agent_signup")
+        org_capacity.ensure_limits(db,2)
+        db.execute("UPDATE org_api_capacity SET deployment='previous'")
+        db.execute("UPDATE org_control SET enabled=1")
+    with store.database(path) as db:
+        test.assertTrue(ledger.run(db))
+        card=ledger.view(db,now,{},only=actor)[actor]
+        test.assertEqual((card["status"],card["can_approve"],card["revision"]),("available",True,0))

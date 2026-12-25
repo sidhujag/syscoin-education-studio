@@ -320,7 +320,22 @@ export function researchPanel({api,refresh,ready,version,memberName}){
   let dialog,receiptDialog,shown,benchmarks=[],registry,rendered,renderedContext;
   const outdated=new Map();
   const panel=$("research-scopes"),rowKeys=new WeakMap();
+  let boardReader;
+  const focusedBoardAction=()=>{
+    const active=document.activeElement;
+    return !panel.hidden&&panel.contains(active)&&active.matches('button[data-action]:not([data-action^="decline-"])')?active:null;
+  };
+  function closeBoardReader(){boardReader?.close();boardReader=null;}
+  panel.addEventListener("focusin",()=>{
+    closeBoardReader();
+    const control=focusedBoardAction();
+    if(control)boardReader=watchReaderScroll({events:document,scrollEvents:window,
+      focused:()=>focusedBoardAction()===control?control:null,position:()=>scrollY,
+      limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+  });
+  panel.addEventListener("focusout",closeBoardReader);
   function clear(){
+    closeBoardReader();
     shown=null;receiptDialog=null;benchmarks=[];registry=null;rendered=renderedContext=null;
     outdated.clear();
     if(dialog){dialog.close();dialog.remove();dialog=null;}
@@ -532,8 +547,10 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       // navigation/role/session reset still calls clear and closes everything.
       if(!dialog?.open||receiptDialog!==dialog||!ready()){
         const summary=panel.querySelector(":scope > summary"),focused=document.activeElement;
-        const owned=focused===summary||panel.contains(focused)&&focused.matches('button[data-action^="decline-"]');
-        const rect=owned&&focused.getBoundingClientRect(),reveal=owned&&rect.top>=0&&rect.bottom<=innerHeight;
+        const legacy=focused===summary||panel.contains(focused)&&focused.matches('button[data-action^="decline-"]');
+        const action=document.hasFocus()&&focusedBoardAction(),owned=legacy||action;
+        const rect=owned&&focused.getBoundingClientRect(),reveal=owned&&rect.top>=0&&rect.bottom<=innerHeight&&
+          (!action||boardReader?.focused()!==action);
         const y=scrollY;
         clear();
         if(owned){
@@ -544,7 +561,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
             const r=heading.getBoundingClientRect();
             const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
             if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
-          }else if(scrollY!==y)scrollTo({top:y,behavior:"instant"});
+          }else if(legacy&&scrollY!==y)scrollTo({top:y,behavior:"instant"});
         }
         return;
       }

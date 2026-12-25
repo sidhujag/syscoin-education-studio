@@ -40,10 +40,10 @@ function rounded(value){
 const lossless=()=>JSON.rawJSON&&JSON.isRawJSON&&JSON.parse("0",(_,v,context)=>context?.source==="0");
 const lostDigits=r=>!lossless()&&rounded(r.data);
 const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
-// Keep readable labels for ordinary facts, but don't turn two different
-// saved keys into the same visible name (or an empty-looking field name).
-function factNames(entries){
-  const names=entries.map(([key])=>[key,label(key)]);
+// Keep readable field and column labels without turning two different
+// saved names into the same visible name (or an empty-looking label).
+function fieldNames(keys,format=label){
+  const names=keys.map(key=>[key,format(key)]);
   // Keep raw keys in the data and use visible JSON escapes only when
   // an exact quoted label is needed.
   // Space is escaped in exact labels too: accessible names collapse
@@ -297,8 +297,9 @@ function resultBody(result,choose){
         remaining-=cells+rows.length;
         const headers=node("tr"),head=node("thead"),body=node("tbody"),table=node("table");
         table.ariaLabel=groupLabel??(group?label(group):"Data table");
+        const columnNames=fieldNames(columns,String);
         for(const title of columns){
-          const cell=node("th","",title);cell.scope="col";headers.append(cell);
+          const cell=node("th","",columnNames.get(title).name);cell.scope="col";headers.append(cell);
         }
         head.append(headers);
         for(const row of rows){
@@ -349,7 +350,7 @@ function resultBody(result,choose){
       }
       return ordered?series(value,list):list;
     }
-    const values=node("dl","ap-values"),names=factNames(entries);
+    const values=node("dl","ap-values"),names=fieldNames(entries.map(([key])=>key));
     for(const [key,item] of entries){
       if(!depth&&result.choices&&Array.isArray(item)&&item.length===result.choices.length&&
         item.every((v,i)=>v===result.choices[i]))continue;

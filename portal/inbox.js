@@ -1,4 +1,4 @@
-import { $, node, text } from "./ui.js";
+import { $, node, text, watchReaderScroll } from "./ui.js";
 
 function decisionLabel(title){
   if(!title)return "Decision needed";
@@ -12,6 +12,10 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   const opt="studio.chat.alerts",mark="studio.chat.last",list=$("inbox-items"),readingMarks=new WeakMap();
   let current=[],ready=false,hiddenTimer,serial=0,rendered="",cleanupSeq=0;
   let unavailable=false,watching=null,releaseLock,offpage=0,permissionRequest=null;
+  const rowMotion=new WeakSet(),listReader=watchReaderScroll({
+    events:list,focused:()=>list.contains(document.activeElement)&&document.activeElement.dataset.thread?document.activeElement:null,
+    position:()=>list.scrollTop,limit:()=>Math.max(0,list.scrollHeight-list.clientHeight)
+  });
   function supported(){return !unavailable&&typeof Notification==="function"&&typeof Notification.requestPermission==="function";}
   function enabled(){
     try{return supported()&&Notification.permission==="granted"&&localStorage.getItem(opt)==="1";}catch{return false;}
@@ -151,13 +155,14 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   }
   // An offscreen keyboard selection is not the record the reader is
   // looking at. Retain a unique, actually visible, unchanged head only.
-  function readingMarkers(prior){
+  function readingMarkers(prior,moved=false){
     const clip=readingClip(),r=prior?.getBoundingClientRect();
-    // Preserve the existing deliberate clipped-row behavior. When focus is
-    // outside the list, the visible metadata itself owns the reading point.
-    if(r&&r.bottom>clip.top&&r.top<clip.bottom)return [];
+    // Preserve the existing clipped-row behavior until actual reader motion.
+    // An old focused row can move while the reader is looking elsewhere.
+    if(!moved&&r&&r.bottom>clip.top&&r.top<clip.bottom)return [];
     const rows=[...list.querySelectorAll("button[data-thread]")],markers=[];
     for(const row of rows){
+      if(moved&&row===prior)continue;
       const b=row.getBoundingClientRect(),top=Math.max(b.top,clip.top),bottom=Math.min(b.bottom,clip.bottom),
         left=Math.max(b.left,clip.left),right=Math.min(b.right,clip.right);
       if(top>=bottom||left>=right||!row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))continue;
@@ -188,10 +193,11 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   }
   function render(total){
     const active=document.activeElement,prior=list.contains(active)?active:null;
-    const focused=prior?.dataset.thread,wasVisible=prior&&fullyVisible(prior);
+    const focused=prior?.dataset.thread,moved=focused&&(rowMotion.has(prior)||listReader.focused()===prior);
+    const wasVisible=prior&&fullyVisible(prior)&&!moved;
     const scroll=dialog.open?list.scrollTop:0,outer=dialog.open?dialog.scrollTop:0;
     // At the very top, new unread heads should remain available immediately.
-    const markers=dialog.open&&!wasVisible&&scroll>0?readingMarkers(prior):[];
+    const markers=dialog.open&&!wasVisible&&scroll>0?readingMarkers(prior,moved):[];
     unread?.(total,current);
     for(const id of ["work-count","team-count","inbox-count"]){
       $(id).hidden=!total;text(id,total>99?"99+":total||"");
@@ -234,6 +240,12 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       target.focus({preventScroll:true});
       if(wasVisible)reveal(target);
       else if(document.activeElement===target)restoreReadingMarker(rows,markers);
+      // A passive replacement of the same row does not end its reader motion.
+      // A real later focus change does.
+      if(moved&&target.dataset.thread===focused&&document.activeElement===target){
+        rowMotion.add(target);
+        target.addEventListener("blur",()=>rowMotion.delete(target),{once:true});
+      }
     }else if(!prior&&dialog.open&&document.activeElement===active)restoreReadingMarker(rows,markers);
   }
   function seen(){

@@ -776,3 +776,39 @@ for(const width of [320,1180])for(const kind of ["branches","array","reserved co
   await p.locator(".ap-json summary").press("Enter");assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
   await check(p,"p62-repeated-table-"+width+"-"+kind.replaceAll(" ","-"));assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
 });
+
+for(const width of [320,1180])for(const kind of ["spacing","canonical","invisible","literal exact name","ordinary","identical raw"])test("Saved table column identities remain readable · "+kind+" at "+width,async t=>{
+  const variants={
+    spacing:{columns:["Score 1","Score  1","count_per_test","日本語"],expected:['"Score\\u00201"','"Score\\u0020\\u00201"',"count_per_test","日本語"]},
+    canonical:{columns:["café","cafe\u0301","Status"],expected:['"caf\\u00e9"','"cafe\\u0301"',"Status"]},
+    invisible:{columns:["\u200b","\u0080","Observation"],expected:['"\\u200b"','"\\u0080"',"Observation"]},
+    "literal exact name":{columns:["A B","A  B",'"A\\u0020B"',"count_per_test"],expected:['"A\\u0020B"','"A\\u0020\\u0020B"','"\\"A\\\\u0020B\\""',"count_per_test"]},
+    ordinary:{columns:["metric_label","Status","Εκτίμηση","得分"],expected:["metric_label","Status","Εκτίμηση","得分"]},
+    "identical raw":{columns:["Score","Score"],expected:null}
+  };
+  const {columns,expected}=variants[kind],rows=[columns.map((_,i)=>i+1),columns.map((_,i)=>"Value "+(i+1))];
+  const data={comparison:{columns,rows}},p=await mount(t,width,{summary:"Saved classroom comparison",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");await p.locator(".ap-answer").waitFor();
+  const table=p.getByRole("table",{name:"Comparison",exact:true});
+  if(expected){
+    await table.waitFor();
+    const headers=table.getByRole("columnheader"),text=await headers.allTextContents();
+    const ax=await p.context().newCDPSession(p);const tree=await ax.send("Accessibility.getFullAXTree");await ax.detach();
+    const names=tree.nodes.filter(n=>!n.ignored&&n.role?.value==="columnheader").map(n=>n.name?.value);
+    console.log("SAVED_TABLE_COLUMN_IDENTITY",JSON.stringify({width,kind,text,names}));
+    assert.deepEqual(await table.getByRole("cell").allTextContents(),rows.flat().map(String));
+    assert.deepEqual(text,expected);assert.deepEqual(names.sort(),[...expected].sort());
+    for(const name of expected)assert.equal(await table.getByRole("columnheader",{name,exact:true}).count(),1);
+    assert.ok(await headers.evaluateAll(els=>els.every(el=>{
+      const range=document.createRange();range.selectNodeContents(el);
+      return el.scope==="col"&&[...range.getClientRects()].some(r=>r.width>0&&r.height>0);
+    })),"Every exact column identity has a visible label");
+    const region=p.getByRole("region",{name:"Comparison scroll area",exact:true});await region.focus();
+    assert.ok(await region.evaluate(el=>el===document.activeElement));
+    await check(p,"pass65-table-columns-"+width+"-"+kind.replaceAll(" ","-"));
+    await p.keyboard.press("Tab");assert.ok(await p.locator(".ap-json summary").evaluate(el=>el===document.activeElement));
+  }else {assert.equal(await table.count(),0);await p.locator(".ap-json summary").focus();}
+  await p.keyboard.press("Enter");assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+  await check(p,"pass65-table-columns-json-"+width+"-"+kind.replaceAll(" ","-"));
+});

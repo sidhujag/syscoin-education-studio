@@ -2,7 +2,7 @@
 from copy import deepcopy
 import json
 
-from . import cloud_assembly, org_formation, org_founder, org_grants, org_peer_access
+from . import cloud_assembly, org_coord_events, org_formation, org_founder, org_grants, org_peer_access
 from . import org_peers, org_shared_work, org_store as store, org_roster
 from .agent_store import digest, encode, identifier
 
@@ -148,7 +148,7 @@ def _past_public_work(board, offer):
 
 def _signals(scope, offer, standing):
     """Count visible contributions, not messages. Never send posts or operator identities."""
-    counts, evidence = {}, []
+    counts, evidence, adopters = {}, [], {}
     board = org_peers.Board(scope)
     for record in board.records.values():
         if record["kind"] == "evidence":
@@ -161,8 +161,14 @@ def _signals(scope, offer, standing):
         facts["checked"] += int(bool(record["checks"]))
         facts["used"] += int(bool(record["uses"]))
         facts["contested"] += int(record["contested"])
+        groups = adopters.setdefault(record["actor"], set())
+        groups.update(board.independent_adopters(record))
+        facts["adopters"] = len(groups)
+    placements = org_coord_events.placements(scope.db, offer.members.values(), scope)
     for item in offer.packet["applications"]:
         actor = offer.members.get(item["application"])
+        if item["current"] and (placed := placements.get(actor)):
+            item["joined_at"] = placed["placed"]
         if actor in counts:
             item["evidence"]["peer_work"] = counts[actor]
     notices = _tasks(board, offer, standing, evidence)

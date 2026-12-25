@@ -157,10 +157,17 @@ for(const [w,h] of [[320,568],[390,844],[568,320],[880,760],[1320,856]]){
 
 for(const width of [320,1180])test("Find · Team and profile reuse the same authorized published capability list at "+width,async t=>{
   const {p,panel,find,pick,button,calls}=await mount(t,width);
-  await p.click("#team-find");
+  const entry=p.locator("#nav .apps-directory");
+  assert.equal(await p.locator(".apps-directory").count(),1);
+  assert.equal(await p.locator("#team-find").count(),0);
+  assert.equal(await entry.innerText(),"Find & apps");
+  const bounds=await entry.boundingBox(),nav=await p.locator("#nav").boundingBox();
+  assert.ok(bounds.x>=nav.x-1&&bounds.x+bounds.width<=nav.x+nav.width+1,JSON.stringify({bounds,nav}));
+  await entry.focus();await entry.press("Enter");
+  assert.ok(await panel.getByLabel("Find in Studio",{exact:true}).evaluate(el=>el===document.activeElement));
   await find();await pick("Sam Ray").click();
   await panel.getByText("Verified shared work").waitFor();
-  assert.match(await pick("Release helper").innerText(),/2 independent checks.*1 independent uses/);
+  assert.match(await pick("Release helper").innerText(),/Other operator groups: 2 checked · 1 used/);
   await pick("Release helper").click();
   await panel.getByText("Current text for tool:1").waitFor();
   await button("Back").click();await button("Published methods & tools").click();
@@ -329,7 +336,7 @@ test("Recent Find selection affects only the next authorized picker order",async
     next:null,pins:[],discover:true}:null;
   await directory();await find();await pick("Read:Dates").click();await button("Open operation").click();
   await p.locator(".ap-form").waitFor();await button("Close Apps").click();
-  await p.locator('#people [data-member="sam"]').click();
+  await p.locator('#branches [data-member="sam"]').click();
   const plus=p.locator("#send .apps-add"),first=p.locator(".apps-result strong").first();
   await plus.click();await first.waitFor();assert.equal(await first.innerText(),state.app.name);
   await p.keyboard.press("Escape");visible=false;await plus.click();await first.waitFor();
@@ -355,7 +362,7 @@ test("No installed apps still offers Find. A revoked role cannot open a profile"
 test("A late direct Find Message check cannot interrupt typing in the current chat",async t=>{
   const {p,panel,rows,find,pick,button,state}=await mount(t,1320,856);
   rows.push({kind:"person",id:"coordinator",title:"Aster",description:"Coordinator"});
-  await p.locator('#people [data-member="sam"]').click();
+  await p.locator('#branches [data-member="sam"]').click();
   await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
   await find();await pick("Aster").waitFor();
   let begin,resolve;
@@ -373,7 +380,7 @@ test("A late direct Find Message check cannot interrupt typing in the current ch
 test("A late owner profile check cannot interrupt typing; an explicit revisit preserves the current draft",async t=>{
   const {p,panel,rows,find,pick,button,state,calls}=await mount(t,1320,856);
   rows.push({kind:"person",id:"coordinator",title:"Aster",description:"Coordinator"});
-  await p.locator('#people [data-member="sam"]').click();
+  await p.locator('#branches [data-member="sam"]').click();
   await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
   await find();await pick("Aster").click();await button("Open profile").waitFor();
   let begin,resolve;
@@ -392,7 +399,7 @@ test("A late owner profile check cannot interrupt typing; an explicit revisit pr
   await p.locator("#person:has-text('Aster')").waitFor();
   assert.equal(await draft.inputValue(),"");
   await p.locator("#close").click();
-  await p.locator('#people [data-member="sam"]').click();
+  await p.locator('#branches [data-member="sam"]').click();
   await p.waitForFunction(()=>document.querySelector("#draft").value==="Limit to 1500.");
   assert.equal(await p.locator("#person").innerText(),"Sam Ray");
   assert.doesNotMatch(JSON.stringify(calls),/Limit to 1500/);

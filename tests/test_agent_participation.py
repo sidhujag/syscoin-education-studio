@@ -69,7 +69,7 @@ class Participation(TestCase):
         self.private_model()
         note = "Ask about release dates."
         def orientation(row,state):
-            return dict(orientation=dict(note=note,direction="An earlier goal."))
+            return dict(orientation=dict(note=note),direction="An earlier goal.")
         self.answer(choice(actions.IDEA))
         with patch.object(org_email_invites,"orientation",return_value=orientation):
             self.assertEqual(self.wake(1),"completed")
@@ -85,7 +85,7 @@ class Participation(TestCase):
         self.private_model()
         note = "Check the availability of the build team."
         def orientation(row,state):
-            return dict(orientation=dict(note=note,direction=GOAL))
+            return dict(orientation=dict(note=note))
         self.answer(choice(dict(actions.IDEA,text=note)))
         with patch.object(org_email_invites,"orientation",return_value=orientation):
             self.assertEqual(self.wake(1),"completed")

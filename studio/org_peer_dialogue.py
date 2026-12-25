@@ -58,6 +58,21 @@ def oversight_after(db):
     return 0
 
 
+def _index_threads(db):
+    # Seek distinct keys in org_chat_history, not every older post or owner
+    # DM. These are only candidates; the message checks below still decide
+    # eligibility. A larger index keeps the ordinary event-order scan.
+    keys = [r[0] for r in db.execute("""WITH RECURSIVE threads(thread,ceiling) AS (
+        SELECT min(thread),'group;' FROM org_chat_log WHERE thread>'group:' AND thread<'group;'
+        UNION ALL
+        SELECT min(thread),'pair;' FROM org_chat_log WHERE thread>'pair:' AND thread<'pair;'
+        UNION ALL
+        SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread AND l.thread<t.ceiling),t.ceiling
+        FROM threads t WHERE t.thread IS NOT NULL
+    ) SELECT thread FROM threads WHERE thread IS NOT NULL LIMIT ?""",(PAGE+1,))]
+    return keys if len(keys)<=PAGE else None
+
+
 def _messages(db, now, thread, before, query):
     # Match the private history exclusions. Checked project work belongs
     # to its own delivery flow. Use the actual group title or its held mask.
@@ -84,12 +99,29 @@ def _messages(db, now, thread, before, query):
             if r["id"] not in closed and (not thread or thread=="group:"+str(r["id"]))}
     org_group_sources.mask(db,rooms)
     seen, stays = set(), {}
-    for row in db.execute("""SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
+    sql = """SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
         FROM org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id
         WHERE (l.thread LIKE 'pair:%' OR l.thread LIKE 'group:%')
         AND l.inferred=0 AND e.work_id IS NULL AND e.created_at BETWEEN 1 AND :now
         AND length(e.body) BETWEEN 1 AND 1400
-        AND e.id NOT IN (SELECT id FROM org_simulated_events)"""+restrictions+" ORDER BY l.event_id DESC",args):
+        AND e.id NOT IN (SELECT id FROM org_simulated_events)"""+restrictions
+    keys = None if thread else _index_threads(db)
+    order = " ORDER BY l.event_id DESC"
+
+    def rows():
+        if keys is None:
+            yield from db.execute(sql+order,args)
+        else:
+            for ref in keys:
+                for row in db.execute(sql+" AND l.thread=:ref"+order,dict(args,ref=ref)):
+                    yield row
+                    # The newest eligible match is final, even when the page
+                    # cursor excludes it. Never scan this thread's older posts.
+                    if ref in seen:
+                        break
+
+    heads = []
+    for row in rows():
         key,source,peer,kind,subject,text,at,ref = row
         if ref in seen:
             continue
@@ -145,7 +177,12 @@ def _messages(db, now, thread, before, query):
         item = dict(thread=ref,title=title,id=key,at=at,sender=source,name=name,text=text)
         if subject:
             item["subject"] = subject
-        yield item
+        if keys is None:
+            yield item
+        else:
+            heads.append(item)
+    # The short index sought each thread independently; retain ID order.
+    yield from sorted(heads,key=lambda item:item["id"],reverse=True)
 
 
 def read(db, actor, now, data):

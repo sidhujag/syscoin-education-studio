@@ -452,14 +452,16 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None,chec
     fields={"id","at","kind","thread","sender","name","title","text","reply_to"}
     optional={"subject","supersedes","superseded_by","superseded"}
     is_group=isinstance(item,dict) and item.get("kind")=="group"
-    is_card=isinstance(item,dict) and ("attachment" in item or "card_content" in item or is_group)
-    if is_card:
+    is_card=isinstance(item,dict) and ("attachment" in item or "card_content" in item)
+    if is_card or is_group:
         optional|={"attachment","card_content","superseded_sources"}
     if (not scope or scope[1]!=reference or not isinstance(item,dict)
             or not fields<=item.keys() or set(item)-fields-optional
             or type(item.get("id")) is not int or item["id"]!=reply
             or type(item.get("reply_to")) is not int or item["reply_to"]!=event
             or item.get("kind") not in ("progress","group") or item.get("sender")!=scope[2]
+            or (is_group and (not isinstance(item.get("thread"),str) or not item["thread"].startswith("group:")
+                or not item["thread"][6:].isdecimal()))
             or (not is_group and item.get("thread")!="dm:"+scope[2])
             or type(item.get("at")) is not int
             or item["at"]<=0 or any(type(item.get(k)) is not str for k in ("name","title","text"))
@@ -471,8 +473,7 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None,chec
         from . import client_cards
         ref=item.get("attachment")
         card=item.get("card_content")
-        if (is_group and (not isinstance(item.get("thread"),str) or not item["thread"].startswith("group:")
-                or not item["thread"][6:].isdecimal()) or item["text"]!=client_cards.BODY
+        if (item["text"]!=client_cards.BODY
                 or not isinstance(ref,dict) or set(ref)!={"type","event","revision"}
                 or ref["type"]!="interactive" or ref["event"]!=reply
                 or not agent_arrival._hex(ref["revision"],64)

@@ -202,7 +202,7 @@ def _question(db, now, who, applicant, ctl, event, data, *, media=None):
 
 
 def _receipt(db, now, applicant, data):
-    """Exact own committed owner-DM receipt; no ambient replay or quoted source."""
+    """Exact own committed reply receipt; no ambient replay or quoted source."""
     from . import org_agent_history
     event = store.integer(data["receipt"], 1, 2**63-1, "a message")
     checksum = data["checksum"]
@@ -231,7 +231,7 @@ def _receipt(db, now, applicant, data):
         dict(event=event, actor=actor, thread="dm:"+actor, applicant=applicant["id"],
              operation="reply:"+str(event), checksum=checksum, placed=placed, now=now)).fetchone()
     if not row:
-        return _card_receipt(db,now,applicant,event,checksum,placed)
+        return _group_receipt(db,now,applicant,event,checksum,placed)
     if not _current(db,now,event,row[0]):
         return {"event":0}
     key,at,kind,subject,body,thread=row
@@ -251,38 +251,42 @@ def _receipt(db, now, applicant, data):
 
 
 
-def _card_receipt(db,now,applicant,event,checksum,placed):
+def _group_receipt(db,now,applicant,event,checksum,placed):
     from . import org_agent_history as history, org_interactive
     actor=applicant["member"]
-    if not org_interactive.available(db):
-        return {"event":0}
-    row=db.execute("""SELECT m.event FROM org_arrival_mail m
+    row=db.execute("""SELECT m.event,h.thread FROM org_arrival_mail m
         JOIN org_chat_answers a ON a.report=m.event AND a.message=?
-        JOIN org_app_cards c ON c.event=m.event AND c.actor=? AND c.mode='interactive'
         JOIN org_events e ON e.id=m.event AND e.member_id=? AND e.kind='group'
+        JOIN org_chat_log h ON h.event_id=e.id AND NOT h.inferred
         WHERE m.applicant=? AND m.operation=? AND m.checksum=? AND e.reply_to=?
-        AND e.created_at BETWEEN ? AND ? AND e.work_id IS NULL
+        AND e.created_at BETWEEN ? AND ? AND e.work_id IS NULL AND length(e.body)>0
         AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)""",
-        (event,actor,actor,applicant["id"],"reply:"+str(event),checksum,event,placed,now)).fetchone()
-    if not row or not _current(db,now,event,row[0]) or not _group(db,now,actor,event,row[0]):
+        (event,actor,applicant["id"],"reply:"+str(event),checksum,event,placed,now)).fetchone()
+    if not row or not _current(db,now,event,row[0]):
         return {"event":0}
-    key=row[0]
-    try:
-        card_row,card=org_interactive.current(db,now,actor,key)
-        source=org_interactive._source(card_row)
-        if source["applicant"]!=applicant["id"] or source["body"]["actions"]:
-            return {"event":0}
-        params=dict(placed=placed,now=now,search=False,actor=actor,direct="dm:"+actor,
-                    thread=card_row["thread"],direction="both",author="",before=2**63-1,
-                    exclude=0,after=0,wire=True,ids=store.compact([key]))
-        observation=next(history._items(db,now,params,history._names(db),()),None)
-        if not observation or observation.get("reply_to")!=event or observation["sender"]!=actor:
-            return {"event":0}
-        observation["attachment"]=dict(type="interactive",event=key,revision=card["revision"])
-        observation["card_content"]=org_interactive.display(source["body"])
-        return dict(event=key,observation=observation)
-    except (ValueError,PermissionError):
+    key,thread=row
+    group=_group(db,now,actor,event,key)
+    if not group or thread!="group:"+str(group["id"]):
         return {"event":0}
+    params=dict(placed=placed,now=now,search=False,actor=actor,direct="dm:"+actor,
+                thread=thread,direction="both",author="",before=2**63-1,
+                exclude=0,after=0,wire=True,ids=store.compact([key]))
+    observation=next(history._items(db,now,params,history._names(db),()),None)
+    if not observation or observation.get("reply_to")!=event or observation["sender"]!=actor:
+        return {"event":0}
+    if org_interactive.available(db) and db.execute(
+            "SELECT 1 FROM org_app_cards WHERE event=? AND mode='interactive'",(key,)).fetchone():
+        try:
+            card_row,card=org_interactive.current(db,now,actor,key)
+            source=org_interactive._source(card_row)
+            if (source["applicant"]!=applicant["id"] or source["body"]["actions"]
+                    or card_row["thread"]!=thread):
+                return {"event":0}
+            observation["attachment"]=dict(type="interactive",event=key,revision=card["revision"])
+            observation["card_content"]=org_interactive.display(source["body"])
+        except (ValueError,PermissionError):
+            return {"event":0}
+    return dict(event=key,observation=observation)
 
 
 def _quote(db, now, applicant, group, event, participants):
@@ -630,7 +634,7 @@ def _deliver(db, now, actor, msg, body, *, mirror=False):
     if sent != source:
         org_review_links.bind(db, sent, {job for _, job, _ in org_review_links.links(db, [source])})
     if msg["kind"] != "group":
-        org_delivery.acknowledge(db, actor, {"messages": [msg]}, body, now=now)
+        org_delivery.acknowledge(db, actor, msg, now)
     return sent
 
 

@@ -1,4 +1,5 @@
 """Research scope decisions, migration and canonical observations, all offline."""
+from tests import historical_session_fixture as historical_sessions
 from copy import deepcopy
 from unittest import TestCase
 
@@ -51,7 +52,7 @@ class Scope(TestCase):
                          dict(q.TASK,verify="Check Red."),dict(q.TASK,brief="Check Red.")):
                 with self.subTest(task=task),self.assertRaises(store.Conflict):
                     self.f.launch(db,choice=task)
-            self.assertEqual(org_sessions.reserved(db,T),0)
+            self.assertEqual(historical_sessions.reserved(db,T),0)
             self.assertFalse(db.execute("SELECT 1 FROM org_sessions").fetchone())
             self.assertEqual(org_research.board(db)[0]["subjects"],NAMES)
             job=self.f.launch(db)

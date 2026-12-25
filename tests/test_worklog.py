@@ -1,8 +1,9 @@
 """Ordinary signed clients and the owner share assignment references, never audiences."""
 import json
+import os
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import cloud, cloud_briefing, cloud_view, org_chat, org_growth, org_lineage, org_peer_dialogue as dialogue
@@ -295,3 +296,63 @@ class Worklog(TestCase):
         self.p.share(False)
         self.assertRaises(ValueError,self.bob.worklog,item=self.key)
         self.assertTrue(self.owner()["items"])
+
+
+class ExactWorklogNames(TestCase):
+    def test_current_page_names_do_not_load_archived_roster(self):
+        self._names(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_current_page_names_on_postgres(self):
+        self._names(postgres=True)
+
+    def _names(self, *, postgres):
+        from studio import agent_arrival, agent_peers
+        from tests.peer_workspace import peer_workspace
+        w=self.enterContext(peer_workspace(postgres=postgres))
+        a,b=[agent_peers.Client(agent,w.transport) for agent in w.agents]
+        root=a.publish(need(),grant=a.sync()["grant"],operation="archive-probe")["id"]
+        key=f"peer:{root}"
+        page=b.sync()
+        task=next(x["task"] for x in page["records"] if x["id"]==root)
+        b.task(root,"volunteer",grant=page["grant"],operation="historic-event",body="Original report.",
+               stamp=task["stamp"])
+        retired=b.sync()["actor"]
+        agent_arrival.call(b.agent,"leave",{},w.transport)
+        lead=w.leads["engineering"]
+        actor=lead.status()["member"]
+
+        def sample():
+            with w.db() as db:
+                view=log.View(db,w.now,actor)
+                # Measure only the page-scoped label projection, not the
+                # independently required current board/scope construction.
+                page=view.read(dict(item=key))
+                self.assertEqual(page["names"][retired],w.names[1])
+                self.assertEqual(set(view.names),set(page["names"])|{"owner","studio"})
+                view.names={"owner":"Owner","studio":"Studio"}
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,10)
+                try:
+                    names=view._names([page["card"]],events=page["events"],links=page["links"]["items"],
+                                      commitments=page["commitments"])
+                finally:
+                    db.set_progress_handler(None,0)
+                self.assertEqual(names,page["names"])
+                self.assertEqual(view._names([],events=[dict(actor="owner"),dict(actor="studio")]),
+                                 {"owner":"Owner","studio":"Studio"})
+                owner=log.View(db,w.now,"owner").read(dict(item=key))
+                self.assertEqual(owner["names"][retired],w.names[1])
+            signed=lead.work.worklog(item=key)
+            self.assertEqual(signed,page)
+            return page,owner,len(ticks)
+
+        base=sample()
+        with w.db(write=True) as db:
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+               personality,interests,active,created_at,retired_at)
+               VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+               ((f"archive-{i}",actor,f"Historical agent {i}") for i in range(10000)))
+        current=sample()
+        self.assertEqual(current[:2],base[:2])
+        self.assertLessEqual(current[2],base[2]+2)

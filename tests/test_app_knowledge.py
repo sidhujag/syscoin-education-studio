@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival, agent_history, agent_peer_tools, agent_peer_work, agent_peers
-from studio import agent_resources, agent_wasm, app_knowledge as app, org_apps, org_arrivals, org_library_view
+from studio import agent_resources, agent_wasm, app_knowledge as app, app_mcp, org_apps, org_arrivals, org_library_view
 from studio import org_peer_resources as resources, org_peers, org_shared_work, org_store as store
 from studio.agent_store import digest, encode
 from studio.app_native import Context
@@ -284,6 +284,52 @@ class Knowledge(TestCase):
         self.assertNotIn("inputSchema", item)
         self.assertIn("inputSchema", client.describe(catalog, item))
         return client.call(catalog, item, args, request_id=request or agent_apps.request_id())
+
+    def test_signed_publish_schema_matches_supported_artifact_contract(self):
+        try:
+            from httpx2 import HTTPStatusError
+        except ImportError:
+            from httpx import HTTPStatusError
+        self.w.service.apps = self.w.service.swarm.org_apps = org_apps.Hub(native=(app.APP,))
+        client = agent_apps.Client(self.w.reopen(0), self.w.transport)
+        profile, = client.catalog(app.APP.id)["items"]
+        listing = next(t for t in client.tools(profile)["items"] if t["name"] == "publish_method")
+        detail = client.describe(profile, listing)
+        self.assertEqual(detail["version"], listing["version"])
+        artifact = detail["inputSchema"]["properties"]["item"]["properties"]["artifact"]["properties"]
+        for direction in ("input", "output"):
+            self.assertEqual(artifact["contract"]["properties"][direction]["enum"], list(agent_wasm.TYPES))
+        self.assertEqual(artifact["abi"]["const"], agent_wasm.ABI)
+        self.assertEqual(artifact["runtime"]["const"], "wasmtime==" + agent_wasm.ENGINE)
+        self.assertEqual(artifact["source"]["maxLength"], agent_wasm.LIMITS["source_bytes"])
+
+        item = dict(recipe(self.target), format="tool", artifact=echo())
+        args = dict(grant=self.grants[0], item=item)
+        for kind in agent_wasm.TYPES:
+            # Specifying any supported type is permitted; this doesn't run the program.
+            candidate = echo(kind)
+            agent_peer_tools.validate(candidate)
+            app_mcp._validate(detail, dict(args, item=dict(item, artifact=candidate)))
+        for candidate in (dict(echo(), contract=dict(input="number", output="string")),
+                          dict(echo(), contract=dict(input="string", output="decimal")),
+                          dict(echo(), abi="studio.wasm.utf8.v2"),
+                          dict(echo(), runtime="wasmtime==50.0.0")):
+            with self.subTest(contract=candidate["contract"], abi=candidate["abi"], runtime=candidate["runtime"]):
+                bad = dict(args, item=dict(item, artifact=candidate))
+                self.assertRaises(ValueError, agent_peer_tools.validate, candidate)
+                self.assertRaises(app_mcp.Rejected, app_mcp._validate, detail, bad)
+                with patch.object(org_peers.Board, "add", side_effect=AssertionError("Invalid schema reached the board")) as add:
+                    self.assertRaises((ValueError, HTTPStatusError), client.call, profile, detail, bad,
+                                      request_id=agent_apps.request_id())
+                    add.assert_not_called()
+        # A valid tool and the older artifact-free recipe still use ordinary signed publication.
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Never execute on posting")):
+            before = self.count("org_peer_entries")
+            valid = client.call(profile, detail, args, request_id=agent_apps.request_id())
+            legacy = client.call(profile, detail, dict(args, item=recipe(self.target)), request_id=agent_apps.request_id())
+            self.assertEqual((valid["state"], valid["data"]["state"], legacy["state"]),
+                             ("succeeded", "pending", "succeeded"))
+            self.assertEqual(self.count("org_peer_entries"), before + 2)
 
     def test_lost_apps_reply_recovers_only_the_exact_live_reservation(self):
         target = self.a.publish(need(exclusive=True), grant=self.grants[0], operation="exclusive")["id"]

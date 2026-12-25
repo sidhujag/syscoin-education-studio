@@ -4,11 +4,12 @@ import json
 import os
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from studio import agent_anam, agent_camera, agent_live_sdk, client_live
-from tests.anam_local import local_camera_peer, MEDIA, Session, profile, text_client, tool, until
+from studio import agent_camera, client_live
+from tests.anam_local import local_camera_peer, tool, until
 from tests.test_agent_anam import AVAILABLE
+from tests import test_agent_anam_transport as signed_media
 
 
 @unittest.skipUnless(AVAILABLE and os.environ.get("STUDIO_TEST_RTC")=="1",
@@ -16,21 +17,35 @@ from tests.test_agent_anam import AVAILABLE
 class Transport(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from aiortc import AudioStreamTrack, RTCPeerConnection, RTCConfiguration, VideoStreamTrack
-        self.enterContext(patch.dict(os.environ, {"ANAM_TURN":""}))
+        from tests.test_client_turn import DATA
+        from studio import agent_arrival, org_arrival_mail, org_arrivals
+        from functools import partial
+        # Use the same real signed actor-owned relay as the transport suite.
+        await signed_media.SignedMedia.asyncSetUp(self)
+        self.current_private=True
+        self.assertTrue(agent_arrival.voice(self.worker.agent,self.worker.f.send,enabled=True,worker=True)["worker"])
+        service=NS(config=NS(deployment="test-build"),vault=NS(metadata=lambda:dict(revision=1)))
+        def exchange(packet):
+            with self.worker.f.db() as db:
+                return org_arrivals.exchange(db,self.worker.now,packet,deployment="test-build",
+                    handler=partial(org_arrival_mail.handle,service=service))
+        exchange.studio_origin=self.worker.f.send.studio_origin
+        self.enterContext(patch.object(agent_arrival,"https",return_value=exchange))
+        self.enterContext(patch.dict(os.environ,ANAM_TURN=json.dumps(DATA)))
         self.enterContext(local_camera_peer(patch))
         self.enterContext(patch("aioice.ice.get_host_addresses",return_value=["127.0.0.1"]))
         self.browser = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.addAsyncCleanup(self.browser.close)
-        self.events = self.browser.createDataChannel("oai-events")
+        self.channel = self.browser.createDataChannel("oai-events")
         self.incoming = asyncio.Queue()
         self.tracks = {}
-        self.events.on("message",lambda value:self.incoming.put_nowait(json.loads(value)))
+        self.channel.on("message",lambda value:self.incoming.put_nowait(json.loads(value)))
         self.browser.on("track",lambda track:self.tracks.update({track.kind:track}))
         self.browser.addTrack(AudioStreamTrack())
         self.browser.addTrack(VideoStreamTrack())
-        self.s = Session()
-        self.requests, self.answers = [], [[tool()],["Here I am."]]
-        self.text = await self.enterAsyncContext(text_client(self.answers,self.requests))
+        self.s=self.peer
+        self.answers=self.responses
+        self.answers[:]=[["Hello."],[tool()],["Here I am."]]
 
     async def stop(self, runner):
         runner.cancel()
@@ -42,23 +57,16 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         offer = self.browser.localDescription.sdp
         self.assertTrue(client_live._offer(offer,True,camera=True))
         self.assertFalse(client_live._offer(offer,False,camera=True))
-        peer, sdp = await self.enterAsyncContext(agent_camera.answer(offer))
-        self.assertIn("a=sendrecv",sdp)
-        self.assertIn("127.0.0.1",sdp)
-        self.live = agent_anam.Conversation(self.text,self.s.client,MEDIA,speaker=peer)
-        self.addAsyncCleanup(self.live.close)
-        await self.live.send(dict(type="session.start",session=profile()))
-        sid = (await self.live.recv()).session.id
-        grant = NS(api_key="private-token",current=lambda:True,context="private",media=MEDIA,settle=Mock())
-        self.relay = agent_live_sdk._Relay(grant,self.live,peer.send,{"present_steps"},sid)
-        self.run_task = asyncio.create_task(peer.run(self.live,self.relay))
-        self.addAsyncCleanup(self.stop,self.run_task)
-        await self.browser.setRemoteDescription(RTCSessionDescription(type="answer",sdp=sdp))
+        result=await signed_media.SignedMedia.open(self,offer)
+        self.assertEqual(result["type"],"private")
+        self.assertIn("a=sendrecv",result["sdp"])
+        self.assertIn("127.0.0.1",result["sdp"])
+        self.run_task=self.pump
+        await self.browser.setRemoteDescription(RTCSessionDescription(type="answer",sdp=result["sdp"]))
         async with asyncio.timeout(6):
-            self.assertEqual((await self.incoming.get())["session"]["id"],sid)
-            self.assertEqual((await self.incoming.get())["event"]["type"],"response.completed")
-            self.assertEqual((await self.incoming.get())["event"]["item"]["name"],"present_steps")
-        return peer
+            self.assertEqual(await self.incoming.get(),dict(type="session.started"))
+            await until(lambda:len(self.requests)==1 and self.s.speech)
+        return self.live.speaker
 
     async def test_both_directions_and_stop_share_keep_identity_and_audio(self):
         peer = await self.open()
@@ -67,12 +75,12 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(6):
             data, spec = await self.s.mic.get()
             self.assertEqual((spec["sample_rate"], len(data)),(24000,960))
-            self.events.send(json.dumps(dict(type="session.input_video",active=True)))
+            self.channel.send(json.dumps(dict(type="session.input_video",active=True)))
             await until(lambda:peer.frame is not None)
-            self.events.send(json.dumps(dict(type="response.item.create",item=dict(type="function_call_output",
-                    call_id="t0",output='{"visual":"camera","visual_order":1}'))))
-            self.events.send(json.dumps(dict(type="response.create")))
-            await until(lambda:self.live.camera and len(self.s.speech)==1)
+            await self.s.words("share","Can you show your camera while looking at this?")
+            self.assertEqual(await self.incoming.get(),dict(type="studio.display",agent_camera=True,agent_camera_id="t0"))
+            self.channel.send(json.dumps(dict(type="studio.display.ack",id="t0")))
+            await until(lambda:self.live.camera and len(self.s.speech)>=2 and len(self.requests)==3)
             latest = self.requests[-1]["input"][-1]["content"][-1]
             self.assertTrue(latest["image_url"].startswith("data:image/jpeg;base64,"))
             for i in range(9):
@@ -83,20 +91,21 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((picture.width,picture.height),(320,180))
             sound = await self.tracks["audio"].recv()
             self.assertTrue(any(bytes(sound.planes[0])))
-            self.events.send(json.dumps(dict(type="session.input_video",active=False)))
+            self.channel.send(json.dumps(dict(type="session.input_video",active=False)))
             await until(lambda:not peer.sharing)
             self.assertIsNone(await peer.view())
             self.answers.append(["Can still hear you."])
             await self.s.words("after","Are we still connected?")
-            await until(lambda:len(self.requests)==3)
+            await until(lambda:len(self.requests)==4)
             self.assertNotIn("image_url",json.dumps(self.requests[-1]))
             self.assertEqual(self.s.client.connect_async.await_count,1)
-            self.events.send(json.dumps(dict(type="session.close")))
+            self.channel.send(json.dumps(dict(type="session.close")))
             while (packet:=await self.incoming.get())["type"]!="session.closed":
                 pass
             self.assertEqual(packet["reason"],"close_requested")
             await self.browser.close()
             await self.run_task
+            await signed_media.SignedMedia.ledger(self)
 
     async def test_peer_disappearance_releases_media(self):
         peer = await self.open()

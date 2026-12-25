@@ -71,7 +71,8 @@ def snapshot(swarm, now=None, *, owner=False):
             from . import cloud_presence, org_chat, org_arrival_mail, org_worklog, org_shared_work
             outside=org_arrival_mail.external(db)
             if outside:
-                sharing = org_shared_work.summary(db, org_store.settings(db))["enabled"]
+                shared = org_shared_work.summary(db, org_store.settings(db))
+                sharing = {key:shared[key] for key in ("enabled","goal","revision")}
             tasks=org_worklog.headlines(db,now)
             inbox=org_chat.inbox(db,now)
             if apps := getattr(swarm, "org_apps", None):
@@ -125,7 +126,7 @@ def snapshot(swarm, now=None, *, owner=False):
     return dict(now=now, enabled=bool(control["enabled"]), version=control["version"],
                 **({"inbox":inbox, "owner_portrait":owner_portrait} if owner else {}),
                 **({"app_revision":app_revision} if app_revision is not None else {}),
-                **({"shared_work":{"enabled":sharing}} if owner and outside else {}),
+                **({"shared_work":sharing} if owner and outside else {}),
                 **({"departments":departments} if departments else {}),
                 **({"founder_pending":True} if owner and pending else {}),
                 usage=dict(calls=calls, budget=control["budget"], reserve=control["reserve"]),

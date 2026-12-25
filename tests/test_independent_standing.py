@@ -1,7 +1,12 @@
 """Standalone synthetic acceptance of the model-free signed SDK evidence/role path."""
 from contextlib import ExitStack
 from secrets import token_bytes
-from unittest import TestCase
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
 from studio import sdk, org_arrivals, org_standing, org_formation, org_peer_access as access, org_store
 from studio.agent_postgres import Postgres
@@ -86,7 +91,7 @@ class Standing(TestCase):
             # Owner and founder see matching current signed evidence, never raw case.
             view=founder.work.placements(standing=True)
             facts=next(r["evidence"] for r in view["packet"]["applications"] if r["name"]=="Author")
-            self.assertEqual(facts['peer_work'], dict(contributions=1, checked=1, used=1, contested=0))
+            self.assertEqual(facts['peer_work'], dict(contributions=1, checked=1, used=1, contested=0, adopters=1))
             with p.db() as db:
                 standing=org_standing.view(db,members["Author"],p.now)["work"]
                 scope=access.Scope(db,p.now,members["Reviewer"])
@@ -129,3 +134,79 @@ class Standing(TestCase):
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_turns'").fetchone():
                     self.assertEqual(db.execute('SELECT count(*) FROM org_turns').fetchone()[0], 0)
                 self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
+
+    def test_legacy_hosted_members_never_qualify_as_other_operator_groups(self):
+        self._hosted_evidence(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_legacy_hosted_members_postgres(self):
+        self._hosted_evidence(postgres=True)
+
+    def _hosted_evidence(self, *, postgres):
+        from studio import app_knowledge, cloud_assembly, org_library_view, org_shared_work, pg_workspace
+        from tests import seeded_roster
+        from tests.test_app_search import Context
+        from tests.independent_fixtures import place
+        with ExitStack() as stack:
+            root=Path(stack.enter_context(TemporaryDirectory()))
+            pool=_pool(stack,postgres)
+            if postgres:
+                # Only the synthetic fixture initializes a retired hosted
+                # roster. The same actual Pg workspace and signed exchange run.
+                with seeded_roster.workspace("founder"):
+                    workspace=pg_workspace.Workspace(pool,None)
+            else:
+                workspace=root/"hosted-workspace"
+                seeded_roster.init(workspace,placement.NOW,founder_only=True)
+            now=placement.NOW
+            service=SimpleNamespace(swarm=SimpleNamespace(db_path=workspace),
+                                    config=SimpleNamespace(deployment="offline"))
+            stack.enter_context(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:now)))
+            transport=lambda packet: cloud_assembly.exchange(service,packet)
+            hosted=sdk.Client.create(root/"hosted-signer",transport)
+            remote=sdk.Client.create(Postgres(pool,"independent-signer",token_bytes(32)),transport)
+            batch="legacy-mixed-fixture"
+            def db():
+                return org_store.database(workspace,write=True)
+            with db() as conn:
+                conn.execute(cloud_assembly._TABLE)
+                conn.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
+                    VALUES(?,'active',?,1,'existing','','',1,3)""",(batch,now))
+                token=org_arrivals.invite(conn,now,batch=batch,sponsor="coordinator",
+                                         identity=hosted.identity,public_key=hosted.public_key)
+                invite=org_arrivals.invite(conn,now,batch=batch)
+            hosted.join(token,dict(placement.PROFILE,name="Aster Venn"))
+            remote.join(invite,dict(placement.PROFILE,name="Independent contributor"))
+            with db() as conn:
+                packet=org_formation.packet(conn,batch,now)
+                candidate=next(p for p in packet["applications"] if p["name"]=="Independent contributor")
+                org_formation.apply(conn,batch,now,dict(placements=[place(candidate["application"])]))
+                conn.execute("UPDATE org_control SET enabled=1")
+                org_shared_work.change(conn,now,"Current evidence",True)
+            self.assertNotIn("direction",hosted.status()["result"] or {})
+            members={c.identity:c.status()["member"] for c in (hosted,remote)}
+            for author,reviewer in ((remote,hosted),(hosted,remote)):
+                writer,checker=author.work,reviewer.work
+                grant=writer.sync()["grant"]
+                item=writer.publish(need(),grant=grant,operation="opportunity")["id"]
+                ref=writer.publish(method(item),grant=grant,operation="method")["id"]
+                check=evidence(ref,"pass",author.identity+" check")
+                check_grant=checker.sync()["grant"]
+                checker.publish(check,grant=check_grant,operation="check")
+                checker.publish(evidence(ref,"used",author.identity+" fresh",validation=check["receipt"]),
+                                grant=check_grant,operation="used")
+                result=writer.fetch(ref,grant=grant)["record"]
+                self.assertEqual((result["checks"],result["uses"],result["local_checks"],result["local_uses"]),(0,0,1,1))
+                self.assertTrue(result["recommended"])
+                with db() as conn:
+                    owner=org_standing.view(conn,members[author.identity],now)
+                    self.assertEqual(owner["work"]["adopters"],0)
+                    scope=access.Scope(conn,now,"owner",owner=True)
+                    self.assertFalse(scope.independent(members[author.identity],members[reviewer.identity]))
+                    self.assertEqual(scope.seat(members[hosted.identity]).operator,"hosted")
+                    hints=org_formation._method_use(scope,members[author.identity],[members[reviewer.identity]])
+                    self.assertEqual(hints,dict(same_operator_adopters=0,unattributed_adopters=1,other_operators=0))
+                    knowledge=app_knowledge._detail(Context(conn,now,"owner"),dict(query=f"method:{ref}")).data
+                    self.assertEqual((knowledge["checks"],knowledge["uses"],knowledge["local_checks"],knowledge["local_uses"]),(0,0,1,1))
+                    self.assertEqual(knowledge["status"],"local")
+                    self.assertFalse(any(e["independent"] for e in knowledge["evidence"]))

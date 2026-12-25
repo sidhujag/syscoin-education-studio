@@ -1,4 +1,5 @@
 """Offline outcome pricing against the same decisions the owner and members use."""
+from tests import historical_session_fixture as historical_sessions
 import json
 from unittest import TestCase
 from unittest.mock import patch
@@ -169,15 +170,15 @@ class OutcomeCosts(TestCase):
             db.execute("""UPDATE org_sessions SET started=?,updated=?,state='failed',
                        session='demo',spent=7,peak_cents=7 WHERE id=?""",(at,at+122,key))
             job=db.execute("SELECT id,nonce FROM org_sessions WHERE id=?",(key,)).fetchone()
-            org_sessions.record_peak(db,at+142,job,"demo",12)
-            org_sessions.record_peak(db,at+150,job,"demo",12)
+            historical_sessions.record_peak(db,at+142,job,"demo",12)
+            historical_sessions.record_peak(db,at+150,job,"demo",12)
         seeded_roster.init(case.path,at+160)
         with store.database(case.path) as db:
             db.execute("PRAGMA query_only=ON")
             for offset,held in ((122,80_000),(141,80_000),(142,0)):
                 with self.subTest(offset=offset):
                     now=at+store.DAY+offset
-                    self.assertEqual(org_sessions.reserved(db,now),20 if held else 0)
+                    self.assertEqual(historical_sessions.reserved(db,now),20 if held else 0)
                     board=cloud_learning.view(db,now)["costs"]["tasks"]
                     aster=costs.oversight(db,now)["categories"]["tasks"]
                     for view in (board,board["members"][0],aster):

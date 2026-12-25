@@ -1,4 +1,5 @@
 """Accounting for explicit prior reservations and late provider receipts; no hosted admission."""
+from tests import historical_session_fixture as historical_sessions
 from studio import org_sessions as tasks, org_store as store
 from tests.historical_workspace_fixture import History
 
@@ -9,7 +10,7 @@ class HistoricalBudgets(History):
     def setUp(self):
         super().setUp()
         with store.database(self.path,write=True) as db:
-            tasks.install(db)
+            historical_sessions.install(db)
             db.execute("UPDATE org_session_policy SET revision=1,key_revision=1,model='historical-fixture',daily=100")
 
     def seed(self, key=1, *, actor="rpc", sector="engineering", state="completed", cents=20, spent=7,
@@ -27,27 +28,27 @@ class HistoricalBudgets(History):
     def overview(self, now=None):
         with store.database(self.path) as db:
             db.execute("PRAGMA query_only=ON")
-            return tasks.overview(db,self.now if now is None else now)
+            return historical_sessions.overview(db,self.now if now is None else now)
 
     def test_legacy_plan_upgrade_is_idempotent_and_old_rows_remain_charged(self):
         self.seed()
         self.update("ALTER TABLE org_session_policy DROP COLUMN team_caps")
         with store.database(self.path,write=True) as db:
-            self.assertEqual(tasks.overview(db,self.now)["team_caps"],{})
+            self.assertEqual(historical_sessions.overview(db,self.now)["team_caps"],{})
             for _ in range(2):
-                tasks.install(db)
+                historical_sessions.install(db)
                 self.assertEqual(tasks.policy(db)["revision"],1)
-                self.assertEqual(tasks.reserved(db,self.now),20)
-            self.assertEqual(tasks.overview(db,self.now)["teams"]["engineering"]["reported"],7)
+                self.assertEqual(historical_sessions.reserved(db,self.now),20)
+            self.assertEqual(historical_sessions.overview(db,self.now)["teams"]["engineering"]["reported"],7)
 
     def test_late_peak_survives_stop_restart_without_moving_answer_or_extending_on_echo(self):
         self.seed(state="failed",updated=self.now+20)
         with store.database(self.path,write=True) as db:
             row=db.execute("SELECT id,nonce,session FROM org_sessions WHERE id=1").fetchone()
-            tasks.record_peak(db,self.now+30,row,"wrong-provider",99)
+            historical_sessions.record_peak(db,self.now+30,row,"wrong-provider",99)
             self.assertEqual(db.execute("SELECT peak_cents FROM org_sessions").fetchone()[0],7)
-            tasks.record_peak(db,self.now+40,row,row["session"],30)
-            tasks.record_peak(db,self.now+50,row,row["session"],30)
+            historical_sessions.record_peak(db,self.now+40,row,row["session"],30)
+            historical_sessions.record_peak(db,self.now+50,row,row["session"],30)
             self.assertEqual(tuple(db.execute("SELECT spent,peak_cents,peak_at,updated,state FROM org_sessions").fetchone()),
                              (7,30,self.now+40,self.now+20,"failed"))
         self.stop(); self.restart()

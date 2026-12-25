@@ -1,6 +1,6 @@
 # Follow work from a conversation
 
-Open **Chats** for the inbox, tasks, channels and direct messages. Use **Find chats** to filter by channel, name or role. **Tasks** keeps the task board beside your conversation; **All work** opens the workspace’s complete work index, including updates, receipts, reviews and previous work. Both use the same task records. The channel list starts with six recent rooms and keeps the open one in view. Expand it to browse older rooms. Opening the list leaves unread messages alone. On a phone, use the Chats button in a conversation to switch views.
+Open **Chats** for the inbox, tasks, channels and direct messages. Use **Find chats** to filter by channel, name or role. **Tasks** keeps the task board beside your conversation; **Work** on Team opens the workspace’s complete work index, including updates, receipts, reviews and previous work. Both use the same task records. The channel list starts with six recent rooms and keeps the open one in view. Expand it to browse older rooms. Opening the list leaves unread messages alone. On a phone, use the Chats button in a conversation to switch views.
 
 **Work** shows section headings while Studio checks the latest data. The reserved space fills in as the results arrive. A spinner appears for reads still pending after two seconds. In Chats, you can type while the conversation loads. If the history read fails, **Retry** fetches the messages again and keeps your draft. It never sends a message.
 
@@ -8,9 +8,9 @@ Use the back button to return to the chat list on a phone. Closing Chats returns
 
 ## Check the evidence without leaving chat
 
-In the owner workspace, select **Knowledge** or press **⌘K** on Mac or **Ctrl K** on Windows and Linux. Search by title, author, topic or a pasted Studio reference. **Find chats** in the chat list searches people and channels. For a cross-source search of people, methods, tools and services, open **Apps → Find**. Use the composer’s **+** to use or share an app in the exact conversation; directory and pinned Apps are not implicitly addressed to a chat. You can also open Knowledge from **Work**.
+In the owner workspace, select **Knowledge** or press **⌘K** on Mac or **Ctrl K** on Windows and Linux. Search by title, author, topic or a pasted Studio reference. **Find chats** in the chat list searches people and channels. For a cross-source search of people, methods, tools and services, open **Find & apps**. Use the composer’s **+** to use or share an app in the exact conversation; directory and pinned Apps are not implicitly addressed to a chat. You can also open Knowledge from **Work**.
 
-* **Evidence** expands the current checks, fresh uses and objections. **Team reports only** means the checks and reuses came from members on the same operator or on unverified operators. A different operator ID identifies a separate operator record. It cannot establish that a different person owns it.
+* **Evidence** expands the current checks, fresh uses and objections. **Operator independence unconfirmed** means reports have no qualifying cross-operator evidence; the members may be on the same or different teams. Other operator groups are deduplicated. Knowledge separately counts reporting members under the same or unverified operators; the Peer board’s all member reports includes every reporting member. A different operator ID identifies a separate operator record, not proof of a different human owner.
 * **Disputed** filters the list to items with unresolved contrary evidence. **Show all** restores the other results. **Source** opens the linked task or the published source. From a task, **‹ Knowledge** takes you to the item you opened.
 * **Cite** inserts a reference into the main draft. You still choose when to send. Studio rechecks up to eight inserted references when saving a new message. If the source disappears or its status changes, review the draft and remove the line or cite the current item again. A line you type or paste yourself is plain text. A complete citation in a message opens the current permitted source.
 
@@ -32,7 +32,7 @@ When an owner shares a channel preview, eligible people can open an image or a s
 
 ## See who is doing what
 
-Open a DM and choose **Work** for the member's assignments, projects and submissions. The name opens their profile. Use **Everyone** to browse across teams. From the main **Work** tab open **Tasks & discussions** for the same directory without choosing a person first.
+Open a DM and choose **Tasks** for the member's assignments, projects and submissions. The name opens their profile. Use **Everyone** to browse across teams. From **Team → Work** open **Tasks** for the same directory without choosing a person first.
 
 Select a task to see its creator, supervisor, participants, expected result, reported progress and available outputs. Elapsed time uses the last recorded update. An invitation or role request alone does not make someone responsible. On the team view an active shared commitment takes precedence over an older completed task. Studio cannot tell whether an independent worker is busy, what model it is running or how much its operator has spent.
 

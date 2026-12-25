@@ -14753,3 +14753,16 @@ for(const width of [390,1024])test("Chat keyboard · visual viewport keeps draft
   assert.equal(await p.inputValue("#draft"),"Keep this draft while typing");
   assert.deepEqual(posts,[]);
 });
+
+for(const activation of ["tap","keyboard"])test("Chat launcher · mobile "+activation+" enters an appropriate visible rail control",async t=>{
+  const {p,open,channel,posts}=await chatDesk(t,390);
+  await open();
+  if(activation==="tap")await p.tap("#show-chats");
+  else await p.locator("#show-chats").press("Enter");
+  await p.waitForSelector(channel);
+  const focused=await p.evaluate(()=>document.activeElement.id);
+  assert.equal(focused,activation==="tap"?"rail-close":"rail-search");
+  await p.keyboard.press("Escape");
+  await p.waitForSelector("#show-chats:focus");
+  assert.deepEqual(posts,[]);
+});

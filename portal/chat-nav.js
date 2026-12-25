@@ -80,17 +80,19 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(!start.hidden&&(!open||!narrow))tools.board();
     if(open&&(!page||Date.now()-loaded>12000)&&!request)load();
   }
+  function focusList(keyboard){
+    // A tap should reveal the available chats without a software keyboard.
+    const touch=phone.matches&&!keyboard&&matchMedia("(pointer:coarse)").matches;
+    (touch?exit:query).focus({preventScroll:true});
+  }
   function toggleList(value,keyboard=false){
     const log=$("messages");
     if(log.clientHeight)restore=rememberPosition(log);
     showList=value;hidden=!value;
     layout();draw();
     if(log.clientHeight&&restore){restore();restore=null;}
-    if(value){
-      // A tap should reveal the available chats without a software keyboard.
-      const touch=phone.matches&&!keyboard&&matchMedia("(pointer:coarse)").matches;
-      (touch?$("rail-close"):query).focus({preventScroll:true});
-    }else if(thread()){
+    if(value)focusList(keyboard);
+    else if(thread()){
       toggle.focus({preventScroll:true});
       seen();
     }
@@ -224,13 +226,15 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(phone.matches)library.undock();
     showList=!thread();layout();draw();
   });
-  $("show-chats").onclick=()=>{
+  $("show-chats").onclick=e=>{
     if(!allowed()||modal.open)return;
     showList=true;hidden=false;
     modal.classList.remove("view-only");
     modal.setAttribute("aria-labelledby","rail-title");
     modal.showModal();layout();draw();
-    if(!phone.matches)query.focus({preventScroll:true});
+    // The native modal opened while the rail was hidden; explicitly move
+    // focus inside its visible content without opening a keyboard on tap.
+    focusList(!e.detail);
   };
   function clear(){
     library.clear();

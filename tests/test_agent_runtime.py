@@ -80,6 +80,43 @@ class Personal(TestCase):
             self.assertEqual(self.file.stat().st_mode & 0o077, 0)
             self.assertEqual(self.archive.stat().st_mode & 0o077, 0)
 
+    def test_export_reuses_the_exact_archive_checksum_and_preserves_atomic_output(self):
+        from hashlib import sha256
+        from studio import agent_store
+        self.person.remember("Café notes — 測定結果")
+        goal = self.person.goal(QUESTION, text=LOG)
+        self.person.run(goal=goal, route="local:extractive")
+        digest = agent_store.digest
+        complete = []
+
+        def observed(data):
+            result = digest(data)
+            if isinstance(data, dict) and {"format", "person", "memories", "checkpoints"} <= data.keys():
+                complete.append(result)
+            return result
+
+        with patch.object(agent_store, "digest", observed):
+            saved = self.person.export(self.archive)
+        raw = self.archive.read_bytes()
+        record = json.loads(raw)
+        checksum = sha256(agent_store.encode(record["data"]).encode()).hexdigest()
+        self.assertEqual(complete, [checksum])
+        self.assertEqual(saved, {"archive": str(self.archive), "sha256": checksum})
+        self.assertEqual(record["sha256"], checksum)
+        self.assertEqual(raw, agent_store.encode(record).encode())
+        with self.assertRaises(FileExistsError):
+            self.person.export(self.archive)
+        self.assertEqual(self.archive.read_bytes(), raw)
+
+        other = self.root / "interrupted.json"
+        with patch.object(agent_store.os, "fsync", side_effect=OSError("Synthetic write failure")):
+            with self.assertRaises(OSError):
+                self.person.export(other)
+        self.assertFalse(other.exists())
+        restored = Agent.restore(self.root / "restored.db", self.archive)
+        self.assertEqual(restored.identity, self.person.identity)
+        self.assertEqual(restored.run(goal=goal)["text"], self.person.run(goal=goal)["text"])
+
     def test_unsupported_archive_never_replaces_a_store(self):
         self.person.export(self.archive)
         with self.assertRaises(FileExistsError):

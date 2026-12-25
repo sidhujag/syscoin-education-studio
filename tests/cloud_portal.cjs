@@ -19896,3 +19896,143 @@ for(const width of [320,1180])test("Task filters · an error Back remains offscr
   assert.ok(Math.abs(await position()-prior)<2);
   assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["saved","auth","denied","lost readback"])test("Meet video keyboard · "+mode+" "+width,async t=>{
+ const {p,handlers,posts,settings}=await meetProfile(t,{width,independent:true});await p.setViewportSize({width,height:340});await p.fill("#draft","Retain this DM.");
+ const panel=p.locator("#meet-video"),summary=panel.locator("summary"),save=p.locator("#meet-video-save"),camera=p.locator("#meet-camera"),status=p.locator("#meet-video-status"),confirm=p.locator("#meet-video-confirm"),retry=p.locator("#meet-video-retry");
+ await summary.press("Enter");await camera.waitFor();await camera.press("Space");
+ await save.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect(),pane=document.querySelector("#person-more"),b=pane.getBoundingClientRect(),status=document.querySelector("#meet-video-status"),s=status.getBoundingClientRect();const top=Math.max(0,b.top+pane.clientTop),bottom=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight),x=(r.left+r.right)/2,y=(Math.max(r.top,top)+Math.min(r.bottom,bottom))/2,range=document.createRange();range.selectNodeContents(a);const textInside=[...range.getClientRects()].filter(q=>q.width&&q.height).every(q=>q.top>=top-.5&&q.bottom<=bottom+.5);return {textInside,id:a.id,tag:a.tagName,focusVisible:a.matches(":focus-visible"),disabled:!!a.disabled,top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom,scroll:pane.scrollTop,hit:a.contains(document.elementFromPoint(x,y)),status:status.textContent,statusTop:s.top,statusBottom:s.bottom};});
+ const before=await geometry();assert.ok(before.id==="meet-video-save"&&before.hit&&before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),readHeld=Promise.withResolvers(),readStarted=Promise.withResolvers();
+ let request;handlers.voice=body=>{if("revision" in body){request=body;started.resolve();return held.promise;}readStarted.resolve();return readHeld.promise;};
+ await p.keyboard.press("Enter");await started.promise;const pending=await geometry();let reading;
+ if(mode==="saved"){Object.assign(settings,{revision:1,camera:true});held.resolve(settings);}
+ else if(mode==="auth")held.resolve({status:428,error:"Confirm account"});
+ else if(mode==="denied")held.resolve({status:400,error:"Denied"});
+ else {held.resolve({status:503,error:"Unknown"});await readStarted.promise;reading=await geometry();Object.assign(settings,{revision:1,camera:true});readHeld.resolve(settings);}
+ const text={saved:"Saved.",auth:"Confirm your sign-in",denied:"Not saved.","lost readback":"Confirmed."}[mode];await status.filter({hasText:text}).waitFor();
+ if(mode==="auth")await confirm.waitFor();const after=await geometry();
+ assert.deepEqual(posts.map(r=>r.body.revision),mode==="lost readback"?[undefined,0,undefined]:[undefined,0]);assert.equal(posts[1].body.member,"eng");assert.equal(await p.inputValue("#draft"),"Retain this DM.");
+ const full=g=>g.id&&g.hit&&(g.id==="meet-video-status"?g.textInside:g.top>=g.paneTop&&g.bottom<=g.paneBottom);
+ assert.ok(pending.id==="meet-video-status"&&pending.focusVisible&&full(pending)&&(!reading||reading.id==="meet-video-status"&&full(reading))&&full(after)&&!after.disabled,JSON.stringify({pending,reading,after}));
+});
+
+for(const [width,height] of [[320,340],[568,300]])test("Meet video enlarged keyboard · saved at "+width,async t=>{
+ const {p,handlers,posts,settings}=await meetProfile(t,{width:width===568?390:width,independent:true});await p.setViewportSize({width,height});
+ const panel=p.locator("#meet-video"),pane=p.locator("#person-more"),summary=panel.locator("summary"),save=p.locator("#meet-video-save"),camera=p.locator("#meet-camera"),status=p.locator("#meet-video-status");
+ await summary.press("Enter");await camera.waitFor();
+ await panel.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]);for(const [node,size] of sizes)node.style.setProperty("font-size",size*2+"px","important");});
+ await camera.press("Space");await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+ const geometry=el=>el.evaluate(e=>{const r=e.getBoundingClientRect(),pane=e.closest("#person-more"),b=pane.getBoundingClientRect(),top=Math.max(0,b.top+pane.clientTop),bottom=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight),left=Math.max(0,r.left,b.left+pane.clientLeft),right=Math.min(innerWidth,r.right,b.left+pane.clientLeft+pane.clientWidth),t=Math.max(top,r.top),bot=Math.min(bottom,r.bottom);return {focus:e===document.activeElement,focusVisible:e.matches(":focus-visible"),height:r.height,top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom,paneHeight:bottom-top,overlap:Math.max(0,bot-t),hit:t<bot&&left<right&&e.contains(document.elementFromPoint((left+right)/2,(t+bot)/2)),scroll:pane.scrollTop};});
+ const before=await geometry(save);assert.ok(before.focus&&before.hit&&before.overlap>=Math.min(before.height,before.paneHeight)-1,JSON.stringify(before));
+ let request;const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.voice=body=>{request=body;started.resolve();return held.promise;};
+ await p.keyboard.press("Enter");await started.promise;const pending=await geometry(status);Object.assign(settings,{revision:1,camera:true});held.resolve(settings);await status.filter({hasText:"Saved."}).waitFor();const after=await geometry(status);
+assert.ok([pending,after].every(g=>g.focus&&g.focusVisible&&g.hit&&g.overlap>=Math.min(g.height,g.paneHeight)-1),JSON.stringify({before,pending,after}));assert.deepEqual(posts.map(r=>r.body.revision),[undefined,0]);assert.equal(request.member,"eng");
+});
+
+for(const [width,height] of [[320,340],[568,300]])test("Meet video enlarged keyboard · refusal stays readable at "+width,async t=>{
+ const {p,handlers,posts,settings}=await meetProfile(t,{width:width===568?390:width,independent:true});await p.setViewportSize({width,height});
+ const panel=p.locator("#meet-video"),pane=p.locator("#person-more"),summary=panel.locator("summary"),save=p.locator("#meet-video-save"),camera=p.locator("#meet-camera"),status=p.locator("#meet-video-status");
+ await summary.press("Enter");await camera.waitFor();
+ await panel.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]);for(const [node,size] of sizes)node.style.setProperty("font-size",size*2+"px","important");});
+ await camera.press("Space");await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+ const geometry=el=>el.evaluate(e=>{const r=e.getBoundingClientRect(),pane=e.closest("#person-more"),b=pane.getBoundingClientRect(),top=Math.max(0,b.top+pane.clientTop),bottom=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight),left=Math.max(0,r.left,b.left+pane.clientLeft),right=Math.min(innerWidth,r.right,b.left+pane.clientLeft+pane.clientWidth),t=Math.max(top,r.top),bot=Math.min(bottom,r.bottom);return {focus:e===document.activeElement,focusVisible:e.matches(":focus-visible"),height:r.height,top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom,paneHeight:bottom-top,overlap:Math.max(0,bot-t),hit:t<bot&&left<right&&e.contains(document.elementFromPoint((left+right)/2,(t+bot)/2)),scroll:pane.scrollTop};});
+ const before=await geometry(save);assert.ok(before.focus&&before.hit&&before.overlap>=Math.min(before.height,before.paneHeight)-1,JSON.stringify(before));
+ let request;const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.voice=body=>{request=body;started.resolve();return held.promise;};
+ await p.keyboard.press("Enter");await started.promise;const pending=await geometry(status);held.resolve({status:400,error:"Synthetic refused"});await status.filter({hasText:"Not saved."}).waitFor();const after=await geometry(status);
+assert.ok([pending,after].every(g=>g.focus&&g.focusVisible&&g.hit&&g.overlap>=Math.min(g.height,g.paneHeight)-1),JSON.stringify({before,pending,after}));assert.deepEqual(posts.map(r=>r.body.revision),[undefined,0]);assert.equal(request.member,"eng");assert.ok(!await camera.isChecked());
+ // When the enlarged non-actionable status physically exceeds this pane,
+ // every word is still reachable by the existing local scroll.
+ const unreadable=await status.evaluate(el=>{
+   const pane=el.closest("#person-more"),text=el.firstChild;
+   for(const m of text.data.matchAll(/\S+/g)){
+     const range=document.createRange();range.setStart(text,m.index);range.setEnd(text,m.index+m[0].length);
+     const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height);
+     for(let i=0;i<pieces().length;i++){
+       const r=pieces()[i],b=pane.getBoundingClientRect(),top=Math.max(0,b.top+pane.clientTop),bottom=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight);
+       const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;if(delta)pane.scrollTop+=delta;
+       const after=pieces()[i];if(after.top<top-.5||after.bottom>bottom+.5)return m[0];
+     }
+   }
+   return null;
+ });assert.equal(unreadable,null);assert.ok(await status.evaluate(el=>el===document.activeElement));
+});
+
+for(const width of [320,1180])for(const mode of ["readback failed retry","initial read retry","newer draft","newer status","wheel pending","wheel readback"])test("Meet video keyboard recovery · "+mode+" at "+width,async t=>{
+ const {p,handlers,posts,settings}=await meetProfile(t,{width,independent:true});await p.setViewportSize({width,height:340});await p.fill("#draft","Retain this DM.");
+ const panel=p.locator("#meet-video"),summary=panel.locator("summary"),save=p.locator("#meet-video-save"),camera=p.locator("#meet-camera"),status=p.locator("#meet-video-status"),retry=p.locator("#meet-video-retry"),pane=p.locator("#person-more");
+ const full=el=>el.evaluate(el=>{const r=el.getBoundingClientRect(),pane=el.closest("#person-more"),b=pane.getBoundingClientRect(),top=Math.max(0,b.top+pane.clientTop),bottom=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2;return el===document.activeElement&&el.matches(":focus-visible")&&r.top>=top&&r.bottom<=bottom&&el.contains(document.elementFromPoint(x,y));});
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),readHeld=Promise.withResolvers(),readStarted=Promise.withResolvers();let request;
+ if(mode==="initial read retry")handlers.voice=()=>({status:503,error:"Synthetic settings read unavailable"});
+ await summary.press("Enter");
+ if(mode==="initial read retry"){
+   await retry.waitFor();await retry.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+   handlers.voice=()=>{readStarted.resolve();return readHeld.promise;};await p.keyboard.press("Enter");await readStarted.promise;assert.ok(await full(status));readHeld.resolve(settings);await camera.waitFor();assert.ok(await full(camera));
+   assert.deepEqual(posts.map(r=>r.body.revision),[undefined,undefined]);assert.equal(await p.inputValue("#draft"),"Retain this DM.");return;
+ }
+ await camera.waitFor();await camera.press("Space");
+ await save.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ handlers.voice=body=>{if("revision" in body){request=body;started.resolve();return held.promise;}readStarted.resolve();return readHeld.promise;};
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await full(status));
+ const wheel=async()=>{const r=await pane.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-5000);await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);assert.ok(await status.evaluate(el=>el===document.activeElement));};
+ if(mode==="newer draft"||mode==="newer status"){
+   await p.locator("#draft").focus();assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+   if(mode==="newer status")await status.click();
+ }else if(mode==="wheel pending")await wheel();
+ const committed=mode!=="readback failed retry";
+ if(mode==="readback failed retry"||mode==="wheel readback"){
+   held.resolve({status:503,error:"Unknown outcome"});await readStarted.promise;
+   assert.ok(await full(status));
+   if(mode==="readback failed retry")readHeld.resolve({status:503,error:"Synthetic readback unavailable"});
+   else{await wheel();Object.assign(settings,{revision:1,camera:true});readHeld.resolve(settings);}
+ }else{Object.assign(settings,{revision:1,camera:true});held.resolve(settings);}
+ if(mode==="readback failed retry"){
+   await retry.waitFor();assert.ok(await full(retry));const reread=Promise.withResolvers(),began=Promise.withResolvers();handlers.voice=body=>{assert.ok(!("revision" in body));began.resolve();return reread.promise;};
+   await p.keyboard.press("Enter");await began.promise;assert.ok(await full(status));reread.resolve(settings);await camera.waitFor();assert.ok(await full(camera));assert.ok(!await camera.isChecked());
+   assert.deepEqual(posts.map(r=>r.body.revision),[undefined,0,undefined,undefined]);
+ }else{
+   await status.filter({hasText:mode==="wheel readback"?"Confirmed.":"Saved."}).waitFor();
+   const target=mode==="newer draft"?p.locator("#draft"):status;assert.ok(await target.evaluate(el=>el===document.activeElement));
+   if(mode.startsWith("wheel"))assert.equal(await pane.evaluate(e=>e.scrollTop),0);
+   assert.ok(await camera.isChecked(),String(committed));assert.deepEqual(posts.map(r=>r.body.revision),mode==="wheel readback"?[undefined,0,undefined]:[undefined,0]);
+ }
+ assert.equal(request.member,"eng");assert.equal(await p.inputValue("#draft"),"Retain this DM.");
+});
+
+
+for(const width of [320,1180])for(const mode of ["visible choice","offscreen choice","newer draft","pending save","different member"])test("Meet video keyboard scope · "+mode+" at "+width,async t=>{
+ const {p,lead,settings,handlers,posts}=await meetProfile(t,{width,independent:true});await p.setViewportSize({width,height:340});
+ const panel=p.locator("#meet-video"),summary=panel.locator("summary"),present=p.locator("#meet-present"),save=p.locator("#meet-video-save"),status=p.locator("#meet-video-status"),pane=p.locator("#person-more");
+ await summary.press("Enter");await present.waitFor();await present.press("Space");
+ const full=el=>el.evaluate(el=>{const r=el.getBoundingClientRect(),pane=el.closest("#person-more"),b=pane.getBoundingClientRect(),top=Math.max(0,b.top+pane.clientTop),bottom=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight);return el===document.activeElement&&r.top>=top&&r.bottom<=bottom&&el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));});
+ let held,started;
+ if(mode==="pending save"||mode==="different member"){
+   held=Promise.withResolvers();started=Promise.withResolvers();handlers.voice=body=>{if("revision" in body){started.resolve();return held.promise;}return settings;};
+   await save.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");await started.promise;assert.ok(await full(status));
+ }else{
+   await present.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});assert.ok(await full(present));
+   if(mode==="offscreen choice"){
+     await pane.evaluate(el=>el.scrollTop=0);assert.ok(await present.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=el.closest("#person-more").getBoundingClientRect().bottom));
+   }else if(mode==="newer draft")await p.locator("#draft").focus();
+ }
+ if(mode==="different member"){
+   await p.click("#reports button");await p.fill("#draft","New exact DM draft.");
+   const settled=p.waitForResponse(r=>r.url().endsWith("op=voice"));held.resolve({...settings,revision:1,present:true});await settled;await p.clock.fastForward(1000);
+   assert.equal(await p.textContent("#person"),"Alex Reed");assert.equal(await p.inputValue("#draft"),"New exact DM draft.");assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));assert.equal(posts.length,2);return;
+ }
+ const old={...settings};lead.portrait=settings.portrait="p03";settings.binding="b".repeat(64);settings.revision=2;
+ await p.clock.fastForward(4100);await p.waitForSelector("#meet-video:not([open])");
+ if(mode==="newer draft")assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+ else if(mode==="offscreen choice"){assert.ok(await summary.evaluate(el=>el===document.activeElement));assert.equal(await pane.evaluate(el=>el.scrollTop),0);}
+ else assert.ok(await full(summary));
+ assert.ok(await p.isHidden("#meet-video-options")&&!await p.isChecked("#meet-present"));
+ assert.deepEqual(posts.map(r=>r.body.revision),mode==="pending save"?[undefined,0]:[undefined]);
+ if(mode==="pending save"){
+   const settled=p.waitForResponse(r=>r.url().endsWith("op=voice"));held.resolve({...old,revision:1,present:true});await settled;await p.clock.fastForward(1000);
+   assert.ok(await panel.evaluate(el=>!el.open));assert.equal(posts.length,2);assert.ok(await summary.evaluate(el=>el===document.activeElement));
+   // Only the explicit reopen reads the fresh binding; it cannot revive the
+   // old submitted choice or resend the original write.
+   await p.keyboard.press("Enter");await present.waitFor();assert.ok(!await present.isChecked());assert.deepEqual(posts.map(r=>r.body.revision),[undefined,0,undefined]);
+ }
+});

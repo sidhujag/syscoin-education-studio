@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, showProgress, memberRole, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
+import { $, node, text, showProgress, memberRole, memberDisambiguators, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -166,17 +166,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     const term=query.value.trim();
     const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matchesMember(p,term));
     const list=contacts.slice(0,limit);
-    // A touch user cannot rely on a tooltip to distinguish identical
-    // current names. Use existing role labels, and the exact ID only if
-    // the role label also collides, across the full current roster.
-    const names=new Map(),roles=new Map(),key=s=>s.normalize("NFC").toLowerCase();
-    const roleKey=p=>JSON.stringify([key(p.name),key(memberRole(p))]);
-    for(const p of people.values()){
-      const name=key(p.name),role=roleKey(p);
-      names.set(name,(names.get(name)||0)+1);roles.set(role,(roles.get(role)||0)+1);
-    }
-    const detail=p=>names.get(key(p.name))>1?
-      [memberRole(p),roles.get(roleKey(p))>1?p.id:""].filter(Boolean).join(" · ")||p.id:"";
+    const labels=memberDisambiguators(people.values()),detail=p=>labels.get(p.id)||"";
     const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait,detail(p)]),contacts.length,[...counts],failed]);
     if(next===signature){highlight();return;}
     signature=next;

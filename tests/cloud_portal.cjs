@@ -25123,3 +25123,78 @@ test("Shared download · coarse paired tile controls stay hittable at 320",async
  assert.equal(count(),1);assert.ok(posts.every(r=>r.op==="media"));
  assert.ok(await p.locator("#side-shared").evaluate(el=>el.scrollWidth<=el.clientWidth));
 });
+
+for(const width of [320,1180])for(const sameRole of [false,true])test("New channel · same-name current agents have distinct visible and accessible selection at "+width+" sameRole="+sameRole,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,dev=people.find(p=>p.id==="dev-1");
+ Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"engineering"});
+ const other={...dev,id:"dev-2",role:sameRole?dev.role:"Reviewer"};people.push(other);
+ const room={id:4,title:"Independent review",revision:1,members:["dev-2"]};
+ handlers.group=()=>({group_id:room.id});handlers.conversation=thread=>({thread,group:room,items:[]});
+ await open();await enterNewChannel(p);await p.locator("#group-people .contact").first().waitFor();
+ await p.fill("#group-find","Alex Reed");
+ const rows=p.locator("#group-people .contact");assert.equal(await rows.count(),2);
+ const labels=await rows.evaluateAll(els=>els.map(el=>({visible:el.innerText,accessible:el.querySelector("input").ariaLabel})));
+ assert.notEqual(labels[0].visible,labels[1].visible,JSON.stringify(labels));
+ assert.notEqual(labels[0].accessible,labels[1].accessible,JSON.stringify(labels));
+ const exact=sameRole?"Alex Reed, Researcher · Engineering · dev-2":"Alex Reed, Reviewer · Engineering";
+ await p.fill("#group-find","dev-2");assert.equal(await rows.count(),1);
+ const recipient=p.getByRole("checkbox",{name:exact,exact:true});await recipient.check();
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ await p.fill("#group-name",room.title);await p.click("#group-save");
+ await p.waitForSelector("#person:has-text('Independent review')");
+ assert.equal(posts.length,1);assert.equal(posts[0].op,"group");
+ assert.equal(posts[0].body.action,"create_group");assert.deepEqual(posts[0].body.members,["dev-2"]);assert.deepEqual(posts[0].body.teams,[]);
+});
+
+for(const width of [320,1180])test("Team directory · same-name same-role peers under one manager are visibly distinguishable at "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,dev=people.find(p=>p.id==="dev-1");
+ Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"engineering",portrait:null,last_at:null});
+ people.push({...dev,id:"dev-2"});
+ await open();await p.fill("#find","Alex Reed");
+ const rows=p.locator("#people .person");assert.equal(await rows.count(),2);
+ const labels=await rows.evaluateAll(els=>els.map(el=>({visible:el.innerText,name:el.dataset.member})));
+ assert.notEqual(labels[0].visible,labels[1].visible,JSON.stringify(labels));
+ assert.ok(labels.every(label=>label.visible.includes(label.name)));
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ const target=p.locator('#people [data-member="dev-2"]');await target.click();
+ await p.waitForSelector("#messages:has-text('Hello from dev-2')");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team profile · duplicate direct reports remain distinguishable through the resulting DM at "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,dev=people.find(p=>p.id==="dev-1");
+ Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"engineering",portrait:null});
+ people.push({...dev,id:"dev-2"});
+ await open();await p.locator('#branches [data-member="eng"]').click();await p.waitForSelector("#messages:has-text('Hello from eng')");
+ await p.click("#profile-toggle");const reports=p.locator("#reports button");await reports.first().waitFor();assert.equal(await reports.count(),2);
+ const names=await reports.allTextContents();assert.notEqual(names[0],names[1],JSON.stringify(names));
+ await reports.filter({hasText:"dev-2"}).click();await p.waitForSelector("#messages:has-text('Hello from dev-2')");
+ assert.match(await p.locator("#sector").innerText(),/dev-2/);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const sameRole of [false,true])test("Chats header · current same-name identity survives hidden rail and exact draft switch at "+width+" sameRole="+sameRole,async t=>{
+ const {p,start,rail,handlers,posts}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,eng=people.find(m=>m.id==="eng"),dev=people.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Alex Reed",role:"Researcher",sector:"engineering",independent:true,portrait:null});
+ Object.assign(dev,{name:"Alex Reed",role:sameRole?eng.role:"Reviewer",sector:eng.sector,independent:true,portrait:null});
+ await start();const rowA='#rail-dms [data-thread="dm:eng"]',rowB='#rail-dms [data-thread="dm:dev-1"]';
+ await p.click(rowA);await p.waitForSelector("#messages:has-text('Hello from eng')");
+ const hideRail=async()=>{if(await p.isVisible("#rail-search"))await p.click("#rail-toggle");};
+ await hideRail();const sector=p.locator("#sector");
+ await p.waitForFunction(label=>document.getElementById("sector").textContent.includes(label),sameRole?"Engineering · eng":"Researcher · Engineering");
+ const first=await sector.innerText();assert.match(first,/Independent worker/);
+ await sector.evaluate(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important"));
+ const geometry=()=>sector.evaluate(el=>({scroll:el.scrollWidth,width:el.clientWidth,space:getComputedStyle(el).whiteSpace}));
+ const firstSize=await geometry();assert.ok(firstSize.scroll<=firstSize.width&&firstSize.space==="normal",JSON.stringify(firstSize));
+ await p.fill("#draft","Keep the earlier private note");await p.locator("#draft").evaluate(e=>e.setSelectionRange(2,7));
+ await rail();await p.click(rowB);await p.waitForSelector("#messages:has-text('Hello from dev-1')");await hideRail();
+ await p.waitForFunction(label=>document.getElementById("sector").textContent.includes(label),sameRole?"Engineering · dev-1":"Reviewer · Engineering");
+ assert.notEqual(await sector.innerText(),first);assert.equal(await p.inputValue("#draft"),"");
+ const secondSize=await geometry();assert.ok(secondSize.scroll<=secondSize.width&&secondSize.space==="normal",JSON.stringify(secondSize));
+ await rail();await p.click(rowA);await p.waitForSelector("#messages:has-text('Hello from eng')");await hideRail();
+ await p.waitForFunction(()=>document.getElementById("draft").value==="Keep the earlier private note");
+ assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,7]);
+ assert.equal(await sector.innerText(),first);assert.deepEqual(posts,[]);
+});

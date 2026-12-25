@@ -1631,6 +1631,85 @@ for(const width of [320,1180])test("Unified work · ordinary navigation and revi
   assert.deepEqual(posts,[]);
 });
 
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const scale of [1,2])test("Pass17 passive Work directory · labels and focus at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,handlers,reads,posts,scripts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height});
+  const snapshot=handlers.snapshot();
+  snapshot.members[0].name="Coordinación 教育資料";
+  snapshot.members[1].name="María De La Torre · 教育資料";
+  snapshot.members[2].name="Alex Reed";
+  const title="Referencia científica · 教育資料比較 · "+ "LongReferenceIdentifier".repeat(3);
+  snapshot.projects=[{id:1,lead_id:"dev-1",title:"Short review",status:"active",updated_at:now-120},
+    {id:2,lead_id:"eng",title,status:"in_review",updated_at:now-150},
+    {id:3,lead_id:"dev-1",title:"Next reading",status:"checked",updated_at:now-180},
+    {id:4,lead_id:"",title:"Unassigned review",status:"pending",updated_at:now-190}];
+  snapshot.cases=[{id:1,lead_id:"coordinator",title:"Shared evidence",status:"checking",updated_at:now-130}];
+  snapshot.activity=Array.from({length:8},(_,i)=>({id:30-i,member_id:i%2?"eng":"dev-1",kind:"work",at:now-120-i}));
+  handlers.snapshot=()=>snapshot;
+  await open("/#activity");await p.waitForSelector('#jobs [data-shared-row="project:1"]');
+  if(scale!==1)await p.evaluate(scale=>{
+    // Text-only enlargement pressure, without changing viewport or controls'
+    // geometry by hand. Capture every computed size before setting any.
+    const areas=[".intro","#shared-activity"];
+    const elements=Array.from(document.querySelectorAll(areas.flatMap(a=>[a,a+" *"]).join(",")));
+    const sizes=elements.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)el.style.setProperty("font-size",size*scale+"px","important");
+  },scale);
+  const report=await p.evaluate(()=>{
+    const scope=document.getElementById("shared-activity"),errors=[];
+    const box=el=>el.getBoundingClientRect();
+    const checkText=el=>{
+      const owner=box(el),row=el.closest(".lineitem"),area=row?box(row):owner,range=document.createRange();
+      range.selectNodeContents(el);
+      const rects=Array.from(range.getClientRects()).filter(r=>r.width&&r.height);
+      if(!rects.length||rects.some(r=>r.left<area.left-.5||r.right>area.right+.5||r.left<0||r.right>innerWidth||r.left<owner.left-.5||r.right>owner.right+.5))errors.push({text:el.textContent,owner:{left:owner.left,right:owner.right},rects:rects.map(r=>({left:r.left,right:r.right,width:r.width}))});
+    };
+    for(const el of document.querySelectorAll("#shared-activity .copy strong,#shared-activity .copy small,#shared-activity .lineitem>small,.intro .stats span,.intro .stats strong,#heading,#work-back"))if(el.getClientRects().length)checkText(el);
+    return {errors,doc:document.documentElement.scrollWidth,viewport:innerWidth,panelScroll:scope.scrollWidth,client:scope.clientWidth};
+  });
+  await p.locator("#work-back").focus();
+  const back=await p.locator("#work-back").evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right};});
+  assert.ok(back.focus&&back.top>=0&&back.bottom<=height&&back.left>=0&&back.right<=width,JSON.stringify(back));
+  const first=p.locator('#jobs [data-shared-row="project:1"]'),next=p.locator('#jobs [data-shared-row="case:1"]');
+  await first.focus();const initial=await first.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,height:r.height};});
+  assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=height,JSON.stringify(initial));
+
+  await p.keyboard.press("Tab");
+  const focused=await next.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,height:r.height};});
+  // Native Tab may round the page scroll to a CSS pixel. This layout check
+  // does not require a new script to correct the browser's own scrolling.
+  assert.ok(focused.focus&&(focused.height>height?focused.bottom>0&&focused.top<height:focused.top>=-1&&focused.bottom<=height+1),JSON.stringify(focused));
+  assert.ok(report.doc<=width&&report.panelScroll<=report.client&&report.errors.length===0,JSON.stringify(report));
+  assert.equal(await p.locator('#jobs [data-shared-row="project:2"] .copy strong').textContent(),title+" · in review");
+  const ordinary=await first.evaluate(row=>{
+    const text=row.querySelector(".copy strong").firstChild,copy=row.querySelector(".copy").getBoundingClientRect(),age=row.querySelector(":scope>small").getBoundingClientRect();
+    const range=document.createRange(),offset=text.data.indexOf("review");
+    range.setStart(text,offset);range.setEnd(text,offset+6);
+    return {rects:Array.from(range.getClientRects()).filter(r=>r.width&&r.height).length,
+      copyLeft:copy.left,copyRight:copy.right,copyBottom:copy.bottom,ageTop:age.top,ageLeft:age.left,ageRight:age.right,rowHeight:row.getBoundingClientRect().height};
+  });
+  assert.equal(ordinary.rects,1,JSON.stringify(ordinary));
+  const unassigned=await p.locator('#jobs [data-shared-row="project:4"]').evaluate(row=>{
+    const copy=row.querySelector(".copy").getBoundingClientRect(),age=row.querySelector(":scope>small").getBoundingClientRect();
+    return {button:row.matches("button"),copyLeft:copy.left,copyRight:copy.right,copyBottom:copy.bottom,ageTop:age.top,ageLeft:age.left,ageRight:age.right};
+  });
+  assert.equal(unassigned.button,false);
+  for(const box of [ordinary,unassigned]){
+    if(width<=390)assert.ok(box.ageTop>=box.copyBottom&&Math.abs(box.ageLeft-box.copyLeft)<=1,JSON.stringify(box));
+    else assert.ok(box.ageLeft>=box.copyRight&&box.ageTop<box.copyBottom,JSON.stringify(box));
+  }
+  // A stable projection must not disturb the operator's deliberately
+  // scrolled reading position or replace their focused row.
+  const original=await next.elementHandle();
+  await p.evaluate(()=>window.scrollTo({top:0,behavior:"instant"}));
+  const previous=await p.textContent("#sync");
+  await p.clock.fastForward(5200);
+  await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,previous);
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.equal(await p.evaluate(()=>scrollY),0);
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});
+
 for(const width of [320,1180])test("Workspace navigation · page title and keyboard focus at "+width,async t=>{
   const {p,open,user,handlers,posts}=await engineering(t,{width});
   user.briefing=true;user.conversations=true;

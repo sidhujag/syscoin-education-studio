@@ -1,5 +1,7 @@
 """Optional guide experiments through the ordinary proposal, evidence and lookup paths."""
-from unittest import TestCase
+import json
+import os
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import guide_sources, org_economy, org_guides, org_knowledge
@@ -122,6 +124,54 @@ class GuideMethods(TestCase):
     def note(self):
         return store.remember(self.db,self.t.now,"owner","shared",store.member(self.db,"auxpow"),
                               "core","Reference",f"Never include this text. Sample {self.t.now}",guides.URL)
+
+    def test_current_guide_verdicts_do_not_reproject_retired_revisions(self):
+        self._current_verdicts(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_current_guide_verdicts_postgres(self):
+        self._current_verdicts(postgres=True)
+
+    def _current_verdicts(self, *, postgres):
+        from tests.test_event_replay_scale import instruction_count
+        first=self.adopt(1)
+        self.card("trial_revision",1,summary="Fresh candidate text")
+        second=self.adopt(2,prior_id=first["id"])
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            image=self.db.serialize()
+            with patch.object(pg_workspace,"_initial_image",return_value=image):
+                workspace=pg_workspace.Workspace(pool,None)
+                self.db=self.t.db=self.enterContext(workspace.org_database(write=True))
+        def sample():
+            return (self.lookup(),self.lookup("@guides:1"),list(org_guides.adopters(self.db,self.t.now)))
+        before,ticks=instruction_count(self.db,sample)
+        self.assertEqual(before[0][0]["verified_study"]["id"],second["id"])
+        row=dict(self.db.execute("SELECT * FROM org_studies WHERE id=?",(first["id"],)).fetchone())
+        cols=[k for k in row if k!="id"]
+        design=json.loads(row["design"])
+        self.db.executemany("INSERT INTO org_studies("+",".join(cols)+") VALUES("+",".join("?" for _ in cols)+")",
+            (tuple(store.compact(dict(design,artifact=f"guide:1/v:{i+3}")) if k=="design" else
+                   "withdrawn" if k=="status" else row[k] for k in cols) for i in range(10000)))
+        with patch.object(studies,"_report",wraps=studies._report) as report:
+            actual,large=instruction_count(self.db,sample)
+        self.assertEqual(actual,before)
+        self.assertLess(large,ticks+6000)
+        self.assertLess(report.call_count,20) # Current/fallback and their own ancestors only.
+        # Later valid contrary evidence for the current revision is not an
+        # obsolete row. It still invalidates the recommendation and retains
+        # the exact independently adopted fallback and its original receipt.
+        failed=self.measured(2,2)
+        self.t.verify(failed)
+        self.assertEqual(self.lookup()[0]["verified_study"]["id"],first["id"])
+        self.assertEqual(self.lookup("@guides:1")[0]["revision"],1)
+        self.assertEqual(self.reputation(),1)
+        control=studies.get(self.db,self.t.now,int(self.design["baseline_ref"].split(":")[1]))
+        self.t.call(control,"stop_study","owner",reason="Control invalid.")
+        self.assertFalse(any(c.get("verified_study") for c in self.lookup()))
+        self.assertEqual(self.reputation(),0)
 
     def test_withdrawn_current_source_rolls_back_after_restart_without_restoring_a_lost_base(self):
         one=self.note()

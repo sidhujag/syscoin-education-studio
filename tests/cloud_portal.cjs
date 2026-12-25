@@ -28978,6 +28978,112 @@ for(const width of [320,1180])for(const mode of [
     review_id:media.review_id,action:"export",language:"en"}]);
 });
 
+// A passive inventory report may retire the currently selected native
+// control. Keep real reader motion even when the same offset is revisited.
+for(const width of [320,1180])for(const [id,mode] of [
+  ...["server","provider"].flatMap(id=>["stationary","wheel return","raw return","wheel small"].map(mode=>[id,mode])),
+  ...["clipped","key","touch","newer focus","first blur","first blur failed","success return","removed return"].map(mode=>["server",mode])
+])test("Resources · passive selector reader context "+width+" "+id+" "+mode,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  await p.setViewportSize({width,height:340});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  if(id==="provider")await p.selectOption("#provider","clore");
+  const control=p.locator("#"+id),label=p.locator('label[for="'+id+'"]'),value=await control.inputValue();
+  const originalTab=await label.getAttribute("tabindex");
+  await control.evaluate((el,clipped)=>{
+    el.scrollIntoView({block:"center",behavior:"instant"});
+    scrollBy({top:el.getBoundingClientRect().top-(clipped?-12:40),behavior:"instant"});
+    el.focus({preventScroll:true});
+  },mode==="clipped");
+  const snapshot=()=>p.evaluate(id=>{
+    const d=document.getElementById(id),a=document.activeElement,r=d.getBoundingClientRect(),f=a.getBoundingClientRect();
+    return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,focus:a.id||a.tagName,
+      control:[r.top,r.bottom],active:[f.top,f.bottom],
+      refreshTop:document.getElementById("resource-refresh").getBoundingClientRect().top};
+  },id);
+  const before=await snapshot();
+  assert.equal(before.focus,id);
+  assert.equal(before.control[0]>=0&&before.control[1]<=340,mode!=="clipped");
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  const success=mode==="first blur"||mode==="success return",removed=mode==="removed return";
+  handlers.resources=async()=>{
+    entered.resolve();await release.promise;
+    if(success)return inventory;
+    if(removed){const servers={...inventory.servers};delete servers[value];return {...inventory,servers};}
+    return {status:503,error:"Resources unavailable"};
+  };
+  const count=reads.filter(op=>op==="resources").length;
+  await p.clock.fastForward(31000);await entered.promise;
+  assert.ok(await control.isDisabled());assert.ok(await label.evaluate(el=>el===document.activeElement));
+  const parked=await snapshot();
+  assert.equal(parked.y,before.y);
+  if(mode.includes("return")){
+    if(mode==="raw return"){
+      // Deliver separate native scroll events before returning to the same
+      // location; a single coalesced programmatic frame is not reader travel.
+      const raw=y=>p.evaluate(y=>new Promise(resolve=>{
+        window.addEventListener("scroll",resolve,{once:true});scrollTo({top:y,behavior:"instant"});
+      }),y);
+      await raw(parked.y-120);assert.equal((await snapshot()).y,parked.y-120);
+      await raw(parked.y);assert.equal((await snapshot()).y,parked.y);
+    }else{
+      await p.mouse.move(Math.min(width-30,200),100);await p.mouse.wheel(0,-120);
+      await p.waitForFunction(y=>scrollY<y-60,parked.y);
+      const away=await snapshot();await p.mouse.wheel(0,parked.y-away.y);
+      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y);
+    }
+  }else if(mode==="wheel small"){
+    await p.mouse.move(Math.min(width-30,200),100);await p.mouse.wheel(0,-12);
+    await p.waitForFunction(y=>scrollY<y-5,parked.y);
+  }else if(mode==="key"){
+    await p.keyboard.press("PageDown");await p.waitForFunction(y=>scrollY>y+60,parked.y);await p.waitForTimeout(180);
+  }else if(mode==="touch"){
+    const cdp=await p.context().newCDPSession(p);
+    if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+    const dispatch=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:145,y}]});
+    await dispatch("touchStart",245);
+    for(const y of [220,190,160,130,100]){await dispatch("touchMove",y);await p.waitForTimeout(60);}
+    await dispatch("touchEnd");await cdp.detach();await p.waitForFunction(y=>scrollY>y+30,parked.y);await p.waitForTimeout(300);
+  }else if(mode==="newer focus"||mode.startsWith("first blur")){
+    if(mode==="newer focus")await p.locator("#prefs").focus();
+    else{
+      await p.keyboard.press("Tab");assert.ok(await label.evaluate(el=>el!==document.activeElement));
+      await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),parked.y);
+      const r=await label.boundingBox();assert.ok(r&&r.y>=0&&r.y+r.height<=340);
+      await p.mouse.click(r.x+r.width/2,r.y+r.height/2);
+      assert.ok(await label.evaluate(el=>el===document.activeElement));
+    }
+  }
+  const chosen=await snapshot();
+  if(mode==="wheel small")assert.ok(chosen.control[0]>=0&&chosen.control[1]<=340);
+  await p.evaluate(()=>{
+    window.ux41=[];
+    const original=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){ux41.push(this.id||this.tagName);return original.apply(this,args);};
+  });
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  if(!success&&!removed)await p.waitForSelector("#resource-body",{state:"hidden"});
+  const after=await snapshot(),reveals=await p.evaluate(()=>ux41);
+  console.log("RESOURCE_SELECTOR_READER",JSON.stringify({width,id,mode,before,parked,chosen,after,reveals}));
+  if(mode==="newer focus")assert.ok(await p.locator("#prefs:focus").count());
+  else if(mode==="first blur"){assert.equal(after.focus,id);assert.equal(await control.inputValue(),value);}
+  else if(success){assert.equal(after.focus,id);assert.equal(await control.inputValue(),value);}
+  else assert.equal(after.focus,"resource-refresh");
+  if(removed)assert.notEqual(await control.inputValue(),value);
+  assert.equal(await label.getAttribute("tabindex"),originalTab);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);
+  if(mode==="stationary"){
+    assert.ok(after.active[0]>=0&&after.active[1]<=340);assert.ok(reveals.includes("resource-refresh"));
+  }else{
+    assert.deepEqual(reveals,[]);
+    // Native scroll anchoring may keep the surviving Refresh marker stable
+    // while its preceding status gains height; this is not forced reveal.
+    assert.ok(after.y===Math.min(chosen.y,after.max)||
+      Math.abs(after.refreshTop-chosen.refreshTop)<1,JSON.stringify({chosen,after}));
+  }
+});
+
 for(const width of [320,1180])for(const mode of ["link","stale","retry","pages","member","directory"])test("Work task search · "+mode+" exact current list at "+width,async t=>{
   const {p,handlers,card,reads,posts,kept}=await taskChat(t,width);
   const next={...card,key:"peer:32",title:"Compare withdrawal receipt appendix"};

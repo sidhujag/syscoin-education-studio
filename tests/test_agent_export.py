@@ -186,7 +186,8 @@ class Export(TestCase):
             public = agent_arrival.public_key(agent)
             agent.goal('Which step failed?', text='Compile passed. Linking failed.')
             host = runpy.run_path('ops/agent/worker_host.py')
-            with patch.object(agent_cloud, 'deployment', return_value=nullcontext(fleet)):
+            with patch.object(agent_cloud, 'deployment', return_value=nullcontext(fleet)), \
+                    patch.dict('os.environ', {'AGENT_REALTIME': '0'}):
                 with patch.object(Path, 'write_text') as heartbeat:
                     stop = Mock()
                     stop.is_set.side_effect = (False, True)

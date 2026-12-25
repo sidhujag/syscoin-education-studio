@@ -46,6 +46,27 @@ class Scenarios:
         invitation=next(x for x in target.chat.invitations()["items"] if x["id"]==result["invitation"])
         return target.chat.accept(invitation,operation=operation+"-accept")
 
+    def test_contact_directory_reads_one_current_relationship_snapshot(self):
+        from studio import org_arrival_mail
+        from tests.independent_fixtures import place
+        def contacts():
+            with patch.object(org_arrival_mail,"_contacts",wraps=org_arrival_mail._contacts) as reads:
+                items = {r["id"]:r for r in self.ada.chat.contacts()["items"]}
+            self.assertEqual(reads.call_count,1)  # never rerun manager activity per recipient
+            return items
+
+        initial = contacts()
+        self.assertEqual(set(initial),{self.ids[n] for n in ("lead","Bob","Cam")})
+        room = self.create()
+        offer = self.lead.work.placements()
+        plan = test_peer_tasks.chart(offer["packet"])
+        ids = {r["name"]:r["application"] for r in offer["packet"]["applications"]}
+        plan["placements"][1] = place(ids["Bob"],ids["Cam"],"community",role="Writer")
+        self.lead.work.place(offer,plan,operation="move-report")
+        self.assertEqual(set(contacts()),{self.ids[n] for n in ("lead","Cam")})
+        with self.assertRaises(ValueError):
+            self.ada.chat.invite(self.ada.chat.get(room),initial[self.ids["Bob"]],operation="stale-contact")
+
     def test_current_sibling_contacts_can_coordinate_without_manager_relay(self):
         from tests.independent_fixtures import place
         def move_dan(to_ada, operation):
@@ -736,6 +757,49 @@ class Scenarios:
             self.assertEqual(db.execute("SELECT count(*) FROM org_channel_invites").fetchone()[0],1)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE kind='group'").fetchone()[0],5)
+
+    def test_oversight_search_filters_text_before_resolving_exact_native_branches(self):
+        from studio import org_replies
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        before_text="zirconium before coordinator joined"
+        before=self.ada.chat.post(self.ada.chat.get(room),before_text,operation="prejoin")["event_id"]
+        with self.team.db() as db,patch.object(org_peer_dialogue,"_key",wraps=org_peer_dialogue._key) as compared:
+            self.assertEqual(org_peer_dialogue.read(db,"coordinator",self.team.now,
+                dict(action="conversations",thread=f"group:{room}",query="zirconium"))["items"],[])
+            self.assertNotIn(before_text,[call.args[0] for call in compared.call_args_list])
+        self.join(room,self.ada,self.lead,"founder")
+        valid=self.ada.chat.post(self.ada.chat.get(room),"zirconium current shared result",
+                                 operation="valid")["event_id"]
+        thread=f"group:{room}"
+        with self.team.db() as db:
+            # Synthetic historical branch violating the current join
+            # boundary, plus unrelated current discussion.
+            def post(body,parent=None):
+                key=store.event(db,self.team.now,self.ids["Ada"],"group",
+                                "Release discussion",body,reply_to=parent)
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(key,thread))
+                return key
+            hidden=post("zirconium hidden parent",before)
+            unrelated=[post(f"Ordinary release update {i}.") for i in range(40)]
+            def read(query):
+                return org_peer_dialogue.read(db,"coordinator",self.team.now,
+                                              dict(action="conversations",thread=thread,query=query))
+            from studio import org_agent_chat
+            with (patch.object(org_replies,"visible_parent",wraps=org_replies.visible_parent) as check,
+                  patch.object(org_agent_chat,"native",wraps=org_agent_chat.native) as access,
+                  patch.object(org_peer_dialogue,"_key",wraps=org_peer_dialogue._key) as compared):
+                self.assertEqual(read("no-match-here")["items"],[])
+                check.assert_not_called()
+                access.assert_called_once_with(db,room)
+                self.assertNotIn(before_text,[call.args[0] for call in compared.call_args_list])
+                self.assertEqual([r["id"] for r in read("zirconium")["items"]],[valid])
+                self.assertEqual({call.args[3] for call in check.call_args_list},{valid,hidden})
+                self.assertFalse({call.args[3] for call in check.call_args_list}.intersection(unrelated))
+            self.assertNotIn(before,{r["id"] for r in read("zirconium")["items"]})
+            self.assertNotIn(hidden,{r["id"] for r in read("zirconium")["items"]})
+            db.execute("INSERT INTO org_held_events VALUES(?,?)",(valid,self.team.now+60))
+            self.assertEqual(read("zirconium")["items"],[])
 
     def test_opt_in_audience_prejoin_no_model_and_explicit_conclusion(self):
         room=self.create()

@@ -11,9 +11,7 @@ def serve(args, interval, stop):
     from studio import agent_worker
     # The socket is an accelerator. The scheduled sweep is also how work
     # continues when a deployment is offline, or the operator prefers HTTPS.
-    if (os.environ.get("AGENT_REALTIME", "1") == "1"
-            and any(arg.split("=")[0] in ("--mail", "--mail-tools", "--serve-resources", "--participate", "--live-route")
-                    for arg in args)):
+    if os.environ.get("AGENT_REALTIME", "1") == "1":
         from studio import agent_online
         return agent_online.serve(args, interval, stop)
 

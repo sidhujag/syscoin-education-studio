@@ -121,10 +121,14 @@ class Personal(TestCase):
         self.assertEqual(self.invoke(), result)
         with self.assertRaises(ValueError):
             self.invoke(prompt="Different")
-        self.assertEqual(self.invoke("next", route=SECOND, now=86409)["state"], "held")
+        waiting=self.invoke("next", route=SECOND, now=86409)
+        self.assertEqual((waiting["state"],waiting["retry_at"]),("held",86410))
+        self.assertIsNone(waiting["usage_ref"])
         self.assertEqual(self.invoke("next", route=SECOND, now=86410)["state"], "completed")
         self.authorize(budget_micros=10)
-        self.assertEqual(self.invoke("third", route=OPENAI)["state"], "held")
+        impossible=self.invoke("third", route=OPENAI)
+        self.assertEqual(impossible["state"], "held")
+        self.assertNotIn("retry_at",impossible)
 
     def test_pending_send_deduped_in_sibling_and_restored_copy(self):
         self.authorize()
@@ -139,7 +143,9 @@ class Personal(TestCase):
             first = self.invoke(route=OPENAI)
             self.assertEqual(first["state"], "unknown")
             self.assertEqual(self.invoke(route=OPENAI), first)
-            self.assertEqual(self.invoke("fresh", route=OPENAI)["state"], "held")
+            held=self.invoke("fresh", route=OPENAI)
+            self.assertEqual(held["state"], "held")
+            self.assertNotIn("retry_at",held)  # An unknown prior charge is not a clock expiry.
             self.db = self.open("copy")
             ai.restore_state(self.db, "alice", self.snapshot)
             self.db.commit()

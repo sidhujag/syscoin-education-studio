@@ -151,6 +151,131 @@ class UnifiedExperience(TestCase):
             config=dict(observation_sources=list(attention.SOURCES))
             return list(attention._pages(db,self.agent,config))
 
+    def _defer_attention_at_last_rolling_call(self):
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=ROUTE,private=True,calls=1,payer="own")
+        self.agent.prefer(ROUTE)
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=2,budget_micros=0,
+            observation_sources=["studio_chat"],observation_wake=True))
+        event=self.owner("message",member_id="coordinator",body=DM)["event_id"]
+        self.catch()
+        self.assertEqual(attention.wake(self.agent),"ready")
+        with self.agent.store() as db:
+            goal,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()
+        independent=self.agent.goal("Independent local work",text="Local evidence.",context="minimal",operation="last-call")
+        with patch.object(agent_models,"complete",return_value=("Independent local result.",(4,1))) as model:
+            self.assertEqual(self.agent.run(goal=independent)["state"],"completed")
+            held=self.agent.run()
+            self.assertEqual((held["state"],held["goal"]),("ready",goal))
+            self.assertGreaterEqual(held["retry_at"],self.live.now+86400)
+            self.assertEqual(model.call_count,1)
+        with self.agent.store() as db:
+            self.assertIsNone(agent_inference.receipt(db,self.agent.actor,held["request_id"]))
+            self.assertEqual(tuple(db.execute("SELECT lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),
+                ("",held["retry_at"]))
+        return event,held
+
+    def test_attention_rolling_quota_wait_keeps_exact_original_goal_after_restart(self):
+        event,held=self._defer_attention_at_last_rolling_call()
+        self.agent=Agent(self.slot)
+        with patch.object(agent_models,"complete") as model:
+            self.assertEqual(self.agent.run()["state"],"idle")
+            self.assertEqual(attention.wake(self.agent),"idle")
+            self.live.now=held["retry_at"]
+            self.agent.pause()
+            self.assertEqual(self.agent.run()["state"],"paused")
+            model.assert_not_called()
+        self.agent.resume()
+        def consider(route,prompt,**kw):
+            item,=json.loads(prompt)["local_observations"]
+            self.assertIn(DM,str(item))
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=item["id"],retain=True)])),(40,12)
+        with patch.object(agent_models,"complete",side_effect=consider) as model:
+            self.assertEqual(attention.wake(self.agent),"idle")
+            result=self.agent.run()
+            self.assertEqual((result["state"],result["goal"]),("completed",held["goal"]))
+            self.assertEqual(attention.wake(self.agent),"idle")
+            self.assertEqual(model.call_count,1)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()[0],1)
+            self.assertEqual(agent_inference.receipt(db,self.agent.actor,held["request_id"])["state"],"completed")
+            self.assertFalse(db.execute("SELECT pending FROM arrival_observations WHERE event=?",(event,)).fetchone()[0])
+
+    def test_attention_provider_cooldown_keeps_same_unspent_goal(self):
+        from studio import agent_model_pool
+        route=self.live.cfg.live_route
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=100000,
+            observation_sources=["studio_chat"],observation_wake=True))
+        self.owner("message",member_id="coordinator",body=DM)
+        self.catch()
+        self.assertEqual(attention.wake(self.agent),"ready")
+        independent=self.agent.goal("Independent provider work",text="Local evidence.",context="minimal",operation="cooldown")
+        with patch.object(agent_models,"complete",side_effect=agent_model_pool.Refused("Rate limit fixture",delay=55)) as model:
+            self.assertEqual(self.agent.run(goal=independent)["state"],"failed")
+            deferred=self.agent.run()
+            self.assertEqual(deferred["state"],"ready")
+            self.assertGreaterEqual(deferred["retry_at"],self.live.now+55)
+            self.assertEqual(model.call_count,1)
+        with self.agent.store() as db:
+            self.assertIsNone(agent_inference.receipt(db,self.agent.actor,deferred["request_id"]))
+        self.agent=Agent(self.slot)
+        with patch.object(agent_models,"complete") as model:
+            self.assertEqual(self.agent.run()["state"],"idle")
+            model.assert_not_called()
+        self.live.now=deferred["retry_at"]
+        def consider(route,prompt,**kw):
+            item,=json.loads(prompt)["local_observations"]
+            self.assertIn(DM,prompt)
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=item["id"],retain=True)])),(40,12)
+        with patch.object(agent_models,"complete",side_effect=consider) as model:
+            result=self.agent.run()
+            self.assertEqual((result["state"],result["goal"]),("completed",deferred["goal"]))
+            self.assertEqual(model.call_count,1)
+        with self.agent.store() as db:
+            self.assertEqual(agent_inference.receipt(db,self.agent.actor,deferred["request_id"])["state"],"completed")
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()[0],1)
+
+    def test_delayed_attention_never_retries_after_grant_revocation(self):
+        _,held=self._defer_attention_at_last_rolling_call()
+        with self.agent.store(write=True) as db:
+            agent_inference.revoke(db,self.agent.actor,ROUTE)
+        self.live.now=held["retry_at"]
+        self.agent=Agent(self.slot)
+        with patch.object(agent_models,"complete") as model:
+            self.assertEqual(self.agent.run()["state"],"held")
+            self.assertEqual(attention.wake(self.agent),"idle")
+            model.assert_not_called()
+        with self.agent.store() as db:
+            self.assertIsNone(agent_inference.receipt(db,self.agent.actor,held["request_id"]))
+
+    def test_delayed_attention_does_not_substitute_withdrawn_source(self):
+        event,held=self._defer_attention_at_last_rolling_call()
+        agent_messages.consume_observations(self.agent,[event],retain=False)
+        self.owner("message",member_id="coordinator",body="A different observation.")
+        self.catch()
+        self.live.now=held["retry_at"]
+        self.agent=Agent(self.slot)
+        with patch.object(agent_models,"complete") as model:
+            self.assertEqual(self.agent.run()["state"],"help")
+            self.assertEqual(attention.wake(self.agent),"ready")
+            model.assert_not_called()
+        with self.agent.store() as db:
+            self.assertIsNone(agent_inference.receipt(db,self.agent.actor,held["request_id"]))
+        def consider(route,prompt,**kw):
+            item,=json.loads(prompt)["local_observations"]
+            self.assertIn("A different observation.",str(item))
+            self.assertNotIn(DM,prompt)
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=item["id"],retain=True)])),(40,12)
+        with patch.object(agent_models,"complete",side_effect=consider) as model:
+            result=self.agent.run()
+            self.assertEqual(result["state"],"completed")
+            self.assertNotEqual(result["goal"],held["goal"])
+            self.assertEqual(model.call_count,1)
+
     def test_chat_only_attention_cannot_wake_on_or_dispose_a_signed_callback(self):
         self.seed_callback()
         with self.agent.store() as db:

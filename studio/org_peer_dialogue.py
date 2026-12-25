@@ -83,7 +83,7 @@ def _messages(db, now, thread, before, query):
             "SELECT id,title,title AS original,created_at FROM org_chat_groups")
             if r["id"] not in closed and (not thread or thread=="group:"+str(r["id"]))}
     org_group_sources.mask(db,rooms)
-    seen = set()
+    seen, stays = set(), {}
     for row in db.execute("""SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
         FROM org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id
         WHERE (l.thread LIKE 'pair:%' OR l.thread LIKE 'group:%')
@@ -96,19 +96,27 @@ def _messages(db, now, thread, before, query):
         if source in ("owner","studio") and not (kind=="group" and source=="owner"):
             continue
         name = "Owner" if source=="owner" else names.get(source)
+        needs_author_check = not name
+        room = None
         if kind=="group" and peer is None and re.fullmatch(r"group:[1-9][0-9]{0,18}",ref):
             room = rooms.get(int(ref[6:]))
             if not room or room["created_at"]>at:
                 continue
+            # Resolve native room access once in this read transaction.
+            # Never compare text outside the coordinator's current stay.
+            room_id = room["id"]
+            if room_id not in stays:
+                from . import org_agent_chat
+                native = bool(org_agent_chat.native(db,room_id))
+                stay = db.execute("""SELECT joined_after FROM org_chat_members
+                    WHERE group_id=? AND member_id=?""",(room_id,org_roster.coordinator(db))).fetchone() if native else None
+                stays[room_id] = (native, stay[0] if stay else None)
+            native, after = stays[room_id]
+            if native and (after is None or key<=after):
+                continue
             if not name:
                 name = org_people.names(db, [source]).get(source)
-                if not name or not org_replies.visible_parent(db,now,room["id"],key,0):
-                    continue
-            from . import org_agent_chat
-            if org_agent_chat.native(db,room["id"]):
-                stay=db.execute("""SELECT joined_after FROM org_chat_members
-                    WHERE group_id=? AND member_id=?""",(room["id"],org_roster.coordinator(db))).fetchone()
-                if not stay or key<=stay[0] or not org_replies.visible_parent(db,now,room["id"],key,stay[0]):
+                if not name:
                     continue
             title = room["title"]
             if subject==room["original"]:
@@ -122,6 +130,13 @@ def _messages(db, now, thread, before, query):
             continue
         if not (_safe(name) and _safe(title) and _safe(text)) or subject and not _safe(subject):
             continue
+        if room:
+            # A nonmatching row need not resolve its branch. Every emitted
+            # group message still passes the same author/ancestry checks.
+            if needs_author_check and not org_replies.visible_parent(db,now,room["id"],key,0):
+                continue
+            if native and not org_replies.visible_parent(db,now,room["id"],key,after):
+                continue
         if not thread:
             # Only the newest eligible match counts, including on older pages.
             seen.add(ref)

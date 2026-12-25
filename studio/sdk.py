@@ -84,6 +84,9 @@ class Message(TypedDict):
     as_member: NotRequired[PublicRole]
     role_brief: NotRequired[str]
     recipient_rank: NotRequired[str]
+    supersedes: NotRequired[int]
+    superseded_by: NotRequired[int]
+    superseded: NotRequired[Literal[True]]
 
 
 class Contact(PublicRole):
@@ -134,6 +137,11 @@ class Event(TypedDict):
     topic: NotRequired[str]
     coordination: NotRequired[CoordinationEvent]
     attachment: NotRequired[InteractiveAttachment]
+    reply_to: NotRequired[int]
+    supersedes: NotRequired[int]
+    superseded_by: NotRequired[int]
+    superseded: NotRequired[Literal[True]]
+    superseded_sources: NotRequired[list[int]]
 
 
 class EventPage(TypedDict):

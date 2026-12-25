@@ -876,6 +876,12 @@ class Iterative(agent_local.Personal):
                 receipt = ai.infer(db, self.agent.actor, prompt, objective=self.objective, request_id=step.key,
                     route=route, effort=effort, now=agent_local.now(), context="private",
                     personal=choices, goal=self.goal, before_send=authorized, public_visuals=visuals)
+        if (receipt["state"]=="held" and receipt.get("usage_ref") is None
+                and type(retry:=receipt.get("retry_at")) is int and retry>agent_local.now()):
+            # No provider reservation exists: retain this exact decision and
+            # use the ordinary delayed-ready selector when settled usage rolls
+            # off. Neither create a replacement nor reopen an uncertain call.
+            raise _Wait("ready",receipt["reason"],retry_at=retry)
         if receipt["state"] != "completed" or receipt["route"] != route or receipt["effort"] != effort:
             raise _Wait(receipt["state"] if receipt["state"] != "completed" else "held",
                         receipt["reason"] or "The decision receipt no longer matches its approved route.")

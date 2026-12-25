@@ -42,6 +42,7 @@ function form(title,save){
 export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
+  let readSpanish=false;
   const readingProjects=new WeakSet(),readerRows=new WeakMap();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
@@ -187,7 +188,7 @@ export function communityPanel(api){
   function clear(){
     account=null;seq++;busy=false;last="";retry=null;checked=0;
     root.hidden=true;root.open=false;panel.replaceChildren();
-    info.replaceChildren();readInfo.replaceChildren();
+    info.replaceChildren();readInfo.replaceChildren();readSpanish=false;
   }
   async function update(payload,passive=false,spanish=false){
     if(!account||busy)return;
@@ -248,7 +249,7 @@ export function communityPanel(api){
         feedback.replaceChildren(payload?"Confirm before sharing. ":"Confirm to refresh projects. ",login);
       }else if(!payload){
         feedback.textContent=e.status===403?"Check your invitation and the exact viewer address.":
-          "Could not refresh projects. Try again.";
+          readSpanish?"No se pudieron actualizar los proyectos. Inténtalo de nuevo.":"Could not refresh projects. Try again.";
       }else{
         info.textContent=e.status===409?"This project changed. Refresh before continuing.":
           e.status===403?"Check your invitation and the exact viewer address.":
@@ -489,6 +490,7 @@ export function communityPanel(api){
     }
     const open=new Set([...panel.querySelectorAll("[data-project][open]")].map(box=>box.dataset.project));
     const spanish=!owner&&projects.length&&projects.every(p=>p.kind==="es-zksys");
+    readSpanish=Boolean(spanish);
     root.querySelector("summary").textContent=spanish?"Proyectos comunitarios":"Community projects";
     // A refreshed list is not a receipt for a pending submission.
     if(sent||!retry)info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";

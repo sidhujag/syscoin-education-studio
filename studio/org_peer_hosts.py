@@ -113,11 +113,17 @@ def offers(scope, row, binding):
             yield dict(host=offer["host"], label=offer["label"], methods=json.loads(offer["methods"]), grant=grant)
 
 
-def _requester(db, now, offer, job):
+def _requester(db, now, offer, job, *, requesters=None):
     if (not offer or not job or offer["host"]!=job["host"] or offer["provider"]!=job["provider"]
             or job["method"] not in {m["name"] for m in json.loads(offer["methods"])}):
         raise store.Conflict(_CHANGED)
-    scope=uses._scope(db,now,job["actor"])
+    actor=job["actor"]
+    if requesters is not None and actor in requesters:
+        scope=requesters[actor]
+    else:
+        scope=uses._scope(db,now,actor)
+        if requesters is not None:
+            requesters[actor]=scope
     binding=_binding(db,scope)
     # The original signed use must still be accounted for under this seat.
     row=db.execute("""SELECT a.*,u.result_digest FROM org_arrivals a JOIN org_peer_use u ON u.actor=a.member
@@ -130,10 +136,10 @@ def _requester(db, now, offer, job):
     return row,scope.grant
 
 
-def _pending(db, now, offer, job):
+def _pending(db, now, offer, job, *, requesters=None):
     if not job or job["state"]!="queued":
         raise store.Conflict(_CHANGED)
-    row,grant=_requester(db,now,offer,job)
+    row,grant=_requester(db,now,offer,job,requesters=requesters)
     return row,grant,job["method"],json.loads(job["arguments"]),job["operation"]
 
 
@@ -152,12 +158,13 @@ def _jobs(scope, offer):
             continue
         if grant := _grant(offer,row,uses._token(db,scope,"services",actor=actor),audience=audience):
             candidates.append([actor,grant])
+    requesters={}  # Same actor and transaction only; recheck each job receipt below.
     for job in db.execute("""SELECT j.* FROM json_each(?) p CROSS JOIN org_peer_host_jobs j
         WHERE j.host=? AND j.state='queued' AND j.actor=json_extract(p.value,'$[0]')
         AND j.permission=json_extract(p.value,'$[1]') ORDER BY j.id""",
                           (encode(candidates),offer["host"])):
         try:
-            requester,_,method,arguments,operation=_pending(db,now,offer,job)
+            requester,_,method,arguments,operation=_pending(db,now,offer,job,requesters=requesters)
         except store.Conflict:
             continue
         yield dict(id=job["id"],actor=requester["member"],public_key=requester["public_key"],

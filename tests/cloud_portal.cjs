@@ -197,6 +197,34 @@ async function enterNewChannel(p){
   await enterHistory(p);await p.click("#new-group");
 }
 
+for(const [width,height] of [[320,240],[568,300]])test("Workspace startup · narrow connection failure has an accessible retry at "+width+"x"+height,async t=>{
+  const {p,handlers,user,reads,posts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height});
+  const first=Promise.withResolvers(),started=Promise.withResolvers();
+  let attempts=0;
+  handlers.session=()=>{if(++attempts===1){started.resolve();return first.promise;}return user;};
+  await p.goto(origin+"/",{waitUntil:"domcontentloaded"});
+  await started.promise;
+  const alert=p.locator("#alert"),retry=alert.getByRole("button",{name:"Retry now",exact:true});
+  await alert.getByText("Checking your workspace…",{exact:true}).waitFor();
+  await p.clock.fastForward(2100);
+  await alert.getByText("Still connecting to Studio…",{exact:true}).waitFor();
+  assert.equal(await retry.count(),0);
+  assert.ok(await p.isHidden("#workspace"));
+  first.resolve({status:503,error:"Temporarily unavailable"});
+  await alert.getByText(/Studio is unavailable/).waitFor();
+  await retry.waitFor();
+  await retry.focus();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight&&el.getBoundingClientRect().left>=0&&el.getBoundingClientRect().right<=innerWidth));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(reads,["session"]);
+  await p.keyboard.press("Enter");
+  await p.waitForSelector("#workspace:visible");
+  assert.ok(await alert.isHidden());
+  assert.deepEqual(reads,["session","session","snapshot"]);
+  assert.deepEqual(posts,[]);
+});
+
 test("Portal fixture · startup has its own budget without extending action waits",async t=>{
   const {p,open,posts}=await portal(t,{role:"viewer"});
   // Demonstrate the isolation with a small synthetic setup delay rather than
@@ -1094,6 +1122,49 @@ test("Sign-in waits for the account choice, sends the nonce to GIS, handles deni
   await p.click("#logout");
   await p.waitForSelector("#google button");
   assert.deepEqual(posts.slice(4),[{op:"logout",body:{}},{op:"nonce",body:{}}]);
+});
+
+for(const width of [320,1180])test("Workspace statistics · unchanged overview keeps passive status DOM at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width});
+  const snapshot=handlers.snapshot,roster=snapshot().members;
+  Object.assign(roster[0],{independent:true,working:false});
+  Object.assign(roster[1],{independent:true,working:false,activity_status:{source:"reported",state:"working",at:now,expires:now+30}});
+  Object.assign(roster[2],{independent:true,working:true});
+  let serverNow=now;handlers.snapshot=()=>({...snapshot(),now:serverNow});
+  await open();
+  const label=p.locator("#working-label"),working=p.locator("#working"),members=p.locator("#members");
+  assert.equal(await label.textContent(),"Working now");assert.equal(await working.textContent(),"2");
+  assert.equal(await members.textContent(),"3");
+  assert.match(await working.getAttribute("title"),/1 observed · 1 reported working/);
+  await p.evaluate(()=>{
+    window.summaryMutationCount=0;
+    window.summaryNodes=["members","working-label","working"].map(id=>document.getElementById(id).firstChild);
+    new MutationObserver(items=>window.summaryMutationCount+=items.length)
+      .observe(document.querySelector(".stats"),{attributes:true,childList:true,subtree:true});
+  });
+  const before=reads.length,sync=await p.textContent("#sync");
+  await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById("sync").textContent!==s,sync);
+  assert.equal(await p.evaluate(()=>summaryMutationCount),0);
+  assert.ok(await p.evaluate(()=>summaryNodes.every((n,i)=>n===document.getElementById(["members","working-label","working"][i]).firstChild)));
+  assert.deepEqual(reads.slice(before),["session","snapshot"]);
+  const initial="1 observed · 1 reported working · 0 idle · 0 waiting · 0 paused · 1 unknown";
+  assert.equal(await working.getAttribute("title"),initial);assert.equal(await working.getAttribute("aria-label"),initial);
+  // Expiry changes the ordinary reported count without inventing activity.
+  serverNow=now+31;await p.clock.fastForward(5200);
+  await p.waitForFunction(()=>document.querySelector("#working").textContent==="1");
+  const expired="1 observed · 0 reported working · 0 idle · 0 waiting · 0 paused · 2 unknown";
+  assert.equal(await working.getAttribute("title"),expired);assert.equal(await working.getAttribute("aria-label"),expired);
+  assert.equal(await members.textContent(),"3");
+  // A new verified overview updates membership and all report classes.
+  const report=state=>({source:"reported",state,at:serverNow,expires:serverNow+30});
+  roster[0].activity_status=report("waiting");roster[1].activity_status=report("idle");
+  roster[2].activity_status=report("paused"); // actual observed work still wins
+  roster.push({id:"new-member",name:"New member",role:"Reader",sector:"engineering",manager_id:"coordinator",
+    independent:true,working:false,activity_status:report("paused")});
+  await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector("#members").textContent==="4");
+  const current="1 observed · 0 reported working · 1 idle · 1 waiting · 1 paused · 0 unknown";
+  assert.equal(await working.getAttribute("title"),current);assert.equal(await working.getAttribute("aria-label"),current);
+  assert.equal(await working.textContent(),"1");assert.deepEqual(posts,[]);
 });
 
 test("Independent activity counts actual reports and observed work, not assignments",async t=>{

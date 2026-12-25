@@ -1062,7 +1062,7 @@ export function createApps(host){
   // Stable search element. A late or reversed page cannot overwrite a
   // newer query. More appends without resetting the conversation or input.
   function list(v,token,{name,read,item,empty,filters,local=false}){
-    const out=div("list"),notice=status(),more=button("Show more",()=>load(true),"ap-more");
+    const out=div("list"),notice=status(),more=button("Show more",event=>retryRead(true,event),"ap-more");
     const search=node("form","ap-search"),input=node("input");
     input.type="search";input.placeholder=input.ariaLabel=name;input.value=v.query||"";
     input.autocomplete="off";input.maxLength=160;input.dataset.returnKey="search";
@@ -1105,6 +1105,7 @@ export function createApps(host){
       const r=event.currentTarget.getBoundingClientRect(),b=body.getBoundingClientRect();
       const park={scroll:body.scrollTop,reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
         r.bottom<=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight),guard:new AbortController()};
+      if(!notice.textContent)notice.textContent="Loading…";
       notice.tabIndex=-1;notice.focus({preventScroll:true});
       if(document.activeElement!==notice)return load(append);
       document.addEventListener("focusin",e=>{if(e.target!==notice&&e.target!==document.body)park.moved=true;},
@@ -1143,14 +1144,19 @@ export function createApps(host){
             if(term)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
             out.append(el);
           }
-          if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
-          if(page.warming||page.partial){
-            const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
-            notice.replaceChildren(page.warming?"Text results only while more matches load. ":
-              "Some matches by meaning are still unavailable. ",retry);
-          }
           next=local?(page.more?page.after:null):page.next;
           loaded++;
+          // A focused retry rebuilding several pages must retain its visible
+          // loading status until the terminal page or a newer focus choice.
+          const rebuilding=park&&!park.moved&&document.activeElement===notice&&!append&&next!=null&&loaded<(v.pages||1);
+          if(!rebuilding){
+            if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
+            if(page.warming||page.partial){
+              const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
+              notice.replaceChildren(page.warming?"Text results only while more matches load. ":
+                "Some matches by meaning are still unavailable. ",retry);
+            }
+          }
         }while(!append&&next!=null&&loaded<(v.pages||1));
         v.pages=loaded;
         more.hidden=next==null;

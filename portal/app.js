@@ -848,7 +848,7 @@ function render(){
   const active=memberFocus();
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
-  text("members",roster.size);
+  if($("members").textContent!==String(roster.size))text("members",roster.size);
   const outside=state.members.some(p=>p.independent);
   const pause=$("work-paused"),compact=view==="activity";
   const savedGoal=owner()&&!onboarding&&outside&&(view==="team"||compact)&&typeof state.shared_work?.goal==="string"
@@ -861,16 +861,17 @@ function render(){
     if(compact)$("sync").after(pause);else $("team").before(pause);
     pause.querySelector("a").textContent=compact?"Shared work paused · Settings":"Settings";
   }
-  text("working-label","Working now");
+  if($("working-label").textContent!=="Working now")text("working-label","Working now");
   const activeMembers=state.members.filter(workingNow);
-  text("working",activeMembers.length);
+  if($("working").textContent!==String(activeMembers.length))text("working",activeMembers.length);
   // The roster distinguishes Studio-observed activity from self-reports.
   const reported=activeMembers.filter(p=>!p.working).length;
   const counts=["idle","waiting","paused","unknown"].map(kind=>
     state.members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
   const summary=state.members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
     " reported working · "+counts.join(" · "):"Studio-observed activity";
-  $("working").title=$("working").ariaLabel=summary;
+  if($("working").title!==summary)$("working").title=summary;
+  if($("working").ariaLabel!==summary)$("working").ariaLabel=summary;
   $("team-threads").hidden=!historyAllowed()||hasRail();
   $("rail-history").hidden=!historyAllowed();
   $("new-group").hidden=hasRail();
@@ -2397,5 +2398,11 @@ window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
     if(channelsOnly()||location.hash==="#channels"&&session.channels)notice();
     navigate(session);
   }
-  catch{if(!retired) {notice("Studio is unavailable. Refresh to reconnect.");}}
+  catch{
+    if(retired)return;
+    notice("Studio is unavailable. Check your connection.");
+    const retry=node("button","quiet","Retry now");retry.type="button";
+    retry.onclick=()=>location.reload();
+    $("workspace-notice").append(" ",retry);
+  }
 })();

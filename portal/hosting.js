@@ -24,7 +24,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   const invite=$("invite-agent"), value=$("invitation-value"), invitation=$("invitation"), reveal=$("invitation-reveal"), copy=$("invitation-copy");
   const heading=$("assembly-heading"), assembly=$("assembly"), refresh=$("hosting-refresh");
   text("invitation-site",location.origin);
-  let team=null, secret=null, forget, copyFocus;
+  let team=null, secret=null, forget, invitationFocus;
   const independent=()=>team?.independent===true||settings()?.independent===true;
   const pauseState=()=>"shared work is paused";
   const founder=()=>team?.independent===true&&team.founder_pending===true;
@@ -160,10 +160,15 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     $("dismiss-proposal").disabled=locked;
     for(const b of invitations.querySelectorAll("button"))b.disabled=locked;
   }
-  function hideInvitation(){
-    const activeElement=document.activeElement;
-    const focused=invitation.contains(activeElement)&&(activeElement!==invitation||copyFocus?.owns());
-    copyFocus?.(false);copyFocus=null;
+  function trackInvitationFocus(restore=()=>{}){
+    invitationFocus?.(false);
+    return invitationFocus=captureFocus(restore);
+  }
+  // Ownership begins when the invitation receives focus, not just on Copy.
+  invitation.addEventListener("focusin",()=>{if(secret)trackInvitationFocus();});
+  function hideInvitation(explicit=false){
+    const focused=invitation.contains(document.activeElement)&&(explicit||invitationFocus?.owns());
+    invitationFocus?.(false);invitationFocus=null;
     clearTimeout(forget);secret=null;
     value.textContent="";value.hidden=invitation.hidden=true;
     reveal.hidden=copy.disabled=false;
@@ -175,9 +180,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     return secret?.succession?team?.succession_pending&&secret.founder===team.founder_revision:
       mayManual()&&secret?.founder===founderFields().founder_revision;
   }
-  function validSecret(){
+  function validSecret(explicit=false){
     if(secret&&recent()&&secret.batch===team?.batch&&secretScope()&&Date.now()<secret.until)return true;
-    hideInvitation();
+    hideInvitation(explicit);
     return false;
   }
   function received(result,succession=false){
@@ -193,18 +198,18 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     say("");
   }
   reveal.onclick=()=>{
-    if(!validSecret())return;
+    if(!validSecret(true))return;
     const focused=document.activeElement===reveal;
     value.textContent=secret.value;value.hidden=false;reveal.hidden=true;
     if(focused)focusOn(copy.disabled?value:copy,invitation);
   };
-  $("invitation-dismiss").onclick=()=>{hideInvitation();say("");};
+  $("invitation-dismiss").onclick=()=>{hideInvitation(true);say("");};
   copy.onclick=async()=>{
-    if(!validSecret())return;
+    if(!validSecret(true))return;
     // Keep focus inside the invitation while Copy is disabled, so expiry
     // can hand it to the heading even before the clipboard settles.
     if(document.activeElement===copy)invitation.focus({preventScroll:true});
-    const current=secret, restore=copyFocus=captureFocus(()=>focusOn(secret?(value.hidden?reveal:value):heading,secret?invitation:assembly));
+    const current=secret, restore=trackInvitationFocus(()=>focusOn(secret?(value.hidden?reveal:value):heading,secret?invitation:assembly));
     let settled=false;copy.disabled=true;
     try{
       await navigator.clipboard.writeText(current.value);
@@ -216,7 +221,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
       settled=true;copy.disabled=false;
       say(value.hidden?"Copy unavailable. Use Reveal once, then select and copy the code manually.":
         "Copy unavailable. Copy the revealed invitation manually.");
-    }finally{if(copyFocus===restore)copyFocus=null;restore(settled);}
+    }finally{restore(settled);}
   };
   const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause");
   let latest=null, edited=null, checking=null, suspended=null;

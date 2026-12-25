@@ -10341,6 +10341,26 @@ for(const denied of [false,true])test("First run · deliberate wheel preserves r
   assert.deepEqual(posts.map(r=>r.op),["assembly"]);
 });
 
+for(const wheel of [false,true])test("First run · revealed invitation expiry respects idle reader ownership, wheel="+wheel,async t=>{
+  const f=await firstRun(t,{width:1180,connected:false}),{p,team,posts}=f;
+  await p.setViewportSize({width:1180,height:340});
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  const expiry=Math.floor(await p.evaluate(()=>Date.now()/1000))+60;
+  f.submit=()=>({...Object.assign(team,{founder_revision:team.founder_revision+1,founder_manual_expires:expiry}),invitation:sampleInvite,expires:expiry});
+  await p.keyboard.press("Enter");await setupTarget(p,"#invitation-reveal");
+  await p.evaluate(()=>{window.copies=0;Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:()=>{copies++;throw Error('Unexpected copy');}}});});
+  await p.keyboard.press("Enter");await setupTarget(p,"#invitation-copy");assert.equal(await p.textContent("#invitation-value"),sampleInvite);
+  const before=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  if(wheel){await p.mouse.move(20,50);await p.mouse.wheel(0,-500);await p.waitForFunction(old=>scrollY<old,before.scroll);}
+  const deliberate=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));assert.equal(deliberate.focus,"invitation-copy");
+  await p.clock.fastForward(expiry*1000-(await p.evaluate(()=>Date.now()))+200);
+  await p.waitForSelector("#invitation",{state:"hidden"});assert.equal(await p.textContent("#invitation-value"),"");
+  const after=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  assert.equal(await p.evaluate(()=>copies),0);assert.equal(posts.length,1);
+  if(wheel){assert.equal(after.scroll,deliberate.scroll,"expiry must not override actual deliberate reader scrolling");assert.notEqual(after.focus,"assembly-heading");}
+  else await setupTarget(p,"#assembly-heading");
+});
+
 test("Coordinator succession · fresh authorization, private code, new immutable role",async t=>{
   const {p,open,config,handlers,user,posts}=await portal(t,{width:1150});
   const team={...pendingCoordinator(),founder_pending:false,founder_revision:2,placed:1,

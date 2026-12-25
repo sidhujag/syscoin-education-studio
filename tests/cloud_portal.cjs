@@ -9109,6 +9109,96 @@ for(const [width,height,scale] of [
   assert.equal(reads.filter(name=>name==="learning").length,1);
 });
 
+
+for(const width of [320,568,1180])for(const scale of [1,2])test("Pass48 passive empty learning summary "+width+" scale "+scale,async t=>{
+  const {p,data,posts,reads}=await learningPage(t,width,"activity",board=>{
+    Object.assign(board,{actions:[],targets:[],grants:[],outcomes:[],studies:[],progress:{studies:{running:0,review:0,proposed:0}}});
+  });
+  await p.emulateMedia({forcedColors:"active"});
+  const section=p.locator("#experiments");
+  const detail=section.locator(".learn-item").filter({hasText:"Studies and decisions"});
+  const summary=detail.locator(":scope>summary");
+  await summary.focus();await p.keyboard.press("Enter");
+  assert.ok(await detail.evaluate(e=>e.open));
+  assert.ok(await summary.evaluate(e=>document.activeElement===e&&e.matches(":focus-visible")));
+  await detail.evaluate((el,scale)=>{
+    const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },scale);
+  assert.deepEqual(await detail.locator("dt").allTextContents(),["Proposed","Running","In review"]);
+  assert.deepEqual(await detail.locator("dd").allTextContents(),["0","0","0"]);
+  const geom=await detail.evaluate(el=>{
+    const rr=[...el.querySelectorAll("dt,dd")].flatMap(n=>{
+      const r=document.createRange();r.selectNodeContents(n);return [...r.getClientRects()].map(x=>x.toJSON());
+    });
+    const box=el.getBoundingClientRect();
+    return {fits:rr.length>=6&&rr.every(r=>r.left>=box.left-1&&r.right<=box.right+1),rects:rr,box:box.toJSON(),contrast:matchMedia("(forced-colors: active)").matches,doc:document.documentElement.scrollWidth<=innerWidth};
+  });
+  assert.ok(geom.fits&&geom.contrast&&geom.doc,JSON.stringify(geom));
+  await summary.scrollIntoViewIfNeeded();await p.keyboard.press("Enter");
+  assert.ok(await detail.evaluate(e=>!e.open));
+  assert.ok(await summary.evaluate(e=>document.activeElement===e));
+  delete data.progress;
+  const refresh=section.getByRole("button",{name:"Refresh",exact:true});
+  await refresh.focus();await p.keyboard.press("Enter");
+  const empty=section.getByText("No experiments or outcomes yet. Ask the coordinator about a question you want the team to test.",{exact:true});
+  await empty.waitFor();await waitOutcomeRefresh(p);
+  await empty.evaluate((el,scale)=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*scale+"px","important"),scale);
+  const active=await refresh.evaluate(e=>({owned:document.activeElement===e,tag:document.activeElement.tagName,role:document.activeElement.getAttribute('role'),text:document.activeElement.textContent.slice(0,120)}));
+  await empty.scrollIntoViewIfNeeded();
+  assert.ok(active.owned,JSON.stringify(active));
+  assert.equal(await detail.count(),0);
+  const reading=await empty.evaluate(el=>{
+    const r=document.createRange();r.selectNodeContents(el);
+    const rects=[...r.getClientRects()],box=el.getBoundingClientRect();
+    return {fits:rects.every(x=>x.width>0&&x.left>=box.left-1&&x.right<=box.right+1),doc:document.documentElement.scrollWidth<=innerWidth};
+  });
+  assert.ok(reading.fits&&reading.doc,JSON.stringify(reading));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="learning").length,2);
+});
+
+for(const width of [320,1180])for(const mode of ["nonempty","failure","newer","blur","newer then blur","pointer"])test("Pass48 passive Learning Refresh ownership "+mode+" at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    Object.assign(board,{actions:[],targets:[],grants:[],outcomes:[],studies:[],progress:{studies:{running:0,review:0,proposed:0}}});
+  });
+  await p.emulateMedia({forcedColors:"active"});
+  const section=p.locator("#experiments"),refresh=section.getByRole("button",{name:"Refresh",exact:true});
+  const outer=section.locator(":scope>summary"),timestamp=section.locator(":scope>.buttons").first().locator("small");
+  assert.equal(await timestamp.getAttribute("tabindex"),null);
+  const started=Promise.withResolvers(),late=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  t.after(()=>late.resolve(data));
+  await refresh.scrollIntoViewIfNeeded();
+  const before=await refresh.evaluate(e=>({y:scrollY,x:scrollX}));
+  if(mode==="pointer")await refresh.click();
+  else {await refresh.focus();await p.keyboard.press("Enter");}
+  await started.promise;
+  if(mode!=="pointer"){
+    assert.equal(await timestamp.getAttribute("tabindex"),"-1");
+    assert.ok(await timestamp.evaluate(e=>document.activeElement===e));
+    assert.deepEqual(await timestamp.evaluate(()=>({y:scrollY,x:scrollX})),before);
+  }else assert.equal(await timestamp.getAttribute("tabindex"),null);
+  if(mode.startsWith("newer"))await outer.focus();
+  if(mode.includes("blur")){
+    const heading=p.locator("#work-tools-heading");await heading.click();
+    assert.equal(await p.evaluate(()=>document.activeElement.tagName),"BODY");
+  }
+  if(mode==="failure")late.resolve({status:503,error:"Synthetic read unavailable"});
+  else if(mode==="nonempty")late.resolve({...data,progress:{studies:{running:1,review:0,proposed:0}}});
+  else {
+    const result={...data};delete result.progress;late.resolve(result);
+  }
+  await waitOutcomeRefresh(p);
+  if(mode==="failure")await section.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();
+  else if(mode!=="nonempty")await section.getByText(/^No experiments or outcomes yet\./).waitFor();
+  else {await section.getByText("1 running",{exact:true}).waitFor();}
+  if(["nonempty","failure"].includes(mode))assert.ok(await refresh.evaluate(e=>document.activeElement===e&&e.matches(":focus-visible")));
+  else if(mode==="newer")assert.ok(await outer.evaluate(e=>document.activeElement===e));
+  else assert.equal(await p.evaluate(()=>document.activeElement.tagName),"BODY");
+  assert.equal(await timestamp.getAttribute("tabindex"),null,"Temporary focus target does not persist");
+  if(["nonempty","failure","pointer"].includes(mode))assert.deepEqual(await refresh.evaluate(()=>({y:scrollY,x:scrollX})),before);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="learning").length,2);
+});
 for(const width of [320,1180])test("Pass16 passive Learning · retain expanded evidence when read-only snapshot refreshes at "+width,async t=>{
   const {p,inspect,posts,data,handlers,reads}=await learningPage(t,width,"activity");
   await inspect("Faster first transfer");await inspect("Saved method");

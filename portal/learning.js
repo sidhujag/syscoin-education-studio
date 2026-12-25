@@ -989,6 +989,24 @@ function section(box,draw,{api,expires,members,owner,ask}){
       window.addEventListener("touchcancel",event=>{if(event.isTrusted)touchStart=null;},options);
       window.addEventListener("scroll",rememberMotion,options);
     }
+    // A native keyboard Refresh is disabled during this passive read.
+    // Park on its adjacent timestamp, not BODY, without moving the viewport.
+    // A first blur relinquishes the handoff even if focus later returns.
+    let readerFocus=false,readerTab=null,parked=false;
+    const leaveReader=()=>{
+      readerFocus=false;
+      if(parked){
+        if(readerTab===null)asOf.removeAttribute("tabindex");
+        else asOf.setAttribute("tabindex",readerTab);
+        parked=false;
+      }
+    };
+    if(box.id==="experiments"&&action===refresh&&document.activeElement===refresh&&refresh.matches(":focus-visible")){
+      readerTab=asOf.getAttribute("tabindex");parked=true;asOf.tabIndex=-1;
+      asOf.focus({preventScroll:true});
+      readerFocus=document.activeElement===asOf;
+      if(readerFocus)asOf.addEventListener("blur",leaveReader);
+    }
     loading=true;
     const progress=access&&action?accessProgress(action,true,"Loading…","Still loading access…"):null;
     controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
@@ -1010,6 +1028,8 @@ function section(box,draw,{api,expires,members,owner,ask}){
       scrollGuard.abort();
       if(seq===serial){
         loading=false;controls();progress?.finish(refresh);
+        if(readerFocus&&here()&&!refresh.disabled&&document.activeElement===asOf)
+          refresh.focus({preventScroll:true});
         if(clearMessage&&message.firstChild===progress.placeholder){
           // A newer deliberate focus on the status itself still needs a
           // safe launcher when that particular status is about to disappear.
@@ -1017,6 +1037,8 @@ function section(box,draw,{api,expires,members,owner,ask}){
           message.textContent="";
         }
       }else progress?.finish(null);
+      asOf.removeEventListener("blur",leaveReader);
+      leaveReader();
     }
   }
   function commit(payload,question,withdraw=false,source=null){

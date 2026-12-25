@@ -26889,6 +26889,42 @@ for(const width of [320,1180])for(const mode of ["outside focus","status refocus
  assert.deepEqual(posts,[]);assert.deepEqual(queries,[null,"13"]);
 });
 
+// The same parked viewport can be reached after actual reader motion. On
+// compact enlarged text the next safe launcher is a different physical row.
+for(const height of [240,340])for(const mode of ["stationary","wheel return"])test("Shared resource keyboard · enlarged edge reader "+mode+" at 320×"+height,async t=>{
+ const f=await sharedUsePage(t,{width:320}),{p,panel,cards,queries,posts,page,previous}=f;
+ await p.setViewportSize({width:320,height});
+ await panel.evaluate(el=>{const all=[el,...el.querySelectorAll("*")],sizes=all.map(x=>parseFloat(getComputedStyle(x).fontSize));all.forEach((x,i)=>x.style.fontSize=(2*sizes[i])+"px");});
+ await pauseAfterSetup(p);
+ const older=p.locator("#uses-older"),status=p.locator("#uses-status"),refresh=p.locator("#uses-refresh");
+ await focusReceipt(older);const centered=await receiptFocus(older),delta=Math.floor(height-12-centered.bottom);
+ assert.ok(delta>8,JSON.stringify(centered));
+ await p.evaluate(()=>{window.receiptWheels=[];document.addEventListener("wheel",e=>{if(e.isTrusted)receiptWheels.push(e.deltaY);},{capture:true,passive:true});});
+ async function wheel(amount,y,eventCount){
+  await p.mouse.wheel(0,amount);
+  await p.waitForFunction(({y,eventCount})=>scrollY===y&&receiptWheels.length===eventCount,{y,eventCount});
+  await p.clock.runFor(50);assert.equal(await p.evaluate(()=>scrollY),y);
+ }
+ const initial=await older.boundingBox();await p.mouse.move(initial.x+initial.width/2,initial.y+initial.height/2);
+ await wheel(-delta,centered.y-delta,1);
+ const before=await receiptFocus(older);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve(page));f.receipts=cursor=>{ready.resolve(cursor);return held.promise;};
+ await p.keyboard.press("Enter");assert.equal(await ready.promise,"13");
+ const parked=await receiptFocus(status),next=await receiptFocus(refresh);
+ assert.ok(parked.focus&&parked.full&&parked.hit&&!next.full,JSON.stringify({parked,next}));
+ if(mode==="wheel return"){
+  const r=await status.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
+  await wheel(-120,parked.y-120,2);assert.ok(await status.evaluate(el=>el===document.activeElement));
+  await wheel(120,parked.y,3);assert.deepEqual(await p.evaluate(()=>receiptWheels),[-delta,-120,120]);
+ }
+ const chosen=await receiptFocus(status);assert.ok(chosen.focus&&chosen.y===parked.y,JSON.stringify({parked,chosen}));
+ held.resolve(previous);await cards.getByText(/Ren · Shared services/).waitFor();await p.waitForSelector("#uses-refresh:enabled");
+ const after=await receiptFocus(refresh);assert.ok(after.focus&&!after.disabled,JSON.stringify({parked,chosen,after}));
+ if(mode==="stationary")assert.ok(after.full&&after.hit&&after.y>chosen.y,JSON.stringify({parked,chosen,after}));
+ else assert.equal(after.y,chosen.y,JSON.stringify({parked,chosen,after}));
+ assert.deepEqual(queries,[null,"13"]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Shared resource keyboard · expired authorization before decision at "+width,async t=>{
  const f=await sharedUsePage(t,{width}),{p,cards,user,handlers,posts,queries}=f;await p.setViewportSize({width,height:340});
  await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a");

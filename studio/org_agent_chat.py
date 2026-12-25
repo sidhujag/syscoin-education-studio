@@ -488,5 +488,9 @@ def exchange(db, now, applicant, data):
     if action in _READS:
         return _read(db,now,applicant,scope,data)
     result=_mutation(db,now,applicant,scope,data)
+    if action=="post":
+        db.execute("""CREATE INDEX IF NOT EXISTS org_arrival_chat_receipt_event
+            ON org_arrival_receipts(json_extract(result,'$.event_id'))
+            WHERE action='chat' AND json_type(result,'$.event_id')='integer'""")
     db.execute("INSERT INTO org_arrival_receipts VALUES(?,?,?,?,?)",(*key,checksum,encode(result)))
     return _receipt_view(db,now,applicant,result,action=action)

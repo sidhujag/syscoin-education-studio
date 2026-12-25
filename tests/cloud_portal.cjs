@@ -6693,6 +6693,82 @@ test("Role guidance · compare a concurrent edit before replacing it, discard on
   assert.equal(posts.length,2);
 });
 
+
+for(const width of [320,1180])for(const result of ["confirmed","denied"])test("Role guidance pressure · keyboard save preserves safe focus after "+result+" at "+width,async t=>{
+ const {p,scope,handlers,posts}=await guidanceChat(t,width);
+ await p.fill("#draft","Unsent private message");await p.fill("#role-brief","Check the release notes once.");
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve({status:400,error:"Denied"}));
+ handlers["role-brief"]=body=>{started.resolve(body);return pending.promise;};
+ await p.focus("#role-save");await p.keyboard.press("Enter");const request=await started.promise;
+ const during=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id}));
+ if(result==="confirmed")pending.resolve({role_brief:scope.current={...request,revision:request.revision+1}});else pending.resolve({status:400,error:"Denied"});
+ await p.waitForSelector(result==="confirmed"?"#role-note:text-is('Saved.')":"#role-note:has-text('Use plain work guidance')");
+ const after=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id}));
+ assert.equal(await p.inputValue("#draft"),"Unsent private message");assert.equal(await p.inputValue("#role-brief"),request.text);
+ assert.deepEqual(posts,[{op:"role-brief",body:request}]);
+ assert.ok(during.id==="role-note"&&after.id===(result==="confirmed"?"role-brief":"role-save"),JSON.stringify({during,after}));
+});
+for(const width of [320,1180])test("Role guidance pressure · passive reassignment returns focused discarded draft to same profile summary "+width,async t=>{
+ const {p,scope,posts}=await guidanceChat(t,width);
+ await p.fill("#draft","Unsent private message");await p.fill("#role-brief","Previous role draft.");
+ assert.ok(await p.isVisible("#role-brief:focus"));
+ scope.current={...scope.current,assignment:"assignment-2",revision:1,text:"New approved role guidance"};
+ await p.clock.fastForward(4100);await p.waitForFunction(()=>!document.querySelector("#member-guidance").open);
+ assert.equal(await p.inputValue("#draft"),"Unsent private message");assert.deepEqual(posts,[]);
+ const after=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,inGuidance:document.querySelector("#member-guidance").contains(document.activeElement)}));
+ assert.ok(await p.isVisible("#member-guidance > summary:focus"),JSON.stringify(after));
+ await p.keyboard.press("Enter");assert.equal(await p.inputValue("#role-brief"),"New approved role guidance");
+});
+
+for(const width of [320,1180]){
+ test("Role guidance pressure · delayed save respects newer DM focus at "+width,async t=>{
+  const {p,scope,handlers,posts}=await guidanceChat(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>pending.resolve({status:400,error:"Denied"}));handlers["role-brief"]=body=>{started.resolve(body);return pending.promise;};
+  await p.fill("#role-brief","First review.");await p.locator("#role-save").press("Enter");const request=await started.promise;
+  await p.waitForSelector("#role-note:focus");await p.fill("#draft","Newer DM focus");
+  pending.resolve({role_brief:scope.current={...request,revision:1}});await p.waitForSelector("#role-note:text-is('Saved.')");
+  assert.ok(await p.isVisible("#draft:focus"));assert.equal(await p.inputValue("#draft"),"Newer DM focus");assert.equal(posts.length,1);
+ });
+ test("Role guidance pressure · pending save settles on authoritative poll without replay at "+width,async t=>{
+  const {p,scope,handlers,posts}=await guidanceChat(t,width),pending=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>pending.resolve({status:400,error:"Denied"}));handlers["role-brief"]=body=>{started.resolve(body);return pending.promise;};
+  await p.fill("#role-brief","Review only once.");await p.locator("#role-save").press("Enter");const request=await started.promise;
+  await p.waitForSelector("#role-note:focus");scope.current={...request,revision:request.revision+1};
+  await p.clock.fastForward(4100);await p.waitForSelector("#role-note:text-is('Saved.')");assert.ok(await p.isVisible("#role-brief:focus"));
+  await p.fill("#draft","Newer message after confirmation");
+  const response=p.waitForResponse(r=>r.url().includes("op=role-brief"));pending.resolve({role_brief:scope.current});await response;
+  assert.ok(await p.isVisible("#draft:focus"));assert.ok(await p.isDisabled("#role-save"));assert.equal(posts.length,1);
+ });
+ test("Role guidance pressure · short viewport status and denied retry remain usable at "+width,async t=>{
+  const {p,handlers,posts}=await guidanceChat(t,width);await p.setViewportSize({width,height:340});
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve({status:400,error:"Denied"}));
+  handlers["role-brief"]=body=>{started.resolve(body);return pending.promise;};
+  await p.fill("#role-brief","Review the report.");const save=p.locator("#role-save");
+  await save.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const hit=locator=>locator.evaluate(el=>{const r=el.getBoundingClientRect(),pane=document.querySelector("#person-more"),b=pane.getBoundingClientRect();return {focus:el===document.activeElement,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,paneTop:b.top+pane.clientTop,paneBottom:b.top+pane.clientTop+pane.clientHeight};});
+  const before=await hit(save);assert.ok(before.focus&&before.hit,JSON.stringify(before));
+  await p.keyboard.press("Enter");await started.promise;
+  const status=await hit(p.locator("#role-note"));assert.ok(status.focus&&status.hit,JSON.stringify(status));
+  pending.resolve({status:400,error:"Denied"});await p.waitForSelector("#role-note:has-text('Use plain work guidance')");
+  const after=await hit(save);assert.ok(after.focus&&after.hit,JSON.stringify(after));assert.equal(posts.length,1);
+ });
+ test("Role guidance pressure · delayed denied save preserves deliberate profile scroll at "+width,async t=>{
+  const {p,handlers,posts}=await guidanceChat(t,width);await p.setViewportSize({width,height:340});
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve({status:400,error:"Denied"}));
+  handlers["role-brief"]=body=>{started.resolve(body);return pending.promise;};
+  await p.fill("#role-brief","Check the receipts.");await p.locator("#role-save").press("Enter");await started.promise;
+  await p.waitForSelector("#role-note:focus");const pane=p.locator("#person-more");
+  const before=await pane.evaluate(el=>{const y=el.scrollTop;el.scrollTop=0;return {y,after:el.scrollTop};});assert.ok(before.y>before.after+10,JSON.stringify(before));
+  pending.resolve({status:400,error:"Denied"});await p.waitForSelector("#role-note:has-text('Use plain work guidance')");
+  assert.ok(await p.isVisible("#role-save:focus"));assert.equal(await pane.evaluate(el=>el.scrollTop),before.after);assert.equal(posts.length,1);
+ });
+ test("Role guidance pressure · reassignment leaves deliberate outside focus unchanged at "+width,async t=>{
+  const {p,scope,posts}=await guidanceChat(t,width);await p.fill("#role-brief","Previous assignment");await p.fill("#draft","Keep editing my DM");
+  scope.current={...scope.current,assignment:"assignment-2",revision:1,text:"New guidance"};await p.clock.fastForward(4100);await p.waitForFunction(()=>!document.querySelector("#member-guidance").open);
+  assert.ok(await p.isVisible("#draft:focus"));assert.equal(await p.inputValue("#draft"),"Keep editing my DM");assert.deepEqual(posts,[]);
+ });
+}
+
 async function preferenceChat(t,width=390){
   const page=await portal(t,{width}),{p,open,handlers}=page;
   handlers.snapshot().members[1].independent=true;

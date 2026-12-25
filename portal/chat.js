@@ -7,20 +7,44 @@ import { mediaDraft, mediaViewer } from "./media.js";
 export function roleGuidance(api,member){
   const panel=$("member-guidance"),field=$("role-brief"),save=$("role-save");
   const undo=$("role-reset"),keep=$("role-keep"),compare=$("role-conflict");
-  let saved=null,pending=null,uncertain=null,conflict=false;
+  const note=$("role-note"),pane=$("person-more"),summary=panel.querySelector(":scope > summary");
+  note.tabIndex=-1;
+  let saved=null,pending=null,uncertain=null,conflict=false,parked=null;
+  note.onblur=()=>{parked=null;};
+  const visible=el=>{
+    const r=el.getBoundingClientRect(),p=pane.getBoundingClientRect();
+    return r.height>0&&r.top>=Math.max(0,p.top+pane.clientTop)&&r.bottom<=Math.min(innerHeight,p.top+pane.clientTop+pane.clientHeight);
+  };
+  function focusOn(target,reveal){
+    target.focus({preventScroll:true});
+    if(reveal&&document.activeElement===target)target.scrollIntoView({block:"nearest",behavior:"instant"});
+  }
   const valid=row=>row&&row.member===member()&&row.member&&typeof row.assignment==="string"&&
     !!row.assignment&&Number.isSafeInteger(row.revision)&&row.revision>=0&&typeof row.text==="string";
   const editing=()=>!!saved&&!!(pending||uncertain||conflict||field.value.trim()!==saved.text);
-  function controls(note=""){
+  function controls(message=""){
+    const focused=document.activeElement,park=!!pending&&focused===save,enter=park&&visible(save);
+    const returnFocus=!pending&&parked&&focused===note;
+    // Compare before changing the layout, not after the browser anchors it.
+    const reveal=returnFocus&&parked.reveal&&Math.abs(pane.scrollTop-parked.scroll)<2;
     save.disabled=!!pending||conflict||!editing();
     save.textContent=saved?.text&&!field.value.trim()?"Clear guidance":"Save guidance";
     undo.hidden=!!pending||!editing();
     compare.hidden=!conflict;
     text("role-current",conflict?saved.text||"No saved guidance.":"");
-    text("role-note",pending?"Saving…":note);
+    text("role-note",pending?"Saving…":message);
+    if(park){
+      // A disabled Save cannot retain the keyboard. Park on the actual
+      // pending status, then return only while that focus is still owned.
+      focusOn(note,enter);
+      if(document.activeElement===note)parked={scroll:pane.scrollTop,reveal:enter};
+    }else if(!pending&&parked){
+      parked=null;
+      if(returnFocus&&panel.open&&!panel.hidden)focusOn(save.disabled?field:save,reveal);
+    }
   }
   function reset(){
-    saved=pending=uncertain=null;
+    parked=null;saved=pending=uncertain=null;
     conflict=false;field.value="";
     panel.hidden=true;panel.open=false;
     controls();
@@ -30,9 +54,11 @@ export function roleGuidance(api,member){
     if(saved&&row.revision<saved.revision)return;
     const changed=saved&&row.assignment!==saved.assignment;
     if(!saved||changed){
+      const focused=document.activeElement,owned=changed&&panel.contains(focused),reveal=owned&&visible(focused);
       reset();panel.hidden=false;
       saved=row;field.value=row.text;
       controls(changed?"Assignment changed. Check the new role before editing.":"");
+      if(owned)focusOn(summary,reveal);
       return;
     }
     if(row.revision===saved.revision)return;

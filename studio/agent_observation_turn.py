@@ -142,7 +142,9 @@ def _call_body(original):
         if body["role"] in ("user_complete","user_partial") and body["end"]==body["start"]:
             body["timing"]="unobserved"
         body["role"]="user"
-    elif body["role"] in ("draft","assistant"):
+    elif body["role"] in ("draft","assistant","draft_partial","draft_provider","draft_interrupted"):
+        from . import agent_call_memory
+        agent_call_memory.output_status(body,body["role"],body["start"],body["end"])
         body.update(role="draft",speech="playback_unconfirmed")
     elif body["role"]=="context":
         body["speech"]="context_sent"
@@ -247,7 +249,7 @@ def _direction(original,source,scope):
         role=original["role"]
         if role in ("user","user_complete","user_partial"):
             return "incoming"
-        if role in ("draft","assistant"):
+        if role in ("draft","assistant","draft_partial","draft_provider","draft_interrupted"):
             return "outgoing"
         return "context"  # Forwarded context is not an authored/played utterance.
     if original.get("kind")=="coordination":

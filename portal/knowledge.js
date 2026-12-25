@@ -88,6 +88,37 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor;
+  let guideSource=false,guideFocus;
+  function guidePosition(){
+    const link=document.activeElement;
+    if(!guideSource||!box.open||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
+    const r=link.getBoundingClientRect(),bounds=detail.getBoundingClientRect();
+    return {link,width:innerWidth,height:innerHeight,top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
+      start:r.top,end:r.bottom};
+  }
+  function rememberGuideFocus(){guideFocus=guidePosition();}
+  detail.addEventListener("focusin",rememberGuideFocus);
+  detail.addEventListener("focusout",()=>{guideFocus=null;});
+  detail.addEventListener("scroll",()=>{
+    // A resize can fire a scroll through browser anchoring. Do not replace
+    // the previous viewport's visibility with that intermediate geometry.
+    if(!guideFocus||guideFocus.width===innerWidth&&guideFocus.height===innerHeight)rememberGuideFocus();
+  },{passive:true});
+  window.addEventListener("resize",()=>{
+    const previous=guideFocus,current=guidePosition();
+    if(previous&&current&&previous.link===current.link&&
+       (previous.width!==current.width||previous.height!==current.height)&&
+       previous.start>=previous.top&&previous.end<=previous.bottom){
+      // Reveal the same, formerly wholly visible source within this reader,
+      // never the page/draft behind the modal or a deliberately clipped link.
+      const {start,end,top,bottom}=current;
+      if(end-start<=bottom-top){
+        const delta=start<top?Math.floor(start-top):end>bottom?Math.ceil(end-bottom):0;
+        if(delta)detail.scrollTop+=delta;
+      }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
+    }
+    rememberGuideFocus();
+  });
   function summary(size,flagged){
     total=Math.max(0,size);
     disputes=Math.min(total,Math.max(0,flagged));
@@ -143,6 +174,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     activeRow=null;
   }
   function resetDetail(){
+    guideSource=false;guideFocus=null;
     resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
@@ -227,6 +259,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }catch{feedback.textContent="Select and copy this reference — "+reference(item);}
   }
   function draw(item){
+    guideSource=item.kind==="guide"&&item.status==="reference";
     const title=node("h3","",item.title),intro=node("div","kb-intro");
     intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,revision(item),item.key)));
     const actions=node("div","kb-actions"),feedback=node("small","kb-feedback");

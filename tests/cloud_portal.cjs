@@ -16010,3 +16010,124 @@ for(const width of [320,1180])test("Pass16 diagnostic · historical archive visi
  assert.equal(requests.length,count+1);assert.equal(requests.at(-1).id,"12");
  assert.deepEqual(posts,[]);
 });
+for(const [width,height] of [[320,240],[568,280],[1180,340]])test("Public guide reading layout · long title and complete example at "+width+"x"+height,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"a".repeat(24),kind:"guide",title:"Guía pública para aprender con ejemplos y etiquetas largas · "+"abcdefghijklmnop".repeat(5),
+    byline:"Starter library",timestamp:now-120,summary:"Guide reading · A short introduction to measurements.",
+    scope:"Public guide",status:"reference",version:"2026-12",checked:"2026-12-24",
+    body:"Read the complete passage before the example.\n\n"+"LongPublicIdentifier".repeat(14)+"\n\n"+"Read and compare the public reference. ".repeat(100),
+    example:"Example output\n"+"0123456789abcdef".repeat(50)+"\nEnd of example",
+    source:"https://example.invalid/public/guide/"+'a'.repeat(180),checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item:guide}:{items:[guide],before:"",total:1,disputed:0};
+  await open("/#activity");
+  await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),card=box.locator('[data-item="'+guide.key+'"]');
+  await card.waitFor();
+  const results=box.locator("#knowledge-results");
+  assert.ok(await results.evaluate(el=>{const r=el.getBoundingClientRect();return r.height>20&&r.top>=0&&r.bottom<=innerHeight+1;}));
+  assert.ok(await results.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await card.press("Enter");
+  const detail=box.locator("#knowledge-detail"),pre=detail.locator(".kb-example"),source=detail.getByRole("link",{name:/Open source/});
+  await pre.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
+  assert.equal(await detail.locator(".kb-text").textContent(),guide.body);
+  assert.equal(await pre.textContent(),guide.example);
+  assert.equal(await source.getAttribute("href"),guide.source);
+  assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight>el.clientHeight));
+  assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await source.focus();
+  const visible=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,clipTop:d.top,clipBottom:d.bottom};
+  });
+  assert.ok(visible.focus&&visible.left>=0&&visible.right<=width&&visible.top>=Math.max(0,visible.clipTop)-1&&visible.bottom<=Math.min(height,visible.clipBottom)+1,JSON.stringify(visible));
+  await p.locator("#knowledge-back").press("Enter");await card.waitFor();
+  await p.locator("#knowledge-close").press("Enter");await box.waitFor({state:"hidden"});
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,2);
+});
+
+for(const [width,height] of [[568,280],[1180,340]])for(const mode of ["visible","clipped","offscreen","newer"])test("Public guide reading rotation · "+mode+" source narrows at "+width+"x"+height,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"a".repeat(24),kind:"guide",title:"Guía pública para aprender con ejemplos y etiquetas largas · "+"abcdefghijklmnop".repeat(5),
+    byline:"Starter library",timestamp:now-120,summary:"Guide reading · A short introduction to measurements.",
+    scope:"Public guide",status:"reference",version:"2026-12",checked:"2026-12-24",
+    body:"Read the complete passage before the example.\n\n"+"LongPublicIdentifier".repeat(14)+"\n\n"+"Read and compare the public reference. ".repeat(100),
+    example:"Example output\n"+"0123456789abcdef".repeat(50)+"\nEnd of example",
+    source:"https://"+"long-education-example.".repeat(4)+"example.invalid/public/guide/"+'a'.repeat(180),checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item:guide}:{items:[guide],before:"",total:1,disputed:0};
+  await open("/#activity");
+  await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),card=box.locator('[data-item="'+guide.key+'"]');
+  await card.waitFor();
+  const results=box.locator("#knowledge-results");
+  assert.ok(await results.evaluate(el=>{const r=el.getBoundingClientRect();return r.height>20&&r.top>=0&&r.bottom<=innerHeight+1;}));
+  assert.ok(await results.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await card.press("Enter");
+  const detail=box.locator("#knowledge-detail"),pre=detail.locator(".kb-example"),source=detail.getByRole("link",{name:/Open source/});
+  await pre.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
+  assert.equal(await detail.locator(".kb-text").textContent(),guide.body);
+  assert.equal(await pre.textContent(),guide.example);
+  assert.equal(await source.getAttribute("href"),guide.source);
+  assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight>el.clientHeight));
+  assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await source.focus();
+  const visible=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,clipTop:d.top,clipBottom:d.bottom,y:el.closest("#knowledge-detail").scrollTop};
+  });
+  assert.ok(visible.focus&&visible.left>=0&&visible.right<=width&&visible.top>=Math.max(0,visible.clipTop)-1&&visible.bottom<=Math.min(height,visible.clipBottom)+1,JSON.stringify(visible));
+  const frames=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await frames();
+  if(mode==="clipped")await source.evaluate(el=>{
+    const d=el.closest("#knowledge-detail"),r=el.getBoundingClientRect(),b=d.getBoundingClientRect();
+    d.scrollTop+=r.top-b.bottom+8;
+  });
+  else if(mode==="offscreen")await detail.evaluate(el=>el.scrollTo({top:0,behavior:"instant"}));
+  else if(mode==="newer")await p.locator("#knowledge-close").evaluate(el=>el.focus({preventScroll:true}));
+  await frames();
+  const prior=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail"),b=d.getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:b.top,clipBottom:b.bottom,y:d.scrollTop};
+  });
+  if(mode==="clipped")assert.ok(prior.focus&&prior.top<prior.clipBottom&&prior.bottom>prior.clipBottom,JSON.stringify(prior));
+  if(mode==="offscreen")assert.ok(prior.focus&&prior.top>=prior.clipBottom&&prior.y===0,JSON.stringify(prior));
+  if(mode==="newer")assert.ok(!prior.focus&&await p.isVisible("#knowledge-close:focus"));
+  // Native scroll anchoring may move a reading position as text reflows.
+  // Assert that only the formerly wholly visible source gets a JS correction.
+  await detail.evaluate(el=>{
+    const original=Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop"),writes=[];
+    Object.defineProperty(el,"scrollTop",{configurable:true,get(){return original.get.call(this);},set(value){writes.push(value);original.set.call(this,value);}});
+    Object.defineProperty(el,"probeWrites",{configurable:true,value:writes});
+  });
+  await p.setViewportSize({width:320,height:240});await frames();
+  const narrowed=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,clipTop:d.top,clipBottom:d.bottom,y:el.closest("#knowledge-detail").scrollTop};
+  });
+  if(mode==="visible"){
+    assert.ok(narrowed.focus&&narrowed.left>=0&&narrowed.right<=320&&narrowed.top>=Math.max(0,narrowed.clipTop)&&narrowed.bottom<=Math.min(240,narrowed.clipBottom),JSON.stringify({visible,narrowed}));
+    // Widen back without a read or a focus handoff.
+    await p.setViewportSize({width,height});await frames();
+    const restored=await source.evaluate(el=>{const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:d.top,clipBottom:d.bottom};});
+    assert.ok(restored.focus&&restored.top>=Math.max(0,restored.clipTop)&&restored.bottom<=Math.min(height,restored.clipBottom),JSON.stringify(restored));
+  }else if(mode==="newer"){
+    assert.ok(!narrowed.focus&&await p.isVisible("#knowledge-close:focus"));
+  }else if(mode==="offscreen"){
+    assert.ok(narrowed.focus&&narrowed.top>=narrowed.clipBottom&&narrowed.y===0,JSON.stringify({prior,narrowed}));
+  }else assert.ok(narrowed.focus&&(narrowed.top<narrowed.clipTop||narrowed.bottom>narrowed.clipBottom),JSON.stringify({prior,narrowed}));
+  const writes=await detail.evaluate(el=>{const values=el.probeWrites.slice();delete el.scrollTop;delete el.probeWrites;return values;});
+  if(mode==="visible")assert.ok(writes.length>0);
+  else assert.deepEqual(writes,[],JSON.stringify({prior,narrowed}));
+  await p.locator("#knowledge-back").press("Enter");await card.waitFor();
+  await p.locator("#knowledge-close").press("Enter");await box.waitFor({state:"hidden"});
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,2);
+});

@@ -1995,3 +1995,43 @@ for(const width of [320,1180])for(const mode of ["success","failure","return"])t
   assert.equal((await calls(p,"shared")).length,2);
   assert.ok((await p.evaluate(()=>fx.calls)).every(d=>["catalog","shared"].includes(d.action)));
 });
+
+test("Native member references · long duplicate IDs fit the nested short scrollport at 320x220 text=2",async t=>{
+ const p=await mount(t,320,220);
+ await p.evaluate(()=>{
+  fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{recipient:{type:"string",title:"Recipient","x-studio-picker":"member"}}};
+  fx.people=["001","002"].map(n=>({id:"education-curriculum-research-"+n,name:"Cristina Alexandra Fernández de la Vega",role:"Independent curriculum researcher",sector:"engineering"}));fx.open();
+ });
+ await text(p,"Check availability").click();const input=p.getByRole("combobox",{name:"Recipient"});await input.fill("cristina");
+ const list=p.getByRole("listbox"),options=list.getByRole("option");
+ await list.waitFor();assert.equal(await options.count(),2);
+ await p.locator(".ap-form").evaluate(el=>{
+  const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+  nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ const geometry=()=>options.evaluateAll(els=>els.map(el=>{
+  const r=el.getBoundingClientRect(),list=el.parentElement,b=list.getBoundingClientRect(),pane=el.closest(".ap-scroll").getBoundingClientRect();
+  const content=el.lastElementChild.firstChild,range=document.createRange();range.setStart(content,content.length-3);range.setEnd(content,content.length);const g=range.getBoundingClientRect();
+  return {id:el.dataset.member,rowBottom:r.bottom,textBottom:el.lastElementChild.getBoundingClientRect().bottom,glyphTop:g.top,glyphBottom:g.bottom,
+   listTop:b.top,listBottom:b.bottom,paneTop:pane.top,paneBottom:pane.bottom,scroll:list.scrollTop,max:list.scrollHeight-list.clientHeight,
+   hit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))};
+ }));
+ const readable=r=>r.hit&&r.glyphTop>=Math.max(0,r.listTop,r.paneTop)&&r.glyphBottom<=Math.min(220,r.listBottom,r.paneBottom);
+ await input.press("ArrowDown");assert.equal(await options.first().getAttribute("aria-selected"),"true");
+ for(let i=0;i<8&&!readable((await geometry())[0]);i++)await input.press("PageDown");
+ const first=await geometry();assert.ok(readable(first[0])&&first[0].textBottom<=first[0].rowBottom,JSON.stringify(first));
+ for(let i=0;i<8&&(await geometry())[0].scroll>6;i++)await input.press("PageUp");
+ const earlier=(await geometry())[0];assert.ok(earlier.scroll<=6&&!readable(earlier),JSON.stringify(earlier));
+ const b=await list.boundingBox(),delta=Math.ceil(earlier.glyphBottom-Math.min(220,earlier.listBottom,earlier.paneBottom)+3);
+ await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,delta);
+ await p.waitForFunction(y=>document.querySelector(".ap-member-options").scrollTop>y,earlier.scroll);
+ for(let i=0;i<20&&!readable((await geometry())[0]);i++)await p.waitForTimeout(25);
+ const wheeled=(await geometry())[0];assert.ok(readable(wheeled),JSON.stringify(wheeled));
+ assert.equal(await options.first().getAttribute("aria-selected"),"true");
+ await input.press("ArrowDown");assert.equal(await options.last().getAttribute("aria-selected"),"true");
+ for(let i=0;i<8&&!readable((await geometry())[1]);i++)await input.press("PageDown");
+ const second=await geometry();assert.ok(readable(second[1])&&second[1].textBottom<=second[1].rowBottom,JSON.stringify(second));
+ await input.press("Enter");await list.waitFor({state:"hidden"});assert.equal(await input.inputValue(),"education-curriculum-research-002");
+ assert.ok(await input.evaluate(async e=>e===document.activeElement&&(await import("/ui.js")).elementPlacement(e).full));
+ assert.deepEqual(await calls(p,"call"),[]);
+});

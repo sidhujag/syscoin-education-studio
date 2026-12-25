@@ -606,7 +606,12 @@ class Service:
                 or (op=="storyboard" and data.get("action") in ("approve","release"))):
             if not auth.validate(session, fresh=True):
                 return error(428, "You’re signed in. Confirm with Google for this change.")
-        return self.owner_action(op, data, member)
+        result = self.owner_action(op, data, member)
+        if op in ("media", "thread_files") and auth.validate(session) != user:
+            # A delayed private attachment read cannot disclose its original
+            # bytes or directory after the exact owner session is revoked.
+            return error(401, "Sign in to Studio.")
+        return result
 
 
 def cookie(out, name, value, ttl):

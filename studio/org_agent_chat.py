@@ -240,11 +240,20 @@ def _read(db, now, applicant, scope, data):
         items = [dict(group_id=r["id"],title=r["title"],revision=r["revision"],owner_visible=True,
                       admin=_admin(db,r["id"],applicant,scope)) for r in groups.values()]
         return dict(items=items[:20],before=items[19]["group_id"] if len(items)>20 else 0)
-    if action=="contacts" and set(data) in ({"action"},{"action","after"},{"action","after","grant"}):
+    if action=="contacts" and set(data) in ({"action"},{"action","after"},{"action","after","grant"},{"action","ids"}):
         from . import org_arrival_mail
-        contacts=org_arrival_mail._contacts(db,store.member(db,actor))
+        if "ids" in data:
+            from .agent_chat import contact_ids
+            ids=contact_ids(data["ids"])
+            contacts=org_arrival_mail._contact_view(org_arrival_mail._contact_roster(db,actor=actor,ids=ids),actor)
+        else:
+            ids=None
+            contacts=org_arrival_mail._contacts(db,store.member(db,actor))
         placed = org_coord_events.placements(db,contacts,scope,capture=True)
         items = org_arrival_mail._eligible_contacts(contacts,{key:scope.seat(key).grant for key in placed},actor)
+        if ids is not None:
+            items=[item for item in items if item["id"] in ids]
+            placed={key:placed[key] for key in ids if key in placed}
         preferences=org_arrival_mail._preference_states(db,applicant["identity"],placed)
         for item in items:
             if (state:=preferences.get(item["id"])) and state[0]!="normal":

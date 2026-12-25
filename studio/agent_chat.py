@@ -2,6 +2,17 @@
 from . import agent_arrival, agent_store
 
 INTERACTIVE_BODY = "Shared an interactive message."
+_CONTACT_LIMIT=32
+
+
+def contact_ids(ids):
+    if not isinstance(ids,list) or not 1<=len(ids)<=_CONTACT_LIMIT:
+        raise ValueError("Choose distinct exact contact IDs.")
+    keys=[agent_store.identifier(key) for key in ids]
+    if len(set(keys))!=len(keys):
+        raise ValueError("Choose distinct exact contact IDs.")
+    return sorted(keys)
+
 
 
 class Client(agent_arrival.Connection):
@@ -28,8 +39,12 @@ class Client(agent_arrival.Connection):
         """Read the current audience, revision and optional creator authority."""
         return self._call("get",group_id=group_id)
 
-    def contacts(self, *, after=None, grant=None):
-        """Current contacts; pass after='' to begin bounded, snapshot-pinned pages."""
+    def contacts(self, *, after=None, grant=None, ids=None):
+        """Current contacts: exact IDs or bounded, snapshot-pinned pages."""
+        if ids is not None:
+            if after is not None or grant is not None:
+                raise ValueError("Choose exact contacts or a contact page.")
+            return self._call("contacts",ids=contact_ids(ids))
         if after is None:
             if grant is not None:
                 raise ValueError("Choose the original contacts page.")

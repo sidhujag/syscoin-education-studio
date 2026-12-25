@@ -1068,3 +1068,36 @@ for(const [width,scale] of [
  assert.equal(await search.inputValue(),"");
  assert.ok(calls.every(c=>c.action==="catalog"),"Only existing synthetic catalog reads; never an operation or contact action");
 });
+
+for(const width of [320,1180])for(const scale of [1,2])test("Pass43 passive lesson detail · each paragraph keeps its own direction at "+width+" text="+scale,async t=>{
+  const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,340);
+  const body="English 123.\nעברית 12 פשוטה.\n  https://x.test";
+  const example="Example 45.\nעברית פשוטה.\n  Keep the spaces.";
+  state.knowledgeDetails={"report:7":{body,example,source:"Public educational topic"}};
+  await directory();await find();await pick("The first release").press("Enter");
+  const reading=panel.locator(".ap-content .ap-reading");
+  await reading.first().waitFor();assert.equal(await reading.count(),2);
+  if(scale===2)await reading.evaluateAll(nodes=>{
+    for(const el of nodes)el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important");
+  });
+  for(const [i,expected] of [body,example].entries()){
+    const measured=await reading.nth(i).evaluate(el=>{
+      const text=el.firstChild,lines=text.data.split("\n"),offset=lines[0].length+1;
+      const x=i=>{const r=document.createRange();r.setStart(text,i);r.setEnd(text,i+1);return r.getBoundingClientRect().x;};
+      const end=offset+lines[1].length-1;
+      const digit=lines[1].indexOf("12"),url=text.data.indexOf("https://");
+      const urlLtr=url<0||x(url)<x(text.data.length-1);
+      return {value:text.data,first:x(0),firstStop:x(lines[0].length-1),last:x(end-1),stop:x(end),
+        digits:digit<0||x(offset+digit)<x(offset+digit+1),urlLtr,whitespace:getComputedStyle(el).whiteSpace,
+        horizontal:el.scrollWidth<=el.clientWidth+1};
+    });
+    assert.equal(measured.value,expected);
+    assert.equal(measured.whitespace,"pre-wrap");
+    assert.ok(measured.first<measured.firstStop&&measured.stop<measured.last&&measured.digits&&measured.urlLtr&&measured.horizontal,JSON.stringify(measured));
+  }
+  assert.equal(await panel.locator("a").count(),0);
+  assert.equal(await button("Back").count(),1);
+  assert.equal(await panel.getByText("Topic · Public educational topic",{exact:true}).count(),1);
+  assert.deepEqual(calls.filter(d=>d.action==="knowledge"),[{action:"knowledge",key:"report:7"}]);
+  assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)),JSON.stringify(calls));
+});

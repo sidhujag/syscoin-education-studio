@@ -9401,6 +9401,71 @@ for(const width of [320,1180])test("Pass48 passive pending Refresh preserves del
   assert.equal(after.y,chosen.y);
   assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="learning").length,2);
 });
+
+for(const [width,height,mode,scale=2] of [[320,240,"owned"],[568,300,"owned"],[1180,300,"owned"],[320,240,"wheel"],[568,300,"wheel"],[320,240,"newer"],[320,240,"pointer"],[320,240,"no-motion"],[320,240,"owned",1],[320,240,"clipped"],[320,240,"return"],[320,240,"key"]])test("Pass48 passive Refresh first successful timestamp "+width+"x"+height+" "+mode+" text "+scale,async t=>{
+  const {p,user,posts,handlers,open,reads,config}=await portal(t,{width});
+  await pauseBeforeOpen(p,2);Object.assign(config,{independent:true,founder_pending:false,shared_work:{enabled:true,explicit:true}});
+  user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  handlers.learning=()=>({status:503,error:"Synthetic read unavailable"});
+  const roster=handlers.snapshot().members.map(person=>({...person,simulated:false,independent:true}));
+  const data={now,roster,actions:[],targets:[],grants:[],outcomes:[],studies:[],scope:"v1:"+"a".repeat(64)};
+  await p.setViewportSize({width,height});await p.emulateMedia({forcedColors:"active"});await open("/#activity");
+  const section=p.locator("#experiments"),outer=section.locator(":scope>summary"),refresh=section.getByRole("button",{name:"Refresh",exact:true});
+  const error=section.getByText("Could not refresh. Check your connection and try again.",{exact:true}),toolbar=section.locator(":scope>.buttons").first();
+  const failedRead=()=>p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="learning"&&r.status()===503);
+  const first=failedRead();await outer.focus();await p.keyboard.press("Enter");await first;await error.waitFor();await waitPassiveLearningRefresh(p);
+  await outer.focus();await p.keyboard.press("Enter");
+  await p.waitForFunction(()=>{const box=document.querySelector("#experiments");return !box.open&&box.querySelector(".learn-message").textContent==="";});
+  const second=failedRead();await outer.focus();await p.keyboard.press("Enter");await second;await error.waitFor();await waitPassiveLearningRefresh(p);
+  assert.equal(reads.filter(x=>x==="learning").length,2);
+  assert.equal(await toolbar.locator("small").textContent(),"");
+  await toolbar.evaluate((el,scale)=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+  await outer.focus();await p.keyboard.press("Tab");
+  assert.ok(await refresh.evaluate(e=>document.activeElement===e&&e.matches(":focus-visible")));
+  await refresh.evaluate((e,offset)=>{const r=e.getBoundingClientRect();scrollBy({top:r.bottom-(innerHeight-offset),behavior:"instant"});},mode==="clipped"?-15:scale===1?8:24);
+  const geometry=()=>refresh.evaluate(e=>{
+    const r=e.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(e);
+    const text=[...range.getClientRects()],visible=x=>x.width>0&&x.height>0&&x.top>=0&&x.bottom<=innerHeight&&x.left>=0&&x.right<=innerWidth,
+      hit=x=>e.contains(document.elementFromPoint((x.left+x.right)/2,(x.top+x.bottom)/2));
+    return {rect:r.toJSON(),focus:document.activeElement===e&&e.matches(":focus-visible"),active:document.activeElement===e,
+      full:visible(r)&&hit(r)&&text.every(x=>visible(x)&&hit(x)),scroll:scrollY,aria:e.getAttribute("aria-disabled"),disabled:e.disabled};
+  });
+  const before=await geometry();assert.ok(before.focus&&(mode==="clipped"?!before.full:before.full),JSON.stringify(before));
+  const started=Promise.withResolvers(),late=Promise.withResolvers();let count=0;
+  handlers.learning=()=>{count++;started.resolve();return late.promise;};t.after(()=>late.resolve(data));
+  if(mode==="pointer"){
+    await outer.focus();await refresh.evaluate(e=>{const r=e.getBoundingClientRect();scrollBy({top:r.bottom-(innerHeight-24),behavior:"instant"});});
+    const at=await refresh.boundingBox();await p.touchscreen.tap(at.x+at.width/2,at.y+at.height/2);
+  }else await p.keyboard.press("Enter");
+  await started.promise;
+  if(mode!=="pointer"){
+    const pending=await geometry();assert.ok(pending.focus&&(mode==="clipped"?!pending.full:pending.full)&&pending.aria==="true",JSON.stringify(pending));
+    assert.equal(pending.scroll,before.scroll);
+  }else assert.ok(await refresh.evaluate(e=>e.disabled&&!e.hasAttribute("aria-disabled")));
+  if(["wheel","return","key"].includes(mode)){
+    await p.mouse.move(width/2,height/2);
+    if(mode==="key")await p.keyboard.press("ArrowDown");
+    else await p.mouse.wheel(0,-8);
+    await p.waitForFunction(({y,key})=>key?scrollY>y:scrollY<y,{y:before.scroll,key:mode==="key"});await p.waitForTimeout(120);
+    const moved=await geometry();assert.ok(moved.focus&&moved.full&&moved.scroll!==before.scroll,JSON.stringify(moved));
+    if(mode==="return"){
+      await p.mouse.wheel(0,8);await p.waitForFunction(y=>scrollY===y,before.scroll);await p.waitForTimeout(120);
+    }
+  }else if(mode==="newer")await outer.focus();
+  else if(mode==="no-motion")await p.keyboard.press("ArrowRight");
+  const chosen=await geometry();if(mode==="no-motion")assert.equal(chosen.scroll,before.scroll);
+  late.resolve(data);await section.getByText(/^No experiments or outcomes yet\./).waitFor();await waitPassiveLearningRefresh(p);
+  const final=await geometry();assert.ok(!final.aria&&!final.disabled,JSON.stringify(final));
+  if(["owned","no-motion"].includes(mode)){
+    assert.ok(final.focus&&final.full,JSON.stringify({before,chosen,final}));
+    if(width===1180)assert.equal(final.scroll,chosen.scroll);
+  }else if(["wheel","return","key","clipped"].includes(mode)){
+    assert.ok(final.focus,JSON.stringify(final));assert.equal(final.scroll,chosen.scroll,JSON.stringify({chosen,final}));
+    if(mode==="return")assert.equal(chosen.scroll,before.scroll);
+  }else if(mode==="newer")assert.ok(await outer.evaluate(e=>document.activeElement===e));
+  else {assert.equal(final.active,false);assert.equal(final.scroll,chosen.scroll);}
+  assert.equal(count,1);assert.equal(reads.filter(x=>x==="learning").length,3);assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])test("Pass16 passive Learning · retain expanded evidence when read-only snapshot refreshes at "+width,async t=>{
   const {p,inspect,posts,data,handlers,reads}=await learningPage(t,width,"activity");
   await inspect("Faster first transfer");await inspect("Saved method");

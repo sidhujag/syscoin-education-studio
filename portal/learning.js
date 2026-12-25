@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress, button, facts, elementPlacement, localTimestamp as date } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts, elementPlacement, watchReaderScroll, localTimestamp as date } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -1007,6 +1007,11 @@ function section(box,draw,{api,expires,members,owner,ask}){
       keyboardRead=reader;
       refresh.addEventListener("blur",leaveReader,{once:true});
     }
+    const readerVisible=reader&&elementPlacement(refresh)?.full,readerX=scrollX,readerY=scrollY;
+    const readerScroll=reader?watchReaderScroll({events:document,scrollEvents:window,
+      focused:()=>keyboardRead===reader&&document.activeElement===refresh?refresh:null,
+      position:()=>scrollY,limit:()=>Math.max(0,document.documentElement.scrollHeight-innerHeight)}):null;
+    let revealReader=false;
     loading=true;
     const progress=access&&action?accessProgress(action,true,"Loading…","Still loading access…"):null;
     controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
@@ -1015,7 +1020,12 @@ function section(box,draw,{api,expires,members,owner,ask}){
       const data=await api("learning");
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      rememberMotion();progress?.beforeApply();show(data,null,scrollOwner);
+      rememberMotion();progress?.beforeApply();
+      // A first successful timestamp can wrap the toolbar and move the
+      // still-owned button out of view. Capture ownership before that layout.
+      revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
+        !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&elementPlacement(refresh)?.full;
+      show(data,null,scrollOwner);
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.
       clearMessage=!!progress&&!pending;
@@ -1025,9 +1035,19 @@ function section(box,draw,{api,expires,members,owner,ask}){
       progress?.beforeApply();stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
-      scrollGuard.abort();
+      scrollGuard.abort();readerScroll?.close();
       if(seq===serial){
+        const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
         loading=false;leaveReader();controls();progress?.finish(refresh);
+        if(reveal&&here()&&document.activeElement===refresh){
+          const place=elementPlacement(refresh),r=place?.rect;
+          if(r&&(!place.full||r.top<0||r.bottom>innerHeight||r.left<0||r.right>innerWidth)){
+            refresh.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+            const next=refresh.getBoundingClientRect();
+            const delta=next.top<0?Math.floor(next.top):next.bottom>innerHeight?Math.ceil(next.bottom-innerHeight):0;
+            if(delta&&Math.abs(delta)<=1&&next.height<=innerHeight)scrollBy({top:delta,behavior:"instant"});
+          }
+        }
         if(clearMessage&&message.firstChild===progress.placeholder){
           // A newer deliberate focus on the status itself still needs a
           // safe launcher when that particular status is about to disappear.

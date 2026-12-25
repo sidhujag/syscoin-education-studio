@@ -1976,3 +1976,22 @@ for(const width of [320,1180])test("Independent passive Shared app metadata · r
   assert.equal((await calls(p,"shared")).length,2);
   assert.ok((await p.evaluate(()=>fx.calls)).every(d=>["catalog","shared"].includes(d.action)));
 });
+
+for(const width of [320,1180])for(const mode of ["success","failure","return"])test("Independent passive Shared app metadata · first blur abandons parked Retry at "+width+" "+mode,async t=>{
+  const p=await mount(t,width,680);
+  await p.evaluate(()=>{fx.hook=d=>{if(d.action==="shared")throw Error("Unavailable");};fx.panel.open();});
+  await click(p,"Shared");const retry=button(p,"Try again");await retry.waitFor();
+  await p.evaluate(()=>{fx.hook=d=>d.action==="shared"?new Promise((resolve,reject)=>{fx.finishShared=resolve;fx.failShared=reject;}):undefined;});
+  await retry.focus();await p.keyboard.press("Enter");await p.waitForFunction(()=>!!fx.finishShared);
+  const parked=await p.locator('[role="status"]:focus').elementHandle();assert.ok(parked);
+  await text(p,"Shared in this chat · Studio").click();
+  assert.equal(await p.evaluate(()=>document.activeElement.tagName),"BODY");
+  if(mode==="return"){await parked.evaluate(el=>el.focus({preventScroll:true}));assert.ok(await parked.evaluate(el=>el===document.activeElement));}
+  await p.evaluate(mode=>mode==="failure"?fx.failShared(Error("Unavailable")):
+    fx.finishShared({items:[{event:8,mode:"snapshot",name:"Local report",summary:"Recovered summary",author:"Reader",audience:"Team"}],next:null}),mode);
+  if(mode==="failure")await retry.waitFor();else await text(p,"Recovered summary").waitFor();
+  if(mode==="return")assert.ok(await parked.evaluate(el=>el===document.activeElement||document.activeElement===document.body&&!el.getClientRects().length),await p.evaluate(()=>document.activeElement.outerHTML.slice(0,150)));
+  else assert.equal(await p.evaluate(()=>document.activeElement.tagName),"BODY");
+  assert.equal((await calls(p,"shared")).length,2);
+  assert.ok((await p.evaluate(()=>fx.calls)).every(d=>["catalog","shared"].includes(d.action)));
+});

@@ -1120,8 +1120,9 @@ export function createApps(host){
       if(!notice.textContent)notice.textContent="Loading…";
       notice.tabIndex=-1;notice.focus({preventScroll:true});
       if(document.activeElement!==notice)return load(append);
-      document.addEventListener("focusin",e=>{if(e.target!==notice&&e.target!==document.body)park.moved=true;},
-        {signal:park.guard.signal});
+      // Losing the actual parked control releases ownership, even when the
+      // reader clicks non-focusable copy or deliberately returns later.
+      notice.addEventListener("blur",()=>{park.moved=true;},{once:true,signal:park.guard.signal});
       body.addEventListener("wheel",()=>{park.reveal=false;},{signal:park.guard.signal});
       return load(append,park);
     }

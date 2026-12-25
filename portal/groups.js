@@ -157,10 +157,26 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     };
   }
   function count(){
-    const ids=new Set(selected),queue=Array.from(expanded),visited=new Set(expanded);
+    const inherited=new Set(),queue=Array.from(expanded),visited=new Set(expanded);
     for(const key of queue)for(const id of reports.get(key)||[]){
-      ids.add(id);
+      inherited.add(id);
       if(!visited.has(id)){visited.add(id);queue.push(id);}
+    }
+    const ids=new Set([...selected,...inherited]);
+    // Whole-team selection is additive. A report cannot be excluded
+    // individually while its ancestor's whole team is selected.
+    for(const row of $("group-people").querySelectorAll("[data-member]")){
+      const id=row.dataset.member,viaTeam=inherited.has(id),[pick,team]=row.querySelectorAll("input");
+      let note=row.querySelector(".group-inherited");
+      if(viaTeam&&!note){
+        note=node("small","group-inherited","Selected by Whole team");
+        note.id="group-inherited-"+id;row.querySelector(".copy").append(note);
+      }else if(!viaTeam)note?.remove();
+      for(const [input,checked] of [[pick,ids.has(id)],[team,viaTeam||expanded.has(id)]])if(input){
+        input.checked=checked;input.disabled=saving||viaTeam;
+        if(viaTeam)input.setAttribute("aria-describedby",note.id);
+        else input.removeAttribute("aria-describedby");
+      }
     }
     const n=Array.from(ids).filter(id=>mode==="create"||group.members.includes(id)===(mode==="remove")).length;
     const create=mode==="create";
@@ -175,6 +191,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     const labels=memberDisambiguators(people);
     const content=peopleShown.slice(0,100).map(p=>{
       const row=node("div","contact"),label=node("label"),pick=node("input"),copy=node("span","copy");
+      row.dataset.member=p.id;
       pick.type="checkbox";pick.checked=selected.has(p.id);
       const detail=labels.get(p.id),current=group?.members.includes(p.id);
       pick.ariaLabel=[p.name,detail].filter(Boolean).join(", ");

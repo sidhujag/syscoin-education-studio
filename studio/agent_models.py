@@ -7,6 +7,7 @@ import json
 import math
 import re
 from time import monotonic
+from unicodedata import category
 
 from . import model, text_rules
 
@@ -14,10 +15,28 @@ from . import model, text_rules
 LOCAL = ("local:extractive", "bm25:passages")
 EFFORTS = ("low", "medium", "high", "xhigh")
 _WORD = re.compile(r"[\w]+(?:[.-]\w+)*", re.UNICODE)
+_NON_ASCII = re.compile(r"[^\x00-\x7f]")
 
 
 def _words(line):
-    return _WORD.findall(text_rules.canonical_casefold(line))
+    line = text_rules.canonical_casefold(line)
+    if line.isascii():
+        return _WORD.findall(line)
+    # Python's \w excludes combining marks, even when NFC cannot compose
+    # them. Keep attached marks in their words without altering punctuation
+    # or the exact source spans selected by the existing word pattern.
+    masked = None
+    for hit in _NON_ASCII.finditer(line):
+        i = hit.start()
+        if i and category(hit[0]).startswith("M"):
+            previous = masked[i-1] if masked is not None else line[i-1]
+            if previous.isalnum() or previous == "_":
+                if masked is None:
+                    masked = list(line)
+                masked[i] = "_"
+    if masked is not None:
+        return [line[m.start():m.end()] for m in _WORD.finditer("".join(masked))]
+    return _WORD.findall(line)
 
 
 def _rank(route, prompt, effort):

@@ -256,7 +256,13 @@ def _best(rows, vector, limit):
     threshold = _threshold(model)
     def candidates():
         for ident,part,blob in rows:
-            score = _similarity(raw,blob)
+            try:
+                score = _similarity(raw,blob)
+            except (TypeError, ValueError, OverflowError):
+                # The optional derived cache may contain malformed eligible
+                # rows as well as excluded ones. Ignore only that unusable
+                # window; it must not suppress another valid document.
+                continue
             if score >= threshold:
                 yield score,ident,part
     matches = {}

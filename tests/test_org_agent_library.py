@@ -249,6 +249,28 @@ class Library(TestCase):
             self.assertEqual(list(library._notes(db, self.actor, "glacier", vector,
                                                  4, ids=[malformed])), [])
 
+    def test_malformed_eligible_vectors_do_not_poison_valid_public_semantic_hits(self):
+        from struct import pack
+        vector=("fixture-corrupt-eligible",pack("=ff",1,0))
+        with self.p.db() as db:
+            valid=self.note(db,"The public package passed.",title="Build evidence",source="Build log")
+            numeric=self.note(db,"A public cache note.",title="Cache review",source="Build log")
+            string=self.note(db,"Another public cache note.",title="Cache inspection",source="Build log")
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
+                           [(valid,"0",*vector),(numeric,"0",vector[0],47),
+                            (string,"0",vector[0],"notbytes")])
+        with store.database(self.p.path) as db, self.assertLogs(org_semantic.LOG):
+            rows=list(library._notes(db,self.actor,"glacier",vector,4,ids=[valid,numeric,string]))
+            self.assertEqual([row["id"] for row in rows],[valid])
+            # Derived cache damage must not hide an otherwise safe lexical hit.
+            rows=list(library._notes(db,self.actor,"Cache review",vector,4,ids=[valid,numeric,string]))
+            self.assertEqual(rows[0]["id"],numeric)
+            self.assertIn(valid,{row["id"] for row in rows})
+        reader=self.f.bob
+        args=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Check the public package.")
+        with patch.object(self.p.service.swarm.org_index,"query",return_value=vector),self.assertLogs(org_semantic.LOG):
+            self.assertEqual([row["id"] for row in reader.knowledge(query="glacier",**args)["notes"]],[valid])
+
     def test_only_live_studio_methods_with_current_evidence_no_artifacts(self):
         ref = self.tool()
         self.tool(target=self.t.post(self.f.ada, need(audience="team")), title="Team compiler")

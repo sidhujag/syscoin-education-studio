@@ -123,6 +123,42 @@ class Library(TestCase):
         self.assertFalse(self.page("opaqueMarker")["notes"])
         self.assertFalse(reader.knowledge(query="opaqueMarker", ids=[masked], **scope)["notes"])
 
+    def test_public_projection_is_the_only_source_of_note_search_rank_and_terms(self):
+        from struct import pack
+        with self.p.db() as db:
+            # The omitted URL itself must not become a hit just because the
+            # renderer introduced the same synthetic placeholder word.
+            masked=self.note(db,"Read https://docs.example.org/input?code=omitted instead.",
+                             title="Assembly",source="Build log")
+            old=self.note(db,"Older compiler reference.",source="https://intranet.local/onyxMarker")
+            new=self.note(db,"Newer compiler reference.",source="https://intranet.local/cobaltMarker")
+            ordinary=self.note(db,"A link was omitted deliberately.",title="Build notes",source="Build log")
+            # Semantic search is safe for an unchanged title/body, but not
+            # for a vector indexed from an omitted URL embedded in its text.
+            vector=("fixture-projection",pack("=ff",1,0))
+            semantic=self.note(db,"A public test passed.",title="Inspection",source="https://intranet.local/private")
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,'0',?,?)",
+                           [(ident,*vector) for ident in (masked,semantic)])
+        reader=self.f.bob
+        args=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Review build versions.")
+        def check(query,expected,**kwargs):
+            self.assertEqual([n["id"] for n in self.page(query,**kwargs)["notes"]],expected)
+            if not kwargs:
+                self.assertEqual([n["id"] for n in reader.knowledge(query=query,**args)["notes"]],expected)
+        check("omitted",[ordinary])
+        check("onyxMarker",[])
+        check("cobaltMarker",[])
+        for query in ("Compiler unrelatedMarker","Compiler onyxMarker","Compiler cobaltMarker"):
+            check(query,[new,old])
+        check("shoreline",[semantic],vector=vector)
+        with patch.object(self.p.service.swarm.org_index,"query",return_value=vector):
+            self.assertEqual(reader.knowledge(query="shoreline",**args)["notes"],self.page("shoreline",vector=vector)["notes"])
+        check("Inspection",[semantic])
+        for ident in (masked,old,new,semantic):
+            exact=self.page(f"knowledge:{ident}")["notes"]
+            self.assertEqual(reader.knowledge(query=f"knowledge:{ident}",**args)["notes"],exact)
+            self.assertEqual(reader.knowledge(query="",ids=[ident],**args)["notes"],exact)
+
     def test_only_live_studio_methods_with_current_evidence_no_artifacts(self):
         ref = self.tool()
         self.tool(target=self.t.post(self.f.ada, need(audience="team")), title="Team compiler")

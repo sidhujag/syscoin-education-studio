@@ -1,5 +1,5 @@
 """Current Studio references for a placed independent member. No tool or artifact access."""
-from heapq import nlargest
+from heapq import heappush, heappushpop
 from itertools import islice, zip_longest
 import re
 import unicodedata
@@ -146,53 +146,92 @@ def matching_guides(db, now, actor, scope, grants, query, limit, vector):
                                  project=lambda rows: _guides(scope, rows))
 
 
-def _note_hit(row, topic, terms):
-    item = _item(row, _NOTE)
-    # The underlying index is also used in the private owner workspace and
-    # contains original text. Do not match a hidden URL or title through an
-    # otherwise publishable row. An unchanged title/body can still supply a
-    # genuine semantic hit when only its source link was redacted.
-    if not item or not topic or all(item[k] == row[k] for k in ("title", "body", "source")):
-        return item
-    if title_key(item["title"]) == topic:
-        return item
-    if "match_offset" in row and all(item[k] == row[k] for k in ("title", "body")):
-        return item
-    visible = {term for k in ("title", "body", "source") for term in knowledge._terms(item[k], index=True)}
-    visible.update(related for term in tuple(visible) for related in knowledge._RELATED.get(term, ()))
-    if terms.intersection(visible):
-        return item
+def _search_field(text):
+    # The renderer's omitted-link label is not authored searchable content.
+    # A separator also prevents concepts on opposite sides of a redaction
+    # from joining into a new phrase that was never present in the source.
+    def link(match):
+        public = _public(match)
+        return "\0" if public == "[link omitted]" else public
+    return _LINK.sub(link, text)
+
+
+def _projected_terms(text, *, index=False):
+    for part in text.split("\0"):
+        yield from knowledge._terms(part, index=index)
 
 
 def _notes(db, actor, query, vector, limit, *, ids=None):
-    sector = store.member(db, actor)["sector"]
-    topic = title_key(query)
+    # The private owner's term index contains original (possibly omitted)
+    # links. Even using it only for ordering lets hidden words change which
+    # public record appears first. Rank the screened projection instead.
+    scope, args = public_notes(db, actor=actor)
+    active = f"n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {scope}"
+    if ids is not None:
+        active += " AND n.id IN (SELECT value FROM json_each(?))"
+        args = (*args, encode(ids))
+    columns = ",".join("n." + key for key in _NOTE)
+    rows = db.execute(f"SELECT {columns} FROM org_notes n WHERE {active} ORDER BY n.created_at DESC,n.id DESC", args)
+    if not query.strip():
+        # Browsing does not require a ranking pass or an embedding lookup.
+        for row in rows:
+            if item := _item(row, _NOTE):
+                yield item
+        return
+
+    topic = title_key(query[:knowledge.MAX_QUERY])
     terms = set(islice(dict.fromkeys(knowledge._terms(query[:knowledge.MAX_QUERY])), knowledge.MAX_TERMS))
     if len(terms) > 1:
         terms.discard("Syscoin")
+    count = limit + 1
+    by_title, by_score = [], []
+    hybrid = False
 
-    def search(selected=None):
-        return knowledge.search(db, query, only_scope="shared", member_id=actor, sector=sector,
-                                limit=knowledge.MAX_RESULTS, vector=vector, ids=selected, rank_titles=True)
+    def keep(heap, entry):
+        if len(heap) < count:
+            heappush(heap, entry)
+        else:
+            heappushpop(heap, entry)
 
-    rows = search(ids)
-    for row in rows:
-        if item := _note_hit(row, topic, terms):
-            yield item
-    if ids is not None or len(rows) < knowledge.MAX_RESULTS:
+    # Only a vector computed from unchanged public title/body is eligible.
+    # Batch these exact IDs before vector ranking so private and redacted
+    # near-neighbors cannot exhaust the semantic shortlist. Keep the top
+    # page plus one lookahead in bounded heaps rather than all note bodies.
+    from . import org_semantic
+    while batch := list(islice(rows, knowledge.MAX_RESULTS)):
+        items = [(row, item) for row in batch if (item := _item(row, _NOTE))]
+        eligible = [item["id"] for row, item in items
+                    if all(item[k] == row[k] for k in ("title", "body"))]
+        similar = (org_semantic.notes(db, "n.id IN (SELECT value FROM json_each(?))",
+                                      (encode(eligible),), vector, len(eligible)) if vector and eligible else {})
+        hybrid |= bool(similar)
+        for row, item in items:
+            fields = [item[k] if item[k] == row[k] else _search_field(row[k])
+                      for k in ("title", "body", "source")]
+            exact = bool(topic and title_key(fields[0].replace("\0", " ")) == topic)
+            weights = knowledge._weights(*fields, terms=_projected_terms) if terms else {}
+            score = sum(weights.get(term, 0) for term in terms)
+            semantic = similar.get(item["id"])
+            if not (exact or score or semantic):
+                continue
+            if score or semantic:
+                score += 2 if item["kind"] == "core" else int(item["kind"] == "lesson")
+            if semantic:
+                score += round(26 * semantic[0])
+            created, ident = item["created_at"], item["id"]
+            keep(by_title, (exact, score, created, ident, item))
+            if vector:
+                keep(by_score, (score, created, ident, exact, item))
+    if not hybrid:
+        yield from (entry[-1] for entry in sorted(by_title, reverse=True))
         return
-    # The first shortlist can consist entirely of ineligible text. Only on
-    # exhausting it, rank the remaining shared IDs under the same search rules.
-    seen = {r["id"] for r in rows}
-    remaining = (key for key, in db.execute("""SELECT id FROM org_notes WHERE shared=1
-        AND withdrawn_at IS NULL AND superseded_by IS NULL""") if key not in seen)
-    def extra():
-        while batch := list(islice(remaining, knowledge.MAX_RESULTS)):
-            for row in search(batch):
-                if item := _note_hit(row, topic, terms):
-                    yield bool(topic and title_key(item["title"]) == topic), row["score"], row["created_at"], row["id"], item
-    for entry in nlargest(limit + 1, extra()):
-        yield entry[-1]
+    # Preserve the ordinary hybrid contract: the best exact title is first,
+    # with all remaining hits ranked by visible concept/semantic score.
+    ordered = [entry[-1] for entry in sorted(by_score, reverse=True)]
+    if by_title and (best := max(by_title))[0]:
+        exact = best[-1]
+        ordered = [exact] + [item for item in ordered if item["id"] != exact["id"]]
+    yield from ordered[:count]
 
 
 def _board(scope, grants, query, *, reference=None, author=None):

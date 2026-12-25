@@ -91,18 +91,24 @@ def _messages(db, now, thread, before, query):
         restrictions += " AND l.thread=:thread AND l.event_id<:before"
         args.update(thread=thread,before=before or 2**63-1)
     names, rooms = {}, {}
+    room_query = title_query = None
     def name_of(member):
         if member not in names:
             row = db.execute("SELECT name FROM org_members WHERE id=?",(member,)).fetchone()
             names[member] = row[0] if row else None
         return names[member]
     def room_for(key):
+        nonlocal room_query, title_query
         if key not in rooms:
-            row = (db.execute("SELECT id,title,title AS original,created_at FROM org_chat_groups g WHERE g.id=?"
-                   +org_chat_cleanup.exclude_closed(db,"g.id"),(key,)).fetchone() if 0<key<2**63 else None)
+            if room_query is None:
+                room_query = ("SELECT id,title,title AS original,created_at FROM org_chat_groups g WHERE g.id=?"
+                              +org_chat_cleanup.exclude_closed(db,"g.id"))
+            row = db.execute(room_query,(key,)).fetchone() if 0<key<2**63 else None
             rooms[key] = dict(row) if row else None
             if rooms[key]:
-                org_group_sources.mask(db,{key:rooms[key]})
+                if title_query is None:
+                    title_query = org_group_sources._link_query(db)
+                org_group_sources.mask(db,{key:rooms[key]},query=title_query)
         return rooms[key]
     seen, stays = set(), {}
     sql = """SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread

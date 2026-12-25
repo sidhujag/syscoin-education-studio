@@ -80,6 +80,48 @@ class Scale:
         with self.assertRaises(ValueError):
             f.cam.work.conversations(thread=pair)
 
+    def test_current_room_lookup_reuses_invariant_title_and_closed_checks(self):
+        from tests import historical_session_fixture
+        f = self.f
+        a,b = (f.ids[n] for n in ("Ada","Bob"))
+        def create(start, count):
+            with f.team.db() as db:
+                for i in range(start,start+count):
+                    room = org_chat.change(db,f.team.now,dict(action="create_group",title=f"Review room {i}",
+                                           members=[a,b]))["group_id"]
+                    org_chat.post(db,f.team.now,dict(group_id=room,revision=1,body=f"Packaging pending review {i}."))
+        create(0,8)
+        initial,work = self.read()
+        empty,miss = self.read(query="not present phrase")
+        self.assertEqual(f.lead.work.conversations(),initial)
+        self.assertEqual(f.lead.work.conversations(query="not present phrase"),empty)
+        self.assertLessEqual(work,160)
+        self.assertLessEqual(miss,160)
+        create(8,92)
+        current,work = self.read()
+        empty,miss = self.read(query="not present phrase")
+        self.assertEqual(f.lead.work.conversations(),current)
+        self.assertEqual(f.lead.work.conversations(query="not present phrase"),empty)
+        self.assertLessEqual(work,175)
+        self.assertLessEqual(miss,980)
+        # Historic title-source tables, if installed, still resolve live
+        # exact title and held-source state for each selected room.
+        with f.team.db() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone():
+                historical_session_fixture.install(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS org_review_events(
+                event INTEGER REFERENCES org_events(id),job INTEGER REFERENCES org_sessions(id),
+                source INTEGER NOT NULL REFERENCES org_notes(id),PRIMARY KEY(event,job)) WITHOUT ROWID""")
+            db.execute("""CREATE TABLE IF NOT EXISTS org_group_titles(
+                room INTEGER REFERENCES org_chat_groups(id),event INTEGER NOT NULL,job INTEGER NOT NULL,
+                PRIMARY KEY(room,job),FOREIGN KEY(event,job) REFERENCES org_review_events(event,job)) WITHOUT ROWID""")
+        after,work = self.read()
+        absent,miss = self.read(query="not present phrase")
+        self.assertEqual(after,current)
+        self.assertEqual(absent,empty)
+        self.assertLessEqual(work,210)
+        self.assertLessEqual(miss,1140)
+
     def test_short_index_seeks_exact_eligible_heads(self):
         f = self.f
         a,b,c,d = (f.ids[n] for n in ("Ada","Bob","Cam","Dan"))

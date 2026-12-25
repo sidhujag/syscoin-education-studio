@@ -20,19 +20,28 @@ def bind(db,context,post,mail):
             (room,event,store.compact(sorted(heading))))
 
 
-def _links(db,ids):
-    if not ids or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_group_titles'").fetchone():
-        return
-    yield from db.execute(f"""SELECT t.room,t.job,g.title,{review.source_missing(db)}
+def _link_query(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_group_titles'").fetchone():
+        return ""
+    return f"""SELECT t.room,t.job,g.title,{review.source_missing(db)}
         FROM org_group_titles t JOIN org_review_events l USING(event,job)
         JOIN org_chat_groups g ON g.id=t.room
-        WHERE t.room IN (SELECT value FROM json_each(?))""",(store.compact(sorted(ids)),))
+        WHERE t.room IN (SELECT value FROM json_each(?))"""
 
 
-def mask(db,rooms):
+def _links(db,ids,*,query=None):
+    if not ids:
+        return
+    if query is None:
+        query = _link_query(db)
+    if query:
+        yield from db.execute(query,(store.compact(sorted(ids)),))
+
+
+def mask(db,rooms,*,query=None):
     """Hide only a stale heading. Track links to the actual text shown on this turn."""
     shown=set()
-    for room,job,title,held in _links(db,rooms):
+    for room,job,title,held in _links(db,rooms,query=query):
         if held:
             rooms[room]["title"]=f"Group #{room} · source on hold"
         else:

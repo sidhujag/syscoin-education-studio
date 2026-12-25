@@ -35,6 +35,11 @@ class Agent:
         agent_store.restore(path, archive)
         return cls(path)
 
+    def _requested(self,db,message):
+        if message["action"]=="chat" and message["data"].get("action")=="preference":
+            from . import agent_messages
+            agent_messages.preference_intent(db,message["data"])
+
     def _acknowledged(self, db, message, reply):
         """Commit the reference worker's optional local effects with its signed receipt."""
         action, data = message["action"], message["data"]
@@ -42,9 +47,14 @@ class Agent:
                 action == "deliver" or "checksum" in data):
             from . import agent_mail_outbox
             agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"])
-        if reply["state"]=="placed" and (action=="post" or action=="chat" and data.get("action") in ("post","receipt")):
+        if reply["state"]=="placed" and (action=="post" or action=="chat" and data.get("action") in ("post","receipt","preference","contacts")):
             from . import agent_messages
-            agent_messages.observe_post(db,message["reference"],data,reply["result"],channel=action=="chat")
+            if action=="post" or data.get("action") in ("post","receipt"):
+                agent_messages.observe_post(db,message["reference"],data,reply["result"],channel=action=="chat")
+            if action=="chat" and data.get("action") in ("preference","receipt"):
+                agent_messages.observe_preference(db,message["reference"],data,reply["result"])
+            if action=="chat" and data.get("action")=="contacts":
+                agent_messages.observe_contact_preferences(db,message["reference"],reply["result"])
         if (action=="voice" and data.get("enabled") is False and reply["state"]=="placed"
                 and reply["result"].get("enabled") is False):
             from . import agent_live

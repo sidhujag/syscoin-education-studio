@@ -39,12 +39,12 @@ def _remember(db, reference, messages):
         ((reference, item["id"], item["source"]) for item in messages))
 
 
-def deliver(agent, event, body, transport, *, source=None, supersedes=None, delivery=None):
+def deliver(agent, event, body, transport, *, source=None, supersedes=None, delivery=None, attachment=None):
     """Reply to one event or acknowledge an eligible delivery without posting."""
     with agent.store() as db:
         row = None
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_incoming'").fetchone():
-            row = db.execute("""SELECT arrival_incoming.*,workspace FROM arrival_incoming
+            row = db.execute("""SELECT arrival_incoming.*,workspace,member FROM arrival_incoming
                 JOIN arrival_link USING(reference) WHERE event=?""", (event,)).fetchone()
         if not row:
             raise ValueError("Check current messages before replying.")
@@ -61,6 +61,12 @@ def deliver(agent, event, body, transport, *, source=None, supersedes=None, deli
         data["supersedes"]=supersedes
     if delivery is not None:
         data["delivery"]=delivery
+    if attachment is not None:
+        from . import client_cards
+        if body!=client_cards.BODY or supersedes is not None or delivery is not None:
+            raise ValueError("Choose a read-only card instead of a separate text or audience change.")
+        client_cards.read_only(attachment,row["member"],0)
+        data["attachment"]=attachment
     return agent_arrival.call(agent, "deliver", data, agent_arrival._bound(transport, row))
 
 

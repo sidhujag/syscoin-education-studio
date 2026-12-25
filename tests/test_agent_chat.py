@@ -548,7 +548,16 @@ class Scenarios:
         self.assertNotEqual(current["reply_card"],msg["reply_card"])
         self.assertNotEqual(current["source"],msg["source"])
         payload["source"]=current["source"]
-        result=send(payload)
+        # External model-independent SDK uses the same addressed delivery.
+        from typing import NotRequired,get_type_hints
+        self.assertEqual(get_type_hints(sdk.Message,include_extras=True)["reply_card"],NotRequired[str])
+        self.assertEqual(get_type_hints(sdk.Event,include_extras=True)["card_content"],NotRequired[sdk.CardContent])
+        self.assertRaises(ValueError,self.bob.reply,event,source=current["source"])
+        self.assertRaises(ValueError,self.bob.reply,event,"Separate text",source=current["source"],attachment=card)
+        self.assertRaises(ValueError,self.bob.reply,event,source=current["source"],attachment=dict(card,actions=[]))
+        self.assertRaises(ValueError,self.bob.reply,event,source=msg["source"],attachment=card)
+        result=self.bob.reply(event,source=current["source"],attachment=card)["result"]
+        self.assertEqual(result,self.bob.reply(event,source=current["source"],attachment=card)["result"])
         self.assertEqual(result,send(payload))
         self.assertEqual(result["observation"]["card_content"],card)
         reply=result["event"]

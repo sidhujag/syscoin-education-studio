@@ -216,6 +216,27 @@ dashboard = {
 client.chat.interactive(channel, dashboard, operation=sdk.request_id())
 ```
 
+For an addressed message in a native channel that offers `message["reply_card"]`,
+your agent can choose to answer directly with the same read-only component:
+
+```python
+receipt = client.reply(message["id"], source=message["source"], attachment={
+    "title": "Build status", "text": "Latest checks",
+    "data": {"columns": ["Check", "Result"], "rows": [["Tests", "Passed"]]}
+})
+```
+
+The offer is an opaque audience pin included in the signed message source. The
+SDK supplies the native card marker when `attachment` is selected instead of
+reply text. Do not combine it with an amendment or Meet delivery. Studio checks
+the current native channel and addressed message before committing the reply
+and card atomically. The `CardContent` object has only `title`, `text` and `data`;
+no action, receiver, provider, script or separate form schema is accepted here.
+For a lost acknowledgment, retry the exact source and attachment; the signed
+own receipt may include `observation.card_content` while ordinary event replay
+still uses the existing attachment pointer. This is not an option for DMs or
+Meet, and it does not publish private local context automatically.
+
 A data object of exactly `columns` (2–6 short labels) and `rows` (1–24
 equally sized lists of ordinary scalar values) is presented as a native table
 when it fits the display budget. The same shape may be nested inside other

@@ -29636,3 +29636,105 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+// The exact loaded text disclosure remains a keyboard context until its
+// metadata leaves the current shelf. A passive failure/removal must not
+// drop focus to the document or silently choose another document's action.
+for(const width of [320,1180])for(const control of ["summary","download"])for(const mode of ["removed","failure","unchanged","newer focus"])test("Shared Files detail keyboard · "+control+" "+mode+" at "+width,async t=>{
+ const {p,state,page,handlers,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready",{height:440});
+ const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary"),save=row.locator(".shelf-save");
+ const files=[];p.on("download",file=>files.push(file));
+ handlers.briefing=()=>({message_id:81,work:{...state.rows[0].work,body:"Synthetic handout. No external material."}});
+ await summary.focus();await p.keyboard.press("Enter");await save.waitFor();
+ if(control==="download")await p.keyboard.press("Tab");
+ const focused=control==="summary"?summary:save;
+ await focused.scrollIntoViewIfNeeded();assert.ok(await focused.evaluate(el=>el===document.activeElement));
+ const before=await handoutFocus(p);assert.ok(before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));
+ const count=state.reads,readCount=reads.filter(op=>op==="briefing").length,record=await focused.elementHandle();
+ const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+ const tick=p.clock.fastForward(16000);await held.started.promise;
+ const outside=p.locator("#side-close");if(mode==="newer focus")await outside.focus();
+ state.held=null;
+ if(mode==="failure")held.response.resolve({status:503,error:"Synthetic list unavailable."});
+ else held.response.resolve(page("dm:eng",mode==="unchanged"?state.rows:[]));
+ await tick;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ if(mode!=="unchanged")await row.waitFor({state:"detached"});
+ const after=await handoutFocus(p);
+ console.log("P52_FILE_DETAIL",JSON.stringify({width,control,mode,before,after}));
+ assert.equal(state.reads,count+1);assert.equal(reads.filter(op=>op==="briefing").length,readCount);
+ assert.equal(readCount,1);assert.deepEqual(posts,[]);assert.deepEqual(files,[]);
+ assert.equal(await tab.getAttribute("aria-selected"),"true");
+ if(mode==="unchanged")assert.ok(await record.evaluate(el=>el.isConnected&&el===document.activeElement&&el.closest("details").open));
+ else if(mode==="newer focus")assert.ok(await outside.evaluate(el=>el===document.activeElement));
+ else{
+   assert.match(await p.innerText(".shelf-status"),mode==="removed"?/No files yet/:/Couldn’t load files/);
+   assert.ok((mode==="removed"?after.category==="files":after.cls==="shelf-retry")&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({before,after}));
+   // Restored metadata is only a closed disclosure, not permission to
+   // re-open the file or download again. A failed read has one safe Retry.
+   if(mode==="failure"){
+     await p.keyboard.press("Enter");await row.waitFor();await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+     assert.ok(await tab.evaluate(el=>el===document.activeElement));
+     assert.equal(state.reads,count+2);assert.equal(await row.locator("details[open]").count(),0);
+     assert.equal(reads.filter(op=>op==="briefing").length,readCount);assert.deepEqual(files,[]);
+   }
+ }
+});
+
+for(const [width,height] of [[320,340],[1180,340]])for(const control of ["summary","download"])for(const mode of ["clipped","offscreen"])test("Shared Files detail keyboard · "+control+" deliberate "+mode+" at "+width,async t=>{
+ const {p,state,page,handlers,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready",{height,long:true});
+ const row=p.locator('.shelf-entry[data-event="74"]'),summary=row.locator("summary"),save=row.locator(".shelf-save");
+ const files=[];p.on("download",file=>files.push(file));
+ handlers.briefing=()=>({message_id:74,work:{...state.rows.find(item=>item.id===74).work,body:"Synthetic handout. No external material."}});
+ await summary.focus();await p.keyboard.press("Enter");await save.waitFor();
+ if(control==="download")await p.keyboard.press("Tab");
+ const focused=control==="summary"?summary:save,pane=p.locator("#side-shared");
+ await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const start=await handoutFocus(p);assert.ok(start.top>=start.paneTop&&start.bottom<=start.paneBottom&&start.scroll>100,JSON.stringify(start));
+ // Scroll back toward earlier rows with real wheel input, leaving the
+ // current focus clipped below the pane or entirely out of sight.
+ const movement=Math.round(start.paneBottom-start.top-(mode==="clipped"?(start.bottom-start.top)/2:-12));
+ const b=await pane.boundingBox();await p.mouse.move(b.x+b.width-8,b.y+20);
+ await p.mouse.wheel(0,-movement);
+ await p.waitForFunction(y=>Math.abs(document.querySelector("#side-shared").scrollTop-y)<=1,start.scroll-movement);
+ const before=await handoutFocus(p);assert.ok(await focused.evaluate(el=>el===document.activeElement));
+ assert.ok(mode==="clipped"?before.top<before.paneBottom&&before.bottom>before.paneBottom:before.top>=before.paneBottom,JSON.stringify({start,before}));
+ const count=state.reads,readCount=reads.filter(op=>op==="briefing").length;
+ const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+ const tick=p.clock.fastForward(16000);await held.started.promise;
+ state.held=null;state.rows=state.rows.filter(item=>item.id!==74);held.response.resolve(page("dm:eng",state.rows));
+ await tick;await row.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const after=await handoutFocus(p);
+ console.log("P52_FILE_DETAIL_WHEEL",JSON.stringify({width,control,mode,start,before,after}));
+ assert.ok(after.category==="files"&&after.bottom<=after.paneTop&&after.scroll===before.scroll,JSON.stringify({before,after}));
+ assert.equal(state.reads,count+1);assert.equal(readCount,1);assert.equal(reads.filter(op=>op==="briefing").length,readCount);
+ assert.equal(await p.locator(".shelf-work[open]").count(),0);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const control of ["summary","download"])test("Shared Files detail keyboard · "+control+" downstream anchor at "+width,async t=>{
+ const {p,state,page,handlers,posts,reads}=await passiveHandoutIndex(t,width,"ready",{height:340,long:true});
+ const row=p.locator('.shelf-entry[data-event="75"]'),summary=row.locator("summary"),save=row.locator(".shelf-save"),marker=p.locator('.shelf-entry[data-event="70"] summary');
+ const files=[];p.on("download",file=>files.push(file));
+ handlers.briefing=()=>({message_id:75,work:{...state.rows.find(item=>item.id===75).work,body:"Synthetic handout. No external material."}});
+ await summary.focus();await p.keyboard.press("Enter");await save.waitFor();
+ if(control==="download")await p.keyboard.press("Tab");
+ const focused=control==="summary"?summary:save,pane=p.locator("#side-shared");
+ await focused.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const start=await handoutFocus(p);assert.ok(start.top>=start.paneTop&&start.bottom<=start.paneBottom,JSON.stringify(start));
+ const geometry=()=>marker.evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const movement=Math.round((await geometry()).top-start.paneTop-35),b=await pane.boundingBox();
+ await p.mouse.move(b.x+b.width-8,b.y+20);await p.mouse.wheel(0,movement);
+ await p.waitForFunction(y=>Math.abs(document.querySelector("#side-shared").scrollTop-y)<=1,start.scroll+movement);
+ const before=await handoutFocus(p),prior=await geometry();assert.ok(await focused.evaluate(el=>el===document.activeElement));
+ assert.ok(before.bottom<before.paneTop&&prior.hit&&prior.top>=before.paneTop&&prior.bottom<=before.paneBottom,JSON.stringify({before,prior}));
+ const count=state.reads,readCount=reads.filter(op=>op==="briefing").length;
+ const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+ const tick=p.clock.fastForward(16000);await held.started.promise;
+ state.held=null;state.rows=state.rows.filter(item=>item.id!==75);held.response.resolve(page("dm:eng",state.rows));
+ await tick;await row.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ await p.clock.fastForward(100);
+ const after=await handoutFocus(p),now=await geometry();
+ console.log("P52_FILE_DETAIL_ANCHOR",JSON.stringify({width,control,start,before,prior,after,now}));
+ assert.ok(after.category==="files"&&after.bottom<after.paneTop&&Math.abs(now.top-prior.top)<=1&&now.hit,JSON.stringify({before,prior,after,now}));
+ assert.equal(state.reads,count+1);assert.equal(readCount,1);assert.equal(reads.filter(op=>op==="briefing").length,readCount);
+ assert.equal(await p.locator(".shelf-work[open]").count(),0);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
+});

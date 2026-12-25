@@ -550,7 +550,7 @@ export function createApps(host){
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map(),contactChecks=new WeakMap();
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
-  let discovery=false,reloadSearch,settingsChange=0,checking,providerView;
+  let discovery=false,reloadSearch,settingsChange=0,checking,providerView,matchFocus;
   const installs=new Map();
   const current=()=>stack.at(-1);
   const valid=o=>!document.hidden&&(!host.current||host.current(o));
@@ -566,10 +566,26 @@ export function createApps(host){
     view?.responseDraft?.draft.clear();
     if(view)delete view.responseDraft;
   }
+  function stopMatchFocus(){matchFocus?.finish();}
+  function watchMatchFocus(control,allowed=true){
+    stopMatchFocus();
+    const guard=new AbortController(),prior=document.activeElement;
+    let owned=allowed&&(prior===control||prior===document.body||prior===host.root);
+    const abandon=()=>{owned=false;};
+    if(owned){
+      prior?.addEventListener("blur",abandon,{once:true,signal:guard.signal});
+      document.addEventListener("focusin",e=>{if(e.target!==prior)abandon();},{signal:guard.signal});
+    }
+    const opening={
+      owned:()=>owned&&!guard.signal.aborted&&document.activeElement===prior,
+      finish:()=>{guard.abort();if(matchFocus===opening)matchFocus=null;}
+    };
+    return matchFocus=opening;
+  }
   function close(){
     if(!stack.length)return;
     stack.forEach(dropResponse);
-    stopProvider();
+    stopMatchFocus();stopProvider();
     finishCheck(true);
     serial++;clearTimeout(timer);stack.length=0;origin=null;reloadSearch=null;
     document.removeEventListener("visibilitychange",visibility);
@@ -608,10 +624,10 @@ export function createApps(host){
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
   }
-  function push(view,replace=false){
+  function push(view,replace=false,focus){
     if(replace)dropResponse(stack.pop());
     else remember();
-    stack.push(view);paint(Boolean(view.scroll),stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body);
+    stack.push(view);paint(Boolean(view.scroll),focus??(stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body));
   }
   function back(){
     if(stack.length<2)return close();
@@ -635,7 +651,7 @@ export function createApps(host){
   }
   function visibility(){
     if(document.hidden){
-      stopProvider();
+      stopMatchFocus();stopProvider();
       if(current()?.kind==="provider")current().opened=false;
       remember();serial++;clearTimeout(timer);reloadSearch=null;main.replaceChildren();tabs.replaceChildren();bar.replaceChildren();return;
     }
@@ -790,6 +806,13 @@ export function createApps(host){
     if(reloadSearch?.())return;
     if(main.childElementCount)remember();
     delete v.result;delete v.viewStamp;
+    if(v.kind==="match"&&matchFocus){
+      const follow=matchFocus.owned();
+      // Reauthorize the exact opening under the new access revision, but a
+      // background refresh does not make a previously abandoned focus owned.
+      if(v.openNative)v.matchFollow=follow;
+      return retainMatchFocus(follow,focus=>paint(true,focus));
+    }
     paint(true);
   }
   function manageControl(allowed){
@@ -947,7 +970,7 @@ export function createApps(host){
     }
   }
   function paint(returning=false,focus=true){
-    stopProvider();
+    stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
     const token=++serial,v=current();
     // An inline Run belongs only to this opening, never to Back or a refresh.
@@ -1033,9 +1056,11 @@ export function createApps(host){
   }
   const find=(launcher,author,name)=>launch({kind:"directory",title:author?"Published by "+name:"Find in Studio",author,searchOnOpen:true},launcher);
   const shared=launcher=>launch({kind:"shared",title:"Apps"},launcher);
-  function openApp(app,replace=false){
+  function openApp(app,opening){
+    const view={kind:"app",title:app.name,app};
+    if(opening)return resolvedMatch(view,opening);
     host.rememberApp?.(app);
-    push({kind:"app",title:app.name,app},replace);
+    push(view);
   }
   function segment(text,value,active,click){
     const b=button(text,click,"ap-segment");
@@ -1380,13 +1405,32 @@ export function createApps(host){
     contactChecks.set(direct,check);
     return [direct,info];
   }
-  async function openMatch(hit,token){
+  function retainMatchFocus(follow,render){
+    const prior=document.activeElement,inside=frame.contains(prior);
+    // A newer toolbar choice has the same action on the freshly authorized
+    // view. Do not move to its heading merely because the old node is gone.
+    const control=prior===top.firstElementChild?"back":prior===top.lastElementChild?"close":
+      prior?.matches(".ap-size")?"size":null;
+    render(follow);
+    if(!follow&&inside&&!prior.isConnected&&[document.body,host.root].includes(document.activeElement)){
+      const target=control==="back"?top.firstElementChild:control==="close"?top.lastElementChild:
+        top.querySelector(control==="size"?".ap-size":".ap-heading");
+      target?.focus({preventScroll:true});
+    }
+  }
+  function resolvedMatch(view,opening){
+    retainMatchFocus(opening.owned(),focus=>{
+      host.rememberApp?.(view.app);
+      push(view,true,focus);
+    });
+  }
+  async function openMatch(hit,token,opening){
     const {kind,id}=hit,changed=changedMatch;
     if(kind==="app"){
       const app=await lookup(hit.app);
       if(!live(token))return;
       if(app.revision!==hit.revision||app.enabled!==hit.enabled||!!app.native!==!!hit.native)throw changed();
-      return openApp(app,true);
+      return openApp(app,opening);
     }
     // One current grant and schema check. Don't ask a remote app for
     // metadata until the user explicitly opens the operation.
@@ -1398,11 +1442,10 @@ export function createApps(host){
       (hit.version!=null&&hit.version!==item.version))throw changed();
     const {name,version,title:toolTitle,effect,fresh}=item;
     const tool={name,version,title:toolTitle,effect,fresh};
-    host.rememberApp?.(app);
-    push({kind:"tool",title:app.name,app,tool,prepared:item},true);
+    resolvedMatch({kind:"tool",title:app.name,app,tool,prepared:item},opening);
   }
-  async function matchPage({ref,openNative},token){
-    const {kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
+  async function matchPage(v,token){
+    const {ref,openNative}=v,{kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
     function action(title,go){
       const info=status(),open=button(title,async()=>{
         if(!live(token)||open.disabled)return;
@@ -1410,17 +1453,27 @@ export function createApps(host){
         open.disabled=true;
         progressInStatus(info,"Opening…",kind==="operation"?"Still opening. No operation has run.":"Still opening…");
         if(focused){info.tabIndex=-1;info.focus({preventScroll:true});}
+        const opening=watchMatchFocus(info);
         try{
-          const warning=await go();
+          const warning=await go(opening);
           if(live(token))info.textContent=warning||"";
         }catch(e){
           if(!live(token))return;
-          if(definite(e)){main.replaceChildren(hint(message(e)));bar.replaceChildren();recoverFocus(top.firstChild);return;}
+          if(definite(e)){
+            const follow=opening.owned();
+            main.replaceChildren(hint(message(e)));bar.replaceChildren();
+            if(follow&&[document.body,host.root].includes(document.activeElement))top.firstElementChild.focus({preventScroll:true});
+            return;
+          }
           info.textContent=message(e);
         }finally{
+          const follow=opening.owned();
+          opening.finish();
           open.disabled=false;
-          if(live(token)&&document.activeElement===info)open.focus({preventScroll:true});
-          else if(live(token))recoverFocus(open);
+          if(live(token)&&follow){
+            if(document.activeElement===info)open.focus({preventScroll:true});
+            else recoverFocus(open);
+          }
         }
       },"ap-primary");
       bar.append(open,info);
@@ -1439,17 +1492,19 @@ export function createApps(host){
       return;
     }
     if(openNative){
+      const opening=watchMatchFocus(top.querySelector(".ap-heading"),v.matchFollow);
+      delete v.matchFollow;
       try{
         const hit=await exact();
         if(!live(token))return;
         if(hit.native!==true||kind==="operation"&&hit.enabled!==true)throw changed();
-        return await openMatch(hit,token);
+        return await openMatch(hit,token,opening);
       }catch(e){
         if(!live(token))return;
         if(!definite(e))throw e;
         main.append(hint(message(e)),button("Back to results",back,"ap-primary"));
         return;
-      }
+      }finally{opening.finish();}
     }
     const hit=await exact();
     if(!live(token))return;
@@ -1470,7 +1525,7 @@ export function createApps(host){
     if(operation&&hit.operation!==hit.title)main.append(hint(hit.operation));
     const title=operation?"Open operation":"Open app";
     if(!hit.native&&hit.enabled)main.append(hint("To open, Studio requests details from "+hit.provider+". Your chat stays here."));
-    action(title,()=>openMatch(hit,token));
+    action(title,opening=>openMatch(hit,token,opening));
   }
   async function findApp(id){
     const data=await catalog({query:id});

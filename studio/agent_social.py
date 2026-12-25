@@ -150,13 +150,13 @@ def _check_secret(db, agent, profile, purpose, expected, generation):
              "Check the personal credential.")
 
 
-def _secret(agent, profile, purpose, *, value=None, use=None, forget=False):
+def _secret(agent, profile, purpose, *, value=None, use=None, forget=False, authorize=None):
     label, provider = _secret_key(agent, profile, purpose)
     if forget:
         return _broker().forget_secret(agent, label, provider)
     if use:
         return _broker().use_secret(agent, label, provider, use)
-    _require(_broker().put_secret(agent, label, provider, value) == label, "Missing encrypted receipt.")
+    _require(_broker().put_secret(agent, label, provider, value, authorize=authorize) == label, "Missing encrypted receipt.")
 
 
 class Personal:
@@ -246,7 +246,11 @@ class Personal:
                                   {"Content-Type":"application/x-www-form-urlencoded"}, (200,))
             _require(row["token_type"].lower() == "bearer"
                      and set(row["scope"].split()) == set(p["scopes"].split()), "Check the OAuth scopes.")
-            _secret(self.agent, p, "account", value=row["access_token"])
+            def authorize(db):
+                self._guard_snapshot(db,p)
+                _check_secret(db,self.agent,p,"pkce",verifier,generation)
+                return self.now() < p["deadline"]
+            _secret(self.agent, p, "account", value=row["access_token"], authorize=authorize)
 
         try:
             generation = _trusted(lambda: _secret_generation(self.agent,p,"pkce"))

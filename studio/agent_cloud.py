@@ -456,10 +456,12 @@ def _put(db, label, provider, value, replace):
     return label
 
 
-def put_secret(agent, label, provider, value, *, replace=False):
-    """Trusted host API. Credentials do not enter archives or prompts."""
+def put_secret(agent, label, provider, value, *, replace=False, authorize=None):
+    """Trusted host API. Check optional consent in the same sealed write."""
     _sealed(agent)
     with agent.store(write=True) as db:
+        if authorize is not None and not authorize(db):
+            raise ValueError("The original credential authorization changed.")
         return _put(db, label, provider, value, replace)
 
 

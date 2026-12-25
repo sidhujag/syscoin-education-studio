@@ -444,14 +444,28 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       const lock=()=>{waiting=fields.disabled=save.disabled=cancel.disabled=true;};
       if(reader)reader.park(status,lock);else lock();
       status.tabIndex=0;
+      let preservedControl;
+      const correctionAnchor=()=>{
+        const pane=elementPlacement(body);
+        if(!pane)return null;
+        const top=Math.max(pane.rect.top,pane.clip.top),bottom=Math.min(pane.rect.bottom,pane.clip.bottom);
+        let partial;
+        for(const label of fields.querySelectorAll("label")){
+          const r=label.getBoundingClientRect();
+          if(!r.height||r.bottom<=top||r.top>=bottom)continue;
+          const mark={label,offset:r.top-pane.rect.top};
+          if(r.top>=top&&r.bottom<=bottom)return mark;
+          partial??=mark;
+        }
+        return partial;
+      };
       const correct=(control,container=control,block="center")=>{
-        let preserve=false;
         // The owned handoff, not the native input-focus handler, decides
         // whether a submitted correction may reveal its field.
         correcting=true;
-        try{reader?.handoff(control,()=>{preserve=true;});}
+        try{reader?.handoff(control,()=>{preservedControl=control;});}
         finally{correcting=false;}
-        if(!preserve&&document.activeElement===control)container.scrollIntoView({block});
+        if(!preservedControl&&document.activeElement===control)container.scrollIntoView({block});
       };
       try{
         const result=await api("research-scope",pending);
@@ -470,6 +484,8 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       }catch(error){
         if(dialog!==modal)return;
         reader?.beforeApply();
+        const anchor=error.status===400&&["trial_rule","research_subjects"].includes(error.code)&&
+          reader&&document.activeElement===status?correctionAnchor():null;
         if(error.status===409||error.status===403){
           save.textContent=caption;
           status.textContent=error.status===403?"Only the owner can edit research. Close this form and check your access.":
@@ -491,6 +507,13 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         }
         waiting=cancel.disabled=false;
         reader?.handoff(save.disabled?cancel:save);
+        // An inline warning can shift a later visible field even when the
+        // browser elects not to anchor it. Preserve that semantic position
+        // only for the same nonrevealing owned correction.
+        if(anchor&&preservedControl&&preservedControl===document.activeElement&&body.contains(anchor.label)&&anchor.label.getClientRects().length){
+          const delta=anchor.label.getBoundingClientRect().top-body.getBoundingClientRect().top-anchor.offset;
+          if(Math.abs(delta)>1)body.scrollTop+=delta;
+        }
       }finally{
         reader?.close();status.tabIndex=-1;
       }

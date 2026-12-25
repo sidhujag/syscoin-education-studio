@@ -443,8 +443,9 @@ class Connector(TestCase):
         cases = [dict(input="c crate[loam].", output="loam"), dict(input="d crate[sand].", output="sand")]
         real = agent_tools.wasm.run
 
-        def failed_retest(source, contract, values):
-            response = real(source, contract, values)
+        def failed_retest(source, contract, values, *, defer_unavailable=False):
+            self.assertFalse(defer_unavailable)  # A submitted calibration is an exact attempted review.
+            response = real(source, contract, values, defer_unavailable=defer_unavailable)
             response["cases"][0] = {"error": "Submitted example failed."}
             return response
 

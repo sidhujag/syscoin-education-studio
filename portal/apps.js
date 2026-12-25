@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,operatorGroupEvidence,button as control,line,labelPair,pathIcon,matchesMember,memberRole} from "./ui.js";
+import {node,showProgress,evidenceLabels,operatorGroupEvidence,button as control,line,labelPair,pathIcon,matchesMember,memberRole,calendarDate} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -25,6 +25,7 @@ const heading=text=>node("h3","ap-title",text);
 // Names and providers need not be unique. Keep the installation visible
 // from selection through review, even when it is the sole search hit.
 export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
+const appPreference=a=>a.enabled===true?"Enabled for you":a.enabled===false?"Off for you":"Enabled state unknown";
 const exact=value=>JSON.isRawJSON?.(value);
 const display=value=>exact(value)?value.rawJSON:typeof value==="boolean"?(value?"Yes":"No"):String(value);
 // Older browsers and custom clients may have already rounded an integer
@@ -42,6 +43,7 @@ const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCas
 const id=()=>crypto.randomUUID();
 const identity=app=>({app:app.id,revision:app.revision});
 const when=time=>time?new Date(time*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}):"";
+const timestamp=value=>Number.isSafeInteger(value)&&value>0&&value<8640000000000;
 const receiptRef=r=>r.request_id?"#"+r.request_id.slice(-8):"";
 const logo=name=>node("span","ap-mark",Array.from(name.trim()||"A")[0].toUpperCase());
 const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
@@ -51,7 +53,8 @@ const findKinds={people:["person"],methods:["method"],knowledge:["note","guide",
   lessons:["solution"],apps:["app"],operations:["operation"]};
 function sourceLabel(item){
   return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidenceLabels[item.status],
-    item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline);
+    item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline,
+    item.kind==="app"?appPreference(item):"");
 }
 function status(text=""){
   const el=hint(text);el.setAttribute("role","status");return el;
@@ -183,7 +186,10 @@ function resultBody(result,choose){
       delete fields[key];
     }
     if(times.has("timestamp")&&Number.isSafeInteger(fields.timestamp)){
-      details.timestamp=fields.timestamp;
+      // Public starter guide dates are UTC-midnight sort keys, not an
+      // observation instant. Keep the recorded calendar day in both views.
+      details.timestamp=item.scope==="Public guide"&&timestamp(fields.timestamp)?
+        calendarDate(fields.timestamp,true):fields.timestamp;
       delete fields.timestamp;
     }
     // render() accounts for the remaining fields and the disclosure.
@@ -278,7 +284,7 @@ function resultBody(result,choose){
            /^[a-f0-9]{64}$/i.test(item)&&Object.values(a.arguments).includes(item)))continue;
       if(!depth&&choose&&key==="before"&&typeof item==="string"&&(!item||actions.some(a=>a.arguments.before===item)))continue;
       const detail=node("dd");
-      const time=(!depth||depth===2&&inArray)&&times.has(key)&&Number.isSafeInteger(item)&&item>0&&item<8640000000000;
+      const time=(!depth||depth===2&&inArray)&&times.has(key)&&timestamp(item);
       detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null));
       const plain=key==="items"&&detail.firstElementChild?.classList.contains("ap-articles");
       values.append(node("dt",plain?"ap-articles-label":"",label(key)),detail);
@@ -1094,19 +1100,34 @@ export function createApps(host){
       if(!complete&&(more.disabled||notice.querySelector("button")))return;
       notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
     }
-    async function load(append=false){
+    function retryRead(append,event){
+      if(v.kind!=="directory"||document.activeElement!==event.currentTarget)return load(append);
+      const r=event.currentTarget.getBoundingClientRect(),b=body.getBoundingClientRect();
+      const park={scroll:body.scrollTop,reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
+        r.bottom<=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight),guard:new AbortController()};
+      notice.tabIndex=-1;notice.focus({preventScroll:true});
+      if(document.activeElement!==notice)return load(append);
+      document.addEventListener("focusin",e=>{if(e.target!==notice&&e.target!==document.body)park.moved=true;},
+        {signal:park.guard.signal});
+      body.addEventListener("wheel",()=>{park.reveal=false;},{signal:park.guard.signal});
+      return load(append,park);
+    }
+    async function load(append=false,park=null){
       clearTimeout(timer);
       const number=++seq;
       if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
       if(!local&&Array.from(v.query||"").length>160){
-        notice.textContent="Use up to 160 characters.";return;
+        notice.textContent="Use up to 160 characters.";park?.guard.abort();return;
       }
       more.disabled=true;progressInStatus(notice,"Loading…","Still loading results…");
+      if(park)park.pending=body.scrollTop;
+      const rememberScroll=()=>{if(park&&body.scrollTop!==park.pending){park.scroll=body.scrollTop;park.reveal=false;}};
       const prior=out.childElementCount,move=append&&document.activeElement===more;
       try{
         do{
           const page=await read(next);
           if(!live(token)||number!==seq)return;
+          rememberScroll();
           if(filter)filters(filter,input);
           if(page.restart){
             out.replaceChildren();more.hidden=true;
@@ -1141,10 +1162,26 @@ export function createApps(host){
         }
       }catch(e){
         if(!live(token)||number!==seq)return;
+        rememberScroll();
         if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
-        notice.replaceChildren(message(e)+" ",button("Try again",()=>load(append),"ap-link"));
+        notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
       }finally{
         if(number===seq)more.disabled=false;
+        if(park){
+          park.guard.abort();
+          if(live(token)&&number===seq&&!park.moved&&[notice,document.body].includes(document.activeElement)){
+            const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
+            const target=notice.querySelector("button")||first?.querySelector("button")||first||input;
+            target.focus({preventScroll:true});
+            if(park.reveal){
+              target.scrollIntoView({block:"nearest",behavior:"instant"});
+              const r=target.getBoundingClientRect(),b=body.getBoundingClientRect(),top=b.top+body.clientTop;
+              const bottom=top+body.clientHeight;
+              const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+              if(document.activeElement===target&&r.height<=body.clientHeight&&delta&&Math.abs(delta)<=1)body.scrollTop+=delta;
+            }else body.scrollTop=park.scroll;
+          }
+        }
       }
     }
     // A snapshot can arrive between keystrokes. Retain this actual input,
@@ -1193,12 +1230,18 @@ export function createApps(host){
       // The first catalog may finish while someone is already typing.
       if(live(token)&&discovery&&query&&filter==="all"&&query===v.query?.trim()&&v.filter===filter)
         return find(query,filter,0);
-      if(discovery&&!query&&filter==="all"&&!result.items.length)
-        return {...result,prompt:host.owner?"Find people, methods or lessons in Studio.":"Search for people in Studio."};
+      if(!query&&!result.items.length&&result.next==null&&!result.prompt){
+        if(options.includes(filter))return {...result,prompt:{
+          enabled:"No enabled apps.",pinned:"No pinned apps.",subscribed:"No subscribed apps."
+        }[filter]};
+        if(discovery&&filter==="all")
+          return {...result,prompt:host.owner?"Find people, methods or lessons in Studio.":"Search for people in Studio."};
+        return {...result,prompt:"No apps available here."};
+      }
       return result;
     }
     function item(hit){
-      if(!hit.kind)return row(hit.name,line(appSource(hit),hit.enabled?"Enabled":"",hit.description),
+      if(!hit.kind)return row(hit.name,line(appSource(hit),appPreference(hit),hit.description),
         ()=>openApp(hit),hit.name);
       const {kind,id,app,revision,operation,version}=hit;
       const ref={kind,id,app,revision,operation,version};

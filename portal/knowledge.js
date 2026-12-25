@@ -1,9 +1,8 @@
-import { $, node, text, citation, showProgress, evidenceLabels, button, line, pathIcon } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabels, button, line, pathIcon, calendarDate } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
-const date=(t,guide)=>t?new Date(t*1000).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric",timeZone:guide?"UTC":undefined}):"";
 
 const icons={
   check:"m5 12 4 4 10-10",question:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4 2.8c-.9.4-1 1-1 2.2m0 3h.01",
@@ -44,7 +43,7 @@ function badge(item){
 }
 function facts(item){
   const official=item.scope==="Public guide";
-  const box=node("span","kb-meta",line(item.byline,date(item.timestamp,official)));
+  const box=node("span","kb-meta",line(item.byline,calendarDate(item.timestamp,official)));
   if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
   return box;
 }
@@ -88,6 +87,37 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor;
+  let sourceFocus;
+  function sourcePosition(){
+    const link=document.activeElement;
+    if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
+    const r=link.getBoundingClientRect(),bounds=detail.getBoundingClientRect();
+    return {link,width:innerWidth,height:innerHeight,top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
+      start:r.top,end:r.bottom};
+  }
+  function rememberSourceFocus(){sourceFocus=sourcePosition();}
+  detail.addEventListener("focusin",rememberSourceFocus);
+  detail.addEventListener("focusout",()=>{sourceFocus=null;});
+  detail.addEventListener("scroll",()=>{
+    // A resize can fire a scroll through browser anchoring. Do not replace
+    // the previous viewport's visibility with that intermediate geometry.
+    if(!sourceFocus||sourceFocus.width===innerWidth&&sourceFocus.height===innerHeight)rememberSourceFocus();
+  },{passive:true});
+  window.addEventListener("resize",()=>{
+    const previous=sourceFocus,current=sourcePosition();
+    if(previous&&current&&previous.link===current.link&&
+       (previous.width!==current.width||previous.height!==current.height)&&
+       previous.start>=previous.top&&previous.end<=previous.bottom){
+      // Reveal the same, formerly wholly visible source within this reader,
+      // never the page/draft behind the modal or a deliberately clipped link.
+      const {start,end,top,bottom}=current;
+      if(end-start<=bottom-top){
+        const delta=start<top?Math.floor(start-top):end>bottom?Math.ceil(end-bottom):0;
+        if(delta)detail.scrollTop+=delta;
+      }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
+    }
+    rememberSourceFocus();
+  });
   function summary(size,flagged){
     total=Math.max(0,size);
     disputes=Math.min(total,Math.max(0,flagged));
@@ -147,6 +177,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     activeRow=null;
   }
   function resetDetail(){
+    sourceFocus=null;
     resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");

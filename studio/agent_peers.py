@@ -172,9 +172,21 @@ class Client(arrival.Connection):
             row = self._saved(db,operation)
         if not row:
             raise ValueError("There is no such local decision.")
-        if row["result"]:
-            return json.loads(row["result"])
-        check = self._send(dict(action="receipt",operation=operation,checksum=row["checksum"]))
+        cached = json.loads(row["result"]) if row["result"] else None
+        if cached is not None and "lease" not in cached:
+            return cached
+        # A claim acknowledgement is historical, but its lease can expire
+        # or be released. Only a current signed receipt can return the lease.
+        try:
+            check = self._send(dict(action="receipt",operation=operation,checksum=row["checksum"]))
+        except OSError:
+            if cached is None:
+                raise
+            check = {}  # Still return the committed history while offline.
+        if cached is not None:
+            if not check.get("committed") or check.get("result")!=cached:
+                cached.pop("lease",None)
+            return cached  # A missing remote receipt cannot resend a committed claim.
         if check["committed"]:
             return self._finish(operation,check["result"])
 

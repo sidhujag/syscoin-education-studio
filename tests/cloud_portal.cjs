@@ -1772,6 +1772,166 @@ async function resourcesPage(t,options={}){
   return {...scope,inventory,token,code};
 }
 
+for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  if(id==="provider")await p.selectOption("#provider","clore");
+  const control=p.locator("#"+id),value=await control.inputValue(),handle=await control.elementHandle();
+  await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await control.evaluate(el=>({y:scrollY,focus:el===document.activeElement,top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom}));
+  assert.ok(before.focus&&before.top>=0&&before.bottom<=760,JSON.stringify(before));
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;return inventory;};
+  const count=reads.filter(op=>op==="resources").length;
+  await p.clock.fastForward(31000);await entered.promise;
+  assert.ok(await control.isDisabled());
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  const after=await control.evaluate(el=>({y:scrollY,focus:el===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,value:el.value,connected:el.isConnected}));
+  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+  assert.ok(await handle.evaluate(el=>el.isConnected));assert.equal(after.value,value);
+  assert.ok(after.focus,JSON.stringify({before,after}));
+});
+
+for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive selector read respects newer focus and deliberate scroll at "+width+" "+id,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  if(id==="provider")await p.selectOption("#provider","clore");
+  const control=p.locator("#"+id),value=await control.inputValue();
+  for(const choice of ["focus","scroll"]){
+    await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+    handlers.resources=async()=>{entered.resolve();await release.promise;return inventory;};
+    const count=reads.filter(op=>op==="resources").length;
+    await p.clock.fastForward(31000);await entered.promise;
+    assert.ok(await p.locator(`label[for="${id}"]:focus`).count());
+    if(choice==="focus")await p.focus("#prefs");
+    else await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+    release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+    assert.equal(await control.inputValue(),value);
+    if(choice==="focus")assert.ok(await p.isVisible("#prefs:focus"));
+    else assert.ok(await control.evaluate(el=>el===document.activeElement&&scrollY===0));
+    assert.equal(await p.locator(`label[for="${id}"]`).getAttribute("tabindex"),null);
+    assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+  }
+  // A manual read is not a passive selector receipt. It cannot reclaim
+  // focus which the keyboard has moved elsewhere while the read is open.
+  const started=Promise.withResolvers(),done=Promise.withResolvers();t.after(()=>done.resolve());
+  handlers.resources=async()=>{started.resolve();await done.promise;return inventory;};
+  const count=reads.filter(op=>op==="resources").length;
+  await p.locator("#resource-refresh").press("Enter");await started.promise;await p.focus("#prefs");
+  done.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  assert.ok(await p.isVisible("#prefs:focus"));assert.equal(await control.inputValue(),value);
+  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["failed","removed","moved"])test("Resources · passive selector "+mode+" report returns only the owned safe control at "+width,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const control=p.locator("#server"),value=await control.inputValue();
+  await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;
+    if(mode!=="removed")return {status:503,error:"Resources unavailable"};
+    const servers={...inventory.servers};delete servers[value];return {...inventory,servers};
+  };
+  const count=reads.filter(op=>op==="resources").length;
+  await p.clock.fastForward(31000);await entered.promise;
+  assert.ok(await p.locator('label[for="server"]:focus').count());
+  if(mode==="moved")await p.focus("#prefs");
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  if(mode==="removed")assert.notEqual(await control.inputValue(),value);
+  else assert.ok(await p.isHidden("#resource-body"));
+  if(mode==="moved")assert.ok(await p.isVisible("#prefs:focus"));
+  else assert.ok(await p.isVisible("#resource-refresh:focus"));
+  assert.equal(await p.locator('label[for="server"]').getAttribute("tabindex"),null);
+  assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
+  handlers.resources=()=>inventory;await p.click("#resource-refresh");await p.waitForSelector("#resource-body");
+  assert.ok(await p.waitForSelector("#resource-refresh:enabled"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Resources · live reports keep the open receipt provenance and keyboard focus at "+width,async t=>{
+  const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  const receipt={device:"cpu",state:"completed",finished:now-10,artifact_sha256:"a".repeat(64),
+    purpose:"Check reproducibility",inputs:[1,2],output:"Original output",execution_id:1};
+  inventory.compute={jobs:[{...receipt,id:1},{...receipt,id:2,purpose:"Another run",execution_id:2}]};
+  await p.click("#resource-refresh");await p.waitForSelector('#compute-results [data-job="1"]',{state:"attached"});
+  await p.click("#compute-receipts>summary");
+  const row=p.locator('#compute-results [data-job="1"]'),provenance=row.locator("details"),summary=provenance.locator("summary");
+  await row.locator(":scope > summary").press("Enter");
+  await summary.press("Enter");await p.waitForSelector('#compute-results [data-job="1"] details[open]');
+  const focused=await summary.elementHandle();
+  const refresh=async()=>{
+    const count=reads.filter(op=>op==="resources").length;
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");
+    await p.clock.fastForward(31000);await response;
+    await p.waitForFunction(()=>document.getElementById("resource-refresh")&&!document.getElementById("resource-refresh").disabled);
+    assert.equal(reads.filter(op=>op==="resources").length,count+1);
+  };
+  await refresh();
+  assert.ok(await focused.evaluate(el=>el.isConnected&&document.activeElement===el&&el.parentElement.open));
+  inventory.compute.jobs[1].state="failed";
+  await refresh();await p.waitForSelector('#compute-results [data-job="2"]>summary:has-text("failed")');
+  assert.ok(await focused.evaluate(el=>el.isConnected&&document.activeElement===el&&el.parentElement.open));
+  assert.deepEqual(JSON.parse(await provenance.locator("code").textContent()).inputs,[1,2]);
+  // A display-only change to this receipt preserves its open, focused
+  // provenance while updating the actual contents.
+  inventory.compute.jobs[0].output="Updated receipt output";
+  await refresh();await row.locator(":scope > code:has-text('Updated receipt output')").waitFor();
+  assert.ok(await summary.evaluate(el=>document.activeElement===el&&el.parentElement.open));
+  // A different artifact is not the previously inspected provenance.
+  inventory.compute.jobs[0].artifact_sha256="b".repeat(64);
+  await refresh();assert.ok(await provenance.evaluate(el=>!el.open));
+  assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
+  await summary.press("Enter");
+  inventory.compute.jobs.shift();await refresh();assert.equal(await row.count(),0);
+  assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
+  // A failed resource read removes stale receipts entirely. Keep an
+  // available launcher focused and let an explicit refresh recover.
+  const second=p.locator('#compute-results [data-job="2"]');
+  await second.locator(":scope > summary").press("Enter");
+  await second.locator("details > summary").press("Enter");
+  const read=handlers.resources;
+  handlers.resources=()=>({status:503,error:"Resources temporarily unavailable"});
+  await refresh();
+  assert.equal(await p.locator("#compute-results > details").count(),0);
+  assert.ok(await p.isVisible("#resources > summary:focus"));
+  handlers.resources=read;await p.click("#resource-refresh");await second.waitFor({state:"attached"});
+  assert.ok(await second.evaluate(el=>!el.open));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const fail of [false,true])test("Resources · disappearing receipt section returns focused launcher at "+width+" ("+(fail?"failed read":"empty")+")",async t=>{
+  const {p,inventory,handlers,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  const item={id:1,device:"cpu",state:"completed",purpose:"Check reproducibility"};
+  inventory.compute={jobs:[item]};
+  const original=handlers.resources,removed=()=>fail?{status:503,error:"Resources unavailable"}:{...inventory,compute:{jobs:[]}};
+  const launcher=p.locator("#compute-receipts > summary");
+  const refresh=async()=>{handlers.resources=original;await p.click("#resource-refresh");await launcher.waitFor();};
+  await refresh();await launcher.focus();assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
+  handlers.resources=removed;
+  await p.clock.fastForward(31000);await launcher.waitFor({state:"hidden"});
+  assert.ok(await p.isVisible("#resources > summary:focus"));
+  assert.equal(await p.locator("#compute-results > details").count(),0);
+  // Recover, then let the reader move focus elsewhere while a second
+  // report is outstanding. Hiding an inactive section must not steal it.
+  await refresh();await launcher.focus();
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;return removed();};
+  await p.clock.fastForward(31000);await entered.promise;
+  await p.focus("#prefs");assert.ok(await p.isVisible("#prefs:focus"));
+  release.resolve();await launcher.waitFor({state:"hidden"});
+  assert.ok(await p.isVisible("#prefs:focus"));
+  assert.equal(await p.locator("#compute-results > details").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 test("Compute receipts preserve complete numeric output and label reuse without another run",async t=>{
   const {p,inventory,posts}=await resourcesPage(t,{width:320});
   const output="["+Array(64).fill("1.2345678901234567e-12").join(",")+"]";

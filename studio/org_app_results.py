@@ -1,6 +1,7 @@
 """Private operation receipts. Do not hold a workspace transaction across provider I/O."""
 from dataclasses import dataclass
 import json
+from unicodedata import normalize
 
 from . import app_discovery, app_mcp, org_app_chat, org_app_forms, org_app_views, org_peer_access as seats, org_store as store
 from .agent_store import digest, encode
@@ -106,18 +107,27 @@ def _receipt(access, row):
     return result
 
 
+def _result_key(text):
+    return normalize("NFC", normalize("NFD", text).casefold())
+
+
 def _history(db, access, data):
     query, cursor = data.get("query", ""), data.get("cursor", 0)
     if not isinstance(query, str) or len(query) > 160 or type(cursor) is not int or not 0 <= cursor < 2**63:
         raise ValueError("Use a short query and a previous result cursor.")
     if not seats.installed(db, "org_app_results"):
         return dict(items=[], next=None)
+    # SQLite lower() only folds ASCII. Filter the complete authorized range
+    # in SQL before cutting the page, including canonically equivalent text.
+    if not db.execute("SELECT 1 FROM pragma_function_list WHERE name='studio_result_key'").fetchone():
+        db.create_function("studio_result_key", 1, _result_key, deterministic=True)
+    query = _result_key(query)
     # Seek by receipt ID. Concurrent arrivals cannot move the next page.
     rows = db.execute("""SELECT * FROM org_app_results
         WHERE actor=? AND app=? AND binding=? AND id<?
-        AND (instr(lower(summary),lower(?)) OR instr(lower(tool),lower(?)))
+        AND (?='' OR instr(studio_result_key(summary),?) OR instr(studio_result_key(tool),?))
         ORDER BY id DESC LIMIT 7""", (access.actor, data["app"], access.binding, cursor or 2**63-1,
-                                      query, query)).fetchall()
+                                      query, query, query)).fetchall()
     return dict(items=[_receipt(access, r) for r in rows[:6]], next=rows[5]["id"] if len(rows) > 6 else None)
 
 

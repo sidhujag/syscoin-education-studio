@@ -21,6 +21,17 @@ def _installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_routes'").fetchone()
 
 
+def lookup_indexes(db):
+    """Keep exact task/message links cheap even after their routes settle."""
+    if _installed(db):
+        # The event is already the primary key. Each other direction needs
+        # a key even after report/answer have been filled; the pending-work
+        # indexes deliberately stop covering those historical routes.
+        for field in ("question", "answer", "report"):
+            db.execute(f"""CREATE INDEX IF NOT EXISTS org_chat_route_{field}
+                ON org_chat_routes({field}) WHERE {field} IS NOT NULL""")
+
+
 def _save(db, event, member, group, question):
     db.execute("""CREATE TABLE IF NOT EXISTS org_chat_routes(
         event INTEGER NOT NULL REFERENCES org_events(id), member TEXT NOT NULL REFERENCES org_members(id),
@@ -32,6 +43,7 @@ def _save(db, event, member, group, question):
                   WHERE answer IS NULL OR report IS NULL""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_chat_children ON org_chat_routes(question)
                   WHERE report IS NULL""")
+    lookup_indexes(db)
     db.execute("""INSERT INTO org_chat_routes(event,member,room,question,voice)
                   VALUES(?,?,?,?,?)""",(event,member,group,(question or {}).get("event"),
                                          (question or {}).get("note")))

@@ -343,6 +343,17 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
         check["draft_for"] = tool["shared"]
     elif check["ok"] and parent:
         _regress(db, actor, now, request, tool_id, version, manifest, parent, check)
+        if check["ok"]:
+            # Passing simple examples cannot silently retire a verified
+            # source-boundary contract on an active private reader. A new
+            # reader must still prove its own executable selectors.
+            prior, prior_manifest = _version(db, tool_id, parent)
+            if _card(prior, prior_manifest, False).get("reader"):
+                candidate = _card(dict(id=tool_id, version=version, digest=digest, author=actor,
+                                       name=name, origin=origin), manifest, False)
+                if not candidate.get("reader"):
+                    check.update(ok=False, error="The revised reader cannot establish its input boundaries. "
+                                                "Verify a reader or choose a separate tool name.")
     if not tool:
         db.execute("INSERT INTO agent_tools(id,author,name) VALUES(?,?,?)", (tool_id, actor, name))
     db.execute("""INSERT INTO agent_tool_versions

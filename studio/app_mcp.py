@@ -140,7 +140,7 @@ class _Provider:
 
     def public(self, value):
         if self.numbers.invalid:
-            raise Rejected("The app returned an unsupported number.")
+            raise Rejected(self.numbers.invalid)
         if self.credential and _encode(self.credential)[1:-1] in _encode(value):
             raise Rejected("The app returned private connection details.")
         return value
@@ -317,13 +317,6 @@ def _validate(item, arguments):
             return compile_schema(item["outputSchema"])
 
 
-def _object(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise Rejected("The resource has repeated fields.")
-    return obj
-
-
 async def _read(client, uri, advertised, title):
     from mcp import types
 
@@ -343,7 +336,7 @@ async def _read(client, uri, advertised, title):
     data, summary = None, part.text
     if mime == "application/json":
         try:
-            data = json.loads(part.text, object_pairs_hook=_object, parse_float=client_json.number)
+            data = json.loads(part.text, object_pairs_hook=client_json.unique, parse_float=client_json.number)
         except (ValueError, RecursionError):
             raise Rejected("Expected JSON resource content.") from None
         if isinstance(data, (dict, list)) and data:

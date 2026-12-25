@@ -76,9 +76,8 @@ def readable(tool):
 
 
 def arguments(text, schema):
-    from .client_provider import _unique
     try:
-        args = json.loads(text, object_pairs_hook=_unique, parse_float=client_json.number)
+        args = json.loads(text, object_pairs_hook=client_json.unique, parse_float=client_json.number)
         if not isinstance(args, dict) or len(encode(args).encode()) > 22000:
             raise ValueError
         agent_store._check(args)

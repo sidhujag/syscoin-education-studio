@@ -34,6 +34,10 @@ class Client(agent_arrival.Connection):
             fields["grant"]=grant
         return self._call("contacts",**fields)
 
+    def preference(self, contact, mode, *, operation):
+        """Set your own direct-message preference for an exact current colleague."""
+        return self._call("preference",member=contact["id"],seat=contact["seat"],mode=mode,operation=operation)
+
     def invitations(self, *, before=0):
         """Current pending offers; no content from before joining."""
         return self._call("invitations",before=before)

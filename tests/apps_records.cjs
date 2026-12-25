@@ -254,17 +254,19 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const scale of 
       rects:Array.from(range.getClientRects()).filter(r=>r.width&&r.height).length};
   });
   const normal=await geometry(facts),nestedNormal=await geometry(nested),historyNormal=await geometry(history);
-  // A normal-size receipt keeps the familiar label/value columns. The
-  // label track is one third of the available width after the 12px gap.
-  assert.ok(Math.abs(normal.labelWidth-(normal.width-12)/3)<=1&&normal.valueLeft>=normal.labelRight,JSON.stringify(normal));
+  const stacked=value=>value.rects===1&&Math.abs(value.valueLeft-value.labelLeft)<=1&&value.valueTop>=value.labelBottom;
+  // A compact receipt also needs room for ordinary words with wider
+  // system fonts at the normal text size. Larger result panes keep columns.
+  if(width===320)for(const value of [normal,nestedNormal,historyNormal])assert.ok(stacked(value),JSON.stringify(value));
+  else assert.ok(Math.abs(normal.labelWidth-(normal.width-12)/3)<=1&&normal.valueLeft>=normal.labelRight,JSON.stringify(normal));
   if(scale===2)await facts.evaluate(el=>{
     const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]);
     for(const [node,size] of sizes)node.style.setProperty("font-size",size*2+"px","important");
   });
   const actual=await geometry(facts),nestedActual=await geometry(nested),historyActual=await geometry(history);
   assert.equal(actual.rects,1,JSON.stringify(actual));
-  if(scale===2){
-    for(const value of [actual,nestedActual,historyActual])assert.ok(value.rects===1&&Math.abs(value.valueLeft-value.labelLeft)<=1&&value.valueTop>=value.labelBottom,JSON.stringify(value));
+  if(scale===2||width===320){
+    for(const value of [actual,nestedActual,historyActual])assert.ok(stacked(value),JSON.stringify(value));
   }else{
     assert.ok(actual.valueLeft>=actual.labelRight&&Math.abs(actual.labelWidth-normal.labelWidth)<=1,JSON.stringify(actual));
     assert.deepEqual(nestedActual,nestedNormal);assert.deepEqual(historyActual,historyNormal);

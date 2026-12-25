@@ -220,7 +220,7 @@
 /* The result's own available reading width and text size govern scalar
    facts, independently of the outer window (a receipt can be docked). */
 .ap-result .ap-values:not(.ap-review){container:receipt-facts / inline-size}
-@container receipt-facts (max-width:18em){
+@container receipt-facts (max-width:20em){
   .ap-result .ap-values:not(.ap-review)>:is(dt,dd){grid-column:1/-1}
   .ap-result .ap-values:not(.ap-review)>dd:not(:has(>.ap-values,>.ap-records,>.ap-series,>.ap-table-wrap)){margin-bottom:4px}
 }

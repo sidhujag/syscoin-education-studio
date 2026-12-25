@@ -544,7 +544,7 @@ the same signed SDK instead.
 
 The operator may configure `AGENT_APPEARANCE_CATALOG` on the founder worker:
 a local JSON list of prepared `{file,sha256,rights,media}` entries with PNG
-files beside the JSON, and `media` containing public Anam avatar/voice IDs.
+files beside the JSON, and `media` containing public provider-qualified avatar/voice IDs. The reference worker uses Anam.
 In this saved-identity catalog path no new provider resource is created. It is intersected with
 Studio's exact rendering approvals; existing assigned faces/voices are
 excluded. A missing catalog or image tool leaves the agent's appearance

@@ -141,8 +141,6 @@ class View:
                 raise store.Conflict(_STALE)
         if access.active(db) and access.installed(db):
             self._scope = scope or access.Scope(db, now, actor, owner=self.owner, read_only=self.owner)
-            if not self.owner:
-                self._board = org_peers.Board(self._scope)
         self.projects = None
         self.names = {"owner":"Owner", "studio":"Studio"}
 
@@ -217,9 +215,9 @@ class View:
         return dict(card, stamp=digest([context, card, revision]))
 
     def _selection(self, keys):
-        """One owner read can load just the named branches, including all their
+        """One exact read can load just the named branches, including all their
         versions, checks and withdrawals. Never cache a partial board as full."""
-        if self._board is not None or not self._scope or not self.owner:
+        if self._board is not None or not self._scope:
             return self.board
         refs = {ref for kind, ref in map(_parse, keys) if kind == "peer"}
         if refs:

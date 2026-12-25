@@ -61,6 +61,35 @@ class ViewIndexes(TestCase):
         self.assertEqual(after, original)
         self.assertLess(large, small+100)
 
+    def test_overview_skips_newer_former_actor_shared_activity(self):
+        original,small=self.read()
+        with store.database(self.path,write=True) as db:
+            db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                personality,interests,created_at,active,retired_at)
+                VALUES('former','coordinator','studio','staff','Former','Research','Global','','',?,0,?)""",
+                (self.now-1,self.now))
+            db.executemany("""INSERT INTO org_events(member_id,kind,title,body,created_at)
+                VALUES('former','progress','Report','Retired shared update',?)""",
+                ((self.now-1,) for _ in range(12000)))
+            db.execute("ANALYZE")
+        after,large=self.read()
+        self.assertEqual(after,original)
+        # Other owner projections can still see archived metadata. This
+        # activity feed need not traverse the 12k newer former-author rows.
+        self.assertLess(large,small+1200)
+        with store.database(self.path,write=True) as db:
+            newest=store.event(db,self.now-20,"engineering","progress","Later inserted older clock")
+        # ID order, not a clock maximum, governs both the current activity
+        # and the following bound. A new active source is read immediately.
+        with store.database(self.path) as db:
+            swarm=SimpleNamespace(db_path=SimpleNamespace(org_database=lambda write=False:nullcontext(db)))
+            for owner in (False,True):
+                data=cloud_view.snapshot(swarm,self.now,owner=owner)
+                self.assertEqual([row["id"] for row in data["activity"]],[newest,self.shared])
+                person=next(m for m in data["members"] if m["id"]=="engineering")
+                self.assertEqual(person["last_at"],self.now-20)
+                self.assertNotIn("last_event",person)
+
     def test_owner_snapshot_turn_projection_skips_historical_turns(self):
         with store.database(self.path, write=True) as db:
             # Completion order is not necessarily rowid order. An answered

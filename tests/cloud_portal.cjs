@@ -1540,6 +1540,51 @@ async function decisionFixture(t,width){
   return {...page,items,detail,receipt,dialog:p.getByRole("dialog",{name:"Owner decision"})};
 }
 
+for(const width of [320,1180])test("Pass35 passive multilingual Work results keep sentence-ending punctuation in reading order at "+width,async t=>{
+  const {p,open,user,handlers,posts,reads}=await portal(t,{width});user.briefing=true;
+  const examples=[
+    {answer:"النتيجة: 12.",direction:"rtl"},
+    {answer:"התוצאה: 12.",direction:"rtl"},
+    {answer:"Result: 12.",direction:"ltr"},
+    {answer:"Resultado: 12.",direction:"ltr"},
+    {answer:"Result: النتيجة 12.",direction:"ltr"},
+    {answer:"Result: 12. https://example.invalid/reference",direction:"ltr",source:"https://example.invalid/reference"}
+  ];
+  const items=examples.map((item,i)=>({id:101+i,category:"Task",status:"completed",title:"Saved reading "+i,
+    lead_id:"eng",updated_at:now-i,answer:item.answer}));
+  handlers.briefing=()=>({items,threads:[],retired:[]});
+  await open("/#activity");await p.waitForSelector('#initiatives [data-key="Task-101"]');
+  const found=[];
+  for(const [i,example] of examples.entries()){
+    const card=p.locator('#initiatives [data-key="Task-'+(101+i)+'"]');
+    await card.getByText("Read result",{exact:true}).click();
+    const paragraph=card.locator(".trace .answer");await paragraph.waitFor();
+    assert.equal(await paragraph.textContent(),example.answer);
+    if(example.source){
+      assert.equal(await paragraph.locator("a.citation").getAttribute("href"),example.source);
+      assert.equal(await paragraph.locator("a.citation").textContent(),example.source);
+    }else assert.equal(await paragraph.locator("a").count(),0);
+    const geometry=await paragraph.evaluate(el=>{
+      const text=el.firstChild,offset=text.data.lastIndexOf("12"),at=(lo,hi)=>{
+        const range=new Range();range.setStart(text,lo);range.setEnd(text,hi);
+        const box=range.getBoundingClientRect();return {left:box.left,right:box.right,top:box.top,bottom:box.bottom};
+      };
+      const number=at(offset,offset+2),period=at(offset+2,offset+3);
+      return {direction:getComputedStyle(el).direction,number,period,oneLine:number.top===period.top&&number.bottom===period.bottom,
+        fits:el.scrollWidth<=el.clientWidth+1};
+    });
+    found.push(geometry);
+  }
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="briefing").length,1);
+  assert.ok(found.every(row=>row.oneLine&&row.fits),JSON.stringify(found));
+  const defects=found.flatMap((row,i)=>{
+    const correctlyPlaced=examples[i].direction==="rtl"?row.period.right<=row.number.left+.5:row.period.left>=row.number.right-.5;
+    return correctlyPlaced?[]:[{text:examples[i].answer,...row}];
+  });
+  assert.deepEqual(defects,[]);
+  assert.deepEqual(found.map(row=>row.direction),examples.map(row=>row.direction));
+});
+
 for(const width of [320,1180])test("Work overview · exact unanswered question and shared activity at "+width,async t=>{
   const {p,open,handlers,posts,items,dialog}=await decisionFixture(t,width);
   const original=handlers.briefing;

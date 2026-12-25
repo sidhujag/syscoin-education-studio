@@ -15,7 +15,14 @@ _TEXT = ("title", "body", "source", "name")
 
 def _entry(key, kind, text, at, *, scope="Studio", status="reference", task_key="",
            version="", checked="", revision=0, example="", published=False):
-    summary = " ".join(text["body"].split())
+    body = text["body"]
+    # A 180-codepoint preview needs at most 91 complete words: even
+    # one-codepoint words separated by spaces then occupy 181 codepoints.
+    # split's last part is the unprocessed remainder, not another full word.
+    words = body.split() if len(body) <= 180 else body.split(None, 91)
+    if len(words) > 91:
+        words.pop()
+    summary = " ".join(words)
     return dict(key=key, kind=kind, title=text["title"], byline=text["name"],
                 summary=summary if len(summary)<=180 else summary[:179].rstrip()+"…",
                 body=text["body"], source=text["source"], scope=scope, timestamp=int(at),

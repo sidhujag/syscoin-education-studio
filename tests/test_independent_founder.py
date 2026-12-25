@@ -86,6 +86,25 @@ class Independent(TestCase):
         self.smtp.assert_not_called()
         self.service.swarm.org_api_request.assert_not_called()
 
+    def test_session_revoked_before_founder_and_shared_work_commit(self):
+        before=self.api()
+        invitation=self.payload(team=before)
+        self.service.identity.validate.side_effect=[self.user,self.user,self.user,None]
+        self.api(invitation,expected=428)
+        self.service.identity.validate.side_effect=None
+        self.assertEqual(self.api(),before)
+        with self.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_arrivals").fetchone())
+        self.join(self.api(invitation)["invitation"])
+
+        before=self.api()
+        access=dict(action="access",enabled=True,goal="Check builds",preview=before["access"]["preview"])
+        self.service.identity.validate.side_effect=[self.user,self.user,self.user,None]
+        self.api(access,expected=428)
+        self.service.identity.validate.side_effect=None
+        self.assertEqual(self.api()["access"],before["access"])
+        self.assertTrue(self.api(access)["access"]["enabled"])
+
     def test_manual_operator_designation_and_ordinary_followup(self):
         before = self.api()
         manual = self.api(self.payload(team=before))

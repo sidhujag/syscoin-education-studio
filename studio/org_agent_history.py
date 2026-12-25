@@ -32,10 +32,9 @@ def _resolve(selector, labels):
 
 
 def _room(db, actor, group, *, wire=False):
-    closed = org_chat_cleanup.rooms(db)
     rooms = {row["id"]: dict(row) for row in db.execute("""SELECT g.id,g.title FROM org_chat_groups g
-        JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=?""", (actor,))
-        if row["id"] not in closed}
+        JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=?"""+
+        org_chat_cleanup.exclude_closed(db,"g.id"), (actor,))}
     org_group_sources.mask(db, rooms)
     # Explicit participant history uses the current communication text
     # boundary, just as unfiltered wire replay does. The exact per-event
@@ -82,7 +81,8 @@ def _candidates(db, params, names):
                 CASE WHEN :search AND l.thread=:direct AND (e.member_id=:actor OR
                      (e.member_id='owner' AND e.peer_id=:actor AND e.reply_to IS NULL)) THEN e.body END AS hint,
                 CASE WHEN e.kind='group' AND EXISTS (SELECT 1 FROM org_chat_groups g
-                     WHERE l.thread='group:'||g.id AND g.title=e.title) THEN '' ELSE e.title END AS subject,
+                     WHERE g.id=CAST(substr(l.thread,7) AS INTEGER)
+                       AND l.thread='group:'||g.id AND g.title=e.title) THEN '' ELSE e.title END AS subject,
                 NULL AS group_id, EXISTS(SELECT 1 FROM org_chat_answers WHERE report=e.id) AS answered
         FROM {source}
         WHERE {scope}{common} AND e.id<:before AND e.id!=:exclude AND e.created_at BETWEEN :placed AND :now
@@ -169,6 +169,40 @@ def _items(db, now, params, names, terms):
         org_chat_sources.annotate(db,now,actor,projected)
         yield from projected
 
+
+def own_post(db,now,applicant,event,kind):
+    """Project only an already proven own committed post, under current access."""
+    if type(event) is not int or not 0<event<2**63 or kind not in ("group","handoff"):
+        return
+    actor=applicant["member"]
+    row=db.execute("""SELECT l.thread,e.peer_id FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+        WHERE e.id=? AND e.member_id=? AND e.kind=? AND NOT l.inferred""",(event,actor,kind)).fetchone()
+    if not row:
+        return
+    try:
+        placed=_placement(db,now,actor,communication=True)
+    except (ValueError,PermissionError):
+        return
+    params=dict(placed=placed,now=now,search=False,actor=actor,direct="dm:"+actor,
+                thread=row[0],direction="sent",author=actor,before=2**63-1,
+                exclude=0,after=0,wire=True,ids=store.compact([event]))
+    names={"owner":"Owner",**dict(db.execute("""SELECT id,name FROM org_members m WHERE id IN (?,?) AND active
+        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,row["peer_id"])))}
+    item=next(_items(db,now,params,names,()),None)
+    if not item or item["sender"]!=actor or item["kind"]!=kind:
+        return
+    if kind=="group":
+        from . import org_interactive, org_shared_work
+        if org_shared_work.access(db)["enabled"] and item["text"]==org_interactive.BODY and org_interactive.available(db):
+            try:
+                card_row,card=org_interactive.current(db,now,actor,event)
+                source=org_interactive._source(card_row)
+                if source["applicant"]==applicant["id"] and card_row["thread"]==item["thread"]:
+                    item.update(attachment=dict(type="interactive",event=event,revision=card["revision"]),
+                                card_content=org_interactive.display(source["body"]))
+            except (ValueError,PermissionError):
+                pass
+    return item
 
 def _names(db):
     return {"owner": "Owner", **dict(db.execute("""SELECT id,name FROM org_members m WHERE active=1
@@ -474,6 +508,7 @@ def events(db, now, applicant, data):
     from . import org_interactive
     if org_shared_work.access(db)["enabled"]:
         org_interactive.pointers(db,now,actor,visible.values())
+    org_arrival_mail.quiet_events(db,applicant,visible.values())
     items, more = [], False
     for _,item in sorted(visible.items()):
         if len(items) == limit or len(encode([*items, item]).encode()) > 54000:

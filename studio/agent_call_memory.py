@@ -36,7 +36,7 @@ def begin_direct(db,record,session):
     if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
             or call["channel"]!=record["channel"] or call["channel"] not in _CHANNELS
             or not (call["model"]==client_live.MODEL
-                    or call["model"].startswith("anam-")) or call["state"]!="open"):
+                    or client_live.rendered_id(call["model"])) or call["state"]!="open"):
         raise ValueError("Check the original local call receipt.")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_direct_observers(
         ticket TEXT PRIMARY KEY REFERENCES agent_live_calls(ticket), session TEXT NOT NULL,
@@ -69,7 +69,7 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
     late=bool(admitted and observer and observer["session"]==digest(session) and observer["state"]=="unknown")
     if (not call or call["binding"]!=digest(record) or call["session"]!=digest(session)
             or call["channel"]!=channel
-            or not (call["model"].startswith("anam-") or call["model"]==client_live.MODEL)
+            or not (client_live.rendered_id(call["model"]) or call["model"]==client_live.MODEL)
             or (channel=="Studio call" or observer) and not (_direct_current(db,record["ticket"],session) or late)
             or call["state"] not in ("open","ended")):
         raise ValueError("Check the original local call receipt.")
@@ -94,10 +94,10 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
             raise ValueError("Forwarded text is not timed speech.")
         if late and kind not in ("session.input_transcript.delta",INPUT_COMPLETE,INPUT_PARTIAL):
             continue  # The actual previously admitted input survives an unknown end.
-        if kind in (INPUT_COMPLETE,INPUT_PARTIAL) and not call["model"].startswith("anam-"):
+        if kind in (INPUT_COMPLETE,INPUT_PARTIAL) and not client_live.rendered_id(call["model"]):
             raise ValueError("Check the original completed provider message.")
         if kind==INPUT_PARTIAL and (start or end):
-            raise ValueError("Anam stream fragments have no provider timing.")
+            raise ValueError("Renderer stream fragments have no provider timing.")
         if kind=="session.input_transcript.delta" and start==end:
             continue  # A zero-duration native provider echo is not received audio.
         try:
@@ -333,6 +333,11 @@ def _own_replies(db,items):
             FROM arrival_observation_receipts WHERE workspace=? AND reference=? AND member=?
             AND parent IS NOT NULL AND checksum IS NOT NULL
             AND event IN (SELECT value FROM json_each(?))""",(*scope,encode(list(own))))})
+    if "operation" in columns:
+        receipts.update({r["event"]:("chat-post",r["operation"]) for r in db.execute("""
+            SELECT event,operation FROM arrival_observation_receipts WHERE workspace=? AND reference=? AND member=?
+            AND operation IS NOT NULL AND event IN (SELECT value FROM json_each(?))""",
+            (*scope,encode(list(own))))})
     # Previously confirmed automatic replies already have the exact digest.
     missing=own.keys()-receipts.keys()
     if missing and db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_outgoing'").fetchone():
@@ -358,12 +363,16 @@ def _own_reply_visible(agent,transport,item,receipt):
                     or _own_replies(db,fresh).get(item["id"])!=receipt):
                 raise ValueError("The original authored source changed.")
     try:
-        result=wire.call(agent,"poll",dict(receipt=event,checksum=checksum),
-                         wire._bound(transport,dict(workspace=workspace,reference=reference),
-                                     before_send=current))["result"]
+        bound=wire._bound(transport,dict(workspace=workspace,reference=reference),before_send=current)
+        if event=="chat-post":
+            result=wire.call(agent,"chat",dict(action="receipt",operation=checksum),bound)["result"]
+            confirmed=(result.get("receipt") or {}).get("event_id")
+        else:
+            result=wire.call(agent,"poll",dict(receipt=event,checksum=checksum),bound)["result"]
+            confirmed=result.get("event")
         original=result.get("observation")
-        if (result.get("event")!=item["source_id"] or not isinstance(original,dict)
-                or original.get("id")!=item["source_id"] or original.get("reply_to")!=event
+        if (confirmed!=item["source_id"] or not isinstance(original,dict)
+                or original.get("id")!=item["source_id"] or event!="chat-post" and original.get("reply_to")!=event
                 or original.get("sender")!=member):
             return False
         fresh=attention._item(item["source"],item["scope"],item["source_id"],original,item["observed"])

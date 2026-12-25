@@ -175,6 +175,58 @@ class Apps(TestCase):
                              ["request_unicode_10"])
         self.assertEqual(len(self.calls), calls)
 
+    def test_shared_search_folds_canonical_unicode_across_pages_and_audiences(self):
+        target = self.open()
+        summaries = ["CAFÉ: Straße 42_%!", "Cafe\u0301: Straße 42_%!", "café: STRASSE 42_%!"] * 5
+        summaries[3] = "Plain cafe"
+        summaries[7] = "α\u0345\u0300"
+        expected, published = [], {}
+        for i, summary in enumerate(summaries):
+            key = f"request_shared_unicode_{i:02d}"
+            with patch.dict(ANSWER, summary=summary):
+                receipt = self.api(dict(CALL, **target, request_id=key))["item"]
+                self.assertEqual(receipt["summary"], summary)
+            share = dict(source=key, destination=self.dest, **target)
+            preview = self.api(dict(action="preview", **share))
+            card = self.api(dict(action="share", mode="snapshot", stamp=preview["stamp"],
+                                 request_id=preview["post_id"], **share))["item"]
+            published[card["event"]] = summary
+            if i not in (3, 7):
+                expected.insert(0, card["event"])
+            if i == 7:
+                greek = card["event"]
+        # A matching private result must not be found through shared search.
+        with patch.dict(ANSWER, summary=summaries[0]):
+            self.api(dict(CALL, **target, request_id="request_shared_unicode_private"))
+        calls = len(self.calls)
+
+        def portal_shared(token):
+            def read(query="", *, cursor=0, events=None):
+                fields = {} if events is None else dict(events=events)
+                return self.api(dict(action="shared", destination=self.dest, query=query,
+                                     cursor=cursor, **fields), token)
+            return read
+
+        for actor, read in (("owner", portal_shared("owner")), ("guest", portal_shared("guest")),
+                            ("signed", lambda query="", **fields: self.client.shared(self.dest, query, **fields))):
+            for query in ("café", "CAFE\u0301", "building CAFÉ STRASSE 42_%!"):
+                with self.subTest(actor=actor, query=query):
+                    first = read(query)
+                    self.assertEqual([c["event"] for c in first["items"]], expected[:12])
+                    self.assertEqual(first["next"], expected[11])
+                    second = read(query, cursor=first["next"])
+                    self.assertEqual([c["event"] for c in second["items"]], expected[12:])
+                    self.assertIsNone(second["next"])
+                    for card in first["items"] + second["items"]:
+                        self.assertEqual(card["summary"], published[card["event"]])
+            with self.subTest(actor=actor, query="α\u0300\u0345"):
+                self.assertEqual([c["event"] for c in read("α\u0300\u0345")["items"]], [greek])
+            self.assertEqual(read("building AVAILABILITY"), read(""))
+            self.assertFalse(read("42_%?")["items"])
+            selected = read("  CAFÉ   STRASSE  ", events=[expected[-1], greek])["items"]
+            self.assertEqual([c["event"] for c in selected], [expected[-1]])
+        self.assertEqual(len(self.calls), calls)
+
     def test_grants_do_not_start_a_listener_or_provider(self):
         del self.entry["access"][self.key]
         self.entry["access"]["owner"] = {}
@@ -405,6 +457,62 @@ class Apps(TestCase):
                           enabled=True, from_event=card["event"]+1)
         self.assertTrue(self.client.preferences(app, enabled=True, from_event=card["event"])["enabled"])
         self.assertEqual(len(self.calls), 1)
+
+    def test_channel_list_reuses_one_app_policy_and_current_room_grants(self):
+        from studio import org_app_chat
+        target = self.open()
+        self.api(dict(CALL, **target))
+        rooms = [self.room.room]
+        for i in range(8):
+            group = self.room.create(f"Room {i+2}")
+            self.assertEqual(self.room.add(group, 1), self.room.actor)
+            rooms.append(group)
+        uninvited = self.room.create("Unrelated room")
+        counts = []
+
+        def stamps():
+            policy = org_apps.Directory.policy
+            with patch.object(org_apps.Directory, "policy", autospec=True, side_effect=policy) as calls:
+                page = cloud_people.route(self.service, self.guest, "channel-list", {}, "")
+                counts.append(calls.call_count)
+            current = {c["id"]: c["app_revision"] for c in page["channels"]}
+            with store.database(self.p.path) as db:
+                hub = self.service.apps.read()
+                self.assertEqual(current, {room:org_app_chat.stamp(db, self.p.now, hub, self.room.actor, room)
+                                           for room in current})
+            self.assertNotIn(uninvited, current)
+            return current
+
+        def publish(group):
+            share = dict(source=REQ, destination=dict(thread=f"group:{group}", root=0), **target)
+            review = self.api(dict(action="preview", **share))
+            return self.api(dict(action="share", mode="snapshot", request_id=review["post_id"],
+                                 stamp=review["stamp"], **share))["item"]
+
+        empty = stamps()
+        self.assertEqual(set(empty), set(rooms))
+        self.assertEqual(len(set(empty.values())), 1)
+        for room in (rooms[0], rooms[2], uninvited):
+            publish(room)
+        mixed = stamps()
+        self.assertNotEqual(mixed[rooms[0]], empty[rooms[0]])
+        self.assertNotEqual(mixed[rooms[0]], mixed[rooms[2]])
+        self.assertEqual(mixed[rooms[1]], empty[rooms[1]])
+        self.room.change(rooms[0], 2, action="remove", id=self.room.actor)
+        self.assertNotIn(rooms[0], stamps())
+        self.assertEqual(self.room.add(rooms[0], 3), self.room.actor)
+        self.assertEqual(stamps()[rooms[0]], empty[rooms[0]])
+        publish(rooms[0])
+        restored = stamps()
+        self.assertNotEqual(restored[rooms[0]], mixed[rooms[0]])
+        self.entry["access"]["owner"] = dict(GRANT, present=[])
+        self.install()
+        self.assertEqual(len(set(stamps().values())), 1)
+        self.entry["access"]["owner"] = GRANT
+        self.install()
+        self.assertEqual(stamps(), restored)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(counts, [1]*len(counts))
 
     def test_inline_live_card_and_backfill_only_from_subscription(self):
         target = self.open()

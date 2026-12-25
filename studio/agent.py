@@ -35,13 +35,26 @@ class Agent:
         agent_store.restore(path, archive)
         return cls(path)
 
+    def _requested(self,db,message):
+        if message["action"]=="chat" and message["data"].get("action")=="preference":
+            from . import agent_messages
+            agent_messages.preference_intent(db,message["data"])
+
     def _acknowledged(self, db, message, reply):
         """Commit the reference worker's optional local effects with its signed receipt."""
         action, data = message["action"], message["data"]
         if action in ("deliver", "poll") and reply["state"] == "placed" and (
                 action == "deliver" or "checksum" in data):
             from . import agent_mail_outbox
-            agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"])
+            agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"],agent=self)
+        if reply["state"]=="placed" and (action=="post" or action=="chat" and data.get("action") in ("post","receipt","preference","contacts")):
+            from . import agent_messages
+            if action=="post" or data.get("action") in ("post","receipt"):
+                agent_messages.observe_post(db,message["reference"],data,reply["result"],channel=action=="chat")
+            if action=="chat" and data.get("action") in ("preference","receipt"):
+                agent_messages.observe_preference(db,message["reference"],data,reply["result"])
+            if action=="chat" and data.get("action")=="contacts":
+                agent_messages.observe_contact_preferences(db,message["reference"],reply["result"])
         if (action=="voice" and data.get("enabled") is False and reply["state"]=="placed"
                 and reply["result"].get("enabled") is False):
             from . import agent_live
@@ -324,14 +337,19 @@ class Agent:
     def reply_policy(self, goal, *, recover):
         """Let a reply wake this tool plan once, or keep peer review manual."""
         from . import agent_relay
+        goal=identifier(goal)
         with self.store(write=True) as db:
-            return agent_relay.reply_policy(db, self, identifier(goal), recover=recover)
+            if recover is False:
+                # A manual stop can supersede an unclaimed selection, not
+                # a timed lease. An invalid policy change rolls this back.
+                db.execute("UPDATE goals SET lease='' WHERE id=? AND lease!='' AND deadline=0",(goal,))
+            return agent_relay.reply_policy(db, self, goal, recover=recover)
 
     def replan(self, goal, *, tool, args=None, selection=None, shared=False, contacts=None, observed=None):
         """Revise held work or reconsider one specific observation before answering."""
         with self.store(write=True) as db:
-            row = db.execute("""SELECT * FROM goals WHERE id=? AND lease=''
-                AND phase IN ('learn','tool','plan','summarize')""", (goal,)).fetchone()
+            row = db.execute("""SELECT * FROM goals WHERE id=? AND (lease='' OR (? AND deadline=0))
+                AND phase IN ('learn','tool','plan','summarize')""", (goal, observed is not None)).fetchone()
             if observed is None:
                 if not row or row["state"] not in ("help", "failed", "unknown"):
                     raise ValueError("Choose a held local tool assignment.")
@@ -370,8 +388,11 @@ class Agent:
                 evidence["selection"] = selection
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                 (goal, row["step"], "replan", encode(row["reason"]), encode(evidence), agent_local.now()))
+            # Accepted reconsideration supersedes any unclaimed automatic
+            # summary selection. Its exact observation/receipt checks above
+            # still apply, and a timed lease remains ineligible.
             db.execute("""UPDATE goals SET tool=?,arguments=?,step=step+1,state='ready',phase='plan',
-                          reason='' WHERE id=?""", (plain(tool, 300), arguments, goal))
+                          reason='',lease='' WHERE id=?""", (plain(tool, 300), arguments, goal))
             agent_discovery.reselect(db, self, goal, shared=shared, contacts=contacts)
             from . import agent_relay
             agent_relay.clear_policy(db, goal)

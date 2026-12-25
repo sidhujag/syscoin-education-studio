@@ -128,6 +128,13 @@ class Avatar(IsolatedAsyncioTestCase):
         from aiortc import AudioStreamTrack, RTCPeerConnection, RTCConfiguration, RTCSessionDescription, VideoStreamTrack
         from tests.test_client_turn import DATA
         declared(self.worker.agent)
+        # This style-only call uses a natural reply, not the display tool
+        # scripted by SignedMedia's separate tool/receipt fixture. Qualify
+        # the actual private observer instead of racing a tool refusal.
+        self.responses[:]=[["Hello."]]
+        self.current_private=True
+        self.assertTrue(agent_arrival.voice(self.worker.agent,self.worker.f.send,
+                                            enabled=True,worker=True)["worker"])
         self.enterContext(local_camera_peer(patch))
         self.enterContext(patch("aioice.ice.get_host_addresses",return_value=["127.0.0.1"]))
         self.enterContext(patch.dict(os.environ,ANAM_TURN=json.dumps(DATA)))
@@ -144,7 +151,13 @@ class Avatar(IsolatedAsyncioTestCase):
             self.assertEqual(result["type"],"private")
             await browser.setRemoteDescription(RTCSessionDescription(type="answer",sdp=result["sdp"]))
             self.verify()
+            talk=await self.peer.sent.get()
+            await talk.done.wait()
+            self.assertEqual(talk.sent,["Hello."])
+            self.assertEqual(len(self.requests),1)
             await self.peer.mic.get()
+            self.assertFalse(self.pump.done())
+            self.assertTrue(await asyncio.to_thread(self.grant.observer_current))
             channel.send(json.dumps(dict(type="session.close")))
             await self.pump
         await browser.close()

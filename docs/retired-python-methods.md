@@ -2554,6 +2554,11 @@ This is a static comparison of the previous release `3c70d62240c9dbdefe84fa4aa7e
 
 ### `test_org_requests.py`
 
+The old hosted menu, preview and recipe-authoring assertions below no longer exercise a supported turn. Current signed menu, exact invocation and budget tests live in `test_peer_services.py`; historical queue retirement and unknown settlement remain in `test_org_requests.py`.
+
+- `Requests.test_granted_team_preview_recipe_and_denied_shared_requests`
+- `Requests.test_private_service_menu_preserves_complete_operations`
+
 - `Requests.test_bad_receipt_and_network_never_create_a_result`
 - `Requests.test_expired_worker_cannot_replace_newer_receipt_or_settlement`
 - `Requests.test_late_delivery_only_reconciles_billing`
@@ -3114,6 +3119,15 @@ This is a static comparison of the previous release `3c70d62240c9dbdefe84fa4aa7e
 - `WorkDescriptionLimit.test_different_lengths_share_the_exact_field_cause`
 
 ### `test_service_receipts.py`
+
+The retired central private lookup cases below no longer exercise a supported route. Current signed receipt scope, exact operation retry, access changes and requester isolation are checked in `test_peer_services.py`; historical owner review and settlement tests remain in `test_service_receipts.py`, with owner-chat history/private worker recall isolation in `test_service_replay.py`.
+
+- `Receipts.test_recent_vs_one_projection_and_scope_changes`
+- `Receipts.test_no_group_voice_inference_managed_reader_or_cross_member_view`
+- `Receipts.test_removed_owner_question_makes_received_detail_unavailable`
+- `Receipts.test_authorized_historical_lookup_of_consumed_result_without_new_dispatch`
+- `Receipts.test_team_member_owns_result_and_later_scope_or_contract_cannot_read_it`
+- `Receipts.test_managed_projection_stays_with_the_task`
 
 - `Receipts.test_worker_recalls_a_consumed_result_without_another_service_dispatch`
 

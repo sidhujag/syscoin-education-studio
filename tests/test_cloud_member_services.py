@@ -51,7 +51,7 @@ class MemberServices(TestCase):
     def queued(self):
         # Fixture-only old ledger row. The current runtime has no authorized
         # route for a member's provider credential to dispatch centrally.
-        self.assertIn("queued", self.f.submit())
+        self.assertIn("queued", self.f.seed())
 
     def held(self):
         self.f.update("UPDATE org_control SET enabled=0")
@@ -64,15 +64,15 @@ class MemberServices(TestCase):
     def test_one_fixed_member_even_under_team_grant_and_after_restart(self):
         f = self.f
         self.put(actor="rpc", value=b"synthetic-other-example")
-        self.assertNotIn("services", f.offer("rpc"))
-        self.assertNotIn("services", f.offer())
+        self.assertNotIn("services", f.inventory("rpc"))
+        self.assertNotIn("services", f.inventory())
         self.put()
         self.permit(actor="engineering", team=True)
-        self.assertNotIn("services", f.offer("rpc"))
-        self.assertIn("held", f.submit(f.offer(), actor="rpc"))
+        self.assertNotIn("services", f.inventory("rpc"))
+        self.assertIn("held", f.seed(actor="rpc"))
         question = f.ask()
-        packet = f.offer(messages=[question])
-        self.assertIn("queued", f.submit(packet, question=question["id"]))
+        packet = f.inventory()
+        self.assertIn("queued", f.seed(question=question["id"]))
         plan, = f.rows("SELECT plan FROM org_service_requests")
         seeded_roster.init(f.path, f.now)
         self.bind()
@@ -114,8 +114,8 @@ class MemberServices(TestCase):
             with self.assertRaises(ValueError):
                 cloud_learning._grant(db, f.now, dict(data))
             cloud_learning._grant(db, f.now, dict(data, actor=ACTOR))
-        self.assertIn("services", f.offer())
-        self.assertNotIn("services", f.offer("rpc"))
+        self.assertIn("services", f.inventory())
+        self.assertNotIn("services", f.inventory("rpc"))
         self.assertFalse(f.tick())
 
     def test_existing_project_grant_cannot_activate_a_dedicated_account(self):
@@ -123,9 +123,9 @@ class MemberServices(TestCase):
         member = self.f.target
         self.f.permit()  # Original deployment and grant.
         self.assertNotEqual(self.f.target, member)
-        self.assertIn("services", self.f.offer())
+        self.assertIn("services", self.f.inventory())
         self.deploy()
-        self.assertNotIn("services", self.f.offer())
+        self.assertNotIn("services", self.f.inventory())
         self.assertFalse(self.f.tick())
 
     def test_missing_adapter_cannot_fall_back(self):
@@ -170,7 +170,7 @@ class MemberServices(TestCase):
         old = self.f.target
         self.config["root"] += "/v2"
         self.deploy()
-        self.assertNotIn("services", self.f.offer())
+        self.assertNotIn("services", self.f.inventory())
         self.permit()
         self.bind()
         self.assertNotEqual(self.f.target, old)
@@ -193,23 +193,23 @@ class MemberServices(TestCase):
         with store.database(self.f.path, write=True) as db:
             successor = store.retire(db, self.f.now, store.member(db, ACTOR),"Seat changed",True,owner=True)
         self.put(actor=successor)
-        self.assertNotIn("services", self.f.offer(successor))
+        self.assertNotIn("services", self.f.inventory(successor))
         self.held()
 
     def test_rotate_between_offer_and_dispatch_requires_new_approval(self):
         self.put()
         self.permit()
         old = self.f.target
-        offer = self.f.offer()
+        self.assertIn("services", self.f.inventory())
         self.queued()
         self.put(1, value=b"synthetic-rotated-example")
-        self.assertNotIn("services", self.f.offer())
-        self.assertIn("held", self.f.submit(offer))
+        self.assertNotIn("services", self.f.inventory())
+        self.assertIn("held", self.f.seed())
         self.held()
         self.config["member"]["revision"] = 2
         self.deploy()
         self.bind()
-        self.assertNotIn("services", self.f.offer())
+        self.assertNotIn("services", self.f.inventory())
         self.assertFalse(self.f.tick())
         self.assertFalse(self.f.calls)
 
@@ -245,7 +245,7 @@ class MemberServices(TestCase):
         self.assertEqual(len(self.f.rows("SELECT id FROM org_events WHERE kind='service'")),1)
         self.assertFalse(self.f.calls)
 
-    def test_forgotten_after_success_retires_private_detail(self):
+    def test_forgotten_after_success_retires_access_not_original_settlement(self):
         self.put()
         self.permit()
         self.queued()
@@ -254,10 +254,16 @@ class MemberServices(TestCase):
             row=db.execute("SELECT * FROM org_service_requests").fetchone()
             org_requests.report(db,row,self.f.now,"succeeded",spent=25,receipt="a"*64,response='{"state":"ok"}')
         row,=self.f.status()
+        self.assertEqual((row["state"],row["spent_micros"],row["response"]),("succeeded",25,{"state":"ok"}))
+        self.assertIn("services",self.f.inventory())
         with store.database(self.f.path,write=True) as db:
-            self.assertIn("response",org_requests.receipt(db,ACTOR,self.f.now,row))
+            from studio import org_service_receipts
             self.records.forget(db,ACTOR,SLOT,1)
-            receipt=org_requests.receipt(db,ACTOR,self.f.now,row)
-            self.assertEqual(receipt["spent_micros"],25)
-            self.assertNotIn("response",receipt)
+            # The retained owner review queue is receipt metadata only, not
+            # a route back to the completed member response.
+            self.assertFalse(org_service_receipts.reviews(db))
+        self.assertNotIn("services",self.f.inventory())
+        self.assertIn("held",self.f.seed())
+        self.assertEqual(self.f.status(),[row])
+        self.assertFalse(self.f.tick())
         self.assertFalse(self.f.calls)

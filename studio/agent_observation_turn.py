@@ -544,11 +544,17 @@ def apply(db,agent,page,value):
     if not current(db,agent,page):
         raise ValueError("The original local observation scope changed.")
     offered={item["id"]:item for item in page["items"]}
+    discarded=[]
     for entry in dispositions(offered,value):
         item=offered[entry["id"]]
         if not open_observation(db,agent,item,pending=True):
             continue
         _dispose(db,agent,item,entry["retain"])
+        if not entry["retain"]:
+            discarded.append(item["id"])
+    if discarded:
+        from . import agent_memory
+        agent_memory.forget_observations(db,discarded)
 
 
 def _dispose(db,agent,item,retain,*,discard_retained=False):
@@ -671,6 +677,9 @@ def consume(agent,ids,*,retain=True):
             raise ValueError("Choose current local observations.")
         for item in items:
             _dispose(db,agent,item,retain,discard_retained=not retain)
+        if not retain:
+            from . import agent_memory
+            agent_memory.forget_observations(db,ids)
         pending=_pending_count(db,agent,dict(observation_sources=list(SOURCES)))
         return dict(pending=pending,retained=retain)
 

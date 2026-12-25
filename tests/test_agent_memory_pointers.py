@@ -257,6 +257,25 @@ class Pointers(MixedMemory):
         a.forget_reflection(pointer["id"])
         self.assertFalse(a.reflections("Magnolia"))
 
+    def test_discarding_signed_owner_source_erases_its_learned_local_lesson(self):
+        from studio import agent_observation_turn as attention
+        lesson="A distinct learned owner lesson must be erased."
+        event=self.exchange("The Willow sample needs calibration.",lesson,topic="Calibration")
+        actor=self.f.c.actor
+        self.assertIn(lesson,str(actor.reflections("Calibration")))
+        with actor.store() as db:
+            row,=[i for i in attention.iter_observations(db,actor,["studio_chat"])
+                  if i["source_id"]==event]
+        actor.consume_observations([row["id"]],retain=False)
+        with actor.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE topic='Calibration'").fetchone())
+            self.assertNotIn(lesson.encode(),db.serialize())
+        self.assertFalse(actor.reflections("Calibration"))
+        # The owner's original Studio conversation is still lawfully
+        # available to the same audience. Discard is actor-local only.
+        self.exchange("What was the Willow sample?")
+        self.assertNotIn(lesson,str(self.f.packet()))
+
     def test_removing_the_pointer_forgets_the_derived_lesson(self):
         earlier, _ = self.teach()
         actor = self.f.c.actor
@@ -328,3 +347,5 @@ class PostgresPointerUpgrade(MixedMemory):
     test_old_source_only_pointer_and_pending_hint_survive_literal_refresh=Pointers.test_old_source_only_pointer_and_pending_hint_survive_literal_refresh
     test_legacy_pending_pointer_recovers_original_signed_receipt_only=Pointers.test_legacy_pending_pointer_recovers_original_signed_receipt_only
     test_old_learned_source_labels_remain_exact_not_lexical_aliases=Pointers.test_old_learned_source_labels_remain_exact_not_lexical_aliases
+
+    test_discarding_signed_owner_source_erases_its_learned_local_lesson=Pointers.test_discarding_signed_owner_source_erases_its_learned_local_lesson

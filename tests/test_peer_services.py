@@ -156,6 +156,50 @@ class SignedServices(TestCase):
         self.revoke()
         self.assertNotIn("response", self.call(self.lookup))
 
+    def test_empty_restored_service_jobs_without_grants_have_no_result(self):
+        from studio import org_requests
+        self.share()
+        menu = self.menu()
+        self.assertEqual(menu["services"], [])
+        request = dict(action="result", operation="not-present", grant=menu["grant"])
+        self.denied(request)
+        with self.w.db(write=True) as db:
+            org_grants.install(db)
+            org_requests._install(db)
+            # An empty optional child can be restored without its parent.
+            db.execute("""CREATE TABLE org_peer_service_jobs(
+                id INTEGER PRIMARY KEY REFERENCES org_service_requests(id),
+                grant_id INTEGER NOT NULL REFERENCES org_peer_service_grants(grant_id),
+                packet TEXT NOT NULL, payload TEXT NOT NULL, plan TEXT NOT NULL)""")
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertFalse(org_peer_services.access.installed(db, "org_peer_service_grants"))
+            schema = db.execute("PRAGMA schema_version").fetchone()[0]
+        self.assertEqual(self.menu(), menu)
+        self.denied(request)
+        with self.w.db() as db:
+            self.assertIsNone(org_peer_services.status(db, self.w.now, self.actor, 1))
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0], schema)
+            self.assertFalse(org_peer_services.access.installed(db, "org_peer_service_grants"))
+        self.transport.assert_not_called()
+        # A genuine new approval installs its own parent and retains the
+        # ordinary exact signed request/result/receipt path.
+        self.prepare()
+        queued = self.call(self.request)
+        self.assertEqual(queued["state"], "queued")
+        self.assertTrue(self.tick())
+        result = self.call(self.lookup)
+        self.assertEqual((result["id"], result["state"], result["response"], result["spent_micros"]),
+                         (queued["id"], "succeeded", {"state":"worker-only"}, 25))
+        self.assertEqual(self.call(self.request), result)
+        self.transport.assert_called_once()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_empty_restored_service_jobs_without_grants_have_no_result_postgres(self):
+        fixture = SignedServices()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp(postgres=True)
+        fixture.test_empty_restored_service_jobs_without_grants_have_no_result()
+
     def test_exact_service_result_seeks_original_audit_not_retained_history(self):
         self.prepare()
         earlier=self.call(dict(self.request,operation="earlier-service"))

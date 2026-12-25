@@ -64,6 +64,7 @@ async function mount(t,role="owner",width=390,access="on"){
       results.set(b.request_id,item);return {item};
     }
     case "receipt":return {item:results.get(b.request_id)};
+    case "respond":return {event:b.event,submitted:true};
     default:throw Error("Unexpected action "+b.action);
     }
   }
@@ -1203,6 +1204,34 @@ for(const failure of [true,false])test("Independent interactive access retry gua
  }
  assert.equal(await frame.locator("input").inputValue(),"854");assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
 });
+for(const role of ["owner","participant"])for(const width of [320,1180])test("Native signed card separates duplicate authored actions in "+role+" chat at "+width,async t=>{
+ const {p,card,row,log,poll,room}=await mount(t,role,width);
+ const inputSchema={type:"object",properties:{},required:[],additionalProperties:false};
+ Object.assign(card,{app:"",mode:"interactive",revision:"fixed",name:"Release choice",summary:"Choose a release target.",data:{staging:"Ready",production:"Ready"},receiver:"eng",sent:false,
+   actions:[{id:"staging",label:"Approve",inputSchema},{id:"production",label:"Approve",inputSchema},{id:"cancel",label:"Cancel review",inputSchema}],can_respond:true,stamp:"interactive-s1"});
+ room.app_revision++;await poll();const selected=button(row,"Approve · production");await selected.waitFor();
+ assert.ok(await button(row,"Approve · staging").isVisible());assert.ok(await button(row,"Cancel review").isVisible());
+ await selected.focus();await p.keyboard.press("Enter");await row.locator(".ap-form .ap-title").waitFor();
+ assert.equal(await row.locator(".ap-form .ap-title").textContent(),"Approve · production");assert.deepEqual(log("respond"),[]);
+ await button(row,"Send privately").press("Enter");await row.getByText("Sent privately.",{exact:true}).waitFor();
+ const [sent]=log("respond");assert.equal(log("respond").length,1);assert.equal(sent.button,"production");assert.equal(sent.event,39);assert.equal(sent.stamp,"interactive-s1");
+ assert.deepEqual(sent.values,{});assert.deepEqual(log("call"),[]);assert.deepEqual(log("describe"),[]);
+});
+
+for(const role of ["owner","participant"])for(const width of [320,1180])test("Native signed card preserves authored graphemes in duplicate actions in "+role+" chat at "+width,async t=>{
+ const {p,card,row,log,poll,room}=await mount(t,role,width);
+ const inputSchema={type:"object",properties:{},required:[],additionalProperties:false};
+ Object.assign(card,{app:"",mode:"interactive",revision:"fixed",name:"Release choice",summary:"Choose a release target.",data:{staging:"Ready",production:"Ready"},receiver:"eng",sent:false,
+   actions:[{id:"staging",label:"👩‍💻 ✈️ Café دليلُ الإصدار",inputSchema},{id:"production",label:"👩‍💻 ✈️ Café دليلُ الإصدار",inputSchema},{id:"cancel",label:"Cancel review",inputSchema}],can_respond:true,stamp:"interactive-s1"});
+ room.app_revision++;await poll();await row.locator(".ap-choice").first().waitFor();assert.deepEqual(await row.locator(".ap-choice").allTextContents(),["👩‍💻 ✈️ Café دليلُ الإصدار · staging","👩‍💻 ✈️ Café دليلُ الإصدار · production","Cancel review"]);const selected=button(row,"👩‍💻 ✈️ Café دليلُ الإصدار · production");await selected.waitFor();
+ assert.ok(await button(row,"👩‍💻 ✈️ Café دليلُ الإصدار · staging").isVisible());assert.ok(await button(row,"Cancel review").isVisible());
+ await selected.focus();await p.keyboard.press("Enter");await row.locator(".ap-form .ap-title").waitFor();
+ assert.equal(await row.locator(".ap-form .ap-title").textContent(),"👩‍💻 ✈️ Café دليلُ الإصدار · production");assert.deepEqual(log("respond"),[]);
+ await button(row,"Send privately").press("Enter");await row.getByText("Sent privately.",{exact:true}).waitFor();
+ const [sent]=log("respond");assert.equal(log("respond").length,1);assert.equal(sent.button,"production");assert.equal(sent.event,39);assert.equal(sent.stamp,"interactive-s1");
+ assert.deepEqual(sent.values,{});assert.deepEqual(log("call"),[]);assert.deepEqual(log("describe"),[]);
+});
+
 for(const role of ["owner","participant"])for(const width of [320,1180])for(const target of ["second action","editor field","same exact action","changed stamp","newer chat focus","deliberate reader scroll"])test("Independent interactive expiry preserves current card reading focus "+role+" "+width+" "+target,async t=>{
  const {p,card,row,log,poll,room}=await mount(t,role,width);
  const action=(id,label)=>({id,label,inputSchema:{type:"object",additionalProperties:false,properties:{note:{type:"string",title:"Your note"}},required:["note"]}});
@@ -1278,4 +1307,40 @@ for(const [role,width] of [["owner",320],["participant",1180]])for(const root of
   await p.getByText(/can’t display yet/).waitFor();
   assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);
   assert.deepEqual(log("call"),[]);
+});
+
+for(const [role,width] of [["owner",320],["participant",1180]])for(const shape of ["root allOf","root ref","root anyOf","root oneOf","root nested ref","root dynamic ref","root conditional","root dependent schema","root dependent required","root legacy dependency","draft03 dependency","root negation","root dynamic count","root property names","root overlapping patterns","root enum","root const","draft03 enum","draft03 patterns","field allOf","field ref","field nested allOf","field nested ref","field nested dynamic ref","field recursive ref"])test("Modern composed shared form stays explicitly unsupported · "+role+" "+shape,async t=>{
+ const {p,row,log,tool}=await mount(t,role,width);
+ const schema={type:"object",properties:{stage:{type:"string",title:"Stage",enum:["Test","Release"]}}};
+ const build={type:"string",title:"Build",minLength:1},required={type:"object",properties:{build},required:["build"]};
+ if(shape==="root allOf")schema.allOf=[required];
+ else if(shape==="root ref"){schema.$defs={build:required};schema.$ref="#/$defs/build";}
+   else if(shape==="root anyOf"||shape==="root oneOf")schema[shape.split(" ")[1]]=[required,{type:"object",properties:{commit:{type:"string"}},required:["commit"]}];
+   else if(shape==="root nested ref"){schema.$defs={build:required};schema.anyOf=[{oneOf:[{$ref:"#/$defs/build"}]}];}
+   else if(shape==="root dynamic ref"){schema.$schema="https://json-schema.org/draft/2020-12/schema";schema.$defs={build:{$dynamicAnchor:"build",...required}};schema.$dynamicRef="#build";}
+   else if(shape==="root conditional"){schema.if={properties:{stage:{const:"Test"}},required:["stage"]};schema.then=required;}
+   else if(shape==="root dependent schema")schema.dependentSchemas={stage:required};
+   else if(shape==="root dependent required")schema.dependentRequired={stage:["build"]};
+   else if(shape==="root legacy dependency"){schema.$schema="http://json-schema.org/draft-07/schema#";schema.dependencies={stage:required};}
+   else if(shape==="draft03 dependency"){schema.$schema="http://json-schema.org/draft-03/schema";schema.dependencies={stage:{type:"object",properties:{build:{...build,required:true}}}};}
+   else if(shape==="root negation")schema.not={not:{required:["build"]}};
+   else if(shape==="root dynamic count"){schema.properties={};schema.minProperties=1;schema.patternProperties={"^sku_[0-9]+$":{type:"integer"}};schema.additionalProperties=false;}
+   else if(shape==="root property names"){schema.minProperties=1;schema.propertyNames={pattern:"^build$"};}
+   else if(shape==="root overlapping patterns"){schema.minProperties=1;schema.patternProperties={"^stage$":{type:"integer"},"^build$":build};}
+   else if(shape==="root enum")schema.enum=[{build:"735"}];
+   else if(shape==="root const")schema.const={build:"735"};
+   else if(shape==="draft03 enum"){schema.$schema="http://json-schema.org/draft-03/schema";schema.enum=[{build:"735"}];}
+   else if(shape==="draft03 patterns"){schema.$schema="http://json-schema.org/draft-03/schema";schema.patternProperties={"^stage$":{enum:["Other"]}};}
+ else{schema.required=["build"];schema.properties.build={type:"string",title:"Build"};
+   if(shape==="field allOf")schema.properties.build.allOf=[{enum:["735"]}];
+   else if(shape==="field nested allOf")schema.properties.build.anyOf=[{allOf:[{enum:["735"]}]},{allOf:[{enum:["736"]}]}];
+   else if(shape==="field nested ref"){schema.$defs={build:{enum:["735"]}};schema.properties.build.oneOf=[{type:"null"},{$ref:"#/$defs/build"}];}
+     else if(shape==="field nested dynamic ref"){schema.$schema="https://json-schema.org/draft/2020-12/schema";schema.$defs={build:{$dynamicAnchor:"build",enum:["735"]}};schema.properties.build.oneOf=[{type:"null"},{$dynamicRef:"#build"}];}
+     else if(shape==="field recursive ref"){schema.$schema="https://json-schema.org/draft/2019-09/schema";schema.$recursiveAnchor=true;schema.properties.build.anyOf=[{type:"string",enum:["735"]},{$recursiveRef:"#"}];}
+   else{schema.$defs={build:{enum:["735"]}};schema.properties.build.$ref="#/$defs/build";}}
+ tool.inputSchema=schema;
+ await button(row,"Fill privately").press("Enter");await p.locator(".ap-form").waitFor();
+ assert.equal(await button(p,"Run privately").count(),0);await p.getByText(/can’t display yet/).waitFor();
+ assert.equal(await p.getByLabel("Build",{exact:true}).count(),0);
+ assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);assert.deepEqual(log("call"),[]);
 });

@@ -144,6 +144,54 @@ class Cases:
             self.assertEqual(attention.wake(self.agent),"idle")
             model.assert_not_called()
 
+    def _old_replay_preference(self, *, after_dispatch):
+        def lose(packet):
+            result=self.f.transport(packet)
+            if packet["action"]=="chat" and packet["data"].get("action")=="preference":
+                raise OSError("Lost signed preference response.")
+            return result
+        lose.studio_origin=self.f.transport.studio_origin
+        with self.assertRaises(OSError):
+            agent_chat.Client(self.agent,lose).preference(self.contact,"muted",operation="replay-mute")
+        with self.agent.store() as db:
+            stamp=agent_messages.replay_binding(db,self.agent)
+            self.assertIn(self.member,agent_messages._quiet_intents(db,agent_messages._scope(db)))
+        reads=[]
+        original=agent_chat.Client.__init__
+
+        def retire():
+            self.agent.pause()
+            self.agent.resume()
+
+        def init(client,*args,**kwargs):
+            if not after_dispatch:
+                retire()
+            original(client,*args,**kwargs)
+
+        def send(packet):
+            reads.append((packet["action"],packet["data"].get("action")))
+            result=self.f.transport(packet)
+            if after_dispatch and reads[-1]==("chat","contacts"):
+                retire()
+            return result
+        send.studio_origin=self.f.transport.studio_origin
+        with patch.object(agent_chat.Client,"__init__",init):
+            with self.assertRaises(ValueError):
+                agent_messages.catch_up(self.agent,send,expected=stamp)
+        self.assertEqual(reads,[("chat","contacts")] if after_dispatch else [])
+        with self.agent.store() as db:
+            self.assertIn(self.member,agent_messages._quiet_intents(db,agent_messages._scope(db)))
+        # Fresh ordinary catch-up may still settle the original signed mute.
+        self.assertEqual(agent_messages.catch_up(self.agent,self.f.transport),"caught_up")
+        with self.agent.store() as db:
+            self.assertNotIn(self.member,agent_messages._quiet_intents(db,agent_messages._scope(db)))
+
+    def test_old_replay_cannot_open_contacts_after_epoch_changes(self):
+        self._old_replay_preference(after_dispatch=False)
+
+    def test_old_replay_cannot_apply_contacts_after_epoch_changes(self):
+        self._old_replay_preference(after_dispatch=True)
+
     def test_lost_mute_ack_fences_old_automatic_goal_before_and_after_normal_catchup(self):
         event=self.post("An already pending ordinary message.","pending-old-goal")
         self.f.catch()

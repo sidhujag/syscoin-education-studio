@@ -3,6 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from tests.independent_pg_fixture import IndependentService
+from tests.test_signup_returns import check_registration_view
 from studio import cloud_resources, cloud_signup, org_enrollment_signup as ledger, org_store as store
 
 
@@ -16,6 +17,9 @@ class RegistrationHistory(TestCase):
         for name in ("socket.getaddrinfo","socket.socket.connect"):
             guard=self.enterContext(patch(name,side_effect=AssertionError("Offline receipt only")))
             self.addCleanup(guard.assert_not_called)
+
+    def test_inactive_registration_view_skips_unrecorded_roster(self):
+        check_registration_view(self,self.path,self.f.now,self.actor)
 
     def seed(self,state="unknown"):
         with store.database(self.path,write=True) as db:

@@ -67,7 +67,7 @@ def lookup(db, query):
     terms=_words(query)
     found=[]
     members={r["id"]:r for r in db.execute("""SELECT id,parent_id,rank,sector,name,role,region
-                                            FROM org_members WHERE active ORDER BY name""")}
+                                            FROM org_members WHERE active=1 ORDER BY name""")}
     for row in members.values():
         name=_words(row["name"])
         role=_words(row["role"])

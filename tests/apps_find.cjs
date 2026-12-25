@@ -1262,3 +1262,91 @@ for(const width of [320,1180])for(const scale of [1,2])test("Pass43 passive less
   assert.deepEqual(calls.filter(d=>d.action==="knowledge"),[{action:"knowledge",key:"report:7"}]);
   assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)),JSON.stringify(calls));
 });
+
+async function failedNativeOpen(t,width,kind,failure,docked=false){
+ const f=await mount(t,width,340,false,true),{p,panel,directory,find,pick,state,rows,calls,button}=f;
+ const op=rows.find(r=>r.kind==="operation"),app=rows.find(r=>r.kind==="app"),isApp=kind==="app";
+ op.native=app.native=state.app.native=true;op.version="v1";state.tool.effect="read";
+ if(docked){
+  await p.setViewportSize({width,height:856});await p.locator('#branches [data-member="sam"]').click();
+  await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+ }else await directory();
+ await find();const row=pick(isApp?app.title:op.title);await row.waitFor();
+ const reads=()=>({
+  exact:calls.filter(d=>d.action==="discover"&&d.query===(isApp?app.id:op.id)).length,
+  opened:calls.filter(d=>isApp?d.action==="catalog"&&d.query===app.id:d.action==="resolve").length
+ });
+ if(failure==="definite"){
+  if(isApp)state.app.native=false;else op.version="v2";
+ }else{
+  let first=true;state.hook=d=>first&&(isApp?d.action==="catalog"&&d.query===app.id:d.action==="resolve")?
+   (first=false,{syntheticReadFailure:true}):null;
+ }
+ await row.press("Enter");const next=button(failure==="definite"?"Back to results":"Try again");await next.waitFor();
+ assert.equal(await panel.getByLabel("Project").count(),0);
+ assert.equal(calls.filter(d=>d.action==="tools").length,0);
+ assert.deepEqual(reads(),{exact:1,opened:failure==="definite"&&!isApp?0:1});
+ const restore=()=>{op.version=state.tool.version="v1";state.app.native=true;state.hook=null;};
+ const passive=async()=>{
+  const prior=calls.filter(d=>d.action==="catalog"&&!d.query).length;
+  const tick=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+  state.appRevision++;await p.clock.fastForward(16000);await tick;
+  // Unrelated catalog maintenance proves a genuine current revision was
+  // observed. No exact discovery, lookup or resolver should be repeated.
+  for(let i=0;i<40&&calls.filter(d=>d.action==="catalog"&&!d.query).length<=prior;i++)await p.waitForTimeout(25);
+  assert.ok(calls.filter(d=>d.action==="catalog"&&!d.query).length>prior);
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ };
+ return {...f,op,app,isApp,row,next,reads,restore,passive,opened:()=>isApp?panel.getByLabel("Find an operation"):panel.getByLabel("Project")};
+}
+
+for(const width of [320,1180])for(const kind of ["app","operation"])for(const failure of ["definite","temporary"])test("Native Open terminal failure · passive revision keeps "+kind+" "+failure+" and explicit recovery at "+width,async t=>{
+ const {p,panel,row,next,reads,restore,passive,opened,calls,search,button}=await failedNativeOpen(t,width,kind,failure);
+ await next.focus();const prior=reads(),old=await next.elementHandle();
+ restore();await passive();
+ assert.deepEqual(reads(),prior);
+ assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.equal(await opened().count(),0);
+ assert.ok(!calls.some(d=>["tools","describe","call","preferences","share","vote","respond"].includes(d.action)));
+ if(failure==="definite"){
+  await p.keyboard.press("Enter");await row.waitFor();assert.equal(await search.inputValue(),"release");
+  assert.ok(await row.evaluate(el=>el===document.activeElement));assert.deepEqual(reads(),prior);
+  await p.keyboard.press("Enter");
+ }else await p.keyboard.press("Enter");
+ await opened().waitFor();assert.deepEqual(reads(),{exact:prior.exact+1,opened:prior.opened+1});
+ assert.ok(!calls.some(d=>["describe","call","preferences","share","vote","respond"].includes(d.action)));
+ await button("Back").press("Enter");await row.waitFor();assert.equal(await search.inputValue(),"release");
+});
+
+for(const width of [320,1180])for(const failure of ["definite","temporary"])test("Native Open terminal failure · explicit error survives visibility return "+failure+" at "+width,async t=>{
+ const {p,panel,next,reads,restore,opened,calls}=await failedNativeOpen(t,width,"operation",failure);
+ await next.focus();const prior=reads();restore();
+ await p.evaluate(()=>{Object.defineProperty(document,"hidden",{get:()=>window.syntheticHidden,configurable:true});window.syntheticHidden=true;document.dispatchEvent(new Event("visibilitychange"));});
+ await next.waitFor({state:"detached"});
+ await p.evaluate(()=>{window.syntheticHidden=false;document.dispatchEvent(new Event("visibilitychange"));});
+ await next.waitFor();await p.waitForFunction(()=>document.activeElement?.dataset.returnKey?.startsWith("native-open-"));
+ assert.ok(await next.evaluate(el=>el===document.activeElement));assert.deepEqual(reads(),prior);
+ assert.equal(await opened().count(),0);assert.ok(!calls.some(d=>["describe","call","tools","preferences"].includes(d.action)));
+});
+
+for(const width of [320,1180])test("Native Open terminal failure · explicit Retry refuses changed operation and stale retry at "+width,async t=>{
+ const {p,panel,state,op,next,reads,restore,passive,button,row,calls}=await failedNativeOpen(t,width,"operation","temporary");
+ await next.focus();const old=await next.elementHandle(),prior=reads();
+ restore();op.version=state.tool.version="v2";await passive();assert.deepEqual(reads(),prior);
+ await p.keyboard.press("Enter");const back=button("Back to results");await back.waitFor();
+ assert.deepEqual(reads(),{exact:prior.exact+1,opened:prior.opened});
+ await old.evaluate(el=>el.click());assert.deepEqual(reads(),{exact:prior.exact+1,opened:prior.opened});
+ await back.press("Enter");await row.waitFor();assert.equal(calls.filter(d=>d.action==="resolve").length,prior.opened);
+ await row.press("Enter");await panel.getByLabel("Project").waitFor();
+ assert.equal(calls.filter(d=>d.action==="resolve").at(-1).version,"v2");
+ assert.equal(calls.filter(d=>d.action==="resolve").length,prior.opened+1);
+ assert.ok(!calls.some(d=>["call","describe","preferences"].includes(d.action)));
+});
+
+test("Native Open terminal failure · passive revision preserves newer exact docked chat draft",async t=>{
+ const {p,next,reads,restore,passive,opened,calls}=await failedNativeOpen(t,1320,"operation","temporary",true);
+ const draft=p.locator("#draft"),prior=reads();await draft.fill("A newer private message.");await draft.focus();
+ restore();await passive();assert.deepEqual(reads(),prior);assert.ok(await next.isVisible());assert.equal(await opened().count(),0);
+ assert.ok(await draft.evaluate(el=>el===document.activeElement));await p.keyboard.type(" Still here.");assert.equal(await draft.inputValue(),"A newer private message. Still here.");
+ assert.ok(!calls.some(d=>["call","describe","preferences"].includes(d.action)));
+});

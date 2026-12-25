@@ -21151,7 +21151,7 @@ for(const width of [320,1180])test("Storyboard keyboard preview, retry and moved
   complete(packet);
   const stop=p.locator(".storyboard").getByRole("button",{name:"Stop preview",exact:true});
   await stop.waitFor();await p.waitForSelector(".storyboard button:enabled");
-  assert.ok(await stop.evaluate(el=>document.activeElement===el));
+  assert.ok(await stop.evaluate(el=>{const r=el.getBoundingClientRect();return document.activeElement===el&&r.top>=-1&&r.bottom<=innerHeight+1&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
   await p.keyboard.press("Enter");await preview.waitFor();
   assert.ok(await preview.evaluate(el=>document.activeElement===el));
 
@@ -21164,6 +21164,84 @@ for(const width of [320,1180])test("Storyboard keyboard preview, retry and moved
   await p.waitForSelector(".storyboard button:enabled");
   assert.ok(await p.locator("#work-back").evaluate(el=>document.activeElement===el));
   assert.deepEqual(posts.map(r=>r.body.action),["export","export","export"]);
+});
+
+for(const [width,height,nextWidth,nextHeight] of [[320,760,568,300],[568,300,320,760],[1180,760,320,340]])test("Storyboard keyboard preview keeps owned rotation fully visible from "+width+"x"+height+" to "+nextWidth+"x"+nextHeight,async t=>{
+  const {p,open,posts,handlers}=await storyboardPage(t,width);await p.setViewportSize({width,height});
+  const started=Promise.withResolvers(),held=Promise.withResolvers(),failed={status:503,error:"Temporarily unavailable"};
+  t.after(()=>held.resolve(failed));handlers.storyboard=body=>{assert.equal(body.action,"export");started.resolve();return held.promise;};
+  await open("/#activity");await p.click(".initiative summary");
+  const preview=p.locator(".storyboard").getByRole("button",{name:"Preview",exact:true}),status=p.locator(".storyboard [role=status]");
+  const measure=()=>preview.evaluate(el=>{const r=el.getBoundingClientRect(),vp=window.visualViewport,x=vp?.offsetLeft||0,y=vp?.offsetTop||0;
+    return {scroll:scrollY,focus:document.activeElement===el,active:document.activeElement.getAttribute("role")||document.activeElement.tagName,top:r.top,bottom:r.bottom,left:r.left,right:r.right,viewport:{top:y,bottom:y+(vp?.height??innerHeight),left:x,right:x+(vp?.width??innerWidth)},full:r.top>=y&&r.bottom<=y+(vp?.height??innerHeight)&&r.left>=x&&r.right<=x+(vp?.width??innerWidth),hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  await preview.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await measure();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+  await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+  const pending=await measure();await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForFunction(([w,h])=>innerWidth===w&&innerHeight===h,[nextWidth,nextHeight]);
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const rotated=await measure();assert.ok(await status.evaluate(el=>el===document.activeElement));
+  held.resolve(failed);await p.getByText(failed.error,{exact:true}).waitFor();await p.waitForSelector(".storyboard button:enabled");
+  const after=await measure();console.log("STORYBOARD_ROTATION",width,height,nextWidth,nextHeight,JSON.stringify({before,pending,rotated,after}));
+  assert.deepEqual(posts.map(x=>x.body.action),["export"]);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,pending,rotated,after}));
+});
+
+for(const width of [320,1180])for(const action of ["wheel","PageUp","Home","clipped"])test("Storyboard keyboard preview preserves deliberate reader scroll"+(action==="wheel"?"":" · "+action)+" at "+width,async t=>{
+  const {p,open,posts,handlers}=await storyboardPage(t,width);
+  await p.setViewportSize({width,height:340});
+  const started=Promise.withResolvers(),settle=Promise.withResolvers();
+  const failed={status:503,error:"Temporarily unavailable"};
+  handlers.storyboard=body=>{assert.equal(body.action,"export");started.resolve();return settle.promise;};
+  await open("/#activity");await p.click(".initiative summary");
+  const preview=p.locator(".storyboard").getByRole("button",{name:"Preview",exact:true});
+  const metrics=()=>preview.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return {scroll:scrollY,focus:document.activeElement.tagName,preview:r.top,bottom:r.bottom};
+  });
+  await preview.focus();
+  const before=await metrics();assert.ok(before.focus==="BUTTON"&&before.preview>=0&&before.bottom<=340,JSON.stringify(before));
+  if(action==="clipped")await preview.evaluate(el=>scrollBy({top:el.getBoundingClientRect().top-innerHeight+8,behavior:"instant"}));
+  try{
+    await p.keyboard.press("Enter");await started.promise;
+    const pending=await metrics();assert.equal(pending.focus,"SMALL");
+    if(action==="wheel"){
+      await p.mouse.move(width/2,170);await p.mouse.wheel(0,-500);
+      await p.waitForFunction(old=>scrollY<old-100,pending.scroll);
+    }else if(action!=="clipped"){
+      await p.evaluate(()=>{window.storyReaderSettled=false;document.addEventListener("scrollend",()=>window.storyReaderSettled=true,{once:true});});
+      await p.keyboard.press(action);
+      await p.waitForFunction(()=>window.storyReaderSettled);
+      if(action==="Home")await p.waitForFunction(()=>scrollY===0);
+    }
+    const deliberate=await metrics();
+    assert.ok(deliberate.focus==="SMALL"&&(action==="clipped"?deliberate.preview<340&&deliberate.bottom>340:deliberate.preview>=340),JSON.stringify(deliberate));
+    if(action!=="clipped")assert.ok(deliberate.scroll<pending.scroll-100,JSON.stringify({pending,deliberate}));
+    settle.resolve(failed);
+    await p.getByText(failed.error,{exact:true}).waitFor();await p.waitForSelector(".storyboard button:enabled");
+    const after=await metrics();
+    assert.equal(after.scroll,deliberate.scroll,JSON.stringify({before,pending,deliberate,after}));
+    assert.ok(await preview.evaluate(el=>document.activeElement===el));
+    assert.deepEqual(posts.map(r=>r.body.action),["export"]);
+  }finally{settle.resolve(failed);}
+});
+
+for(const width of [320,1180])test("Storyboard keyboard preview never reclaims a deliberately refocused status at "+width,async t=>{
+  const {p,open,posts,handlers}=await storyboardPage(t,width);await p.setViewportSize({width,height:340});
+  const started=Promise.withResolvers(),settle=Promise.withResolvers(),failed={status:503,error:"Temporarily unavailable"};
+  handlers.storyboard=body=>{assert.equal(body.action,"export");started.resolve();return settle.promise;};
+  await open("/#activity");await p.click(".initiative summary");
+  const preview=p.locator(".storyboard").getByRole("button",{name:"Preview",exact:true}),status=p.locator(".storyboard [role=status]");
+  await preview.focus();
+  try{
+    await p.keyboard.press("Enter");await started.promise;
+    assert.ok(await status.evaluate(el=>el===document.activeElement));
+    await p.focus("#work-back");assert.ok(await p.locator("#work-back").evaluate(el=>el===document.activeElement));
+    await status.click();assert.ok(await status.evaluate(el=>el===document.activeElement));
+    const chosen=await p.evaluate(()=>scrollY);
+    settle.resolve(failed);await p.getByText(failed.error,{exact:true}).waitFor();await p.waitForSelector(".storyboard button:enabled");
+    assert.ok(await status.evaluate(el=>el===document.activeElement),"A deliberate later focus on the status no longer belongs to the old operation.");
+    assert.equal(await p.evaluate(()=>scrollY),chosen);
+    assert.deepEqual(posts.map(r=>r.body.action),["export"]);
+  }finally{settle.resolve(failed);}
 });
 
 for(const width of [320,1180])test("Storyboard keyboard review and expiry return to safe text at "+width,async t=>{

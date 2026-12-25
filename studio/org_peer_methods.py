@@ -87,10 +87,10 @@ def _selected(db, actor, now, ident):
     return org_peers._contribution_board(scope,entry),entry
 
 
-def reviews(db, actor, now):
+def reviews(db, actor, now, *, reader_metadata=True):
     """One private manager queue for both submission routes."""
     from . import org_expenses, org_peer_access, org_peers, org_shared_work
-    cards = agent_tools.versions(db,actor,review=True,now=now)
+    cards = agent_tools.versions(db,actor,review=True,now=now,reader_metadata=reader_metadata)
     if not org_peer_access.installed(db):
         return cards
     try:

@@ -805,6 +805,46 @@ test("Delayed channel read after changing identities cannot repaint the next vis
 });
 
 
+for(const width of [320,568,1180])for(const paged of [false,true])test("Content54 passive directory empty scope at "+width+" paged="+paged,async t=>{
+ const p=await mount(t,width,"UTC",{height:340,passiveDirectory:true});
+ await p.evaluate(async paged=>{
+   fixture.info.tasks=[{key:"reading-1",title:"Current public reading",state:"open",workers:[],links:[]}];
+   fixture.info.before=paged?"1800000000:42":null;
+   // Already supplied fictional older example, not retrieved or opened.
+   if(paged)fixture.pages={first:{tasks:fixture.info.tasks,before:"1800000000:42"},"1800000000:42":{tasks:[{key:"reading-2",title:"Older public notes",state:"open",workers:[],links:[]}],before:null}};
+   await home.refresh();
+ },paged);
+ await menu(p,width);
+ const list=p.locator(".ph-list"),field=p.locator(".ph-search input");
+ const prior=await p.evaluate(()=>fixture.calls.length);
+ await field.fill("Older public notes");
+ const empty=list.locator(".ph-empty");await empty.waitFor();
+ const older=list.getByRole("button",{name:"Older tasks",exact:true});
+ assert.equal(await older.isVisible(),paged);
+ await list.evaluate(root=>{const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");});
+ const observed=await empty.textContent();
+ const geometry=await empty.evaluate(el=>{
+  const parent=el.closest(".ph-list"),b=parent.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+  return {left:Math.max(0,b.left+parent.clientLeft),right:Math.min(innerWidth,b.left+parent.clientLeft+parent.clientWidth),top:Math.max(0,b.top+parent.clientTop),bottom:Math.min(innerHeight,b.top+parent.clientTop+parent.clientHeight),rects:[...range.getClientRects()].filter(x=>x.width&&x.height).map(x=>({l:x.left,r:x.right,t:x.top,b:x.bottom,hit:el.contains(document.elementFromPoint((x.left+x.right)/2,(x.top+x.bottom)/2))}))};
+ });
+ assert.ok(geometry.rects.length&&geometry.rects.every(x=>x.l>=geometry.left-.5&&x.r<=geometry.right+.5&&x.t>=geometry.top-.5&&x.b<=geometry.bottom+.5&&x.hit),JSON.stringify(geometry));
+ if(paged){
+   await field.focus();await p.keyboard.press("Tab");
+   assert.ok(await older.evaluate(el=>el===document.activeElement),"Older tasks native focus, no activation");
+ }
+ assert.equal(await p.evaluate(()=>fixture.calls.length),prior,"Local directory filter and focus never request data");
+ assert.ok(await p.evaluate(()=>fixture.calls.every(r=>r.op==="channel-list"&&r.body==null)));
+ console.log("CONTENT54_SCOPE",JSON.stringify({width,paged,observed,older:await older.isVisible()}));
+ assert.equal(observed,paged?"No matches on this page.":"No matches");
+ // A matching title and blank local filter still show the same controls.
+ // No task, person, or older/newer page is ever opened.
+ await field.fill("Current public reading");await list.getByText("Current public reading",{exact:true}).waitFor();
+ assert.equal(await empty.count(),0);
+ await field.fill("");await list.locator("[data-anchor=tasks]").waitFor();
+ assert.equal(await empty.count(),0);
+ assert.equal(await p.evaluate(()=>fixture.calls.length),prior);
+});
+
 for(const width of [320,1280])test("Pass17 diagnostic · filtered passive participant directory preserves visible projection at "+width,async t=>{
  const p=await mount(t,width);
  await p.evaluate(async()=>{

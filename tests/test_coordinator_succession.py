@@ -107,6 +107,47 @@ class SignedHistory(TestCase):
     def test_postgres_historical_consent_and_repeated_succession(self):
         self.journey(postgres=True)
 
+    def test_missing_collaboration_state_cannot_reset_through_succession(self):
+        self.missing_collaboration(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires isolated loopback PostgreSQL.")
+    def test_postgres_missing_collaboration_state_cannot_reset_through_succession(self):
+        self.missing_collaboration(postgres=True)
+
+    def missing_collaboration(self, *, postgres):
+        from tests.peer_workspace import peer_workspace
+        from studio import cloud_assembly, org_shared_work, sdk
+        from tests.test_peer_records import HTTPStatusError
+        for pending in (False,True):
+            with self.subTest(pending=pending),peer_workspace(postgres=postgres) as team:
+                status=cloud_assembly.status(team.service)
+                request=dict(action="succession_invite",batch=status["batch"],
+                             founder_revision=status["founder_revision"])
+                if pending:
+                    token=cloud_assembly.change(team.service,request,authorize=lambda:True)["invitation"]
+                    successor=sdk.Client.create(team.root/"successor",team.transport)
+                with team.db(True) as db:
+                    revision=org_shared_work.access(db)["revision"]
+                    self.assertGreater(revision,0)
+                    db.execute("DELETE FROM org_shared_work")
+                def evidence():
+                    with team.db() as db:
+                        names=("org_shared_work","org_founder","org_arrivals","org_members","org_events","org_control")
+                        if pending:
+                            names+=("org_founder_successions",)
+                        return tuple(tuple(map(tuple,db.execute("SELECT * FROM "+name+" ORDER BY rowid"))) for name in names)
+                before=evidence()
+                if pending:
+                    with self.assertRaises(HTTPStatusError) as error:
+                        successor.join(token,dict(name="Successor",role="Coordinator",region="Global",
+                            qualifications="Release checks",introduction="Coordinate release checks."))
+                    self.assertEqual(error.exception.response.status_code,409)
+                else:
+                    with self.assertRaises(org_store.Conflict):
+                        cloud_assembly.change(team.service,request,authorize=lambda:True)
+                self.assertEqual(evidence(),before)
+                self.assertFalse(cloud_assembly.status(team.service)["access"]["can_change"])
+
     def journey(self, *, postgres):
         from tests.peer_workspace import peer_workspace
         from tests.test_peer_records import need, recipe, HTTPStatusError

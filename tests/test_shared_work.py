@@ -187,12 +187,47 @@ class SharedWork(TestCase):
         initial=self.api()
         self.assertTrue(initial["founder_pending"])
         self.assertFalse(initial["access"]["can_change"])
+        self.assertEqual(tuple(initial["access"][k] for k in ("enabled","explicit","revision")),(False,True,1))
+        from studio import org_shared_work
+        with self.db(True) as db:
+            with self.assertRaises(store.Conflict):
+                org_shared_work.change(db,self.now,initial["access"]["goal"],False,initial=True)
+        self.assertEqual(self.api(),initial)
         for action in (dict(action="form",preview=""),
                         dict(action="access",enabled=True,goal=GOAL,preview=""),
                         dict(action="invite",batch=initial["batch"])):
             self.api(action,409)
         self.assertEqual(self.api(),initial)
         self.no_hosted()
+
+    def test_missing_collaboration_state_never_inherits_hosted_work(self):
+        self.placed()
+        event=self.owner_message("Retained current private question.")
+        old,=mail.poll(self.agent,self.transport)["result"]["messages"]
+        grant=self.board.sync()["grant"]
+        entry=self.board.publish(ITEM,grant=grant,operation="before-loss")["id"]
+        # A missing row is not a new paused approval or authorization reset.
+        with self.db(True) as db:
+            db.execute("DELETE FROM org_shared_work")
+            db.execute("UPDATE org_control SET enabled=1,epoch=epoch+1")
+        self.restart()
+        state=self.api()["access"]
+        self.assertEqual((state["enabled"],state["explicit"],state["revision"],
+                          state["can_change"],state["can_edit_goal"],state["preview"]),
+                         (False,False,0,False,False,""))
+        self.api(dict(action="access",enabled=True,goal=GOAL,preview=state["preview"]),409)
+        with self.assertRaises(Rejected):
+            self.board.sync()
+        with self.assertRaises(Rejected):
+            self.board.close(entry,grant=grant,operation="invalid-after-loss")
+        inbox=mail.poll(self.agent,self.transport)["result"]
+        self.assertFalse(inbox["enabled"])
+        self.assertEqual(inbox["messages"],[])
+        with self.assertRaises(Rejected):
+            agent_arrival.call(self.agent,"deliver",dict(event=event,source=old["source"],body="Reply"),self.transport)
+        with self.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_shared_work").fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM org_events WHERE id=? AND unread=1",(event,)).fetchone())
 
     def test_independent_exchange_survives_server_restart_and_pause_rotates_both_grants(self):
         self.placed()

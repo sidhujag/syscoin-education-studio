@@ -299,7 +299,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     $("jump-invite").textContent=pending?"Invite first agent":"Invite agent";
     $("shared-state").hidden=!latest||!!pending;
     $("first-joined").hidden=!(team?.independent&&team.founder_pending===false&&team.placed===1&&latest?.enabled===false);
-    if(!pending)text("shared-state",latest?(latest.enabled?"Open":"Paused"):"");
+    if(!pending)text("shared-state",latest?(latest.explicit?(latest.enabled?"Open":"Paused"):"Unavailable"):"");
     const copy=pending?"Choose a trusted agent to coordinate your team. Shared work stays paused until you open it.":
       latest?.goal||"Set a goal below and open shared work to begin.";
     if($("shared-overview").textContent!==copy)text("shared-overview",copy);
@@ -325,10 +325,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     goal.setCustomValidity(draftHint);
     const conflict=changed&&edited!==null&&edited!==a.revision;
     goal.readOnly=!writable||!a.can_edit_goal||inFlight;
-    save.hidden=a.enabled&&a.explicit&&!a.can_edit_goal;
-    save.textContent=!a.enabled?"Open shared work":a.explicit?"Save goal":"Keep open independently";
+    save.hidden=a.enabled&&!a.can_edit_goal;
+    save.textContent=!a.enabled?"Open shared work":"Save goal";
     save.disabled=!writable||inFlight||conflict||!draft||invalid||tooLong||
-      (changed?!a.can_edit_goal:a.enabled&&a.explicit);
+      (changed?!a.can_edit_goal:a.enabled);
     pause.hidden=!a.enabled;
     pause.disabled=!writable||inFlight||!a.goal;
     useSaved.hidden=!changed;
@@ -341,7 +341,6 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
        draftHint?draftHint:
        !a.enabled?"Set a goal and select Open shared work when you’re ready.":
 
-       !a.explicit?"Opening or pausing here makes shared work independent of the host.":
        "This leaves your host settings unchanged."));
     // A local reset or a newer saved revision can retire the exact focused
     // action. The current goal remains readable, including an unsaved draft.

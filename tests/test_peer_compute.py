@@ -53,7 +53,10 @@ def prepare(db, now, actor="auxpow"):
     db.execute(cloud_assembly._TABLE)
     db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
         VALUES('fixture','active',?,1,'existing','','',0,0)""",(now,))
-    org_shared_work.change(db,now,store.settings(db)["goal"],True)
+    goal=store.settings(db)["goal"]
+    if not org_shared_work.access(db)["explicit"]:
+        org_shared_work.change(db,now,goal,False,initial=True)
+    org_shared_work.change(db,now,goal,True)
     return Applicant(db,now,actor)
 
 
@@ -109,10 +112,12 @@ class Queue(TestCase):
             self.assertFalse(cpu.installed(db))
             self.assertEqual(self.member.call(db,NOW,action="status"),dict(grants=[],jobs=[]))
             self.assertFalse(store.settings(db)["enabled"])
+            original=tuple(db.execute("SELECT * FROM org_shared_work").fetchone())
             db.execute("DELETE FROM org_shared_work")
             db.execute("UPDATE org_control SET enabled=1")
             self.assertFalse(cpu.owner(db,NOW)["enabled"])
             self.assertFalse(cpu.offer(db,SLOT,1,NOW,IMAGE))
+            db.execute("INSERT INTO org_shared_work VALUES(?,?,?)",original)
             org_shared_work.change(db,NOW,store.settings(db)["goal"],True)
             org_fleet.sample(db,SLOT,1,"Reporter",NOW,HEALTH,offer=True)
             self.assertFalse(cpu.owner(db,NOW)["hosts"][0]["available"])

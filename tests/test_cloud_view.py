@@ -132,6 +132,7 @@ class CloudView(TestCase):
         self.assertTrue(roster()["working"])
         self.assertEqual(roster(True)["live"],[dict(label="Thinking")])
         with org_store.database(self.path, write=True) as db:
+            org_shared_work.change(db,NOW,org_store.settings(db)["goal"],False,initial=True)
             org_shared_work.change(db,NOW,"Review the new build.",True)
             self.assertEqual(cloud_presence.read(db,NOW),{})
         # Goal changes advance the authorization epoch. An unresolved old

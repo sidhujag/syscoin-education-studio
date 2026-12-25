@@ -486,7 +486,7 @@ def collect(db, watched):
                 add(actor,"chat")
         return owner, members
 
-    if "shared_work" in changes or ("control" in changes and not sharing["explicit"]):
+    if "shared_work" in changes:
         return owner, {**members, **dict.fromkeys(placed, "all")}
     if "staffing" in changes["control"]:
         add(org_roster.coordinator(db))

@@ -15717,7 +15717,7 @@ test("Team assembly · fresh sign-in required for changes",async t=>{
   assert.deepEqual(posts,[]);
 });
 
-const accessView={enabled:false,explicit:false,goal:"",revision:1,preview:"shared-1",can_change:true,can_edit_goal:true};
+const accessView={enabled:false,explicit:true,goal:"",revision:1,preview:"shared-1",can_change:true,can_edit_goal:true};
 for(const width of [320,1180])test("Owner Settings · work, invitations, Meet and access have distinct homes at "+width,async t=>{
   const f=await assemblyPage(t,{width,configuration:{independent:true,founder_pending:false},status:{
     ...activeAssembly,independent:true,founder_pending:false,placed:3,access:{...accessView,goal:"Improve developer onboarding"},
@@ -15825,18 +15825,16 @@ for(const width of [320,1180])test("Shared work · preserve the current roster w
     {op:"assembly",body:{action:"access",preview:"shared-3",enabled:false,goal:"Test another guide"}}]);
 });
 
-test("Shared work · a saved read-only goal is kept independently, never through central Stop",async t=>{
-  const access={...accessView,goal:"Current direction",can_edit_goal:false,enabled:true};
-  const f=await assemblyPage(t,{status:{...activeAssembly,access},configuration:{enabled:true,authorized:true,goal:access.goal}});
-  const {p,posts,team}=f;
-  f.submit=body=>commitAccess(team,body);
+test("Shared work · missing collaboration state is unavailable, never opened through the host",async t=>{
+  const access={...accessView,goal:"Current direction",can_edit_goal:false,can_change:false,
+    enabled:false,explicit:false,revision:0,preview:""};
+  const {p,posts}=await assemblyPage(t,{status:{...activeAssembly,access},configuration:{enabled:true,authorized:true,goal:access.goal,shared_work:access}});
   assert.equal(await p.locator("#go,#stop").count(),0);
   assert.ok(!(await p.isEditable("#shared-goal")));
-  await p.click('#shared-save:has-text("Keep open independently")');
-  await p.waitForSelector("#shared-pause:enabled");
-  assert.equal(await p.textContent("#shared-state"),"Open");
-  assert.deepEqual(posts.map(x=>x.body.action),["access"]);
-  assert.equal(posts[0].body.goal,access.goal);
+  assert.equal(await p.textContent("#shared-state"),"Unavailable");
+  assert.ok(await p.isDisabled("#shared-save"));
+  await p.evaluate(()=>document.getElementById("shared-work").dispatchEvent(new Event("submit",{cancelable:true})));
+  assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Shared goal draft survives a declined navigation and is discarded only on confirmation at "+width,async t=>{

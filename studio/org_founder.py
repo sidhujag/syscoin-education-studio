@@ -27,7 +27,7 @@ def initial(sources):
             claimed INTEGER REFERENCES org_arrivals(id))""")
         org_arrivals.install(db)
         db.execute("INSERT INTO org_founder(singleton,batch) VALUES(1,?)", (batch,))
-        org_shared_work.change(db, now, store.settings(db)["goal"], False)
+        org_shared_work.change(db, now, store.settings(db)["goal"], False, initial=True)
         db.execute(cloud_assembly._TABLE)
         db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap,synced)
             SELECT ?,'active',?,version,'existing','','',0,0,1 FROM org_control""", (batch, now))

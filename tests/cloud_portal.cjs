@@ -24502,7 +24502,7 @@ test("Knowledge filter keyboard · deliberate horizontal wheel stays put until n
   await p.mouse.wheel(90,0);await p.waitForFunction(()=>window.filterWheel!==null);
   assert.deepEqual(await p.evaluate(()=>window.filterWheel),{trusted:true,delta:90});
   // Dispatch acknowledgement precedes native compositor scrolling. Hold the
-  // actual boundary through a quiet interval before reversing direction,
+  // actual boundary through a quiet interval before a separate gesture,
   // including platforms where a boundary wheel has no scrollend event.
   const settleBoundary=async expected=>{
     for(let frame=0;frame<5;frame++){
@@ -24511,9 +24511,23 @@ test("Knowledge filter keyboard · deliberate horizontal wheel stays put until n
     }
   };
   await settleBoundary(prior.scroll);
-  await strip.evaluate(el=>{window.filterWheel=null;el.addEventListener("wheel",e=>{window.filterWheel={trusted:e.isTrusted,delta:e.deltaX};},{once:true,capture:true,passive:true});});
-  await p.mouse.wheel(-120,0);await p.waitForFunction(()=>window.filterWheel!==null);
-  assert.deepEqual(await p.evaluate(()=>window.filterWheel),{trusted:true,delta:-120});
+  const boundary=await filterPosition(guides);
+  assert.deepEqual(boundary,prior);
+  // The mobile-width fixture has native touch enabled. Use a separate real
+  // horizontal pan rather than reversing a compositor-latched wheel stream.
+  // Start on the actual strip and end inside it; the browser owns all motion.
+  await strip.evaluate(el=>{window.filterTouch=[];el.addEventListener("touchmove",e=>window.filterTouch.push(e.isTrusted),{capture:true,passive:true});});
+  const touch=await p.context().newCDPSession(p),startX=point.x+18,y=point.y+point.height/2;
+  const travel=Math.min(point.width-36,prior.max+70);
+  assert.ok(travel>prior.max,JSON.stringify({point,prior}));
+  await touch.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:startX,y}]});
+  for(let i=1;i<=7;i++){
+    await touch.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:startX+travel*i/7,y}]});
+    await p.waitForTimeout(55);
+  }
+  await touch.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+  await touch.detach();
+  assert.ok(await p.evaluate(()=>window.filterTouch.length>0&&window.filterTouch.every(Boolean)));
   await p.waitForFunction(previous=>document.getElementById("knowledge-filters").scrollLeft<previous,prior.scroll);
   await p.waitForFunction(()=>document.getElementById("knowledge-filters").scrollLeft===0);
   await settleBoundary(0);

@@ -158,6 +158,21 @@ def portable(db):
             FROM org_cost_usage LEFT JOIN org_cost_receipts USING(charge_ref) WHERE state!='native'""")
 
 
+def _portable_owners(db, add=None):
+    """Fold charge ownership once; objective totals are optional."""
+    owners = {}
+    for key, kind, actor, ref, charge, price, state, inputs, outputs in portable(db):
+        # An invoice can cover several categories. Only a sole member can
+        # be assigned its full price, even on a later replay.
+        if owners.setdefault(charge, actor) != actor:
+            owners[charge] = None
+        if add is not None:
+            add(key, kind, charge, price, pending=state in _OPEN,
+                failed=state in _TERMINAL, inputs=inputs, outputs=outputs,
+                missing_usage=kind in ("ordinary", "helper") and (inputs is None or outputs is None))
+    return owners
+
+
 class Ledger:
     """Fold attempts from several sources into one objective and one price per charge."""
 
@@ -169,14 +184,7 @@ class Ledger:
             for key, count in db.execute("""SELECT objective,count(*) FROM org_cost_outcomes
                                          WHERE withdrawn IS NULL GROUP BY objective"""):
                 self._row(key)["outcomes"] = count
-            for key, kind, actor, ref, charge, price, state, inputs, outputs in portable(db):
-                # The same invoice can cover several categories. Only a sole
-                # member can be assigned its full price, even on a later replay.
-                if self.portable_owners.setdefault(charge, actor) != actor:
-                    self.portable_owners[charge] = None
-                self.add(key, kind, charge, price, pending=state in _OPEN,
-                         failed=state in _TERMINAL, inputs=inputs, outputs=outputs,
-                         missing_usage=kind in ("ordinary", "helper") and (inputs is None or outputs is None))
+            self.portable_owners = _portable_owners(db, self.add)
 
     def _row(self, key):
         return self.rows.setdefault(key, dict(objective=key, attempts=0, failed=0, outcomes=0, pending=0,

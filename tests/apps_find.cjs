@@ -1019,6 +1019,167 @@ for(const width of [320,1180])for(const mode of ["native changes","withdrawn","d
   assert.equal(await panel.getByLabel("Project").count(),0);
   assert.ok(!calls.some(d=>["call","describe","tools"].includes(d.action)));
 });
+for(const width of [320,1180])for(const mode of ["native app Close","native operation Close","native operation Back","native operation expand","native ordinary","native pointer","native retry Close","remote operation Close","remote ordinary status","remote deliberate status","native copy"])test("Native Open ownership · "+mode+" at "+width,async t=>{
+ const {p,panel,directory,find,pick,state,rows,calls,button,search}=await mount(t,width,340);
+ const operation=rows.find(r=>r.kind==="operation"),app=rows.find(r=>r.kind==="app"),remote=mode.startsWith("remote"),isApp=mode==="native app Close";
+ state.app.native=operation.native=app.native=!remote;
+ state.tool.effect="read";operation.version="v1";
+ await directory();await find();
+ const target=pick(isApp?app.title:operation.title);await target.waitFor();
+ let entered,release,fail=mode==="native retry Close";
+ const started=new Promise(resolve=>entered=resolve);
+ state.hook=d=>{
+  if(isApp?d.action==="catalog"&&d.query===app.id:d.action==="resolve"){
+   if(fail){fail=false;return {syntheticReadFailure:true};}
+   return new Promise(resolve=>{
+    release=()=>resolve(["remote ordinary status","remote deliberate status"].includes(mode)?{syntheticReadFailure:true}:isApp?{items:[state.app],next:null,pins:[],discover:true}:{app:state.app,item:state.tool});
+    entered();
+   });
+  }
+  return null;
+ };
+ t.after(()=>release?.());
+ if(mode==="native pointer"){if(width===320)await target.tap();else await target.click();}
+ else await target.press("Enter");
+ if(remote)await button("Open operation").press("Enter");
+ if(mode==="native retry Close"){const retry=button("Try again");await retry.waitFor();await retry.press("Enter");}
+ await started;
+ const pendingActive=await p.evaluate(()=>({label:document.activeElement.getAttribute("aria-label")||document.activeElement.textContent,tag:document.activeElement.tagName}));
+ const status=panel.locator(".ap-bar [role=status]");
+ let expected;
+ if(mode.endsWith("Close")){expected=button("Close Apps");await expected.focus();}
+ else if(mode.endsWith("Back")){expected=button("Back");await expected.focus();}
+ else if(mode.endsWith("expand")){await button("Expand app").press("Enter");expected=button("Return to panel");await expected.focus();}
+ else if(mode==="remote deliberate status"){
+  assert.ok(await status.evaluate(el=>el===document.activeElement));
+  await button("Close Apps").focus();await status.focus();expected=status;
+ }else if(mode==="remote ordinary status"){assert.ok(await status.evaluate(el=>el===document.activeElement));expected=status;
+ }else if(mode==="native copy"){
+  // A reader can deliberately leave the heading without choosing another action.
+  await panel.locator(".ap-content .ap-hint").first().click();
+  assert.ok(await panel.evaluate(el=>el===document.activeElement));
+ }else expected=panel.locator(".ap-heading");
+ if(expected)assert.ok(await expected.evaluate(el=>el===document.activeElement));
+ release();
+ if(["remote ordinary status","remote deliberate status"].includes(mode)){await status.getByText(/Couldn’t load this right now/).waitFor();if(mode==="remote ordinary status")expected=button("Open operation");}
+ else if(isApp)await panel.getByLabel("Find an operation").waitFor();
+ else await panel.getByLabel("Project").waitFor();
+ const actual=await p.evaluate(()=>({label:document.activeElement.getAttribute("aria-label")||document.activeElement.textContent,tag:document.activeElement.tagName}));
+ if(mode==="native copy")assert.ok(await panel.evaluate(el=>el===document.activeElement),JSON.stringify(actual));
+ else assert.ok(await expected.evaluate(el=>el===document.activeElement),JSON.stringify({mode,pendingActive,actual}));
+ if(mode.endsWith("Close")||mode.endsWith("Back")||mode.endsWith("expand")){
+  const geometry=await expected.evaluate(el=>{const r=el.getBoundingClientRect(),b=el.closest(".apps-host").getBoundingClientRect();return {
+   width:r.width,height:r.height,full:r.left>=Math.max(0,b.left)-.5&&r.right<=Math.min(innerWidth,b.right)+.5&&r.top>=Math.max(0,b.top)-.5&&r.bottom<=Math.min(innerHeight,b.bottom)+.5,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  assert.ok(geometry.width>=44&&geometry.height>=44&&geometry.full&&geometry.hit,JSON.stringify(geometry));
+ }
+ assert.deepEqual(calls.filter(d=>["call","preferences","share","vote","respond","describe"].includes(d.action)),[]);
+ assert.equal(calls.filter(d=>isApp?d.action==="catalog"&&d.query===app.id:d.action==="resolve").length,mode==="native retry Close"?2:1);
+ if(mode.endsWith("Close")){await p.keyboard.press("Enter");await panel.waitFor({state:"hidden"});}
+ else if(mode.endsWith("Back")){await p.keyboard.press("Enter");await target.waitFor();assert.equal(await search.inputValue(),"release");assert.ok(await target.evaluate(el=>el===document.activeElement));}
+ else if(mode.endsWith("expand")){assert.ok(await panel.evaluate(el=>el.classList.contains("apps-expanded")));await p.keyboard.press("Enter");await button("Expand app").waitFor();}
+});
+
+test("Native Open ownership · newer exact docked chat draft is not followed",async t=>{
+ const {p,panel,find,pick,state,rows,calls}=await mount(t,1320,856);
+ const operation=rows.find(r=>r.kind==="operation");operation.native=state.app.native=true;operation.version="v1";state.tool.effect="read";
+ await p.locator('#branches [data-member="sam"]').click();await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+ await find();const target=pick(operation.title);await target.waitFor();
+ let release,entered;const held=new Promise(r=>entered=r);
+ state.hook=d=>d.action==="resolve"?new Promise(r=>{release=()=>r({app:state.app,item:state.tool});entered();}):null;t.after(()=>release?.());
+ await target.press("Enter");await held;
+ const draft=p.locator("#draft");await draft.fill("Keep the newer private message.");await draft.focus();
+ release();await panel.getByLabel("Project").waitFor();assert.ok(await draft.evaluate(el=>el===document.activeElement));
+ await p.keyboard.type(" Still here.");assert.equal(await draft.inputValue(),"Keep the newer private message. Still here.");
+ assert.equal(calls.filter(d=>d.action==="resolve").length,1);assert.ok(!calls.some(d=>["call","describe","preferences"].includes(d.action)));
+});
+
+for(const width of [320,1180])for(const cancel of ["Close Apps","Back"])test("Native Open ownership · late resolver cannot revisit a deliberate "+cancel+" at "+width,async t=>{
+ const {p,panel,directory,find,pick,state,rows,calls,button,search}=await mount(t,width,340);
+ const operation=rows.find(r=>r.kind==="operation");operation.native=state.app.native=true;operation.version="v1";state.tool.effect="read";
+ await directory();await find();const target=pick(operation.title);await target.waitFor();
+ let release,entered;const started=new Promise(r=>entered=r);
+ state.hook=d=>d.action==="resolve"?new Promise(r=>{release=()=>r({app:state.app,item:state.tool});entered();}):null;
+ t.after(()=>release?.());
+ await target.press("Enter");await started;await button(cancel).press("Enter");
+ if(cancel==="Back"){await target.waitFor();await search.fill("A newer search");await search.focus();}
+ else await panel.waitFor({state:"hidden"});
+ const settled=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="resolve");
+ release();await settled;await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ if(cancel==="Back"){assert.equal(await search.inputValue(),"A newer search");assert.ok(await search.evaluate(el=>el===document.activeElement));}
+ else assert.ok(await panel.isHidden());
+ assert.equal(await panel.getByLabel("Project").count(),0);assert.equal(calls.filter(d=>d.action==="resolve").length,1);
+ assert.ok(!calls.some(d=>["call","describe","preferences"].includes(d.action)));
+});
+
+for(const width of [320,1180])for(const mode of ["Close","Back","Expand","owned title","copy","denied","remote Close","remote status"])test("Native Open passive authorization · "+mode+" at "+width,async t=>{
+ const {p,panel,directory,find,pick,state,rows,calls,button,search}=await mount(t,width,340,false,true);
+ const op=rows.find(r=>r.kind==="operation"),remote=mode.startsWith("remote");
+ op.native=state.app.native=!remote;op.version="v1";state.tool.effect="read";
+ await directory();await find();const target=pick(op.title);await target.waitFor();
+ const releases=[];state.hook=d=>d.action==="resolve"?new Promise(resolve=>releases.push(()=>resolve({app:state.app,item:state.tool}))):null;
+ t.after(()=>releases.forEach(resolve=>resolve()));
+ await target.press("Enter");if(remote)await button("Open operation").press("Enter");
+ for(let i=0;releases.length<1&&i<40;i++)await p.waitForTimeout(25);assert.equal(releases.length,1);
+ const title=panel.locator(".ap-heading"),status=panel.locator(".ap-bar [role=status]");
+ let expected=button("Close Apps");
+ if(mode==="Back")expected=button("Back");
+ if(mode==="Expand"){await button("Expand app").press("Enter");expected=button("Return to panel");}
+ if(mode==="owned title")expected=title;
+ if(mode==="copy"){await panel.locator(".ap-content .ap-hint").first().click();expected=panel;}
+ else if(mode==="remote status"){assert.ok(await status.evaluate(el=>el===document.activeElement));await button("Close Apps").focus();await status.focus();expected=status;}
+ else await expected.focus();
+ assert.ok(await expected.evaluate(el=>el===document.activeElement));
+ const oldOpen=remote?await button("Open operation").elementHandle():null;
+ if(mode==="denied")op.version="v2";
+ state.appRevision++;await p.clock.fastForward(16000);
+ if(mode==="denied")await button("Back to results").waitFor();
+ else if(remote){
+  await p.waitForFunction(el=>!el.isConnected,oldOpen);
+  await p.waitForFunction(()=>[...document.querySelectorAll(".ap-bar button")].some(b=>b.textContent==="Open operation"&&!b.disabled));
+ }
+ else {for(let i=0;releases.length<2&&i<40;i++)await p.waitForTimeout(25);assert.equal(releases.length,2);}
+ if(mode==="remote status")expected=title; // the retired loading status no longer has a current action
+ assert.ok(await expected.evaluate(el=>el===document.activeElement));
+ const oldDone=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="resolve");
+ releases[0]();await oldDone;await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ assert.equal(await panel.getByLabel("Project").count(),0,"An older authorized result cannot beat the required current authorization");
+ assert.ok(await expected.evaluate(el=>el===document.activeElement));
+ if(remote||mode==="denied"){
+  assert.equal(calls.filter(d=>d.action==="resolve").length,1);
+  if(mode==="denied")assert.ok(await button("Back to results").isVisible());else assert.ok(await button("Open operation").isVisible());
+ }else{
+  releases[1]();await panel.getByLabel("Project").waitFor();
+  assert.ok(await expected.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(calls.filter(d=>d.action==="resolve"),[
+   {action:"resolve",app:"north",revision:"r1",tool:"Read:Dates",reference:"opaque-ID",version:"v1"},
+   {action:"resolve",app:"north",revision:"r1",tool:"Read:Dates",reference:"opaque-ID",version:"v1"}
+  ]);
+ }
+ assert.ok(!calls.some(d=>["call","describe","preferences"].includes(d.action)));
+ if(mode==="Back"){await p.keyboard.press("Enter");await target.waitFor();assert.equal(await search.inputValue(),"release");}
+});
+
+test("Native Open passive authorization · exact newer docked chat draft remains focused",async t=>{
+ const {p,panel,find,pick,state,rows,calls}=await mount(t,1320,856,false,true);
+ const op=rows.find(r=>r.kind==="operation");op.native=state.app.native=true;op.version="v1";state.tool.effect="read";
+ await p.locator('#branches [data-member="sam"]').click();await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+ await find();const target=pick(op.title);await target.waitFor();
+ const releases=[];state.hook=d=>d.action==="resolve"?new Promise(resolve=>releases.push(()=>resolve({app:state.app,item:state.tool}))):null;
+ t.after(()=>releases.forEach(resolve=>resolve()));
+ await target.press("Enter");for(let i=0;releases.length<1&&i<40;i++)await p.waitForTimeout(25);assert.equal(releases.length,1);
+ const draft=p.locator("#draft");await draft.fill("The newer private chat draft.");await draft.focus();
+ state.appRevision++;await p.clock.fastForward(16000);
+ for(let i=0;releases.length<2&&i<40;i++)await p.waitForTimeout(25);assert.equal(releases.length,2);
+ assert.ok(await draft.evaluate(el=>el===document.activeElement));
+ const settled=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="resolve");
+ releases[0]();await settled;await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ assert.equal(await panel.getByLabel("Project").count(),0);
+ releases[1]();await panel.getByLabel("Project").waitFor();
+ assert.ok(await draft.evaluate(el=>el===document.activeElement));await p.keyboard.type(" Still here.");
+ assert.equal(await draft.inputValue(),"The newer private chat draft. Still here.");
+ assert.equal(calls.filter(d=>d.action==="resolve").length,2);assert.ok(!calls.some(d=>["call","describe","preferences"].includes(d.action)));
+});
 
 for(const [width,scale] of [
   [320,1],[390,1],[568,1],[1180,1],[320,2],[390,2],[480,2],[520,2],[540,2],[568,2],[1180,2]

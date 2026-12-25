@@ -1006,7 +1006,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if exc.unspent and not counts:
             unspent = True
             counts = (0, 0)
-            if accounts and isinstance(exc, pools.Refused):
+            if isinstance(exc, pools.Refused):
                 reason = str(exc)
     except (ValueError, TypeError, KeyError, RecursionError):
         state, reason = ("failed" if counts else "unknown"), "No usable model answer. Check the receipt."

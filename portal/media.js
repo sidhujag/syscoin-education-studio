@@ -188,21 +188,46 @@ function evidence(rows,name){
   const descriptions={pending:"Waiting for a reply",expired:"Permission expired",processing:"Reading",
     audio_sent:"Audio sent inline · no timeline receipt",unconfirmed:"Analysis unconfirmed",
     unavailable:"Original unavailable",unknown:"Coverage unknown",sampled:"Samples returned"};
+  const validTime=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0;
   const stamp=n=>Number(n.toFixed(3))+"s";
   for(const row of rows){
     const lines=[name(row.actor)+" · "+(descriptions[row.state]||"Unknown")];
     if(row.state==="unavailable"&&row.reason)lines.push(row.reason);
-    if(row.duration!=null)lines.push(stamp(row.duration)+(row.has_audio?" · audio track":" · no audio track"));
-    for(const sample of row.samples||[]){
-      const pics=sample.frames.map(stamp);
-      if(pics.length<sample.count)pics.push("+"+(sample.count-pics.length));
-      lines.push(pics.length?"Frames at "+pics.join(", "):"No observed frames");
-      if(row.has_audio!==false||sample.audio_start!=null)
-        lines.push(sample.audio_start==null?"No audio confirmed":"Audio starts at "+stamp(sample.audio_start));
+    // A retained receipt can omit or contain unreadable timing fields. Do
+    // not let them hide the conversation or invent observations/deletion.
+    let incomplete=false;
+    if(row.duration!=null){
+      if(validTime(row.duration))lines.push(stamp(row.duration)+(row.has_audio===true?" · audio track":
+        row.has_audio===false?" · no audio track":" · audio track unknown"));
+      else incomplete=true;
     }
+    const samples=Array.isArray(row.samples)?row.samples:[];
+    if(row.samples!=null&&!Array.isArray(row.samples))incomplete=true;
+    for(const sample of samples){
+      if(!sample||typeof sample!=="object"){incomplete=true;continue;}
+      const frames=Array.isArray(sample.frames)?sample.frames:null;
+      const pics=(frames||[]).filter(validTime).map(stamp);
+      const count=sample.count,knownCount=Number.isSafeInteger(count)&&count>=0&&(!frames||count>=frames.length);
+      // Preserve each recorded timestamp independently. A missing timestamp
+      // is not proof that its frame was absent, and a missing count is not zero.
+      if(!frames||pics.length!==frames.length||!knownCount)incomplete=true;
+      if(pics.length)lines.push("Frames at "+pics.join(", "));
+      if(knownCount){
+        const remaining=count-pics.length;
+        if(remaining)lines.push(remaining+(pics.length?" more ":" ")+"frame"+(remaining===1?"":"s")+
+          " · "+(remaining===1?"timestamp":"timestamps")+" not shown");
+        else if(!pics.length)lines.push("No observed frames");
+      }else lines.push("Frame count unknown.");
+      if(row.has_audio!==false||sample.audio_start!=null){
+        if(sample.audio_start==null)lines.push("No audio confirmed");
+        else if(validTime(sample.audio_start))lines.push("Audio starts at "+stamp(sample.audio_start));
+        else incomplete=true;
+      }
+    }
+    if(incomplete)lines.push("Recorded timing details unavailable.");
     if(row.gaps)lines.push("Some requested coverage could not be verified.");
-    if(row.cleanup)lines.push(row.cleanup==="removed"?"Temporary file deleted":
-      "Deletion unconfirmed · 1-hour file expiry requested");
+    if(row.cleanup)lines.push(row.cleanup==="removed"?"Temporary file deleted":row.cleanup==="expiry_requested"?
+      "Deletion unconfirmed · 1-hour file expiry requested":"Deletion status unknown");
     detail.append(node("p","",lines.join("\n")));
   }
   return detail;

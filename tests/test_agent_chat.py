@@ -1508,9 +1508,11 @@ class Scenarios:
             current,work=read(db)
             self.assertEqual(current,initial)
             self.assertLessEqual(work,baseline+20)
-            # Placement offers still bind the original full revision map.
+            # Current authority never loads a retired revision. Placement
+            # offers bind the original full ledger separately.
             broad=org_peer_access.Scope(db,self.team.now,None,owner=True)
-            self.assertEqual(broad._changes["archive-scope-11999"],1)
+            self.assertNotIn("archive-scope-11999",broad._changes)
+            self.assertEqual(org_peer_access.position_revisions(db)["archive-scope-11999"],1)
             # The latest application is authoritative even when an older
             # application was placed. Neither scope may revive its seat.
             db.execute("SAVEPOINT superseded_scope")

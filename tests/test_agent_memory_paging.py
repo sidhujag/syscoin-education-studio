@@ -531,6 +531,57 @@ class IterativePageRecoveryCases:
         self.assertEqual(self.cold().run(goal=goal)["state"],"held")
         self.assertEqual(self.model.call_count,count)
 
+    def test_evicted_pending_reflection_preserves_original_receipt_and_forget_lineage(self):
+        self._evicted_pending(multi=False)
+
+    def test_evicted_multi_hop_pending_reflection_preserves_original_receipt_and_forget_lineage(self):
+        self._evicted_pending(multi=True)
+
+    def _evicted_pending(self,*,multi):
+        from studio import agent_memory
+        a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
+        b=self.remember_lesson("Mallow","Compare the original measures.",source="reflection:"+a["id"],importance="low")
+        c=self.remember_lesson("Willow","The next derived measure.",source="reflection:"+b["id"],importance="low") if multi else b
+        goal=self.choose_page(dict(query="",cursor="",open=["reflection:"+c["id"]]))
+        insight="This pending draft depends on two evicted exact sources."
+        self.model.return_value=self.choice("answer","The original reply is still recorded.",lesson("Birch",insight))
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
+            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
+                self.cold().run(goal=goal)
+        other=self.a.goal("Aspen",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
+        independent="Unrelated pending material stays byte-identical."
+        self.model.return_value=self.choice("answer","Unrelated original reply.",lesson("Aspen",independent))
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
+            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
+                self.cold().run(goal=other)
+        fresh=self.cold()
+        with fresh.store(write=True) as db:
+            rows={json.loads(row["data"])["draft"]["insight"]:dict(row) for row in
+                  db.execute("SELECT request,data FROM agent_pending_insights")}
+            linked=rows[insight]
+            unrelated=rows[independent]
+            original=json.loads(linked["data"])
+            self.assertIn("reflection:"+c["id"],original["draft"]["origins"]["local_records"])
+            with patch.object(agent_memory,"CAPACITY",1):
+                agent_memory.compact(db,agent_local.now())
+            self.assertEqual([r[0] for r in db.execute("SELECT id FROM agent_insights")],[a["id"]])
+            self.assertNotIn("topic",agent_memory.pending(db,linked["request"])["draft"])
+        with self.cold().store() as db:
+            self.assertFalse(insight.encode() in db.serialize())
+        self.assertEqual(fresh.forget_reflection(a["id"]),1)
+        with self.cold().store() as db:
+            held=agent_memory.pending(db,linked["request"])
+            self.assertEqual(held,dict(original,draft={k:original["draft"][k] for k in ("parents","origins")}))
+            self.assertFalse(agent_memory.pending_context_current(db,linked["request"]))
+            self.assertFalse(insight.encode() in db.serialize())
+            self.assertEqual(db.execute("SELECT data FROM agent_pending_insights WHERE request=?",
+                                        (unrelated["request"],)).fetchone()[0],unrelated["data"])
+            self.assertEqual(db.execute("SELECT state FROM agent_model_runs WHERE request_id=?",
+                                        (linked["request"],)).fetchone()[0],"completed")
+        calls=self.model.call_count
+        self.assertEqual(self.cold().run(goal=goal)["state"],"held")
+        self.assertEqual(self.model.call_count,calls)
+
     def test_explicit_reflection_history_is_erased_transitively_after_eviction(self):
         from studio import agent_memory
         a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")

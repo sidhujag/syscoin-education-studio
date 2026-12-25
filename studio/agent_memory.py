@@ -232,18 +232,23 @@ def _retire(db, keys):
             break
         keys.update(children)
     count=db.executemany("DELETE FROM agent_insights WHERE id=?", ((k,) for k in keys)).rowcount
-    # A completed inference can precede its outcome checkpoint. Remove only
-    # its now-retired optional learned prose, not the pending receipt and
-    # exact source/exposure proofs which prevent replay or stale delivery.
+    _scrub_pending(db,keys,memo)
+    return count
+
+
+def _scrub_pending(db,keys,memo):
+    # A completed inference can precede its outcome checkpoint. A forgotten
+    # or evicted exact source cannot authorize the old draft anymore. Remove
+    # only learned prose; retain the original receipt/exposure proof so it
+    # cannot be replayed or delivered as if no source had been involved.
     for request,raw in db.execute("""SELECT request,data FROM agent_pending_insights
             WHERE json_type(data,'$.draft.topic')='text'"""):
         data=json.loads(raw)
         draft=data["draft"]
-        if keys.intersection(_reflection_dependencies(db,dict(
+        if not keys.isdisjoint(_reflection_dependencies(db,dict(
                 parents=encode(draft.get("parents",[])),origins=encode(draft.get("origins",{}))),memo)):
             data["draft"]={k:draft[k] for k in ("parents","origins") if k in draft}
             db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",(encode(data),request))
-    return count
 
 
 def forget(db, key):
@@ -300,6 +305,7 @@ def _evict(db, rows):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_perspectives'").fetchone():
         db.execute("UPDATE agent_perspectives SET prior=NULL WHERE prior IN (SELECT value FROM json_each(?))",
                    (encode(list(dropped)),))
+    _scrub_pending(db,dropped.keys(),memo)
     db.executemany("DELETE FROM agent_insights WHERE id=?", ((k,) for k in dropped))
 
 

@@ -62,7 +62,7 @@
 @media(forced-colors:active){
   .kb-query label:has(#knowledge-search:focus-visible){outline:2px solid Highlight;outline-offset:-2px}
 }
-#knowledge-search{padding:0;width:100%;height:40px;font:inherit;font-size:15px;outline:0;background:transparent;box-shadow:none;border:0}
+#knowledge-search{padding:0;width:100%;height:max(40px,1.75em);font:inherit;font-size:15px;outline:0;background:transparent;box-shadow:none;border:0}
 #knowledge-search::placeholder{color:#95a99f}
 #knowledge-filters{display:flex;gap:clamp(9px,3.8cqw,19px);align-items:center;margin:6px 0 0;overflow:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
 #knowledge-filters button{flex:none;padding:0;min-height:42px;background:transparent;border:0;border-radius:0;border-bottom:2px solid transparent;color:var(--sub);font:500 13px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}

@@ -9258,12 +9258,25 @@ for(const width of [320,1180])test("Pass48 passive pending Refresh visible after
   await open("/#activity");
   const section=p.locator("#experiments"),outer=section.locator(":scope>summary"),refresh=section.getByRole("button",{name:"Refresh",exact:true});
   const error=section.getByText("Could not refresh. Check your connection and try again.",{exact:true});
-  await outer.focus();await p.keyboard.press("Enter");await error.waitFor();await waitPassiveLearningRefresh(p);
-  await outer.focus();await p.keyboard.press("Enter");await p.waitForFunction(()=>!document.querySelector("#experiments").open);
-  await p.keyboard.press("Enter");await error.waitFor();await waitPassiveLearningRefresh(p);
+  const failedRead=()=>p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="learning"&&r.status()===503);
+  const first=failedRead();
+  await outer.focus();await p.keyboard.press("Enter");await first;await error.waitFor();await waitPassiveLearningRefresh(p);
+  assert.equal(reads.filter(x=>x==="learning").length,1);
+  await outer.focus();await p.keyboard.press("Enter");
+  // Native details.open changes before the queued toggle/reset runs.
+  // The old visible error must actually be cleared before reopening.
+  await p.waitForFunction(()=>{
+    const box=document.querySelector("#experiments");
+    return !box.open&&box.querySelector(".learn-message").textContent==="";
+  });
+  assert.equal(reads.filter(x=>x==="learning").length,1);
+  const second=failedRead();
+  await outer.focus();await p.keyboard.press("Enter");await second;await error.waitFor();await waitPassiveLearningRefresh(p);
+  assert.equal(reads.filter(x=>x==="learning").length,2);
   assert.equal(await section.locator(":scope>.buttons").first().locator("small").textContent(),"");
   const started=Promise.withResolvers(),late=Promise.withResolvers();let count=0;
   handlers.learning=()=>{count++;started.resolve();return late.promise;};t.after(()=>late.resolve({status:503,error:"Synthetic read unavailable"}));
+  await outer.focus();assert.ok(await outer.evaluate(e=>document.activeElement===e));
   await p.keyboard.press("Tab");assert.ok(await refresh.evaluate(e=>document.activeElement===e&&e.matches(":focus-visible")));
   await p.keyboard.press("Enter");await started.promise;
   assert.ok(await refresh.evaluate(e=>{
@@ -9273,7 +9286,7 @@ for(const width of [320,1180])test("Pass48 passive pending Refresh visible after
       [...range.getClientRects()].every(x=>x.top>=0&&x.bottom<=innerHeight&&x.left>=0&&x.right<=innerWidth);
   }));
   await p.keyboard.press("Enter");await p.keyboard.press("Space");assert.equal(count,1);
-  late.resolve({status:503,error:"Synthetic read unavailable"});await error.waitFor();await waitPassiveLearningRefresh(p);
+  const third=failedRead();late.resolve({status:503,error:"Synthetic read unavailable"});await third;await error.waitFor();await waitPassiveLearningRefresh(p);
   assert.ok(await refresh.evaluate(e=>document.activeElement===e&&e.matches(":focus-visible")&&!e.disabled&&!e.hasAttribute("aria-disabled")));
   assert.equal(reads.filter(x=>x==="learning").length,3);assert.deepEqual(posts,[]);
 });

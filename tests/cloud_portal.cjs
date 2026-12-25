@@ -19174,6 +19174,35 @@ for(const width of [320,1180])test("Chats rail · failed paging retries the requ
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const total of [45,85])for(const input of width===320?["keyboard","pointer","touch"]:["keyboard","pointer"])test("Pass55 Chats rail local contact expansion "+input+" "+width+" total="+total,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);const roster=handlers.snapshot().members;
+ roster.push(...Array.from({length:total-roster.length},(_,i)=>({id:"synthetic-peer-"+i,name:"Synthetic contact "+i,role:"Reviewer",sector:"engineering",manager_id:"eng"})));
+ const expected=["dm:eng","dm:coordinator","dm:dev-1",...roster.slice(3).map(m=>"dm:"+m.id)];
+ await p.setViewportSize({width,height:340});await start();await pauseAfterSetup(p);
+ const list=p.locator("#rail-dms"),rows=list.locator("[data-thread]"),more=p.locator("#rail-contacts");
+ const ids=()=>rows.evaluateAll(els=>els.map(e=>e.dataset.thread));assert.deepEqual(await ids(),expected.slice(0,40));
+ const measure=index=>p.evaluate(index=>{const a=document.activeElement,s=document.querySelector("#rail-scroll"),r=a.getBoundingClientRect(),b=s.getBoundingClientRect(),pager=document.querySelector("#rail-contacts"),pr=pager.getBoundingClientRect(),first=document.querySelectorAll("#rail-dms [data-thread]")[index],f=first?.getBoundingClientRect();return {focus:a.id||a.dataset.thread||a.tagName,y:s.scrollTop,max:s.scrollHeight-s.clientHeight,clip:[Math.max(0,b.top),Math.min(innerHeight,b.bottom)],rect:[r.top,r.bottom],pager:[pr.top,pr.bottom],first:first?.dataset.thread,firstRect:f?[f.top,f.bottom]:null,hit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};},index);
+ const count=reads.length;
+ for(const index of total===85?[40,80]:[40]){
+   if(input==="keyboard"){await rows.last().focus();await p.keyboard.press("Tab");assert.ok(await more.evaluate(e=>e===document.activeElement));}
+   else await more.scrollIntoViewIfNeeded();
+   await more.evaluate(e=>e.addEventListener("click",event=>{const r=e.getBoundingClientRect();window.contactExpandInput={owned:document.activeElement===e,focus:document.activeElement.id||document.activeElement.dataset.thread||document.activeElement.tagName,detail:event.detail,trusted:event.isTrusted,y:document.querySelector("#rail-scroll").scrollTop,rect:[r.top,r.bottom]};},{capture:true,once:true}));
+   const before=await measure(index);
+   if(input==="keyboard")await p.keyboard.press("Enter");
+   else if(input==="pointer")await more.click();
+   else{const b=await more.boundingBox();assert.ok(b);await p.touchscreen.tap(b.x+b.width/2,b.y+b.height/2);}
+   await p.waitForFunction(n=>document.querySelectorAll("#rail-dms [data-thread]").length===n,Math.min(total,index+40));
+   const after=await measure(index),activation=await p.evaluate(()=>contactExpandInput);console.log("RAIL_EXPAND_KEYBOARD",JSON.stringify({width,total,input,index,before,activation,after}));
+   assert.ok(activation.trusted);assert.equal(reads.length,count);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+   assert.deepEqual(await ids(),expected.slice(0,Math.min(total,index+40)));assert.equal(after.first,expected[index]);
+   if(input==="keyboard")assert.ok(activation.owned&&activation.detail===0);
+   if(activation.owned){assert.equal(after.focus,after.first);assert.ok(after.hit&&after.rect[0]>=after.clip[0]-1&&after.rect[1]<=after.clip[1]+1,JSON.stringify(after));}
+   else assert.equal(after.focus,activation.focus);
+   assert.ok(Math.abs(after.y-activation.y)<=1&&Math.abs(after.firstRect[0]-activation.rect[0])<=1,JSON.stringify({activation,after}));
+   if(input==="keyboard"){await p.keyboard.press("Tab");assert.equal(await rows.nth(index+1).evaluate(e=>e===document.activeElement),true);assert.deepEqual(posts,[]);}
+ }
+});
+
 for(const width of [320,1180])test("Focused Chats contact stays visible when recent contacts reorder at "+width,async t=>{
   const {p,start,handlers,reads,posts}=await chatDesk(t,width);
   const {members}=handlers.snapshot();

@@ -432,8 +432,10 @@ class _View:
         return self.exact(event)
 
 
-def _rows(db, condition, args, order=""):
-    if org_peer_access.installed(db, "org_app_cards"):
+def _rows(db, condition, args, order="", *, installed=None):
+    if installed is None:
+        installed = org_peer_access.installed(db, "org_app_cards")
+    if installed:
         # A moved/removed post or an edited reply is no longer the share authorized here.
         yield from db.execute(f"""SELECT c.* FROM org_app_cards c
             CROSS JOIN org_chat_log l ON l.event_id=c.event AND NOT l.inferred
@@ -587,11 +589,26 @@ def stamp(db, now, hub, actor, room_id):
     view = _View(db, now, hub, actor)
     policy = hub.policy(db, now, actor)
     if room_id is None and actor == "owner":
-        condition, args = "1", ()
+        rows = _rows(db, "1", (), "ORDER BY c.seq DESC")
     else:
         store.integer(room_id, 1, _MAX, "group")
-        condition, args = "c.thread=? AND c.event>?", (f"group:{room_id}", _stay(db, actor, room_id))
-    for row in _rows(db, condition, args, "ORDER BY c.seq DESC"):
-        if view.card(row):
-            return digest([policy, row["seq"]])
-    return digest([policy, 0])
+        rows = _channel_rows(db, room_id, _stay(db, actor, room_id))
+    return _stamp(view, policy, rows)
+
+
+def _channel_rows(db, room, after, *, installed=None):
+    return _rows(db, "c.thread=? AND c.event>?", (f"group:{room}", after),
+                 "ORDER BY c.seq DESC", installed=installed)
+
+
+def _stamp(view, policy, rows):
+    return digest([policy, next((row["seq"] for row in rows if view.card(row)), 0)])
+
+
+def channel_stamps(db, now, hub, actor, grants):
+    """Reuse the actor's channel grants from this overview's read transaction."""
+    view = _View(db, now, hub, actor)
+    policy = hub.policy(db, now, actor)
+    installed = org_peer_access.installed(db, "org_app_cards")
+    return {g["id"]: _stamp(view, policy, _channel_rows(
+                db, g["id"], g["joined_after"], installed=installed)) for g in grants}

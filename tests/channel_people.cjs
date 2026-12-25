@@ -35,8 +35,9 @@ async function mount(t,width,options={}){
   const group={id:42,revision:7,title:"Release planning",members:["eng","dev"],people:options.people||[]};
   if(options.archived)group.status={archived:true,reason:"Archived",waiting:[],agreed:0,total:2};
   const f={p,user,group,posts,mode:options.mode,unavailable:false,created:!options.create};
-  let sent;
+  let sent,reading;
   f.started=new Promise(resolve=>{sent=resolve;});
+  f.readbackStarted=new Promise(resolve=>{reading=resolve;});
   await p.route("**/*",async route=>{
     const request=route.request(),url=new URL(request.url());
     try{
@@ -67,6 +68,9 @@ async function mount(t,width,options={}){
           {thread:"group:42",title:group.title,created_at:now,preview:"Ready."}]});
         if(op==="conversation"){
           assert.equal(url.searchParams.get("member"),"group:42");
+          if(f.holdReadback&&f.peopleCommitted){
+            f.holdReadback=false;await new Promise(resolve=>{f.releaseReadback=resolve;reading();});
+          }
           const room={...group};
           if(!room.people.length)delete room.people;
           if(!room.members.length&&!room.people)
@@ -111,12 +115,15 @@ async function mount(t,width,options={}){
         f.mode=null;
         return fail(409);
       }
-      if(f.mode==="wait")await new Promise(resolve=>{f.release=resolve;sent();});
+      if(f.mode==="wait"){
+        await new Promise(resolve=>{f.release=resolve;sent();});
+        if(f.afterWait)return fail(f.afterWait);
+      }
       assert.equal(body.revision,group.revision);
       const id=body.action==="add"?identity:body.id;
       if(body.action==="add")group.people.push({id,name:body.name});
       else group.people=group.people.filter(person=>person.id!==id);
-      group.revision++;
+      group.revision++;f.peopleCommitted=true;
       if(f.mode==="lost"||f.mode==="offline"){
         f.unavailable=f.mode==="offline";f.mode=null;
         return route.abort();
@@ -378,4 +385,170 @@ test("One selected agent still opens the ordinary group editor and chat",async t
   assert.deepEqual(posts.map(r=>[r.op,r.body.action,r.body.members]),[["group","create_group",["eng"]]]);
   await open(p);
   assert.ok(await p.isEnabled("#people-add"));
+});
+
+async function peopleFocus(el){
+  return el.evaluate(el=>{
+    const r=el.getBoundingClientRect(),pane=el.closest("#people-form")||el.closest("dialog"),b=pane.getBoundingClientRect();
+    return {focus:document.activeElement===el,visible:el.matches(":focus-visible"),top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+}
+const visiblePeopleFocus=state=>state.focus&&state.visible&&state.top>=state.paneTop&&state.bottom<=state.paneBottom&&state.hit;
+for(const width of [320,1180])for(const action of ["add","remove"])test("Channel People focus · keyboard "+action+" parks on pending access status at "+width,async t=>{
+  const f=await mount(t,width,{mode:"wait",people:action==="remove"?[{id:identity,name}]:[]}),{p,posts}=f;
+  await p.setViewportSize({width,height:340});await open(p);
+  if(action==="add"){await p.fill("#people-name",name);await p.fill("#people-email",email);}
+  const trigger=action==="add"?p.locator("#people-add"):remove(p);
+  await trigger.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  await p.keyboard.press("Enter");await f.started;
+  const note=p.locator("#people-status");
+  try{
+    await status(p,/Updating access/);
+    const owned=await peopleFocus(note);assert.ok(visiblePeopleFocus(owned),JSON.stringify(owned));
+    assert.equal(posts.length,1);f.holdReadback=true;
+  }finally{f.release();}
+  await f.readbackStarted;
+  try{
+    await status(p,/Checking current access/);
+    const reading=await peopleFocus(note);
+    assert.ok(visiblePeopleFocus(reading),JSON.stringify(reading));
+    assert.equal(posts.length,1);
+  }finally{f.releaseReadback();}
+  await status(p,action==="add"?/added/:/no longer has access/);
+  const target=p.locator(action==="add"?"#people-copy":"#people-name"),result=await peopleFocus(target);
+  assert.ok(visiblePeopleFocus(result),JSON.stringify(result));
+  assert.equal(posts.length,1);await clean(p);
+});
+
+for(const width of [320,1180])for(const mode of ["invalid","auth","lost","offline","newer","scroll"])test("Channel People focus · "+mode+" access response retains safe keyboard ownership at "+width,async t=>{
+  const f=await mount(t,width,{mode:"wait"}),{p,posts}=f;
+  await p.setViewportSize({width,height:340});await open(p);
+  await p.fill("#people-name",name);await p.fill("#people-email",email);
+  const trigger=p.locator("#people-add"),note=p.locator("#people-status"),panel=p.locator("#people-form");
+  await trigger.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  await p.keyboard.press("Enter");await f.started;
+  let chosen;
+  try{
+    await status(p,/Updating access/);assert.ok(await note.evaluate(el=>el===document.activeElement));
+    if(mode==="invalid")f.afterWait=400;
+    else if(mode==="auth")f.afterWait=428;
+    else if(["lost","offline"].includes(mode))f.mode=mode;
+    else if(mode==="newer"){
+      // A new pointer focus on the status after leaving its parking point
+      // belongs to the reader, not the original pending operation.
+      await p.locator("#group-title").click();assert.ok(await note.evaluate(el=>el!==document.activeElement));
+      await note.click();assert.ok(await note.evaluate(el=>el===document.activeElement));
+      await p.evaluate(()=>{
+        window.peopleReveals=[];const original=Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView=function(...args){
+          if(this.closest("#people-form")||this.id==="group-close")peopleReveals.push(this.id);
+          return original.apply(this,args);
+        };
+      });
+    }else{
+      const r=await panel.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-3000);
+      await p.waitForFunction(()=>document.querySelector("#people-form").scrollTop===0);
+      chosen=await panel.evaluate(el=>el.scrollTop);
+      assert.ok(await note.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=el.closest("form").getBoundingClientRect().bottom));
+    }
+    assert.equal(posts.length,1);
+  }finally{f.release();}
+  const pattern={invalid:/distinct display name/,auth:/Confirm with Google/,lost:/No confirmation/,offline:/Could not check/,newer:/added/,scroll:/added/}[mode];
+  await status(p,pattern);
+  const target=mode==="auth"?p.locator("#people-confirm"):mode==="offline"?p.locator("#group-close"):mode==="newer"?note:
+    mode==="scroll"?p.locator("#people-copy"):p.locator("#people-name");
+  const after=await peopleFocus(target);
+  assert.ok(after.focus,JSON.stringify(after));
+  if(mode==="scroll")assert.ok(await panel.evaluate(el=>el.scrollTop)===chosen,JSON.stringify(after));
+  else if(mode==="newer"){
+    // The current live text can grow naturally. Do not replay the old
+    // operation's reveal after the reader deliberately reclaimed this status.
+    assert.ok(after.hit,JSON.stringify(after));assert.deepEqual(await p.evaluate(()=>peopleReveals),[]);
+  }else assert.ok(visiblePeopleFocus(after),JSON.stringify(after));
+  assert.equal(posts.length,1);
+  if(mode==="invalid"||mode==="auth")assert.equal(f.group.people.length,0);
+  else assert.equal(f.group.people.length,1);
+});
+
+async function enlargedPeople(t,width,height){
+ const f=await mount(t,width===568?390:width,{mode:"wait"}),{p}=f;
+ await p.setViewportSize({width,height});await open(p);
+ await p.locator("#group-picker").evaluate(dialog=>{
+   const nodes=[dialog,...dialog.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+   for(const [el,size] of sizes)el.style.setProperty("font-size",size*2+"px","important");
+ });
+ await p.fill("#people-name",name);await p.keyboard.press("Tab");
+ const field=p.locator("#people-email");assert.ok(await field.evaluate(el=>el===document.activeElement));await p.keyboard.insertText(email);
+ return Object.assign(f,{field,note:p.locator("#people-status"),copy:p.locator("#people-copy"),pane:p.locator("#people-form")});
+}
+const enlargedGeometry=el=>el.evaluate(el=>{
+ const r=el.getBoundingClientRect(),pane=el.closest("#people-form,#group-form"),b=pane.getBoundingClientRect();
+ const left=Math.max(0,r.left,b.left+pane.clientLeft),right=Math.min(innerWidth,r.right,b.left+pane.clientLeft+pane.clientWidth);
+ const top=Math.max(r.top,b.top+pane.clientTop,0),bottom=Math.min(r.bottom,b.top+pane.clientTop+pane.clientHeight,innerHeight);
+ return {focused:el===document.activeElement,focusVisible:el.matches(":focus-visible"),top:r.top,bottom:r.bottom,height:r.height,
+   paneTop:b.top+pane.clientTop,paneBottom:b.top+pane.clientTop+pane.clientHeight,paneHeight:pane.clientHeight,
+   overlap:Math.max(0,bottom-top),hit:bottom>top&&right>left&&el.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)),scroll:pane.scrollTop};
+});
+const enlargedUsable=g=>g.focused&&g.focusVisible&&g.hit&&(g.height>g.paneHeight||g.top>=g.paneTop&&g.bottom<=g.paneBottom);
+for(const [width,height] of [[320,340],[568,300],[320,160]])test("Channel People focus · enlarged email Enter retains reachable status and receipt at "+width+"x"+height,async t=>{
+ const f=await enlargedPeople(t,width,height),{p,posts,field,note,copy}=f;
+ const before=await enlargedGeometry(field);assert.ok(before.focused&&before.hit&&(before.height>before.paneHeight?before.overlap>=before.paneHeight-1:before.top>=before.paneTop&&before.bottom<=before.paneBottom),JSON.stringify(before));
+ await p.keyboard.press("Enter");await f.started;
+ let pending,reading;
+ try{await status(p,/Updating access/);pending=await enlargedGeometry(note);f.holdReadback=true;assert.equal(posts.length,1);}finally{f.release();}
+ await f.readbackStarted;try{await status(p,/Checking current access/);reading=await enlargedGeometry(note);assert.equal(posts.length,1);}finally{f.releaseReadback();}
+ await status(p,/added/);const after=await enlargedGeometry(copy);
+ assert.equal(posts.length,1);assert.deepEqual(await p.evaluate(()=>savedText),[]);await clean(p);
+ assert.ok(enlargedUsable(after),JSON.stringify({before,pending,reading,after}));
+ assert.ok([pending,reading].every(enlargedUsable),JSON.stringify({pending,reading}));
+ assert.ok(await p.evaluate(()=>document.querySelector("#group-picker").scrollTop===0));
+ if(height>=300){
+   // The header is an independent scrollport only when enlarged text
+   // needs it. Keyboard navigation must still reach its Close action.
+   for(let i=0;i<12&&await p.evaluate(()=>document.activeElement.id)!=="group-close";i++)await p.keyboard.press("Shift+Tab");
+   assert.ok(enlargedUsable(await enlargedGeometry(p.locator("#group-close"))));
+ }
+
+});
+
+for(const [width,height] of [[320,340],[568,300]])for(const mode of ["clipped before","wheel pending","newer status","header scroll"])test("Channel People focus · enlarged "+mode+" preserves intent at "+width,async t=>{
+ const f=await enlargedPeople(t,width,height),{p,posts,field,note,copy,pane}=f;
+ if(mode==="clipped before"){
+   await field.evaluate(el=>{const box=el.closest("form"),r=el.getBoundingClientRect(),b=box.getBoundingClientRect();box.scrollTop+=r.top-(b.top+box.clientTop+box.clientHeight-8);});
+   const before=await enlargedGeometry(field);assert.ok(before.focused&&before.top<before.paneBottom&&before.bottom>before.paneBottom&&before.overlap<10,JSON.stringify(before));
+ }
+ const spy=()=>p.evaluate(()=>{
+   window.peopleReveals=[];
+   const into=Element.prototype.scrollIntoView,by=Element.prototype.scrollBy;
+   Element.prototype.scrollIntoView=function(...args){if(this.closest("#people-form"))peopleReveals.push("into:"+this.id);return into.apply(this,args);};
+   Element.prototype.scrollBy=function(...args){if(this.id==="people-form")peopleReveals.push("by:"+this.id);return by.apply(this,args);};
+ });
+ if(mode==="clipped before")await spy();
+ await p.keyboard.press("Enter");await f.started;
+ let headerScroll;
+ try{
+   await status(p,/Updating access/);assert.ok(await note.evaluate(el=>el===document.activeElement));
+   if(mode==="wheel pending"){
+     assert.ok(enlargedUsable(await enlargedGeometry(note)));const r=await pane.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-3000);
+     await p.waitForFunction(()=>document.querySelector("#people-form").scrollTop===0);await spy();
+   }else if(mode==="newer status"){
+     await p.locator("#group-title").click();assert.ok(await note.evaluate(el=>el!==document.activeElement));await note.click();assert.ok(await note.evaluate(el=>el===document.activeElement));await spy();
+   }else if(mode==="header scroll"){
+     const header=p.locator("#group-form"),r=await header.boundingBox();assert.ok(await header.evaluate(e=>e.scrollHeight>e.clientHeight+10));
+     await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,3000);await p.waitForFunction(()=>document.querySelector("#group-form").scrollTop>10);
+     headerScroll=await header.evaluate(e=>e.scrollTop);
+   }
+   f.holdReadback=true;assert.equal(posts.length,1);
+ }finally{f.release();}
+ await f.readbackStarted;try{await status(p,/Checking current access/);}finally{f.releaseReadback();}
+ await status(p,/added/);
+ const target=mode==="newer status"?note:copy,after=await enlargedGeometry(target);assert.ok(after.focused,JSON.stringify(after));
+ if(mode==="header scroll"){
+   assert.ok(enlargedUsable(after),JSON.stringify(after));assert.equal(await p.locator("#group-form").evaluate(e=>e.scrollTop),headerScroll);
+ }else{
+   assert.deepEqual(await p.evaluate(()=>peopleReveals),[]);
+   if(mode==="wheel pending")assert.equal(await pane.evaluate(e=>e.scrollTop),0);
+ }
+ assert.equal(posts.length,1);assert.deepEqual(await p.evaluate(()=>savedText),[]);await clean(p);
 });

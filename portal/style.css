@@ -553,8 +553,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .contact label:first-child{flex:1}
 .contact .expand{font-size:12px;color:var(--muted)}
 #group-notice:empty,#people-status:empty,#people-list:empty{display:none}
-#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:flex;flex-direction:column;overflow:hidden}
-#group-picker[open]:has(#people-form:not([hidden])) #group-form{flex:none}
+#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:grid;grid-template-rows:minmax(0,max-content) minmax(min(120px,40dvh),1fr);overflow:hidden}
+/* A wrapped title or enlarged tabs must not cover the people editor on a
+   short screen. Give each its own natural scroll only when necessary. */
+#group-picker[open]:has(#people-form:not([hidden])) #group-form{min-height:0;overflow:auto;overscroll-behavior:contain;padding:5px;margin:-5px -5px 0;scroll-padding:5px}
 #group-picker[open]:has(#people-form:not([hidden])) #group-notice{display:none}
 #people-form{display:grid;min-height:0;gap:14px;overflow:auto;overscroll-behavior:contain;padding:14px 3px 3px;margin:0 -3px}
 #people-form label,#people-note{margin:0}

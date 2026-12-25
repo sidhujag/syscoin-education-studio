@@ -155,6 +155,55 @@ class ReplayScaleCases:
             self.assertLess(dense,own*2+100)
         self.assertEqual(len(f.client.events()["events"]),20)
 
+    def test_signed_replay_cursor_bounds_old_unanswered_group_routes(self):
+        from studio import org_replies, org_chat_sources
+        f = self.fixture()
+        room = f.room(["coordinator", f.member])
+        f.post(room,"Initial conversation.")
+        with f.team.db() as db:
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            count=10000
+            db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
+                VALUES(?,'owner','group','Workshop','Synthetic addressed group.',?)""",
+                ((base+i+1,f.team.now) for i in range(count+3)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                ((base+i+1,"group:"+str(room)) for i in range(count+3)))
+            org_replies._save(db,base+1,f.member,room,None)
+            db.executemany("INSERT INTO org_chat_routes(event,member,room) VALUES(?,?,?)",
+                ((base+i+1,f.member,room) for i in range(1,count+3)))
+            # A newer route is linked to an amended source before the cursor.
+            # The cursor only filters candidate roots, not their ancestry.
+            org_chat_sources.add(db,f.team.now,"owner",base+2,base+1)
+            db.execute("UPDATE org_chat_routes SET question=? WHERE event=? AND member=?",
+                       (base+1,base+count+2,f.member))
+            db.execute("UPDATE org_chat_routes SET answer=event WHERE event=? AND member=?",
+                       (base+count+3,f.member))
+            who=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(f.member,)).fetchone()
+            after=base+count
+            def replay():
+                return org_agent_history.events(db,f.team.now,who,dict(after=after,limit=20))
+            pending=org_replies.pending
+            # Reproduce the previous complete pending scan in the same
+            # transaction, including its full visibility and lineage checks.
+            def without_cursor(*args,**kwargs):
+                kwargs.pop("after",None)
+                return pending(*args,**kwargs)
+            with patch.object(org_replies,"pending",side_effect=without_cursor):
+                before,baseline=instruction_count(db,replay)
+            current,window=instruction_count(db,replay)
+            self.assertEqual(current,before) # Includes the signed cursor bytes.
+            self.assertLess(window,baseline//5)
+            selected=pending(db,f.team.now,actor=f.member,after=after)
+            self.assertEqual([r["event"] for r in selected],[base+count+1])
+            self.assertEqual([dict(row) for row in selected],
+                [dict(row) for row in pending(db,f.team.now,actor=f.member) if row["event"]>after])
+            self.assertGreater(len(pending(db,f.team.now,actor=f.member)),count-5)
+        page=f.client.events(after=after,limit=1)
+        self.assertEqual(page["events"],current["events"][:1])
+        self.assertTrue(page["more"])
+        rest=f.client.events(cursor=page["cursor"],limit=20)
+        self.assertEqual(page["events"]+rest["events"],current["events"])
+
     def test_exact_historical_names_remain_after_unrelated_archive_growth(self):
         from studio import org_store, org_task_threads
         f=self.fixture()

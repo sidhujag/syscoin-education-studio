@@ -451,7 +451,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     groups = []
     archive_pins, native_rooms, card_audiences = {}, {}, {}
     participants = _installed(db, "org_people_channels")
-    routes = org_replies.pending(db, now, actor=actor)
+    routes = org_replies.pending(db, now, actor=actor, after=replay_after)
     if replay_after is not None:
         routes = sorted(routes,key=lambda r:r["event"])
     for route in routes:

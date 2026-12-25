@@ -11931,6 +11931,24 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Member inspection · stale direct service approval needs review at "+width,async t=>{
+  const {p,handlers,reads,posts}=await inspectionChat(t,width);
+  handlers["member-inspection"]=member=>{
+    const data=inspectionReceipt(member);
+    return {...data,attention:["A permission needs a new approval. Review it in Learning."],
+      permissions:data.permissions.map(grant=>({...grant,team:false,status:"paused"}))};
+  };
+  await p.fill("#draft","Keep this draft.");await p.click("#member-inspection > summary");
+  const report=p.locator("#inspection-report");
+  await report.getByText("A permission needs a new approval. Review it in Learning.",{exact:true}).waitFor();
+  const summary=report.getByText("Studio operation grants · 1",{exact:true}),grant=summary.locator("..");
+  await summary.click();
+  assert.match(await grant.innerText(),/Needs new approval/);
+  assert.doesNotMatch(await grant.innerText(),/Granted|Target unavailable/);
+  assert.equal(reads.filter(op=>op==="member-inspection").length,1);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Member inspection · empty independent profile describes local privacy and only Studio access at "+width,async t=>{
   const {p,handlers,reads,posts}=await inspectionChat(t,width);
   const empty=member=>{const data=inspectionReceipt(member);return {...data,

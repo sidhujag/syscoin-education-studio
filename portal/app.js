@@ -845,7 +845,7 @@ function restoreMemberFocus(anchor){
   }
   const person=[...anchor.section.querySelectorAll("[data-member]")].find(b=>b.dataset.member===anchor.id);
   const currentTask=anchor.task&&person?.closest(".directory-contact")?.querySelector(".task-jump");
-  const task=currentTask?.dataset.taskKey===anchor.task?currentTask:null;
+  const task=currentTask&&currentTask.dataset.taskKey===anchor.task?currentTask:null;
   const disclosure=anchor.disclosure&&[...anchor.section.querySelectorAll("[data-report-branch]")].find(b=>b.dataset.reportBranch===anchor.id);
   const target=disclosure||task||person||$("find");
   target.focus({preventScroll:true});

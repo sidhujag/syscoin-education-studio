@@ -28,7 +28,8 @@ class AppCatalogSelection(TestCase):
         # same current profile and ordering across the limited ranking.
         owner = fixture.api(data, "owner")
         item = owner["items"][0]
-        fixture.api(dict(action="preferences", app=item["id"], revision=item["revision"], enabled=True, pinned=True), "owner")
+        fixture.api(dict(action="preferences", app=item["id"], revision=item["revision"],
+                         preference_stamp=item["preference_stamp"], enabled=True, pinned=True), "owner")
 
         full_rank = app_discovery._rank
 

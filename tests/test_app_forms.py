@@ -188,7 +188,7 @@ class Forms(TestCase):
         result = reader.call(app, tool, {"floor": 3}, request_id=key)
 
         def withdraw(server):
-            f.api(dict(self.app, action="preferences", enabled=False))
+            f.api(fixture.reviewed_preference(f.api,self.app,enabled=False))
             return [dict(fixture.TOOL, version=_VERSION)]
 
         f.discovery.side_effect = withdraw

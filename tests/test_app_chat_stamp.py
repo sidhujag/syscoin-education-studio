@@ -300,7 +300,7 @@ class Refresh:
                 api(reviewed_preference(api,other,enabled=True))
                 api(reviewed_preference(api,target,pinned=True,subscribed=True))
                 self.assertEqual(stamps()[0],previous)
-                api(dict(action="preferences",enabled=False,**target))
+                api(reviewed_preference(api,target,enabled=False))
                 current, owner_current = stamps()
                 self.assertEqual(current[rooms[1]],previous[rooms[1]])
                 self.assertEqual(branch_cards(),[latest_branch["event"]])
@@ -326,7 +326,7 @@ class Refresh:
                              "form",token="guest")
                 newest = post(rooms[0],REQ,"snapshot")
                 owner_before = stamps()[1]
-                api(dict(action="preferences",enabled=False,**target),"guest")
+                api(reviewed_preference(api,target,"guest",enabled=False),"guest")
                 self.assertNotEqual(stamps()[1],owner_before)
                 visible_ids = [c["event"] for c in client.shared(destination(rooms[0]))["items"]]
                 self.assertNotIn(human["event"],visible_ids)
@@ -451,7 +451,7 @@ class Refresh:
                     # the pair, not every card, even behind a newer result.
                     current_form, large_form = work(rooms[0])
                     self.assertLess(large_form,small_form+30)
-                    api(dict(action="preferences",enabled=False,**target))
+                    api(reviewed_preference(api,target,enabled=False))
                     disabled, disabled_work = work(rooms[0])
                     self.assertNotEqual(disabled,current_form)
                     self.assertLess(disabled_work,small_form+30)

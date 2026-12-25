@@ -899,7 +899,10 @@ export function createApps(host){
       if(v.openNative)v.matchFollow=follow;
       return retainMatchFocus(follow,focus=>paint(true,focus));
     }
-    paint(true);
+    // A refused preference follows only this exact opening through its readback.
+    const refusal=v.preferenceRefusal?.token===serial?v.preferenceRefusal.info:null;
+    delete v.preferenceRefusal;
+    paint(true,undefined,refusal);
   }
   function manageControl(allowed){
     if(!host.owner||current()?.kind!=="directory"||!live(serial))return;
@@ -1034,6 +1037,7 @@ export function createApps(host){
   function pinControl(app){
     const pin=toolButton("pin",app.pinned?"Unpin app":"Pin app",()=>preference(app,{pinned:!app.pinned},pin));
     pin.classList.add("ap-pin");pin.ariaPressed=String(app.pinned);
+    pin.dataset.panelControl=app.pinned?"unpin":"pin";
     top.querySelector(".ap-size").before(pin);
   }
   function syncPreferences(app){
@@ -1046,6 +1050,7 @@ export function createApps(host){
       if(pin.ariaPressed!==String(app.pinned))clearNotice(pin);
       pin.ariaPressed=String(app.pinned);
       pin.title=pin.ariaLabel=app.pinned?"Unpin app":"Pin app";
+      pin.dataset.panelControl=app.pinned?"unpin":"pin";
     }
     if(follow){
       const text=app.subscribed?"Unfollow updates":"Follow updates";
@@ -1055,7 +1060,7 @@ export function createApps(host){
       }
     }
   }
-  function paint(returning=false,focus=true){
+  function paint(returning=false,focus=true,refusal){
     stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
     const token=++serial,v=current();
@@ -1067,13 +1072,16 @@ export function createApps(host){
     // The outgoing heading or button can still own focus until it is detached.
     // Wait for the receipt control, then leave any newly focused input alone.
     const recover=focus&&!returning&&v.kind==="result";
+    const headerFocus=refusal&&returning&&top.contains(document.activeElement)?document.activeElement.dataset.panelControl:null;
     clearTimeout(timer);reloadSearch=null;main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
     const title=node("h2","ap-heading",v.title);
     title.tabIndex=-1;title.title=v.title;
     if(v.app?.provider)title.dataset.provider=v.app.provider;
     const size=toolButton(expanded?"restore":"expand",expanded?"Return to panel":"Expand app",resize);
-    size.classList.add("ap-size");
-    top.replaceChildren(toolButton("back","Back",back),title,size,toolButton("close","Close Apps",close));
+    size.classList.add("ap-size");size.dataset.panelControl="size";
+    const previous=toolButton("back","Back",back);previous.dataset.panelControl="back";
+    const dismiss=toolButton("close","Close Apps",close);dismiss.dataset.panelControl="close";
+    top.replaceChildren(previous,title,size,dismiss);
     if(v.checkReturn){
       delete v.checkReturn;
       bar.append(showProgress(hint(""),"Checking access…","Still checking access…"));
@@ -1091,13 +1099,15 @@ export function createApps(host){
       }
     }
     if(v.app?.enabled&&v.kind!=="preview")pinControl(v.app);
-    if(focus&&!recover&&(!returning||host.root.contains(document.activeElement)||document.activeElement===document.body))
-      title.focus({preventScroll:true});
+    if(focus&&!recover&&(!returning||host.root.contains(document.activeElement)||document.activeElement===document.body)){
+      const target=headerFocus&&Array.from(top.querySelectorAll("button[data-panel-control]")).find(b=>!b.disabled&&b.dataset.panelControl===headerFocus);
+      (target||title).focus({preventScroll:true});
+    }
     const loading=hint("");
     // Lists show progress alongside the search field.
     if(!["directory","shared","updates","results"].includes(v.kind))
       main.append(showProgress(loading,"Loading…","Still loading…"));
-    const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:appPage,
+    const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:()=>appPage(v,token,refusal),
       tool:()=>toolPage(v,token,inlineArgs,loading),
       results:history,result:receipt,preview:preview,card:detail,provider:providerPage,managed,install};
     Promise.resolve().then(()=>live(token)&&render[v.kind](v,token)).catch(e=>{
@@ -1719,7 +1729,8 @@ export function createApps(host){
   async function preference(app,values,control){
     const token=serial,entry=session;
     if(!live(token)||control.disabled)return;
-    const {observed,fromCard}=current();
+    const view=current(),{observed,fromCard}=view;
+    main.querySelector(".ap-preference-refusal")?.remove();
     const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
     control.disabled=true;
     const info=progressInStatus(status(),"Saving…","Still saving. Please wait…");
@@ -1774,9 +1785,17 @@ export function createApps(host){
       if(!app.native&&e?.status===409){
         // The previously reviewed grant no longer matches. Read the current
         // settings before a new deliberate choice, never resend this one.
-        if(live(token)){info.textContent=message(e);reveal();}
-        if(current()?.app?.id===app.id)await currentAccess(token,true);
-        else catalog().catch(()=>{});
+        if(live(token)){
+          info.textContent=message(e);reveal();
+          if(view.kind==="app")view.preferenceRefusal={token,info};
+        }
+        try{
+          if(current()?.app?.id===app.id)await currentAccess(token,true);
+          else catalog().catch(()=>{});
+        }finally{
+          if(view.preferenceRefusal?.info===info)delete view.preferenceRefusal;
+        }
+        return;
       }
       // A missing response can mean the preference is already saved. Read
       // the current state, including disabled apps, without a second write.
@@ -1839,7 +1858,7 @@ export function createApps(host){
     box.append(disable);
     return box;
   }
-  async function appPage(v,token){
+  async function appPage(v,token,refusal){
     if(v.fromCard&&!v.app.enabled){
       // An installation can still allow a different operation. Check the
       // shared event itself before offering to enable it for this one.
@@ -1879,6 +1898,10 @@ export function createApps(host){
       hint(line(a.native?"Built-in app":a.builtin?"Built into Studio":a.id,a.enabled?"Enabled for you":"Off for you")))));
     const checkEnable=v.checkEnable;
     delete v.checkEnable;
+    if(refusal){
+      refusal.classList.add("ap-preference-refusal");
+      if(a.enabled)main.append(refusal);
+    }
     if(a.enabled&&v.fromCard){
       // Reviewing a shared post doesn't need a provider connection.
       main.append(button(v.fromCard.mode==="form"?"Back to form":v.fromCard.mode==="live"?"Back to poll":"Back to snapshot",back,"ap-primary"));
@@ -1894,7 +1917,8 @@ export function createApps(host){
         "You don’t have permission to run operations.";
       const box=div("box",heading("Enable for yourself"),hint(allowed+" Enabling won’t send anything from your chat or follow updates."),enable);
       // The next save replaces the status beside the button, even on refusal.
-      if(checkEnable)box.append(status("This app is still off. Try again."));
+      if(refusal)box.append(refusal);
+      else if(checkEnable)box.append(status("This app is still off. Try again."));
       main.append(box);
       return;
     }

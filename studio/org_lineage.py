@@ -222,8 +222,6 @@ class Inputs:
         self.inference = None
         self.inference_route = None
         self.member_route = None
-        self.access_grants = {}
-        self.access_views = []
         self.setup_views = []
         self.peer_view = None
         self.conversation_scope = self.conversation_view = None
@@ -285,10 +283,6 @@ class Inputs:
             # Only prices in the original snapshot matter. The current
             # send, its helpers and later unrelated work are new usages.
             if earlier and not earlier.items() <= org_cost_sources.usage_prices(db,kinds).items():
-                return False
-        if self.access_views:
-            from . import org_access
-            if not org_access.current(db,now,self.access_views):
                 return False
         if self.peer_view and not departure_only and not self.peer_view.current(db,now):
             return False

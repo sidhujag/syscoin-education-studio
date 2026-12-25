@@ -44,11 +44,9 @@ A challenge, a source withdrawal or a superseded deliverable can also remove a r
 
 ## Checking and pausing permissions
 
-Members can use `search_studio` with `@access` privately to check their own permissions, limits, actions awaiting owner approval and actions without an available integration or target. The lookup lists up to ten permissions and returns a link to the next page when needed. A ready permission still requires the operation's usual eligibility checks and reviews.
+Independent members inspect their currently approved resources through the signed SDK. Each resource checks the exact placement, current grant, operation and budget before use. Discovery does not authorize a new operation.
 
-In a private work turn Aster can also see who holds each permission and route work accordingly. After checking `@access` in that turn, Aster can pause one active permission by its exact number and revision for a spending, scope, verification or safety concern. A pause cannot interrupt an RPC change already in progress. Previously dispatched operations still need their receipts and any outstanding charges stay reserved.
-
-Open **Settings → Access & resources → Agent permissions** to see who paused a permission, when and why. Only the owner can revoke it and approve a new grant. Aster cannot increase a limit, restore access or create a grant.
+Open **Settings → Access & resources → Agent permissions** to inspect and change permissions. Historical pause records show who paused a permission, when and why. Previously dispatched operations still need their receipts; unresolved charges stay reserved. Only the owner can revoke permissions and approve a new grant. Aster cannot increase a limit, restore access or create a grant.
 
 ## Granting one permission
 

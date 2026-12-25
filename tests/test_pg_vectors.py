@@ -66,6 +66,30 @@ class Vectors(TestCase):
         self.assertEqual(self.rows(), 50)
         self.assertEqual(self.ids(ids=[visible[0],visible[-1]]), [visible[-1],visible[0]])
 
+    def test_uncapped_threshold_candidates_and_recovery(self):
+        visible = [self.note(f"Glacier {i}", "avalanche") for i in range(13)]
+        no_match = self.note("Ordinary", "ordinary")
+        hidden = self.note("Private", member="rpc")
+        self.index.update(self.site, 100)
+        query = self.index.query("iceberg")
+        pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+        with self.site.org_database() as db:
+            self.assertEqual(semantic.possible_notes(db, pred, ("auxpow",), query), set(visible))
+            self.assertNotIn(hidden, semantic.possible_notes(db, pred, ("auxpow",), query))
+            self.assertNotIn(no_match, semantic.possible_notes(db, pred, ("auxpow",), query))
+        with self.pool.connection() as pg:
+            pg.execute("ALTER TABLE studio_vectors RENAME TO temporarily_off")
+        try:
+            with self.site.org_database() as db:
+                self.assertIsNone(semantic.possible_notes(db, pred, ("auxpow",), query))
+                self.assertEqual(semantic.notes(db, pred, ("auxpow",), query, 2), {})
+                self.assertEqual(db.execute("SELECT 1").fetchone()[0], 1)
+        finally:
+            with self.pool.connection() as pg:
+                pg.execute("ALTER TABLE temporarily_off RENAME TO studio_vectors")
+        with self.site.org_database() as db:
+            self.assertEqual(semantic.possible_notes(db, pred, ("auxpow",), query), set(visible))
+
     def test_upgrade_and_rollback_rebuild_only_derived_embeddings(self):
         old = self.open(False)
         first = self.note("Old")

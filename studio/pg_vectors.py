@@ -110,6 +110,31 @@ class Store:
             else:
                 db.execute("DELETE FROM org_vector_purge")
 
+    def possible(self, db, family, select, args, vector, threshold):
+        """Return only an unordered, overinclusive threshold set, never scores.
+
+        Use the same conservative float32 margin as exact ranking. The caller
+        repeats source screening and exact scoring before retaining any match.
+        """
+        model, raw = vector
+        try:
+            documents = {}
+            for ref, _, link in db.execute(select, (PREFIX + model, *args)):
+                documents.setdefault(link, set()).add(ref)
+            if not documents:
+                return set()
+            with self.pg.transaction():
+                rows = self.pg.execute("""SELECT DISTINCT doc FROM studio_vectors
+                    WHERE doc=ANY(%s::bigint[]) AND model=%s AND family=%s
+                    AND (embedding OPERATOR(studio_extensions.<#>) %s::studio_extensions.vector) + 0 <= %s""",
+                    (list(documents), model, family, _literal(raw), -threshold + .0001)).fetchall()
+                return {ref for doc, in rows for ref in documents.get(doc, ())}
+        except Exception:
+            # A failed prefilter never decides eligibility. Retry exact lookup
+            # from a fully screened batch within the still-usable transaction.
+            LOG.warning("PostgreSQL meaning prefilter unavailable. Checking references normally.")
+            return None
+
     def best(self, db, family, select, args, vector, limit):
         """Score authorized links only, then use Studio's score and tie rules."""
         from .org_semantic import _best

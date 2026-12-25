@@ -242,13 +242,17 @@ def _similarity(query, blob):
     return score if math.isfinite(score) and -1.001<=score<=1.001 else -1
 
 
+def _threshold(model):
+    return (.65 if model.startswith("apple-nl-sentence:es") else .37
+            if model.startswith("apple-nl-sentence:") else .28)
+
+
 def _best(rows, vector, limit):
     """Keep a bounded list of document matches, even in a large workspace."""
     if not vector:
         return {}
     model, raw = vector
-    threshold = (.65 if model.startswith("apple-nl-sentence:es") else .37
-                 if model.startswith("apple-nl-sentence:") else .28)
+    threshold = _threshold(model)
     def candidates():
         for ident,part,blob in rows:
             score = _similarity(raw,blob)
@@ -272,10 +276,33 @@ def matches(db, family, select, args, vector, limit):
     return _best(db.execute(select, (vector[0], *args)), vector, limit)
 
 
-def notes(db, active, args, vector, limit):
-    return matches(db, "note", f"""SELECT n.id,v.part,v.vector AS link FROM org_notes n
+def _notes_select(active):
+    return f"""SELECT n.id,v.part,v.vector AS link FROM org_notes n
             JOIN org_vectors v ON v.ref=n.id AND v.family='note' AND v.model=?
-            WHERE {active}""", args, vector, limit)
+            WHERE {active}"""
+
+
+def possible_notes(db, active, args, vector):
+    """Unordered threshold candidates, with no top-k or cross-document ranking.
+
+    This is only a necessary condition for semantic relevance. The caller
+    still screens every candidate and ranks authorized public vectors anew.
+    None means a failed prefilter: the caller must use its full screen.
+    """
+    if not vector:
+        return set()
+    model, raw = vector
+    threshold = _threshold(model)
+    select = _notes_select(active)
+    if native := getattr(db, "vectors", None):
+        prefilter = getattr(native, "possible", None)
+        return prefilter(db, "note", select, args, vector, threshold) if prefilter else None
+    return {ident for ident, _, blob in db.execute(select, (model, *args))
+            if _similarity(raw, blob) >= threshold}
+
+
+def notes(db, active, args, vector, limit):
+    return matches(db, "note", _notes_select(active), args, vector, limit)
 
 
 def _public_matches(db, family, vector, limit):

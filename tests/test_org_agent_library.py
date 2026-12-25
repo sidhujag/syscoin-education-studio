@@ -27,6 +27,26 @@ def method(target, **kw):
     return dict(item, **kw)
 
 
+class PublicScore(TestCase):
+    def test_projected_score_matches_full_index_weights_for_aliases_and_related_terms(self):
+        from random import Random
+        from studio import client_terms
+        rng = Random(623)
+        samples = [" ".join(phrase) for phrase in client_terms._ALIASES]
+        samples += ["Proof https://intranet.local/hidden of work", "compiler omitted",
+                    "Código y documentación", "Ｃａｆｅ́", "a" * 80, "proof\0of work", ""]
+        # Exercise every known alias as a query, then mix repeated locations,
+        # overlapping aliases, related concepts and redaction separators.
+        for query in (*samples, "merge mining finality recovery", "compiler docs"):
+            terms = set(knowledge._terms(query))
+            for fields in ([query, "", ""], ["", query, ""], ["", "", query],
+                           rng.sample(samples, 3), [query + "\0" + rng.choice(samples), rng.choice(samples), query]):
+                fields = [library._search_field(field) for field in fields]
+                expected = knowledge._weights(*fields, terms=library._projected_terms)
+                self.assertEqual(library._visible_score(fields, terms, library._query_words(terms)),
+                                 sum(expected.get(term, 0) for term in terms), (query, fields))
+
+
 class Library(TestCase):
     def setUp(self):
         f = self.f = context.Context()
@@ -158,6 +178,52 @@ class Library(TestCase):
             exact=self.page(f"knowledge:{ident}")["notes"]
             self.assertEqual(reader.knowledge(query=f"knowledge:{ident}",**args)["notes"],exact)
             self.assertEqual(reader.knowledge(query="",ids=[ident],**args)["notes"],exact)
+
+    def test_public_rank_skips_noncompetitive_screens_after_safe_cutoff(self):
+        with self.p.db() as db:
+            notes=[self.note(db, f"Public validation {i}.", title="Verify", source="Build log")
+                   for i in range(120)]
+            self.note(db, "Confidential validation today.", title="Verify", source="Build log")
+        # Check bounded safety screening by operation count instead of timing.
+        # An excluded higher-ranked row cannot occupy one of the safe slots.
+        with store.database(self.p.path) as db, patch.object(library, "_item", wraps=library._item) as screen:
+            rows = list(library._notes(db, self.actor, "validation", None, 3))
+            self.assertEqual([row["id"] for row in rows], notes[-1:-5:-1])
+            self.assertLessEqual(screen.call_count, 5)
+        with store.database(self.p.path) as db, patch.object(library, "_item", wraps=library._item) as screen:
+            self.assertEqual(list(library._notes(db, self.actor, "nothingmatches", None, 3)), [])
+            self.assertEqual(screen.call_count, 0)
+
+    def test_semantic_prefilter_failure_and_dense_windows_never_crowd_out_public_hits(self):
+        from struct import pack
+        vector = ("fixture-dense-projection", pack("=ff", 1, 0))
+        with self.p.db() as db:
+            # The old ten-windows-per-note shortlist could drop the weak
+            # public note before its score was compared to the lexical hits.
+            dense = [self.note(db, ("Public " * 310)[:2400], title=f"Inspection {i}", source="Build log")
+                     for i in range(4)]
+            weak = self.note(db, "A public test passed.", title="Summary", source="https://intranet.local/private")
+            masked = self.note(db, "Read https://docs.example.org/input?code=hidden instead.",
+                               title="Masked", source="Build log")
+            private = self.note(db, "Confidential project.", title="Hidden", source="Build log")
+            ids=[*dense, weak, masked, private]
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
+                           [(ident, str(window), *vector) for ident in (*dense, masked, private) for window in range(13)]
+                           + [(weak, "0", vector[0], pack("=ff", .6, .8))])
+        expected = [*reversed(dense), weak]
+        with store.database(self.p.path) as db:
+            def read():
+                return [row["id"] for row in library._notes(db, self.actor, "shoreline", vector, 10, ids=ids)]
+            self.assertEqual(read(), expected)
+            # Failed/unavailable candidate optimization must not hide a safe
+            # semantic result, and must not admit ineligible stronger notes.
+            with patch.object(org_semantic, "possible_notes", return_value=None):
+                self.assertEqual(read(), expected)
+        with self.p.db() as db:
+            knowledge.withdraw(db, weak, now=self.p.now)
+        with store.database(self.p.path) as db:
+            self.assertEqual([row["id"] for row in library._notes(db, self.actor, "shoreline", vector, 10, ids=ids)],
+                             list(reversed(dense)))
 
     def test_only_live_studio_methods_with_current_evidence_no_artifacts(self):
         ref = self.tool()

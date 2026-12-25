@@ -25,6 +25,32 @@ class Vectors:
         return [vector(text) for text in texts]
 
 
+class NativeThreshold(TestCase):
+    def test_opaque_links_return_only_a_superset_and_prefilter_failure_is_retryable(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from studio import pg_vectors
+        pg = Mock()
+        pg.transaction.side_effect = nullcontext
+        pg.execute.return_value.fetchall.return_value = [(12,), (77,)]
+        local = Mock()
+        # Duplicate links (for example a partially restored cache) must not
+        # exclude either current reference at this unranked prefilter step.
+        local.execute.return_value = [(1, "@windows:2", 12), (2, "@windows:1", 12), (3, "@windows:1", 34)]
+        vector = ("fixture-384", pack("<f", 1).ljust(1536, b"\0"))
+        store = pg_vectors.Store(pg)
+        self.assertEqual(store.possible(local, "note", "source selector", (7,), vector, .28), {1, 2})
+        local.execute.assert_called_once_with("source selector", ("pgvector:fixture-384", 7))
+        sql, params = pg.execute.call_args.args
+        self.assertNotIn("ORDER BY", sql.upper())
+        self.assertNotIn("LIMIT", sql.upper())
+        self.assertEqual(params[:3], ([12, 34], "fixture-384", "note"))
+        self.assertAlmostEqual(params[-1], -.2799)
+        pg.execute.side_effect = RuntimeError("unavailable")
+        with self.assertLogs(pg_vectors.LOG):
+            self.assertIsNone(store.possible(local, "note", "source selector", (7,), vector, .28))
+
+
 class SemanticMemory(TestCase):
     def setUp(self):
         for operation in ("socket.socket.connect", "subprocess.Popen"):

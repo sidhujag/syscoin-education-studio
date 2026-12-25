@@ -7908,7 +7908,8 @@ for(const [width,height,failure,mode,scale=2] of [
  ...[320,1180].flatMap(width=>[[width,240,503,"stationary"],[width,240,503,"reader top"],[width,240,409,"reader return"],
    [width,240,503,"offscreen"],[width,240,409,"boundary"],[width,340,409,"nested reader"],
    [width,340,503,"newer status"],[width,340,409,"newer status"],[width,340,503,"resize"]]),
- [1180,340,503,"resize reader"],[1180,340,503,"resize raw"],[320,340,409,"touch close",1]])
+ [1180,340,503,"resize reader"],[1180,340,503,"resize raw"],[320,340,409,"touch close",1],
+ ...[240,340].flatMap(height=>["boundary stationary","boundary raw","boundary inward"].map(mode=>[320,height,409,mode]))])
 test("Channel picker reader and recovery · "+mode+" "+failure+" at "+width+"x"+height,async t=>{
  const {p,open,handlers,user,posts}=await portal(t,{width});await p.setViewportSize({width,height});
  user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
@@ -7939,7 +7940,22 @@ test("Channel picker reader and recovery · "+mode+" "+failure+" at "+width+"x"+
  if(mode==="offscreen")assert.deepEqual(await p.evaluate(()=>groupReveals),[]);
  if(["reader top","reader return","resize reader"].includes(mode))await outerWheel(-10000,"top");
  if(mode==="reader return")await outerWheel(10000,"end");
- if(mode==="boundary"){assert.equal(parked.y,parked.max);await outerWheel(10000);assert.equal((await geometry()).y,parked.y);}
+ if(mode.startsWith("boundary")){
+   // Natural flow removes the old overflowing form edge. Rotate to the
+   // actual native end where a genuine outward wheel has no movement.
+   await p.setViewportSize({width:568,height:300});await p.waitForTimeout(150);
+   const edge=await geometry();assert.ok(edge.hit&&edge.full,JSON.stringify(edge));assert.equal(edge.y,edge.max);
+   if(mode!=="boundary stationary"){
+     await dialog.evaluate(el=>{window.groupBoundaryInput=[];el.addEventListener("wheel",e=>groupBoundaryInput.push({trusted:e.isTrusted,delta:e.deltaY}),{passive:false});});
+     await outerWheel(mode==="boundary inward"?-1:10000);
+     assert.ok(await p.evaluate(()=>groupBoundaryInput.some(e=>e.trusted)));
+     if(mode==="boundary inward")assert.ok((await geometry()).y<edge.y);
+     else{
+       assert.equal((await geometry()).y,edge.y);
+       if(mode==="boundary raw"){await dialog.evaluate(el=>el.scrollTop-=1);await p.waitForTimeout(150);assert.equal((await geometry()).y,edge.y-1);}
+     }
+   }
+ }
  if(mode==="nested reader"){
    const visible=await dialog.evaluate(el=>{const l=el.querySelector("#group-people").getBoundingClientRect(),d=el.getBoundingClientRect();return {x:l.x+l.width/2,y:(Math.max(l.top,d.top)+Math.min(l.bottom,d.bottom))/2,overlap:Math.min(l.bottom,d.bottom)-Math.max(l.top,d.top)};});
    assert.ok(visible.overlap>15,JSON.stringify(visible));await p.mouse.move(visible.x,visible.y);await p.mouse.wheel(0,120);
@@ -7960,7 +7976,7 @@ test("Channel picker reader and recovery · "+mode+" "+failure+" at "+width+"x"+
  await p.waitForSelector(failure===409?'#group-notice:has-text("reopen")':'#group-notice:has-text("Temporarily unavailable")');
  const after=await geometry(),reveals=await p.evaluate(()=>groupReveals);
  console.log("GROUP_READER_MOTION",JSON.stringify({width,height,failure,mode,initial,parked,chosen,after,revealsAtChoice,reveals}));
- const stationary=["stationary","boundary","resize","touch close"].includes(mode);
+ const stationary=["stationary","boundary","boundary stationary","resize","touch close"].includes(mode);
  assert.equal(after.active,mode==="newer status"?"group-notice":failure===409?"group-close":"group-save");
  if(stationary){
    assert.ok(after.hit&&after.full,JSON.stringify(after));

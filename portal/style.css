@@ -571,6 +571,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #photo-full{display:block;max-width:96vw;max-height:88dvh}
 #group-picker h2{margin:0;font-size:28px}
 #group-form{display:flex;flex-direction:column;gap:12px;max-height:77dvh}
+#group-picker:not(:has(#people-form:not([hidden]))) #group-form{max-height:none}
+#group-picker:not(:has(#people-form:not([hidden]))) #group-people{max-height:45dvh}
 #group-label{margin:0}
 #group-form .segments{margin:0}
 #group-form>.row:has(>#group-save){flex-wrap:wrap}

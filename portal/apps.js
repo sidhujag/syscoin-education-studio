@@ -114,6 +114,7 @@ function resultBody(result,choose){
   // Shared objects, provider data and old receipts never create controls.
   const actions=choose&&Array.isArray(result.actions)?result.actions:[];
   const times=new Set(choose&&Array.isArray(result.timestamps)?result.timestamps:[]);
+  const knowledgeReceipt=typeof choose==="function"&&result.native===true&&result.app==="studio.knowledge";
   function addChoices(parent,choices){
     if(!choices.length)return;
     const buttons=div("choices");
@@ -174,6 +175,8 @@ function resultBody(result,choose){
         if(fields.revision===0){details.revision=0;delete fields.revision;}
       }
     }else row.append(node("p","",summary));
+    const fieldReport=knowledgeReceipt&&item.kind==="note"&&item.scope==="Field report"&&
+      typeof item.key==="string"&&/^report:[1-9][0-9]{0,18}$/.test(item.key);
     // Two entries can share a title. Leave their keys visible in that case.
     for(const key of ["key","source","task_key","citation"]){
       if(typeof fields[key]!=="string")continue;
@@ -181,13 +184,15 @@ function resultBody(result,choose){
         if(key==="key"&&duplicate)continue;
         // A field report carries its topic in the reference's source field.
         // Rename only the displayed detail; the original receipt stays intact.
-        details[key==="source"&&item.scope==="Field report"?"topic":key]=fields[key];
+        details[key==="source"&&fieldReport?"topic":key]=fields[key];
       }
       delete fields[key];
     }
     // Public starter guide dates are UTC-midnight sort keys, not an
     // observation instant. Zero means no recorded review date.
-    if(item.scope==="Public guide"&&(fields.timestamp===0||times.has("timestamp")&&timestamp(fields.timestamp))){
+    const starter=knowledgeReceipt&&
+      item.kind==="guide"&&item.scope==="Public guide"&&typeof item.key==="string"&&/^starter:[a-f0-9]{24}$/.test(item.key);
+    if(starter&&(fields.timestamp===0||times.has("timestamp")&&timestamp(fields.timestamp))){
       details.check_date=fields.timestamp===0?"Unknown":calendarDate(fields.timestamp,true);
       delete fields.timestamp;
     }else if(times.has("timestamp")&&Number.isSafeInteger(fields.timestamp)){

@@ -1468,6 +1468,7 @@ for(const width of [320,1180])test("Public guide review dates stay on the record
   const p=await mount(t,width,width===320?568:844,false,"America/Los_Angeles");
   await p.evaluate(()=>{
     const {app,read}=fx,stamp=1797465600; // 2026-12-17 UTC midnight (a date, not an observation time).
+    app.id="studio.knowledge";app.name="Tools and Knowledge";
     read.inputSchema.properties.ref={type:"string"};
     const starter={key:"starter:"+"a".repeat(24),kind:"guide",title:"Starter instructions",
       summary:"Read the original instructions.",byline:"Starter library",scope:"Public guide",timestamp:stamp,
@@ -1525,6 +1526,7 @@ for(const width of [320,1180])for(const full of [false,true])test("Public guide 
     source:"https://manual.example.invalid/starter",status:"reference",version:"unknown",checked:""};
   const data=full?{...starter,body:starter.summary}:{items:[starter]};
   // The actual native lookup omits the timestamp hint for all-unknown results.
+  await p.evaluate(()=>{fx.app.id="studio.knowledge";fx.app.name="Tools and Knowledge";});
   await readReply(p,data);
   const row=full?p.locator(".ap-article"):p.locator(".ap-records>li");
   const toggle=row.getByLabel("Details · "+starter.title,{exact:true});
@@ -1537,6 +1539,57 @@ for(const width of [320,1180])for(const full of [false,true])test("Public guide 
   await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
   assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
   assert.equal((await calls(p,"call")).length,1);
+});
+for(const width of [320,1180])test("Saved provider receipt keeps a zero timestamp as provider data at "+width,async t=>{
+  const p=await mount(t,width,844);
+  const data={key:"starter:"+"a".repeat(24),kind:"guide",title:"Provider report",
+    summary:"Provider-defined value.",body:"Provider-defined value.",scope:"Public guide",timestamp:0};
+  await p.evaluate(data=>{
+    Object.assign(fx.app,{id:"test/Reports",name:"Reports",native:false,provider:"Test"});
+    const request_id="c".repeat(32);
+    fx.receipts.set(request_id,{app:fx.app.id,revision:fx.app.revision,request_id,native:false,
+      present:false,effect:"read",tool:fx.read.name,updated:1800000000,state:"succeeded",
+      summary:data.title,data});
+    fx.open();
+  },data);
+  await click(p,"My results");
+  await p.locator(".ap-row").filter({hasText:"Provider report"}).click();
+  const article=p.locator(".ap-article");
+  await article.waitFor();
+  const timestamp=article.locator("dt").filter({hasText:/^Timestamp$/});
+  await timestamp.waitFor();
+  assert.equal(await timestamp.evaluate(el=>el.nextElementSibling.innerText),"0");
+  assert.equal(await article.locator("dt").filter({hasText:/^Check date$/}).count(),0);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+for(const width of [320,1180])test("Saved provider receipt keeps field report source as provider data at "+width,async t=>{
+  const p=await mount(t,width,844);
+  const url="https://example.invalid/provider-source";
+  const data={key:"report:7",kind:"note",title:"Provider field report",
+    summary:"Provider-defined source.",body:"Provider-defined source.",scope:"Field report",source:url};
+  await p.evaluate(data=>{
+    Object.assign(fx.app,{id:"test/Reports",name:"Reports",native:false,provider:"Test"});
+    const request_id="d".repeat(32);
+    fx.receipts.set(request_id,{app:fx.app.id,revision:fx.app.revision,request_id,native:false,
+      present:false,effect:"read",tool:fx.read.name,updated:1800000000,state:"succeeded",
+      summary:data.title,data});
+    fx.open();
+  },data);
+  await click(p,"My results");
+  await p.locator(".ap-row").filter({hasText:data.title}).click();
+  const article=p.locator(".ap-article");
+  await article.waitFor();
+  await article.getByLabel("Details · "+data.title,{exact:true}).press("Enter");
+  const source=article.locator("dt").filter({hasText:/^Source$/});
+  await source.waitFor();
+  assert.equal(await source.evaluate(el=>el.nextElementSibling.innerText),url);
+  assert.equal(await article.locator("dt").filter({hasText:/^Topic$/}).count(),0);
+  assert.equal(await article.locator("a").count(),0);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
+  assert.deepEqual(await calls(p,"call"),[]);
 });
 test("Titled results distinguish two entries with the same name before choosing",async t=>{
   const p=await publications(t,390,true);
@@ -1611,6 +1664,7 @@ for(const width of [320,1180])for(const full of [false,true])test("Native refere
     kind:"note",scope:"Field report",source:url,status:"reference",byline:"Studio"};
   const note={...report,title:"Shared note",scope:"Studio",key:"knowledge:2"};
   const data=full?{...report,body:report.summary}:{items:[report,note]};
+  await p.evaluate(()=>{fx.app.id="studio.knowledge";fx.app.name="Tools and Knowledge";});
   await readReply(p,data);
   const rows=full?p.locator(".ap-article"):p.locator(".ap-articles>li");
   const row=rows.nth(0),toggle=row.getByLabel("Details · "+report.title,{exact:true});

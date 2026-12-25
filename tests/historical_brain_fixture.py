@@ -8,7 +8,7 @@ from tests import historical_delivery_fixture as historical_delivery
 from datetime import datetime, timezone
 import json
 
-from studio import org_lab, org_roster as roster, org_work as work, org_recall
+from studio import org_lab, org_roster as roster, org_work as work
 from studio import org_personality, org_agenda, org_direction, org_chat
 from studio.org_direction import CHARTER, PURPOSE
 from studio.org_store import DAY, settings
@@ -142,8 +142,6 @@ def _personal(db, who, context, now, index, trace, *, browse=False, include_hist
         # assignment filtering separately watches what the worker receives.
         from studio import org_lineage
         context["you"]["focus"] = org_lineage.Inputs().focus(db,now,who)
-    if include_history:
-        org_recall.prepare(db,who,context,index,now,trace,browse=browse)
     from studio import org_personal
     org_personal.prune_history(db,who["id"],context)
     org_spoken.attach(db,who,now,context,trace,include_history=include_history)

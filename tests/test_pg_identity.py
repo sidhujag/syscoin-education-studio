@@ -48,7 +48,7 @@ class SharedIdentity(TestCase):
         from studio.pg_store import Pool
         with self.pool.connection() as db:
             schema = db.execute("SELECT current_schema()").fetchone()[0]
-        other = Pool(os.environ["STUDIO_TEST_PG_URL"], schema=schema)
+        other = Pool(self.pool.fixture_dsn, schema=schema)
         self.addCleanup(other.close)
         first = self.service()
         second = auth.Identity(CLIENT, OWNER, [VIEWER], pool=other, clock=lambda: self.now)

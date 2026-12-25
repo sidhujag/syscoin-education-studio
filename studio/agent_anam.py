@@ -16,7 +16,7 @@ import time
 from types import SimpleNamespace
 import uuid
 
-from . import client_dialogue, client_live
+from . import client_dialogue, client_live, agent_call_memory
 
 
 # Anam Director Notes vocabulary for text-driven Cara 4 sessions. The
@@ -124,6 +124,8 @@ class Conversation:
         self.ready = asyncio.Event()
         self.tasks, self.seen = set(), set()
         self.user_chunks = {}  # bounded in-progress messages; final IDs use the existing seen set
+        self.output_chunks = {}
+        self.output_partial = None
         self.spoken = []
         self.caption = None
         self.quiet_ms = 0
@@ -137,7 +139,7 @@ class Conversation:
         self.near, self.far = _Speech(), _Speech()
         for name, callback in (
             ("SESSION_READY", self._ready), ("MESSAGE_RECEIVED", self._message),
-            ("MESSAGE_STREAM_EVENT_RECEIVED", self._user_chunk),
+            ("MESSAGE_STREAM_EVENT_RECEIVED", self._message_chunk),
             ("USER_SPEECH_STARTED", self._speaking), ("USER_SPEECH_ENDED", self._ended),
             ("TALK_STREAM_INTERRUPTED", self._interrupted), ("CONNECTION_CLOSED", self._lost),
             ("MESSAGE_DELIVERY_FAILED", self._lost), ("ERROR", self._lost)
@@ -164,7 +166,7 @@ class Conversation:
         if self.shutdown is None:
             self._finish("connection_lost")
 
-    def _finish(self, reason, seconds=None, *, observed=False):
+    def _finish(self, reason, seconds=None, *, observed=False, output=None):
         if self.closing:
             return
         self.closing = True
@@ -175,6 +177,8 @@ class Conversation:
             event.session = SimpleNamespace(id=sid)
         if seconds is not None:
             event.usage = SimpleNamespace(seconds=seconds)
+        if output is not None:
+            event.local_output=output
         self.queue.put_nowait(event)
 
     async def _stop(self):
@@ -187,7 +191,7 @@ class Conversation:
         # matched by ID, can supply a final duration. Never infer its bill.
         seconds = None
         observed = False
-        self._cancel()
+        output=self._cancel(output=agent_call_memory.OUTPUT_PROVIDER)
         with suppress(Exception):
             async with asyncio.timeout(1.2):
                 await self._stop()
@@ -196,7 +200,7 @@ class Conversation:
                     observed = type(seconds) is int and 0 <= seconds <= 86400
                     if not observed:
                         seconds = None
-        self._finish("close_requested", seconds, observed=observed)
+        self._finish("close_requested", seconds, observed=observed,output=output)
 
     async def close(self):
         self._finish("close_requested")
@@ -209,15 +213,29 @@ class Conversation:
         if self.shutdown and not self.shutdown.done():
             self.shutdown.cancel()
 
-    def _cancel(self):
+    def _cancel(self,*,output=None):
         # Recognition, microphone activity and a provider interruption may
         # race. None can acknowledge the unheard end of a pending reply.
+        final=None
+        if output and (pending:=self.caption or self.output_partial):
+            key,value=pending
+            start,end=self.said or (0,0)
+            if not self.caption and output==agent_call_memory.OUTPUT_PROVIDER:
+                output=agent_call_memory.OUTPUT_PARTIAL
+            final=_caption(output,key,value,start,end)
         self.turn += 1
         if self.reply and not self.reply.done():
             self.reply.cancel()
         self.stream = self.playback = self.image = None
         self.said = self.caption = None
+        self.output_chunks.clear()
+        self.output_partial=None
         self.spoken = []
+        return final
+
+    async def _end_reply(self):
+        if final:=self._cancel(output=agent_call_memory.OUTPUT_INTERRUPTED):
+            await self._enqueue(final)
 
     async def _settle(self):
         # Quiet can end a batch but cannot prove the final word played.
@@ -232,55 +250,53 @@ class Conversation:
     async def _speaking(self, *args):
         self.ended = None
         self.heard = self.onset if self.onset is not None else self._ms()
-        self._cancel()
+        await self._end_reply()
 
     async def _ended(self, *args):
         self.ended = self._ms()
 
     async def _interrupted(self, key):
         if self.playback and self.playback == key:
-            self._cancel()
+            await self._end_reply()
 
     async def _user_complete(self, key, value):
         if not value.strip():
             return
-        self._cancel()
+        final=self._cancel(output=agent_call_memory.OUTPUT_INTERRUPTED)
         turn = self.turn
         end = self.ended or self._ms()
         start = self.heard if self.heard is not None else end
         self.heard = self.ended = self.onset = None
         self.history.append([dict(role="user",content=value)])
-        from . import agent_call_memory
+        if final:
+            await self._enqueue(final)
         await self._enqueue(_caption(agent_call_memory.INPUT_COMPLETE,key,value,start,end))
         if turn == self.turn:
             self.answer()
 
-    async def _user_chunk(self,event):
-        """Normalize authenticated Anam USER chunks, not the SDK's append-only history."""
-        import anam
-        if (self.closing or self.shutdown or not self.session or event.role!=anam.MessageRole.USER
-                or not isinstance(event.id,str) or not event.id or len(event.id)>512 or event.id in self.seen):
-            return
+    def _chunk_value(self,event,storage,roles,maximum):
+        """One contiguous, bounded provider message; reject later aggregates after gaps."""
         key=event.id
-        chunks=self.user_chunks.get(key)
-        index=event.content_index
-        value=event.content
-        final=event.end_of_speech
+        chunks=storage.get(key)
+        index,value,final=event.content_index,event.content,event.end_of_speech
         def reject():
-            self.user_chunks.pop(key,None)
-            self.seen.add(key)  # Never qualify a later aggregate after a gap or conflict.
-        if (not key.lower().startswith("user::") or not key[6:]
+            storage.pop(key,None)
+            self.seen.add(key)
+        if (not key.lower().startswith(roles) or not key.partition("::")[2]
                 or type(index) is not int or not 0<=index<256 or not isinstance(value,str)
                 or type(final) is not bool or type(event.interrupted) is not bool):
             reject();return
         if chunks is None:
-            if index!=0 or len(self.user_chunks)>=32:
+            if index!=0 or len(storage)>=maximum:
                 reject();return
             chunks=[]
-            self.user_chunks[key]=chunks
+            storage[key]=chunks
         if index<len(chunks):
             if chunks[index]!=(value,final):
                 reject()
+            elif event.interrupted:
+                # An exact retransmitted chunk may newly carry interruption.
+                return "".join(part for part,_ in chunks)
             return
         if index!=len(chunks):
             reject();return
@@ -292,21 +308,71 @@ class Conversation:
             fits=False
         if not fits:
             reject();return
-        if final and not event.interrupted:
+        return text
+
+    def _spoken_text(self,value,*,partial=False):
+        if self.directed:
+            value=_CUE.sub("",value)
+            # Do not count a split renderer direction cue as spoken words.
+            if partial and (at:=value.rfind("["))>=0 and any(
+                    ("["+cue+"]").startswith(value[at:]) for cue in _CUES):
+                value=value[:at]
+        return value.strip()
+
+    async def _output_chunk(self,event):
+        key=event.id
+        if (not self.stream or event.utterance_id!=self.stream.correlation_id):
+            if key in self.output_chunks:
+                self.output_chunks.pop(key,None)
+                self.seen.add(key)
+            return  # Older engines can qualify only a verbatim complete echo.
+        if self.output_partial and self.output_partial[0]!=key:
+            self.seen.add(key)
+            return  # The current exact talk has one unfinished provider message.
+        value=self._chunk_value(event,self.output_chunks,("persona::","assistant::"),1)
+        if value is None:
+            return
+        spoken=self._spoken_text(value,partial=not event.end_of_speech)
+        start,end=self.said or (0,0)
+        if spoken:
+            self.output_partial=(key,spoken)
+        if event.interrupted:
+            self.seen.add(key)
+            self.stream=self.playback=self.said=self.caption=self.output_partial=None
+            self.output_chunks.clear()
+        if spoken:
+            kind=agent_call_memory.OUTPUT_INTERRUPTED if event.interrupted else agent_call_memory.OUTPUT_PARTIAL
+            await self._enqueue(_caption(kind,key,spoken,start,end))
+
+    async def _message_chunk(self,event):
+        """Normalize authenticated provider chunks, not the SDK append-only history."""
+        import anam
+        if (self.closing or self.shutdown or not self.session
+                or not isinstance(event.id,str) or not event.id or len(event.id)>512 or event.id in self.seen):
+            return
+        if event.role==anam.MessageRole.ASSISTANT:
+            await self._output_chunk(event)
+            return
+        if event.role!=anam.MessageRole.USER:
+            return
+        key=event.id
+        text=self._chunk_value(event,self.user_chunks,("user::",),32)
+        if text is None:
+            return
+        if event.end_of_speech and not event.interrupted:
             self.user_chunks.pop(key,None)
             self.seen.add(key)
             await self._user_complete(key,text)
         elif text.strip():
-            # Incremental events have no provider timing. Same message ID
-            # updates the one actor-local observation; no new reasoning turn.
-            from . import agent_call_memory
             await self._enqueue(_caption(agent_call_memory.INPUT_PARTIAL,key,text,0,0))
         if event.interrupted:
-            reject()
+            self.user_chunks.pop(key,None)
+            self.seen.add(key)
 
     async def _message(self, msg):
         import anam
-        if self.closing or self.shutdown or not self.session or not msg.id or msg.id in self.seen:
+        if (self.closing or self.shutdown or not self.session or not isinstance(msg.id,str)
+                or not msg.id or len(msg.id)>512 or msg.id in self.seen):
             return
         self.seen.add(msg.id)
         value = msg.content.strip()
@@ -319,25 +385,40 @@ class Conversation:
                     and self.user_chunks.pop(msg.id,None) is None):
                 await self._user_complete(msg.id,value)
         elif msg.role == anam.MessageRole.ASSISTANT and self.stream:
-            if self.directed:
-                value = _CUE.sub("", value).strip()
-                if not value:
+            chunks=self.output_chunks.pop(msg.id,None)
+            if chunks:
+                if not chunks[-1][1]:
                     return
+                # The SDK's append-only aggregate can repeat retried chunks.
+                # Use the exact contiguous provider chunks we authenticated.
+                value="".join(part for part,_ in chunks)
+            value=self._spoken_text(value)
+            if not value:
+                return
             # Match the complete provider message, never the arrival order.
             # For older engines without IDs only a verbatim echo can bind.
-            if msg.utterances:
-                if any(u.id != self.stream.correlation_id for u in msg.utterances):
-                    return
-            else:
-                draft = "".join(self.spoken)
-                if self.directed:
-                    draft = _CUE.sub("", draft)
-                if value.split() != draft.split():
-                    return
+            if not chunks:  # Otherwise every exact current utterance chunk is already checked.
+                if msg.utterances:
+                    if any(u.id != self.stream.correlation_id for u in msg.utterances):
+                        return
+                else:
+                    draft = "".join(self.spoken)
+                    if self.directed:
+                        draft = _CUE.sub("", draft)
+                    if value.split() != draft.split():
+                        return
+            start,end=self.said or (0,0)
             if msg.interrupted:
-                self.stream = self.playback = self.said = self.caption = None
+                self.stream = self.playback = self.said = self.caption = self.output_partial = None
+                self.output_chunks.clear()
+                await self._enqueue(_caption(agent_call_memory.OUTPUT_INTERRUPTED,msg.id,value,start,end))
                 return
+            self.output_partial=None
             self.caption = msg.id, value
+            # This authenticated provider message is outgoing cognition even
+            # before audio arrives. Only the old media event below reaches
+            # the relay's external transport; neither proves playback.
+            await self._enqueue(_caption(agent_call_memory.OUTPUT_PROVIDER,msg.id,value,start,end))
             await self._settle()
 
     def answer(self):
@@ -395,7 +476,8 @@ class Conversation:
                     if not talk:
                         self.stream = talk = self.session.create_talk_stream(correlation_id=str(uuid.uuid4()))
                         self.playback = talk.correlation_id
-                        self.said = self.caption = None
+                        self.said = self.caption = self.output_partial = None
+                        self.output_chunks.clear()
                         self.spoken = [event.delta]
                         await talk.send(event.delta, utterance_id=talk.correlation_id)
                     elif talk.is_active:
@@ -506,10 +588,10 @@ class Conversation:
                 self.onset = max(0, self._ms() - len(data) // 48 - 20)
             if self.playback and not self.cut:
                 if not self.far.rise and (not self.stream or self.caption and self.said):
-                    self._cancel()
+                    await self._end_reply()
                     return
                 self.cut = True
-                self._cancel()
+                await self._end_reply()
                 await self.session.interrupt()
         else:
             self.onset = None

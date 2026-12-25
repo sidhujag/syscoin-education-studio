@@ -12,12 +12,20 @@ _CHANNELS = ("Studio call", "Meet")
 MEET_TEXT = "local.meet.context.sent"
 INPUT_COMPLETE = "local.input_transcript.complete"
 INPUT_PARTIAL = "local.input_transcript.partial"
+OUTPUT_PARTIAL = "local.output_transcript.partial"
+OUTPUT_PROVIDER = "local.output_transcript.provider"
+OUTPUT_INTERRUPTED = "local.output_transcript.interrupted"
+RENDERER_OUTPUTS = (OUTPUT_PARTIAL, OUTPUT_PROVIDER, OUTPUT_INTERRUPTED)
+OUTPUT_ROLES = ("draft","assistant","draft_partial","draft_provider","draft_interrupted")
 _ROLES = {
     "session.input_transcript.delta": "user",
     INPUT_COMPLETE: "user_complete",
     INPUT_PARTIAL: "user_partial",
     "session.output_transcript.delta": "draft",
     client_live.OUTPUT_DRAFT: "draft",
+    OUTPUT_PARTIAL: "draft_partial",
+    OUTPUT_PROVIDER: "draft_provider",
+    OUTPUT_INTERRUPTED: "draft_interrupted",
 }
 
 
@@ -94,8 +102,10 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
             raise ValueError("Forwarded text is not timed speech.")
         if late and kind not in ("session.input_transcript.delta",INPUT_COMPLETE,INPUT_PARTIAL):
             continue  # The actual previously admitted input survives an unknown end.
-        if kind in (INPUT_COMPLETE,INPUT_PARTIAL) and not client_live.rendered_id(call["model"]):
+        if kind in (INPUT_COMPLETE,INPUT_PARTIAL,*RENDERER_OUTPUTS) and not client_live.rendered_id(call["model"]):
             raise ValueError("Check the original completed provider message.")
+        if kind in RENDERER_OUTPUTS and not _direct_current(db,record["ticket"],session):
+            raise ValueError("Check the original renderer observer.")
         if kind==INPUT_PARTIAL and (start or end):
             raise ValueError("Renderer stream fragments have no provider timing.")
         if kind=="session.input_transcript.delta" and start==end:
@@ -120,6 +130,15 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
                 # Earlier output observations have the same unconfirmed role,
                 # even if the stored receipt called it assistant.
                 stamps.add(digest([values[0],"assistant",*values[2:]]))
+            if client_live.rendered_id(call["model"]) and kind in (*RENDERER_OUTPUTS,client_live.OUTPUT_DRAFT):
+                # The body was erased, but its exact prior role/timing and
+                # content stamp remain. An update cannot resurrect it.
+                old=db.execute("SELECT scope,role,start,end FROM agent_private_captions WHERE ticket=? AND event=?",
+                               (record["ticket"],event_id)).fetchone()
+                if old and old["role"]=="draft_partial":
+                    continue  # A cumulative discarded message stays erased.
+                if old and old["role"] in OUTPUT_ROLES:
+                    stamps.add(digest([*old,body]))
             if kind not in (INPUT_COMPLETE,INPUT_PARTIAL) and prior["stamp"] not in stamps:
                 raise ValueError("The original local call observation changed.")
             continue  # An exact late caption cannot resurrect discarded text.
@@ -134,8 +153,30 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
             # Only the actor-local Anam adapter may advance a single exact
             # cumulative message. Preserve its first observed time; changing
             # the content pin invalidates stale derivative evidence.
-            if (kind not in (INPUT_PARTIAL,INPUT_COMPLETE) or old["role"]!="user_partial"
-                    or old["scope"]!=values[0] or not body.startswith(old["body"])):
+            advance_input=(kind in (INPUT_PARTIAL,INPUT_COMPLETE) and old["role"]=="user_partial"
+                           and old["scope"]==values[0] and body.startswith(old["body"]))
+            advance_output=False
+            if (client_live.rendered_id(call["model"]) and kind in (*RENDERER_OUTPUTS,client_live.OUTPUT_DRAFT)
+                    and old["role"] in OUTPUT_ROLES and old["scope"]==values[0]):
+                previous=old["body"]
+                before=not old["start"] and not old["end"] or start==old["start"] and end>=old["end"]
+                # A cumulative exact provider fragment can grow into its
+                # complete text, but never replace a different prefix.
+                if old["role"]=="draft_partial":
+                    if kind==OUTPUT_PARTIAL and previous.startswith(body) and (body!=previous or not before):
+                        continue
+                    advance_output=body.startswith(previous) and before
+                elif old["role"]=="draft_provider" and previous.startswith(body) and kind==OUTPUT_PARTIAL:
+                    continue
+                elif old["role"]=="draft_provider" and body==previous:
+                    if kind==OUTPUT_PROVIDER and not before:
+                        continue
+                    advance_output=before
+                elif kind in (OUTPUT_PARTIAL,OUTPUT_PROVIDER) and previous.startswith(body):
+                    # Previously admitted prefix / provisional replay cannot
+                    # downgrade a media-qualified or interrupted result.
+                    continue
+            if not (advance_input or advance_output):
                 raise ValueError("The original local call observation changed.")
             db.execute("""UPDATE agent_private_captions SET role=?,start=?,end=?,body=?
                          WHERE ticket=? AND event=?""",(values[1],start,end,body,record["ticket"],event_id))
@@ -160,7 +201,7 @@ def _receipt_filter(db):
         # call. An unknown terminal destroys those drafts, not received audio.
         from . import agent_live
         now=int(agent_live.time.time())
-        active=f"(o.role IN ('draft','assistant') AND c.state='open' AND c.expires>{now} AND {attached}"
+        active=f"(o.role IN ('draft','assistant','draft_partial','draft_provider','draft_interrupted') AND c.state='open' AND c.expires>{now} AND {attached}"
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_revoked'").fetchone():
             active+=" AND NOT EXISTS (SELECT 1 FROM agent_live_revoked r WHERE r.ticket=c.ticket AND r.binding=c.binding)"
         active+=")"
@@ -205,8 +246,9 @@ def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
             item.update(role="user",speech="complete" if row["role"]=="user_complete" else "fragment")
             if row["role"] in ("user_complete","user_partial") and row["start"]==row["end"]:
                 item["timing"]="unobserved"
-        elif row["role"] in ("draft","assistant"):
+        elif row["role"] in OUTPUT_ROLES:
             item.update(role="draft",speech="playback_unconfirmed")
+            output_status(item,row["role"],row["start"],row["end"])
         elif row["role"]=="context":
             item["speech"]="context_sent"
         if len(encode([item,*items]).encode())>budget:
@@ -218,6 +260,15 @@ def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
         return prefix+encode(items)
     return ""
 
+
+
+def output_status(item,role,start,end):
+    """Provider text and actual local media timing are not playback proof."""
+    if role in ("draft_partial","draft_provider","draft_interrupted"):
+        item["delivery"]={"draft_partial":"provider_fragment","draft_provider":"provider_generated",
+                          "draft_interrupted":"interrupted"}[role]
+        if start==end:
+            item["timing"]="unobserved"
 
 
 def _has_dispositions(db):

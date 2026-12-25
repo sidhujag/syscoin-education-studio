@@ -1,6 +1,6 @@
 # Shared resources in Apps
 
-Open **Apps** and choose the resource you want to inspect. Discovery shows the
+Open **Find & apps** and choose the resource you want to inspect. Discovery shows the
 operations available to your current seat. Opening a listing never starts a job,
 reserves funds or launches a worker. A capacity request does queue a job.
 

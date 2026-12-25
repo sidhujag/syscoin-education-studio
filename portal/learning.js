@@ -17,23 +17,10 @@ const unitCost=(amount,spent)=>spent>0&&amount===0?"Less than $0.000001":dollars
 const label=s=>String(s||"").replaceAll("_"," ");
 const identity=(people,id)=>people.has(id)?people.get(id).name+" ("+id+")":id;
 const receiptMember=(people,row)=>row.member==null?"Multiple members":identity(people,row.member);
-const scope=(people,actor,team)=>identity(people,actor)+(team?" and their team":" only");
 const roster=data=>new Map(data.roster.map(person=>[person.id,person]));
 const coordinatorId=people=>[...people.values()].find(p=>p.rank==="coordinator")?.id;
 function signature(people){
   return JSON.stringify([...people].map(([id,p])=>[id,p.name,p.role,p.manager_id||""]).sort());
-}
-function branch(people,actor,team){
-  const ids=new Set([actor]);
-  if(team){
-    const children=new Map();
-    for(const p of people.values()){
-      if(!children.has(p.manager_id))children.set(p.manager_id,[]);
-      children.get(p.manager_id).push(p.id);
-    }
-    for(const id of ids)for(const child of children.get(id)||[])ids.add(child);
-  }
-  return [...ids].sort();
 }
 function audience(ids){
   return ids.length+(ids.length===1?" person":" people")+" · "+ids.join(", ");
@@ -434,138 +421,45 @@ function studies(body,data,people,commit,now,ask){
 const permissionName=t=>t.initiative?"Propose a private patch":
   t.action==="draft_pr"&&t.target?.startsWith("draft-revision:")?"Publish a reviewed draft correction":
     operations[t.action]||label(t.action);
-function patchFields(area){
-  const section=node("fieldset");section.hidden=section.disabled=true;area.append(section);
-  const category=field(section,"category","Category","select"),goal=field(section,"goal","Goal");
-  const count=field(section,"proposals","Total proposals, including declines","number","1");
-  count.min="1";count.max="10";
-  const attempts=field(section,"attempts","If checks fail","select");
-  attempts.add(new Option("Stop after one attempt","1"));
-  attempts.add(new Option("Allow one repair","2"));
-  const cost=note("");section.append(cost);
-  const confirmed=confirmation(section,"private_patch","I approve source sharing with the model and the cost of isolated tests.");
-  section.oninput=e=>{if(e.target!==confirmed)confirmed.checked=false;};
-  return {
-    clear(){confirmed.checked=false;},
-    reset(spec){
-      section.hidden=section.disabled=!spec;
-      category.replaceChildren(new Option("Choose…",""));
-      for(const name of spec?.categories||[])category.add(new Option(name,name));
-      goal.value="";count.value=attempts.value="1";confirmed.checked=false;
-    },
-    collect(spec){
-      const proposals=count.valueAsNumber,tries=Number(attempts.value);
-      cost.textContent="Independent Engineering review first. Each approved job uses up to "+spec.calls+
-        " coding calls from the current plan and "+spec.phases*tries+" paid Sandbox starts. Only the owner can accept a tested patch. No publication.";
-      if(!goal.value.trim()||!category.value||!count.validity.valid||!attempts.value||!confirmed.checked)return;
-      return {category:category.value,goal:goal.value.trim(),proposals,attempts:tries,confirm_source:true,confirm_sandbox:true};
-    }
-  };
-}
 const managedService=action=>["service_read","service_compute"].includes(action);
-const managedScope="Approved members can also use this service in their managed tasks under the same limits. Only the parent can request it for helpers.";
 
-function grantForm(targets,people,commit,now,token,independent){
-  const managed=action=>!independent&&managedService(action);
+function grantForm(targets,people,commit,now,token){
   return editor("New permission","Review permission",commit,area=>{
     const selection=field(area,"target","Action and target","select");
     targets.forEach((t,i)=>selection.add(new Option(permissionName(t)+" · "+t.label,String(i))));
     const description=note("");area.append(description);
     const actor=field(area,"actor","Member","select");
-    const team=confirmation(area,"team","Include all current reports"),include=team.parentNode;
-    const who=note("");who.setAttribute("role","status");
-    area.append(who);
-    const peopleList=[...people.values()].filter(p=>!p.simulated).sort((a,b)=>a.name.localeCompare(b.name));
-    function chooseMember(){
-      const target=targets[selection.value],previous=actor.value;
-      actor.replaceChildren(new Option("Choose…",""));
-      for(const p of peopleList){
-        if(target?.operator&&target.operator!==p.id){
-          if(email(target.action)||p.rank==="staff")continue;
-          const ids=branch(people,p.id,true);
-          if(!ids.includes(target.operator)||ids.some(id=>people.get(id).simulated))continue;
-        }
-        actor.add(new Option(identity(people,p.id)+" · "+p.role,p.id));
-      }
-      actor.value=target?.operator||previous;
-      actor.parentNode.hidden=email(target?.action);
-      if(target?.operator)team.checked=false;
-      if(!actor.value){actor.value="";team.checked=false;}
-      const info=[];
-      if(target?.initiative){
-        const spec=target.initiative;
-        info.push(spec.repo,spec.base,spec.checks,spec.model,"Only during this Start");
-      }else if(target){
-        info.push(permissionName(target),target.label);
-        if(!target.label.includes(target.target)&&!target.action.startsWith("service_")&&!email(target.action))info.push(target.target);
-        info.push("Minimum per action "+dollars(target.minimum_micros));
-        if(target.operator)info.push("Requires "+identity(people,target.operator));
-        if(target.action.startsWith("service_"))info.push("Covers this category on this connection only. The per-action cap also applies.");
-        if(managed(target.action))info.push(managedScope);
-        if(target.action==="publish"||target.action==="correct")info.push("A manager’s approval can send the post publicly.");
-        if(target.action==="email_reply")info.push("Replies go to the sender. Calendar replies go only to the verified organizer.");
-        if(target.contact)info.push(target.contact.address,target.contact.purpose,"Consent ends "+date(target.contact.expires_at));
-      }
-      description.textContent=info.join(" · ");
-    }
-    chooseMember();
-    const patches=targets.some(t=>t.initiative)?patchFields(area):null;
+    for(const p of [...people.values()].filter(p=>!p.simulated).sort((a,b)=>a.name.localeCompare(b.name)))
+      actor.add(new Option(identity(people,p.id)+" · "+p.role,p.id));
+    const who=note("");who.setAttribute("role","status");area.append(who);
     const numbers=node("div","learn-fields");area.append(numbers);
     const rate=field(numbers,"day_limit","Daily actions","number","1");rate.min="1";rate.max="1000";
     const hours=field(numbers,"hours","Hours valid","number","24");hours.min="2";hours.max="2160";
     const total=field(numbers,"limit","Total USD","usd","0"),max=field(numbers,"max","USD per action","usd","0");
-    const included=confirmation(area,"included","I confirmed my plan includes this email at no extra charge.");
-    selection.onchange=()=>{
-      included.checked=false;chooseMember();
-      const spec=targets[selection.value]?.initiative;
-      patches?.reset(spec);
-      for(const item of [total,max])item.parentNode.hidden=item.disabled=!!spec;
-    };
-    actor.onchange=()=>{team.checked=included.checked=false;patches?.clear();};
-    team.onchange=()=>{included.checked=false;patches?.clear();};
     const price=note("");area.append(price);
     area.append(note("1–1,000 actions a day for 2–2,160 hours. Use up to six decimal places."));
     const proof=field(area,"evidence","Evidence required"),remedy=field(area,"remedy","How to undo or correct it");
     area.append(note("Use a brief instruction for each. Leave out credentials and personal data."));
     return ()=>{
       const target=targets[selection.value],actorId=actor.value,person=people.get(actorId);
-      const reports=!independent&&person&&person.rank!=="staff"&&!email(target?.action)?branch(people,actorId,true):[];
-      const simulated=reports.some(id=>people.get(id).simulated);
-      include.hidden=reports.length<2||simulated;
-      if(include.hidden)team.checked=false;
-      const ids=!person?[]:team.checked?reports:[actorId];
-      const missing=target?.operator&&!ids.includes(target.operator);
-      who.textContent=person?audience(ids)+(simulated?" · Cannot include a team with simulated members.":"")+
-        (missing?" · Include the account operator.":""):"";
-      const spec=target?.initiative,initiative=spec&&patches.collect(spec);
-      const noReviewer=spec&&ids.length&&!ids.some(id=>spec.reviewers.some(r=>r!==id));
-      if(noReviewer)who.textContent+=" · Choose another proposer. This member is the only Engineering reviewer.";
-      const limit_micros=spec?0:micros(total),max_micros=spec?0:micros(max);
-      const zero=email(target?.action)&&max_micros===0;
-      included.parentNode.hidden=!zero;
-      if(!zero)included.checked=false;
+      description.textContent=target?permissionName(target)+" · "+target.label+" · Minimum per action "+
+        dollars(target.minimum_micros)+" · Covers this category on this connection only. The per-action cap also applies.":"";
+      const ids=person?[actorId]:[];
+      who.textContent=person?audience(ids):"";
+      const limit_micros=micros(total),max_micros=micros(max);
       const warning=max_micros>limit_micros?"The per-action limit cannot exceed the total.":
-        target?.contact?.expires_at<=now()?"This contact’s consent expired. Refresh the list.":
         target&&max_micros<target.minimum_micros?"Allow at least "+dollars(target.minimum_micros)+" per action.":"";
       price.textContent=warning;max.setCustomValidity(warning);
       const evidence=proof.value.trim(),correction=remedy.value.trim();
-      if(!target||!person||person.simulated||missing||noReviewer||(spec&&!initiative)||(zero&&!included.checked)||!evidence||!correction||!hours.validity.valid||!rate.validity.valid||
+      if(!target||!person||person.simulated||!evidence||!correction||!hours.validity.valid||!rate.validity.valid||
         !total.validity.valid||!max.validity.valid||!Number.isSafeInteger(limit_micros)||!Number.isSafeInteger(max_micros))return;
       const day_limit=rate.valueAsNumber,expires_at=now()+hours.valueAsNumber*3600;
-      const terms=initiative?initiative.category+" · "+initiative.goal+"\nTotal proposal limit · "+initiative.proposals+"\n"+
-        "Each approved job may share source with "+spec.model+", use up to "+spec.calls+" coding calls and "+
-        spec.phases*initiative.attempts+" paid Sandbox starts. Publishing a reviewed correction requires separate permission.":
-        dollars(limit_micros)+" total · "+dollars(max_micros)+" per action";
-      return [{action:"grant",scope:token,actor:actorId,team:team.checked,operation:target.action,target:target.target,
-        day_limit,expires_at,limit_micros,max_micros,evidence,remedy:correction,confirm:true,...(zero?{included:true}:{}),
-        ...(initiative?{initiative:true,...initiative}:{}),
-        ...(managed(target.action)?{managed:true}:{})},
-        "Allow this action without asking each time?\n\n"+scope(people,actorId,team.checked)+"\n"+
-        permissionName(target)+" · "+target.label+"\n"+(spec?spec.base+" · "+spec.checks:target.target)+
-        (managed(target.action)?"\n"+managedScope:"")+
-        (target.contact?"\n"+target.contact.address+" · "+target.contact.purpose+"\nConsent ends "+date(target.contact.expires_at):"")+
-        (zero?"\nIncluded email pricing confirmed.":"")+
-        "\nUp to "+day_limit+" per day until "+date(expires_at)+"\n"+terms+
+      return [{action:"grant",scope:token,actor:actorId,team:false,operation:target.action,target:target.target,
+        day_limit,expires_at,limit_micros,max_micros,evidence,remedy:correction,confirm:true},
+        "Allow this action without asking each time?\n\n"+identity(people,actorId)+" only\n"+
+        permissionName(target)+" · "+target.label+"\n"+target.target+
+        "\nUp to "+day_limit+" per day until "+date(expires_at)+"\n"+
+        dollars(limit_micros)+" total · "+dollars(max_micros)+" per action"+
         "\n"+audience(ids)+"\nEvidence · "+evidence+"\nCorrection · "+correction];
     };
   });
@@ -577,7 +471,7 @@ function grantTargets(data,people){
     (!t.operator||people.has(t.operator)&&!people.get(t.operator).simulated));
 }
 
-function correspondence(body,mail,targets,people,commit,now){
+function correspondence(body,mail,people,commit,now){
   if(!mail)return;
   const {contacts,items}=mail;
   if(!contacts.length&&!items.length)return;
@@ -665,10 +559,8 @@ function serviceReviews(body,rows,people,commit){
 
 function permissions(body,data,people,commit,now){
   const targets=grantTargets(data,people,now());
-  const independent=$("settings").dataset.independent==="true";
-  body.append(node("p","",(data.grants.length?"":"No standing permissions. ")+(independent?
-    "Let one agent read from a shared service or run a computation without asking each time.":
-    "A permission lets a member or team repeat one approved action on a specific resource.")));
+  body.append(node("p","",(data.grants.length?"":"No standing permissions. ")+
+    "Let one agent read from a shared service or run a computation without asking each time."));
   for(const g of data.grants){
     const op=permissionName(g),actor=identity(people,g.actor),spec=g.initiative;
     const status=g.expires_at<=now()&&g.status!=="revoked"?"expired":g.status;
@@ -684,7 +576,6 @@ function permissions(body,data,people,commit,now){
       ["Actions per day",g.day_limit],...limits,["Evidence",g.evidence],["Correction",g.remedy]]));
     if(g.team)box.append(note("Only the approved reporting paths qualify. Later hires are excluded."));
     if(email(g.action)&&g.included)box.append(note("Included email pricing confirmed."));
-    if(!independent&&managedService(g.action))box.append(note(g.managed===true?managedScope:"Ordinary member turns only. Revoke and grant again to include managed tasks."));
     if(g.pause)box.append(note(identity(people,g.pause.actor)+" paused this permission on "+date(g.pause.at)+" for "+g.pause.cause+"."));
     if(status==="paused")box.append(note("To re-enable access, revoke this permission and create a new one."));
     const buttons=node("div","buttons");
@@ -696,50 +587,32 @@ function permissions(body,data,people,commit,now){
     if(buttons.childElementCount)box.append(buttons);
     body.append(box);
   }
-  const offered=independent?targets.filter(t=>managedService(t.action)&&!Object.hasOwn(t,"operator")):targets;
+  const offered=targets.filter(t=>managedService(t.action)&&!Object.hasOwn(t,"operator"));
   const eligible=new Set(Array.isArray(data.service_members)?data.service_members:[]);
-  const recipients=independent?new Map([...people].filter(([id])=>eligible.has(id))):people;
+  const recipients=new Map([...people].filter(([id])=>eligible.has(id)));
   if(offered.length&&[...recipients.values()].some(p=>!p.simulated)){
-    const form=grantForm(offered,recipients,commit,now,data.scope,independent);
-    if(independent)form.id="service-permission";
-    body.append(form);
-  }else if(!independent)body.append(node("p","","No eligible targets. Connect a project account or configure a supported integration."));
-  else if(!offered.length)body.append(node("p","","No shared services are available."));
-  if(independent&&offered.length)body.append(node("p","sharing-needed"));
+    const form=grantForm(offered,recipients,commit,now,data.scope);
+    form.id="service-permission";body.append(form);
+  }else if(!offered.length)body.append(node("p","","No shared services are available."));
+  if(offered.length)body.append(node("p","sharing-needed"));
   serviceReviews(body,data.service_reviews,people,commit);
-  correspondence(body,data.mail,targets,people,commit,now);
-  if(!independent)body.append(button("Project accounts · X and Reddit",()=>{
-    const resources=$("resources"),accounts=$("project-accounts");
-    resources.open=accounts.open=true;
-    const entry=accounts.hidden?resources:accounts;
-    entry.querySelector("summary").focus();entry.scrollIntoView({block:"start"});
-  },"quiet"));
+  correspondence(body,data.mail,people,commit,now);
 }
 
 function matchesGrant(grant,intent){
   const b=intent.body;
-  if(!!b.initiative!==!!grant.initiative||b.initiative&&
-    !["category","goal","proposals","attempts"].every(k=>grant.initiative[k]===b[k]))return false;
-  return grant.action===b.operation&&(b.managed===true)===(grant.managed===true)&&(!b.included||grant.included===true)&&["actor","team","target","expires_at","day_limit","limit_micros",
+  return !grant.initiative&&grant.managed!==true&&grant.action===b.operation&&
+    ["actor","team","target","expires_at","day_limit","limit_micros",
     "max_micros","evidence","remedy"].every(k=>grant[k]===b[k])&&
     JSON.stringify([...grant.members].sort())===JSON.stringify(intent.ids);
 }
 
-function matchesContact(row,intent){
-  const b=intent.body;
-  return row.address===intent.sender&&["actor","source","name","purpose","expires_at"].every(k=>row[k]===b[k]);
-}
 function mailReceipt(data,intent){
   const b=intent.body,r=data.result,cancel=b.action==="mail_cancel";
-  const expected={mail_contact:"active",mail_withdraw:"withdrawn",mail_cancel:"cancelled"}[b.action];
+  const expected={mail_withdraw:"withdrawn",mail_cancel:"cancelled"}[b.action];
   if(!expected||r.status!==expected||!data.mail)throw Error();
   const row=(cancel?data.mail.items:data.mail.contacts).find(item=>item.id===r.id);
   if(!row)return "Receipt #"+r.id+" recorded. Refresh to review recent email activity.";
-  if(b.action==="mail_contact"){
-    if(!matchesContact(row,intent))throw Error();
-    if(row.status!=="active")return "Contact #"+r.id+" · Current state · "+label(row.status)+".";
-    return "Opt-in recorded. Sending to this contact needs a separate permission.";
-  }
   if(row.status!==expected)throw Error();
   return cancel?"Email #"+r.id+" cancelled before sending.":"Consent withdrawn for contact #"+r.id+".";
 }
@@ -809,15 +682,9 @@ function section(box,draw,{api,expires,members,owner,ask}){
     data.roster.every(p=>p.id&&p.name&&typeof p.simulated==="boolean")&&
     Array.isArray(data.grants)&&data.grants.every(g=>Array.isArray(g.members))&&
     Array.isArray(data.actions)&&Array.isArray(data.targets)&&
-    (!data.mail||["contacts","items","inquiries"].every(key=>Array.isArray(data.mail[key])));
+    (!data.mail||["contacts","items"].every(key=>Array.isArray(data.mail[key])));
   function sameScope(intent){
     const b=intent.body;
-    if(b.action==="mail_contact"){
-      const mail=board?.mail;
-      return !!mail&&(mail.contacts.some(c=>matchesContact(c,intent))||
-        (intent.team===team&&b.expires_at>now()&&mail.inquiries.some(q=>
-          q.actor===b.actor&&q.id===b.source&&q.sender===intent.sender)));
-    }
     if(b.action!=="grant")return true;
     if(!board||intent.team!==signature(members())||intent.team!==team)return false;
     // The grant itself rotates the scope. Retry only the original payload to
@@ -923,9 +790,8 @@ function section(box,draw,{api,expires,members,owner,ask}){
     if(!available()||pending)return;
     if([...body.querySelectorAll("form[data-edited]")].some(form=>form!==source&&!form.closest("[data-attempt]")))
       question+="\nSaving will discard changes in other unfinished forms.";
-    const ids=payload.action==="grant"?branch(roster(board),payload.actor,payload.team):[];
-    const sender=payload.action==="mail_contact"?board.mail.inquiries.find(q=>q.id===payload.source&&q.actor===payload.actor)?.sender:null;
-    send({body:{...payload,request_id:crypto.randomUUID()},question,team,ids,sender,withdraw});
+    const ids=payload.action==="grant"?[payload.actor]:[];
+    send({body:{...payload,request_id:crypto.randomUUID()},question,team,ids,withdraw});
   }
   async function send(intent){
     if(!intent||!available()||!sameScope(intent)||!confirm(intent.question)||!available())return;

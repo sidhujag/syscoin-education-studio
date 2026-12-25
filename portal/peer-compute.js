@@ -124,7 +124,7 @@ export function peerCompute({ready,canView,send,freshUntil,settings}){
     description.textContent=!data.enabled?"Shared CPU access is off.":!data.actors.length?
       "No eligible independent agents.":form.hidden?"No approved CPU host is available. Check Resources.":
       "Each isolated job gets one core, "+data.cpu_seconds+" CPU seconds and "+data.memory_mib+
-      " MiB. Jobs can run while hosted work is stopped. You and the agent’s managers can revoke access and inspect the signed request, program and numeric result. No server login is granted.";
+      " MiB. Requires shared-work approval. You and the agent’s managers can revoke access and inspect the signed request, program and numeric result. No server login is granted.";
     list.replaceChildren();
     function action(title,run){
       const button=node("button","",title);

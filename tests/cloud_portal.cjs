@@ -47,10 +47,30 @@ const gis = `window.google={accounts:{id:{
     node.append(button);
   }
 }}};`
-let browser;
-before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH,
-  args:["--use-fake-device-for-media-stream"]});});
-after(()=>browser?.close());
+let browser,server;
+before(async()=>{
+  server=await chromium.launchServer({executablePath:process.env.CHROME_PATH,
+    args:["--use-fake-device-for-media-stream"]});
+  browser=await chromium.connect(server.wsEndpoint());
+});
+// Synthetic pages close individually and check their errors. Shut down
+// the isolated browser process even if Chromium's graceful close stalls.
+async function within(promise,message){
+  let timer;
+  try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),15000);})]);}
+  finally{clearTimeout(timer);}
+}
+after(async()=>{
+  if(!server)return;
+  const child=server.process();
+  const exited=child.exitCode!==null||child.signalCode!==null?Promise.resolve():require("node:events").once(child,"exit");
+  const closing=server.kill();closing.catch(()=>{});
+  await within(exited,"Isolated browser did not exit");
+  // A Chromium descendant can retain an inherited pipe after the isolated
+  // browser exits. Close only its own pipes to finish Playwright cleanup.
+  for(const stream of child.stdio)stream?.destroy();
+  await within(closing,"Isolated browser cleanup did not finish");
+});
 
 async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
   const p=await engine.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
@@ -73,6 +93,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
     snapshot:()=>({now,enabled:config.enabled,version:config.version,usage:{calls:2,budget:config.budget},
       members:roster,activity:[{member_id:"dev-1",kind:"work",at:now-60}],
       cases:[{lead_id:"eng",title:"Case #5",status:"in_review",updated_at:now-55}],projects:[]}),
+    conversations:()=>({channels:[],recent:[],before:null}),
     messages:member=>({member,items:[{member_id:member,body:"Private note for "+member,created_at:now}]}),
     worklog:()=>({now,member:"",items:[],before:0,names:{}}),
     "reveal-key":()=>({value:key})
@@ -152,6 +173,28 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
     }else await p.locator(page.startsWith("/signin")?"#google button":"#workspace").waitFor(setup);
   }
   return {p,open,user,config,handlers,reads,posts,scripts};
+}
+
+// History is a single modal reached through the actual authorized Chats
+// launcher (or the existing briefing-only route when Chats is unavailable).
+async function downloadBytes(file){
+  const chunks=[];
+  for await(const chunk of await file.createReadStream())chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+async function enterHistory(p){
+  if(await p.isVisible("#chat-history[open]"))return;
+  if(await p.isVisible("#show-chats")&&!await p.isVisible("#detail"))await p.click("#show-chats");
+  if(await p.isVisible("#detail")&&!await p.isVisible("#rail-history")&&await p.isVisible("#rail-toggle"))await p.click("#rail-toggle");
+  if(await p.isVisible("#rail-history"))await p.click("#rail-history");
+  else if(await p.isVisible("#work-history"))await p.click("#work-history");
+  else await p.click("#team-threads");
+  await p.waitForSelector("#chat-history[open]");
+}
+async function enterNewChannel(p){
+  if(await p.isVisible("#show-chats")&&!await p.isVisible("#detail"))await p.click("#show-chats");
+  if(await p.isVisible("#rail-new")){await p.click("#rail-new");return;}
+  await enterHistory(p);await p.click("#new-group");
 }
 
 test("Portal fixture · startup has its own budget without extending action waits",async t=>{
@@ -589,6 +632,25 @@ async function decisionFixture(t,width){
   return {...page,items,detail,receipt,dialog:p.getByRole("dialog",{name:"Owner decision"})};
 }
 
+for(const width of [320,1180])test("Work overview · exact unanswered question and shared activity at "+width,async t=>{
+  const {p,open,handlers,posts,items,dialog}=await decisionFixture(t,width);
+  const original=handlers.briefing;
+  handlers.briefing=(...args)=>({...original(...args),owner_wait:{open:items.length,
+    oldest_at:now,answered_30d:0,mean_seconds_30d:null,history:[]}});
+  await open();await p.click("#workspace-work");await p.waitForSelector("#work-attention:visible");
+  assert.equal(await p.textContent("#work-attention-count"),"1 question needs your answer");
+  assert.equal(await p.textContent("#work-tools-heading"),"Tasks & updates");
+  await p.waitForSelector("#timeline button");
+  assert.match(await p.textContent("#timeline"),/Alex Reed/);
+  assert.ok(!await p.isVisible("#shared-projects"));
+  await p.click("#work-attention-open");await p.click("#inbox-items button");
+  await dialog.locator("textarea").waitFor();
+  await dialog.getByRole("button",{name:"Later"}).click();
+  items.length=0;await p.clock.fastForward(15000);
+  await p.waitForSelector("#work-attention",{state:"hidden"});
+  assert.deepEqual(posts,[]);
+});
+
 test("Inbox labels each decision once and keeps its status",async t=>{
   const {p,open,handlers}=await inboxFixture(t,390);
   const titles=["Decision needed · Action unconfirmed","Decision needed","Release review"];
@@ -966,6 +1028,7 @@ test("Independent activity counts actual reports and observed work, not assignme
     return {...saved,now:stamp,members:saved.members.map((person,i)=>({...person,...independent[i]}))};
   };
   await open();
+  await p.click("#team-people");
   const card=id=>p.locator('#people [data-member="'+id+'"] .time');
   assert.equal(await p.textContent("#working-label"),"Working now");
   assert.equal(await p.textContent("#working"),"2");
@@ -1007,6 +1070,31 @@ test("Viewer can browse and search at phone width, with no private fetch, Google
   assert.deepEqual([...posts,...scripts],[]);
 });
 
+for(const width of [320,1180])test("Viewer profile fits its public content and scrolls long reports at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const roster=handlers.snapshot().members;
+  for(let i=0;i<30;i++)roster.push({id:"report-"+i,manager_id:"coordinator",sector:"engineering",
+    name:"Senior specialist of the engineering group "+String(i).padStart(2,"0"),role:"Developer",independent:true});
+  await open();
+  await p.click("#team-people");
+  const leaf=p.locator('#people [data-member="dev-1"]');
+  await leaf.click();await p.waitForSelector("#detail[open].view-only");
+  const card=await p.locator("#detail").boundingBox();
+  assert.ok(card.height<240&&card.y>0&&card.y+card.height<=760,JSON.stringify(card));
+  await p.keyboard.press("Escape");assert.ok(await leaf.evaluate(el=>el===document.activeElement));
+  await p.click('#people [data-member="coordinator"]');
+  await p.waitForSelector("#reports button:last-child");
+  const panel=p.locator("#person-more"),end=p.locator("#reports button:last-child");
+  assert.ok(await panel.evaluate(e=>e.scrollHeight>e.clientHeight));
+  await end.scrollIntoViewIfNeeded();
+  const bottom=await end.boundingBox(),bounds=await panel.boundingBox(),dialog=await p.locator("#detail").boundingBox();
+  assert.ok(bottom.y>=bounds.y-1&&bottom.y+bottom.height<=Math.min(bounds.y+bounds.height,dialog.y+dialog.height)+1,
+    JSON.stringify({bottom,bounds,dialog}));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await p.click("#close");
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Shared work · stable keyboard selection and safe focus return at "+width,async t=>{
   const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});
   const snapshot=handlers.snapshot();
@@ -1041,16 +1129,16 @@ for(const width of [320,1180])test("Shared work · stable keyboard selection and
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Team directory · jump past long reporting structure, find and reset at "+width,async t=>{
+for(const width of [320,1180])test("Team roster · search above long reporting structure, switch and reset at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;
   for(let i=0;i<24;i++)roster.push({id:"lead-"+i,manager_id:"coordinator",sector:"engineering",name:"Lead "+i,role:"Lead"});
   await open();
-  const jump=p.getByRole("button",{name:"Find a member"});
   const field=p.getByRole("searchbox",{name:"Search by name, role or department"});
-  assert.ok(await field.evaluate(el=>el.getBoundingClientRect().top>innerHeight));
-  await jump.press("Enter");
-  assert.ok(await field.evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+  assert.ok(await field.evaluate(el=>el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+  assert.ok(await p.isVisible("#team-map")&&await p.isHidden("#people"));
+  assert.equal(await p.locator("#people button").count(),0);
+  await field.focus();
   assert.equal(await p.textContent("#directory-count"),"27 members");
   assert.equal(await p.getAttribute("#directory-count","role"),"status");
   await p.locator('#filters [data-group="engineering"]').click();
@@ -1063,6 +1151,18 @@ for(const width of [320,1180])test("Team directory · jump past long reporting s
   assert.equal(await field.inputValue(),"");
   assert.equal(await p.locator('#filters [aria-pressed="true"]').getAttribute("data-group"),"");
   assert.equal(await p.textContent("#directory-count"),"27 members");
+  assert.ok(await p.isVisible("#team-map")&&await p.isHidden("#people"));
+  await field.fill("Lead 8");
+  assert.ok(await p.isHidden("#team-map")&&await p.isVisible("#people"));
+  assert.equal(await p.textContent("#people strong"),"Lead 8");
+  await field.fill("lead-8");assert.equal(await p.textContent("#people strong"),"Lead 8");
+  await field.fill("");
+  assert.ok(await p.isVisible("#team-map"));
+  await p.click("#team-people");await field.fill("Lead 8");await field.fill("");
+  assert.ok(await p.isVisible("#people")&&await p.isHidden("#team-map"));
+  assert.equal(await p.locator("#branches button").count(),0);
+  await p.click("#team-hierarchy");
+  assert.ok(await p.isVisible("#team-map"));
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.equal(await p.title(),"Team · Syscoin Studio");
   await p.click("#workspace-work");await p.waitForSelector("#activity:visible");
@@ -1122,8 +1222,10 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   await open();await p.waitForSelector("#branches > .report-branch:last-child");
   assert.equal(await p.locator("#branches > .report-branch").count(),6);
   assert.equal(await p.locator("#branches [data-member=deep]").count(),0);
+  await p.click("#team-people");
   assert.match(await p.locator("#people [data-member=eng] .person-structure").textContent(),/Reports to Aster.*1 direct report/);
   assert.equal(await p.locator("#people [data-member=eng] .time").textContent(),"Working (reported)");
+  await p.click("#team-hierarchy");
   const member=id=>p.locator('#branches [data-member="'+id+'"]');
   assert.equal(await member("eng").locator(".person-task").innerText(),"Assigned · 2m ago\nReview native verifier rollout");
   assert.equal(await member("lead-0").locator(".person-task").innerText(),"Publish the reviewed result");
@@ -1147,6 +1249,7 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   assert.ok(await connected());
   await disclosure("eng").press("Enter");await member("deeper").waitFor({state:"detached"});
   await disclosure("eng").press("Enter");await member("deeper").waitFor();
+  await p.click("#team-people");await p.click("#team-hierarchy");await member("deeper").waitFor();
   await disclosure("deep").focus();
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
     [...document.querySelectorAll("#branches .person,#branches summary")].every(el=>el.scrollWidth<=el.clientWidth+1)));
@@ -1166,6 +1269,7 @@ for(const width of [320,1180])test("Team hierarchy · wide and deep reporting wi
   await p.waitForSelector('#branches [data-report-branch="deep"]',{state:"detached"});
   await disclosure("lead-0").click();await p.waitForSelector('#branches [data-member="deeper"]');
   assert.equal(await p.locator('#branches [data-member="deeper"]').count(),1);
+  await p.click("#team-people");
   assert.match(await p.locator("#people [data-member=deeper] .person-structure").textContent(),/Reports to Lead 0/);
   assert.deepEqual(posts,[]);
 });
@@ -1195,7 +1299,8 @@ test("Departments · a planned department can gain and lose members without a pl
   assert.equal(await filter.getAttribute("aria-pressed"),"true");
   assert.equal(await p.innerText("#department-purpose"),snapshot.departments[0].purpose);
   snapshot.departments=[];await p.clock.fastForward(5100);await filter.waitFor({state:"detached"});
-  assert.ok(await p.isHidden("#department-purpose"));assert.equal(await p.locator("#people button").count(),3);
+  assert.ok(await p.isHidden("#department-purpose")&&await p.isVisible("#team-map"));
+  await p.click("#team-people");assert.equal(await p.locator("#people button").count(),3);
   assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
 });
 
@@ -1204,7 +1309,7 @@ test("Departments · refresh an open profile and retire a missing filter without
   const [,lead,staff]=handlers.snapshot().members;
   user.direct_model=config.model;user.voice=true;
   Object.assign(lead,{sector:"Medical Affairs",independent:true,working:false});
-  await open();await p.click('#filters [data-group="Medical Affairs"]');await p.click("#people button");
+  await open();await p.click("#team-people");await p.click('#filters [data-group="Medical Affairs"]');await p.click("#people button");
   await p.waitForSelector("#messages article");await p.fill("#draft","Keep this question.");await p.click("#profile-toggle");
   Object.assign(lead,{name:"Yara Kim",sector:"Partnerships & Outreach",role:"Partnership lead"});
   staff.name="Morgan Li";
@@ -1228,7 +1333,7 @@ test("Departments · group search shows roles and uses the reporting tree for te
   user.briefing=true;handlers.briefing=()=>({threads:[],items:[],retired:[]});
   const [coordinator,lead]=handlers.snapshot().members;
   coordinator.sector=lead.sector="Evaluation & Design";lead.name="Sám";
-  await open("/#activity");await p.click("#new-group");await p.fill("#group-find","design");
+  await open("/#activity");await enterNewChannel(p);await p.fill("#group-find","design");
   assert.deepEqual(await p.locator("#group-people .copy small").allTextContents(),
     ["Coordinator · Evaluation & Design","Lead · Evaluation & Design"]);
   await p.fill("#group-find","design sam");
@@ -1511,9 +1616,11 @@ for(const width of [320,1180])test("Unified work · ordinary navigation and revi
   await open();
   assert.equal(await p.locator('#nav [data-view="activity"],#nav [data-view="engineering"]').count(),0);
   await p.click("#workspace-work");await p.waitForSelector("#work-tools");
-  for(const id of ["#task-directory","#experiments","#peers","#engineering-tab"])
+  for(const id of ["#task-directory","#experiments","#peers","#work-archive"])
     assert.ok(await p.isVisible(id),id);
   assert.deepEqual(requests,[]);
+  assert.ok(!await p.isVisible("#engineering-tab"));
+  await p.click("#work-archive summary");
   await p.click("#engineering-tab");await p.waitForSelector("#job-list button");
   assert.match(new URL(p.url()).hash,/^#engineering$/);
   assert.match(await p.textContent("#job-list button"),/Format the amount/);
@@ -1533,7 +1640,8 @@ for(const width of [320,1180])test("Workspace navigation · page title and keybo
   await p.focus("#workspace-work");await p.keyboard.press("Enter");
   await p.waitForSelector("#work-tools");
   assert.equal(await p.title(),"Work · Syscoin Studio");
-  assert.ok(await p.isVisible("#workspace-work:focus"));
+  assert.ok(await p.isVisible("#work-back:focus"));
+  await p.click("#work-archive summary");
   await p.focus("#engineering-tab");await p.keyboard.press("Enter");
   await p.waitForSelector("#job-list button");
   assert.equal(await p.title(),"Review · Syscoin Studio");
@@ -1683,7 +1791,7 @@ test("Patch and checks load only when opened; historical download matches exact 
   const download=p.waitForEvent("download");
   await p.click("#download");
   const file=await download;
-  assert.equal(await require("node:fs/promises").readFile(await file.path(),"utf8"),extra.patch);
+  assert.equal((await downloadBytes(file)).toString("utf8"),extra.patch);
   assert.equal(await p.locator("#accept,#revise,#review-note").count(),0);
   assert.deepEqual(posts,[]);
 });
@@ -2081,18 +2189,20 @@ test("Work gives an initiative and a private follow-up without sending on click"
   handlers.conversation=thread=>({thread,group:{},items:[{member_id:"dev-1",body:"First run",created_at:now}]});
   await open("/#activity");
   await p.waitForSelector("#initiatives:has-text('Shorten wallet setup')");
-  assert.equal(await p.isVisible("#shared-activity"),false);
-  assert.equal(await p.locator("#timeline > *,#jobs > *").count(),0);
+  assert.equal(await p.isVisible("#shared-activity"),true);
+  assert.equal(await p.locator("#timeline button").count(),1);
+  assert.equal(await p.locator("#jobs > *").count(),0);
   const lastSync=await p.textContent("#sync");
   await p.clock.fastForward(6000);
   await p.waitForFunction(last=>document.querySelector("#sync").textContent!==last,lastSync);
-  assert.equal(await p.locator("#timeline > *,#jobs > *").count(),0);
+  assert.equal(await p.locator("#timeline button").count(),1);
+  assert.equal(await p.locator("#jobs > *").count(),0);
   await p.getByText("Ask Aster",{exact:true}).click();
   assert.equal(await p.textContent("#person"),"Aster");
   assert.match(await p.inputValue("#draft"),/project #17/);
   assert.equal(posts.length,0);
   await p.fill("#draft","");await p.click("#close");
-  await p.click("#conversations button");
+  await enterHistory(p);await p.click("#conversations button");
   await p.waitForSelector("#messages:has-text('First run')");
   assert.match(await p.textContent("#messages"),/Alex Reed/);
   assert.equal(await p.isVisible("#send"),false);
@@ -2122,21 +2232,24 @@ for(const width of [320,1180])test("Historical chat holds identify affected repl
   await p.waitForSelector("#reply-hold",{state:"hidden"});
   assert.equal(await p.inputValue("#draft"),"Keep this question");
   assert.equal(posts.length,0);
-  await p.fill("#draft","");await p.click("#close");await p.click("#team-threads");
-  await p.click("#conversations button");
+  await p.fill("#draft","");await p.click("#close");await enterHistory(p);
+  await enterHistory(p);await p.click("#conversations button");
   await p.fill("#draft","@Sam @Aster What is ready?");
   pauses=["coordinator"];await p.click("#post");
   await p.waitForSelector("#reply-hold:has-text('Aster')");
   await p.waitForFunction(()=>document.querySelector("#receipt").textContent.includes("Saved.")&&
-    document.querySelector("#receipt").textContent.includes("Open shared work"));
+    document.querySelector("#receipt").textContent.includes("Shared work is paused"));
   assert.equal(await p.textContent("#group-status"),"Waiting for Sam.");
   assert.equal(await p.evaluate(()=>document.querySelector("#chat").scrollWidth<=document.querySelector("#chat").clientWidth),true);
   pauses=["coordinator","eng"];await p.clock.fastForward(4000);
   await p.waitForSelector("#reply-hold:has-text('Sam')");
   assert.doesNotMatch(await p.innerText("#receipt"),/Waiting for|Reply now/);
   assert.equal(await p.textContent("#group-status"),"");
-  await p.click("#close");await p.click('[data-view="team"]');
-  await p.click('[data-member="dev-1"]');await p.waitForSelector("#detail[open]");
+  await p.click("#close");
+  if(await p.isVisible("#chat-history[open]"))await p.click("#history-close");
+  await p.click('[data-view="team"]');
+  await p.click("#team-people");
+  await p.click('#people [data-member="dev-1"]');await p.waitForSelector("#detail[open]");
   assert.equal(await p.isVisible("#reply-hold"),false);
   assert.deepEqual(posts.map(r=>r.op),["group-message"]);
   assert.equal(posts[0].body.direct,undefined);
@@ -2149,7 +2262,7 @@ test("Changed group members cannot receive an older draft without a new confirma
   handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
   handlers.conversation=thread=>({thread,group:{id:4,revision,members:revision===2?["eng"]:["eng","dev-1"]},items:[]});
   handlers["group-message"]=()=>({id:6});
-  await open("/#activity");await p.click("#conversations button");await p.fill("#draft","Proposal");
+  await open("/#activity");await enterHistory(p);await p.click("#conversations button");await p.fill("#draft","Proposal");
   revision=3;
   await p.clock.fastForward(4000);
   await p.waitForSelector("#audience");
@@ -2513,7 +2626,7 @@ test("Meet DM · paging, another member and group stay separate",async t=>{
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},
     items:[{id:2,member_id:"owner",body:"Shared",created_at:now,meet_delivery:"pending"}]});
   handlers["group-message"]=()=>({event_id:4,responders:[]});
-  await p.click("#close");await p.click("#team-threads");await p.click("#conversations button");
+  await p.click("#close");await enterHistory(p);await p.click("#conversations button");
   await p.waitForSelector("#messages article");
   assert.equal(await p.locator(".meet-delivery").count(),0);
   const group=await send("Both of you");
@@ -3214,7 +3327,7 @@ test("Private screen · absent in Meet and in a group conversation",async t=>{
   await p.click("#ask-aster");
   await p.waitForSelector("#meet-leave");
   assert.ok(await p.isDisabled("#call")&&await p.isHidden("#share-screen"));
-  await p.click("#close");await p.click("#team-threads");await p.click("#conversations button");
+  await p.click("#close");await enterHistory(p);await p.click("#conversations button");
   await p.waitForSelector("#manage-group");
   assert.ok(await p.isHidden("#share-screen"));
   assert.deepEqual(posts,[]);
@@ -3603,13 +3716,13 @@ test("Shared work · paused independent group saves the message without promisin
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},items:[]});
   handlers["group-message"]=()=>({event_id:5,responders:["eng"]});
   await open("/#activity");
-  await p.click("#conversations button");await p.waitForSelector("#draft");
+  await enterHistory(p);await p.click("#conversations button");await p.waitForSelector("#draft");
   await p.fill("#draft","@Sam Can you check this build?");
   await p.click("#post");
   await p.waitForFunction(()=>document.getElementById("draft").value==="");
   const receipt=await p.textContent("#receipt");
   assert.match(receipt,/^Saved\./);
-  assert.match(receipt,/Open shared work in Settings/i);
+  assert.match(receipt,/Shared work is paused/i);
   assert.ok(!receipt.includes("Waiting for Sam"));
   assert.deepEqual(posts.map(x=>x.op),["group-message"]);
 });
@@ -3851,7 +3964,7 @@ test("Create with reports, edit membership, read an exchange and message either 
     if(b.action==="add_group"){next.revision++;next.members=["eng","coordinator"];}
     return {group_id:4};
   };
-  await open("/#activity");await p.click("#new-group");await p.fill("#group-name",next.title);
+  await open("/#activity");await enterNewChannel(p);await p.fill("#group-name",next.title);
   await p.check('input[aria-label="Include Sam’s team"]');
   assert.match(await p.textContent("#group-total"),/2 people/);
   await p.click("#group-save");await p.waitForSelector("#manage-group");
@@ -3864,7 +3977,7 @@ test("Create with reports, edit membership, read an exchange and message either 
   await p.waitForSelector("#sector:has-text('3 members')");await p.click("#close");
   assert.deepEqual(posts.map(r=>r.body.action),["create_group","remove_group","add_group"]);
   assert.deepEqual(posts.slice(1).map(r=>r.body.revision),[1,2]);
-  await p.click('[data-kind="pair"]');await p.click("#conversations button");
+  await enterHistory(p);await p.click('[data-kind="pair"]');await enterHistory(p);await p.click("#conversations button");
   await p.waitForSelector("#messages .quote");
   assert.equal(await p.isVisible("#send"),false);
   assert.equal(await p.locator("#messages .reply-action").count(),0);
@@ -4078,14 +4191,14 @@ test("A changed whole-team selection has to be opened and checked again",async t
   user.briefing=true;
   handlers.briefing=()=>({items:[],threads:[],retired:[]});
   handlers.group=()=>({error:"Changed",status:409});
-  await open("/#activity");await p.click("#new-group");await p.fill("#group-name","Design");
+  await open("/#activity");await enterNewChannel(p);await p.fill("#group-name","Design");
   await p.check('input[aria-label="Include Sam’s team"]');
   await p.click("#group-save");
   await p.waitForSelector("#group-notice:has-text('reopen')");
   assert.equal(await p.isDisabled("#group-save"),true);
   await p.locator("#group-form").evaluate(f=>f.requestSubmit(document.querySelector("#group-save")));
   assert.equal(posts.length,1);
-  await p.click("#group-close");await p.click("#new-group");
+  await p.click("#group-close");await enterNewChannel(p);
   assert.equal(await p.isEnabled("#group-name"),true);
   assert.equal(await p.locator("#group-people input:checked").count(),0);
 });
@@ -4097,7 +4210,7 @@ for(const width of [320,1180])for(const failure of [503,409])test("Channel picke
   const group={id:4,title:"Design review",revision:1,members:["eng","dev-1"]};
   handlers.conversation=thread=>({thread,group,items:[]});
   handlers.group=()=>{ready.resolve();return pending.promise;};
-  await open("/#activity");await p.click("#new-group");await p.fill("#group-name",group.title);
+  await open("/#activity");await enterNewChannel(p);await p.fill("#group-name",group.title);
   await p.check('input[aria-label="Include Sam’s team"]');
   const save=p.locator("#group-save"),status=p.locator("#group-notice");
   await save.focus();await p.keyboard.press("Enter");await ready.promise;
@@ -4137,7 +4250,7 @@ test("Channel picker · recovery action and reason fit at "+width+"x"+height+" a
   const group={id:4,title:"Short viewport review",revision:1,members:["eng"]};
   handlers.conversation=thread=>({thread,group,items:[]});
   handlers.group=()=>{ready.resolve();return pending.promise;};
-  await open("/#activity");await p.click("#new-group");await p.fill("#group-name",group.title);
+  await open("/#activity");await enterNewChannel(p);await p.fill("#group-name",group.title);
   await p.check('input[aria-label="Sam"]');
   const save=p.locator("#group-save"),status=p.locator("#group-notice"),close=p.locator("#group-close");
   await save.focus();await p.keyboard.press("Enter");await ready.promise;
@@ -4161,7 +4274,7 @@ test("Channel picker · recovery action and reason fit at "+width+"x"+height+" a
     assert.equal(await close.getAttribute("aria-describedby"),"group-notice");
     await p.keyboard.press("Enter");await p.waitForSelector("#group-picker",{state:"hidden"});
     assert.equal(posts.length,1);
-    await p.click("#new-group");
+    await enterNewChannel(p);
     assert.equal(await p.locator("#group-people input:checked").count(),0);
     assert.equal(await status.textContent(),"");
     assert.equal(await close.getAttribute("aria-describedby"),null);
@@ -4179,7 +4292,7 @@ for(const width of [320,1180])test("Channel picker · delayed stale conflict res
   user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
   const ready=Promise.withResolvers(),pending=Promise.withResolvers();
   handlers.group=()=>{ready.resolve();return pending.promise;};
-  await open("/#activity");await p.click("#new-group");await p.fill("#group-name","Design review");
+  await open("/#activity");await enterNewChannel(p);await p.fill("#group-name","Design review");
   await p.check('input[aria-label="Sam"]');
   await p.focus("#group-save");await p.keyboard.press("Enter");await ready.promise;
   await p.waitForSelector("#group-notice:focus");
@@ -4198,7 +4311,7 @@ for(const width of [320,1180])test("Channel picker · delayed failure leaves new
   user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
   const ready=Promise.withResolvers(),pending=Promise.withResolvers();
   handlers.group=()=>{ready.resolve();return pending.promise;};
-  await open("/#activity");await p.click("#new-group");await p.fill("#group-name","Design review");
+  await open("/#activity");await enterNewChannel(p);await p.fill("#group-name","Design review");
   await p.check('input[aria-label="Include Sam’s team"]');
   await p.focus("#group-save");await p.keyboard.press("Enter");await ready.promise;
   await p.waitForSelector("#group-notice:focus");
@@ -4229,8 +4342,9 @@ for(const width of [320,1180])test("Older projects and older chats page independ
       items:page===1?Array.from({length:60},(_,i)=>project(61-i)):withdrawn?[]:[project(1)]};
   };
   await open("/#activity");
-  await p.click("#chat-more");
+  await enterHistory(p);await p.click("#chat-more");
   await p.waitForSelector("#conversations :text-is('Conversation 2')");
+  await p.click("#history-close");
   await p.waitForSelector("#initiatives :text-is('Exercise 61')");
   for(let i=0;i<6;i++)await p.click("#show-more:has-text('Show more')");
   assert.equal(await p.locator("#initiatives article").count(),60);
@@ -4238,9 +4352,11 @@ for(const width of [320,1180])test("Older projects and older chats page independ
   await p.click("#initiatives details summary");
   await p.waitForSelector("#initiatives :text-is('Original release instructions.')");
   assert.equal(await p.locator("#initiatives article").count(),1);
-  assert.ok((await p.textContent("#conversations")).includes("Conversation 2"));
+  await enterHistory(p);
+  await p.waitForSelector("#conversations :text-is('Conversation 2')");
   await p.click("#chat-back");
   await p.waitForSelector("#conversations :text-is('Conversation 1')");
+  await p.click("#history-close");
   assert.ok((await p.textContent("#initiatives")).includes("Original release instructions."));
   await p.click("#project-back");
   await p.waitForSelector("#initiatives :text-is('Exercise 61')");
@@ -4266,7 +4382,7 @@ test("All chats discovers older pages, pairs, empty groups and restored replies"
   });
   handlers.conversation=thread=>({thread,group,items:[{id:50,member_id:"owner",created_at:now,
     body:"Read “https://example.org/wiki/Concept_(name)” and (https://example.org/extra)."}]});
-  await open();await p.click("#team-threads");await p.click("#chat-more");
+  await open();await enterHistory(p);await p.click("#chat-more");
   await p.click("#conversations button:has-text('Discussion')");
   await p.waitForSelector("#messages .citation");
   assert.deepEqual(await p.locator("#messages .citation").evaluateAll(links=>links.map(a=>a.href)),
@@ -4275,7 +4391,7 @@ test("All chats discovers older pages, pairs, empty groups and restored replies"
   group.members=["eng"];group.revision++;
   await p.clock.fastForward(4000);await p.waitForSelector("#messages .reply-action");
   assert.equal(await p.textContent("#sector"),"2 members");
-  await p.click("#close");await p.click('[data-kind="pair"]');
+  await p.click("#close");await enterHistory(p);await p.click('[data-kind="pair"]');
   await p.waitForSelector("#conversations :text('Prepare the example')");
 });
 
@@ -4486,11 +4602,11 @@ for(const width of [320,1180])test("Stale and archived filters preserve the chat
     items:[{id:4,member_id:"eng",created_at:now-5000,body:"Updates?"}]});
   handlers.group=body=>{archived=false;return {version:config.version,archived:false};};
   await open("/#activity");
-  await p.click("#archived-filter");
+  await enterHistory(p);await p.click("#archived-filter");
   await p.waitForSelector("#conversations .stale");
   assert.equal(await p.locator("#conversations .stale").evaluate(b=>b.clientWidth<b.parentElement.clientWidth),true);
   await p.click("#stale-filter");
-  await p.locator("#conversations button").click();
+  await enterHistory(p);await p.locator("#conversations button").click();
   await p.getByText("Sam asked Alex Reed for an update").waitFor();
   assert.match(await p.textContent("#sector"),/Stale.*Archived/);
   assert.equal(await p.locator("#sector").evaluate(b=>b.scrollWidth<=b.clientWidth),true);
@@ -4517,7 +4633,7 @@ test("Archived native channel retains a draft without submitting until restored"
       reason:archived?"Restore the channel before sending a new message.":""}},items:[]});
   handlers.group=()=>{archived=false;return {version:config.version,archived:false};};
   await open("/#activity");
-  await p.locator("#conversations button").click();
+  await enterHistory(p);await p.locator("#conversations button").click();
   await p.waitForSelector("#manage-group");
   if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
   await p.getByText("Restore the channel before sending a new message.").waitFor();
@@ -4543,7 +4659,7 @@ test("A new reply clears obsolete group confirmations",async t=>{
     status:{archived,checkpoint:"shown"}},items:[]});
   handlers.group=()=>{archived=true;return {version:config.version,archived:true};};
   await open("/#activity");
-  await p.locator("#conversations button").click();
+  await enterHistory(p);await p.locator("#conversations button").click();
   await p.waitForSelector("#manage-group");
   if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
   await p.getByText("Archive channel",{exact:true}).click();
@@ -4566,14 +4682,14 @@ test("Restoring the last group on an older page returns to the groups that remai
     status:{archived,checkpoint:"shown"}},items:[]});
   handlers.group=()=>{archived=false;return {version:config.version,archived:false};};
   await open("/#activity");
-  await p.click("#archived-filter");
-  await p.click("#chat-more");
+  await enterHistory(p);await p.click("#archived-filter");
+  await enterHistory(p);await p.click("#chat-more");
   await p.locator("#conversations button:has-text('Older room')").click();
   await p.waitForSelector("#manage-group");
   if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
   await p.getByText("Restore channel",{exact:true}).click();
   await p.getByText("Archive channel",{exact:true}).waitFor();
-  await p.click("#close");
+  await p.click("#close");await enterHistory(p);
   await p.locator("#conversations button:has-text('Recent room')").waitFor();
   assert.equal(await p.isVisible("#chat-back"),false);
 });
@@ -4773,7 +4889,8 @@ for(const width of [320,1180]){
     const {p,user,handlers,config,posts,open}=await portal(t,{width});
     user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);user.direct_model=config.model;
     handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet:{reference:"current",state:"staying out",actions:["join"],ends:now+120}});
-    await open();await p.click('[data-member="dev-1"]');await p.waitForSelector("#meet-return:enabled");
+    await open();await p.click("#team-people");
+    await p.click('#people [data-member="dev-1"]');await p.waitForSelector("#meet-return:enabled");
     await p.fill("#draft","For Alex alone.");
     const snapshot=handlers.snapshot();
     handlers.snapshot=()=>({...snapshot,members:snapshot.members.map(m=>m.id==="dev-1"?{...m,id:"replacement"}:m)});
@@ -5038,7 +5155,7 @@ test("Native recording shows a refused recipient beside a completed group analys
       media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
         {actor:"eng",state:"unavailable",reason:"test-alternate cannot use this permission for gpt-6.3-astra."},
         {actor:"dev-1",state:"audio_sent"}]}]}]});
-  await open("/#activity");await p.click("#conversations button");
+  await open("/#activity");await enterHistory(p);await p.click("#conversations button");
   await p.locator(".analysis[open] p").first().waitFor();
   assert.match(await p.textContent(".analysis summary"),/2 recipients · original unavailable/);
   assert.match(await p.textContent(".analysis"),/Sam.*Original unavailable\s+test-alternate/);
@@ -5067,7 +5184,7 @@ test("Current visual preview consent expires when the group audience changes",as
   handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
   handlers.conversation=thread=>({thread,group:{id:4,revision,members:revision===2?["eng"]:["eng","dev-1"]},items:[]});
   handlers.upload=()=>({ok:true});handlers["group-message"]=()=>({id:6});
-  await open("/#activity");await p.click("#conversations button");await p.fill("#draft","Review this.");
+  await open("/#activity");await enterHistory(p);await p.click("#conversations button");await p.fill("#draft","Review this.");
   await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   assert.equal(await p.locator(".analyze input").count(),0);
   revision=3;await p.clock.fastForward(4000);await p.waitForSelector("#audience");
@@ -5588,7 +5705,7 @@ for(const width of [320,1180]){
     assert.ok(await p.isDisabled(review));assert.equal(await p.inputValue(form+"[name=actor]"),"");
     await p.selectOption(form+"[name=actor]","eng");
     await p.selectOption(form+"[name=actor]","dev-1");
-    assert.ok(await p.isHidden(form+"[name=team]"));assert.ok(!await p.isChecked(form+"[name=team]"));
+    assert.equal(await p.locator(form+"[name=team]").count(),0);
     await p.selectOption(form+"[name=actor]","eng");
     await p.selectOption(form+"[name=target]","0");await p.fill(form+"[name=limit]","2.00");
     await p.fill(form+"[name=max]","2.000001");await p.fill(form+"[name=evidence]","Two passing checks");
@@ -5908,7 +6025,7 @@ test("Workspace navigation · cancel preserves title, focus and draft, then retr
   p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
   await p.waitForSelector("#activity:visible");
   assert.equal(await p.title(),"Work · Syscoin Studio");
-  assert.ok(await p.isVisible("#workspace-work:focus"));
+  assert.ok(await p.isVisible("#work-back:focus"));
   assert.equal(await input.count(),0);
   assert.deepEqual(posts,[]);
 });
@@ -5968,7 +6085,7 @@ for(const width of [320,1180]){
     assert.deepEqual(options.sort(),["","dev-1","eng"]);
     const submit=grantForm+"button";
     await p.fill(grantForm+"[name=limit]","1");
-    assert.ok(await p.isHidden(grantForm+"[name=team]"));
+    assert.equal(await p.locator(grantForm+"[name=team]").count(),0);
     assert.match(await p.innerText(grantForm),/1 person · eng/);
     await p.fill(grantForm+"[name=max]","0.399999");
     assert.match(await p.innerText(grantForm),/Minimum per action \$0\.40/);
@@ -6138,7 +6255,7 @@ test("Learning · fresh approval after a lost observation keeps one pending requ
 test("Learning · approval is cleared on re-review after a hire and does not silently expand",async t=>{
   const page=await learningPage(t,320,"settings");
   const {p,data,click,posts,inspect}=page;
-  await chooseGrant(page,"eng");assert.ok(await p.isHidden(grantForm+"[name=team]"));
+  await chooseGrant(page,"eng");assert.equal(await p.locator(grantForm+"[name=team]").count(),0);
   assert.match(await p.innerText(grantForm),/1 person · eng/);
   data.roster.push({id:"new-hire",name:"River",role:"Tester",rank:"staff",manager_id:"eng",simulated:false});
   data.scope="roster updated";
@@ -6150,9 +6267,8 @@ test("Learning · approval is cleared on re-review after a hire and does not sil
   await inspect("New permission");
   assert.equal(await p.inputValue(grantForm+"[name=actor]"),"");
   await p.selectOption(grantForm+"[name=actor]","eng");
-  assert.ok(!await p.isChecked(grantForm+"[name=team]"));
+  assert.equal(await p.locator(grantForm+"[name=team]").count(),0);
   assert.match(await p.innerText(grantForm),/1 person · eng/);
-  assert.ok(await p.isHidden(grantForm+"[name=team]"));
   assert.equal(await p.locator(grantForm+"[name=actor] option[value=new-hire]").count(),0);
   assert.equal(posts.length,0);
 });
@@ -6587,6 +6703,28 @@ test("Correspondence · only queued or checking work can be cancelled, even on r
   assert.deepEqual(posts[0].body,{action:"mail_cancel",id:1,request_id:posts[0].body.request_id});
 });
 
+test("Correspondence · historical consent withdrawal recovers only the exact original receipt",async t=>{
+  const {p,data,inspect,posts,handlers,click}=await mailPage(t,320,board=>{
+    board.mail.contacts=[{id:9,actor:"eng",name:"Former contact",address:"former@example.invalid",
+      purpose:"Prior consent",source:4,confirmed_at:now-60,expires_at:now+60,withdrawn:null,status:"unavailable"}];
+  });
+  await inspect("Historical email contacts");await inspect("Former contact");
+  const withdraw='#correspondence button:text-is("Withdraw consent")';
+  assert.equal(await p.locator(withdraw).count(),1);
+  assert.equal(await p.locator("#correspondence form").count(),0);
+  handlers.learning_action=b=>{
+    data.mail.contacts[0].status="withdrawn";data.mail.contacts[0].withdrawn=now;
+    return mailResult(data,b,posts.length===1?99:9,"withdrawn");
+  };
+  p.on("dialog",d=>d.accept());await click(withdraw);await p.getByText(/No confirmation/).waitFor();
+  assert.ok(await p.locator(withdraw).isDisabled());
+  await click('#permissions button:text-is("Retry same request")');
+  await p.getByText(/Consent withdrawn for contact #9/).waitFor();
+  assert.deepEqual(posts,[posts[0],posts[0]]);
+  assert.deepEqual(posts[0].body,{action:"mail_withdraw",id:9,request_id:posts[0].body.request_id});
+  assert.equal(await p.locator(withdraw).count(),0);
+});
+
 async function custodianPage(t,width){
   const {p,inventory,posts,handlers}=await resourcesPage(t,{width});
   const hash=bytes=>require("node:crypto").createHash("sha256").update(bytes).digest("hex");
@@ -6621,7 +6759,7 @@ for(const width of [320,1180])test("Custodian handoff · exact captions, animati
     const ready=p.waitForEvent("download");
     await p.getByRole("button",{name}).click();
     const file=await ready;
-    return require("node:fs").readFileSync(await file.path());
+    return downloadBytes(file);
   };
   assert.equal((await get("Download Subtitles (VTT)")).toString(),packet.vtt);
   assert.equal(await p.getByText("Record custodian report").count(),0);
@@ -6855,7 +6993,7 @@ for(const width of [320,1180])test("Agent voice and memory stay actor-owned even
   user.briefing=true;
   handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["coordinator"]},preferences:old,items:[]});
-  await p.click("#close");await p.click("#team-threads");await p.click("#conversations button");
+  await p.click("#close");await enterHistory(p);await p.click("#conversations button");
   await p.waitForSelector("#manage-group");await p.click("#profile-toggle");
   assert.ok(await p.isHidden("#member-preferences")&&await p.isHidden("#member-inspection"));
   assert.deepEqual(posts,[]);
@@ -6905,14 +7043,14 @@ for(const width of [320,1180])test("Calendar invitations · distinguish worker c
   await update({state:"waiting",seen:null},/waiting/i);
   config.calendar={state:"unknown",seen:null};
   await update({state:"checked",seen:now-120,matched:0},/Worker checked 2m ago.*No eligible invitations/);
-  assert.match(await meet.innerText(),/Meet unavailable.*never checked in.*Meet setup/);
+  assert.match(await meet.innerText(),/Meet unavailable.*never checked in.*Manage work & team/);
   config.calendar={state:"failed",seen:null};
   await update({state:"checked",seen:now,matched:1},/1 eligible invitation\./);
-  assert.match(await meet.innerText(),/Meet needs attention.*failed.*Meet setup/);
+  assert.match(await meet.innerText(),/Meet needs attention.*failed.*Manage work & team/);
   assert.doesNotMatch(await meet.innerText(),/check invitations/);
   config.calendar={state:"stale",seen:now-900};
   await update({state:"checked",seen:now,matched:2},/2 eligible invitations/);
-  assert.match(await meet.innerText(),/Meet unavailable.*Last check 15m ago.*Meet setup/);
+  assert.match(await meet.innerText(),/Meet unavailable.*Last check 15m ago.*Manage work & team/);
   config.calendar={state:"different build",seen:null};
   await update({state:"stale",seen:now-600},/out of date.*10m ago/);
   assert.match(await meet.innerText(),/different release/);
@@ -8368,7 +8506,11 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   await p.click("#member-inspection > summary");
   const report=p.locator("#inspection-report");
   await report.getByText("Agent-managed model",{exact:true}).waitFor();
+  assert.equal(await p.textContent("#member-inspection > summary"),"Shared activity & access");
   assert.match(await report.innerText(),/Check the original provider receipt/);
+  for(const label of ["Historical hosted model receipts · 2","Recorded decisions · 1","Studio tool records · 4",
+    "Studio operation grants · 1","Recorded usage and outcomes · 3"])
+    assert.equal(await report.locator("summary").filter({hasText:label}).count(),1,label);
   for(const summary of await report.locator("summary").all())await summary.click();
   const shown=await report.innerText();
   for(const value of ["Model selection and credentials stay on the worker.","lab:local-one","23 in / 8 out",
@@ -8392,6 +8534,31 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   assert.equal(await report.textContent(),"");
   await p.click("#profile-toggle");
   assert.ok(await p.isHidden("#inspection-refresh"));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Member inspection · empty independent profile describes local privacy and only Studio access at "+width,async t=>{
+  const {p,handlers,reads,posts}=await inspectionChat(t,width);
+  const empty=member=>{const data=inspectionReceipt(member);return {...data,
+    model:{...data.model,recent:[]},attention:[],decisions:[],tools:[],permissions:[],usage:[]};};
+  handlers["member-inspection"]=empty;
+  assert.equal(reads.filter(op=>op==="member-inspection").length,0);
+  await p.fill("#draft","Keep this private draft");
+  await p.click("#member-inspection > summary");
+  const report=p.locator("#inspection-report");
+  await report.getByText("No current operation grants.",{exact:true}).waitFor();
+  assert.match(await report.innerText(),/Private tools, inference history and costs stay with the agent/);
+  assert.equal(await report.locator("summary").count(),0);
+  assert.doesNotMatch(await report.textContent(),/Recent calls|No model receipts|No executable tools|lab:local-one|Saved voice ash/);
+  handlers["member-inspection"]=member=>{const data=inspectionReceipt(member);return {...data,
+    model:{...data.model,recent:[]},attention:[]};};
+  await p.click("#inspection-refresh");
+  await report.locator("summary").filter({hasText:"Studio operation grants · 1"}).waitFor();
+  assert.equal(await report.locator("summary").count(),4);
+  assert.doesNotMatch(await report.textContent(),/Historical hosted model receipts|lab:local-one|openai:previous/);
+  for(const value of ["Recorded decisions · 1","Studio tool records · 4","Recorded usage and outcomes · 3"])
+    assert.equal(await report.locator("summary").filter({hasText:value}).count(),1,value);
+  assert.equal(await p.inputValue("#draft"),"Keep this private draft");
   assert.deepEqual(posts,[]);
 });
 
@@ -8783,6 +8950,56 @@ test("Team assembly · fresh sign-in required for changes",async t=>{
 });
 
 const accessView={enabled:false,explicit:false,goal:"",revision:1,preview:"shared-1",can_change:true,can_edit_goal:true};
+for(const width of [320,1180])test("Owner Settings · work, invitations, Meet and access have distinct homes at "+width,async t=>{
+  const f=await assemblyPage(t,{width,configuration:{independent:true,founder_pending:false},status:{
+    ...activeAssembly,independent:true,founder_pending:false,placed:3,access:{...accessView,goal:"Improve developer onboarding"},
+    email:{enabled:true,invites:[],proposals:[]}}});
+  const {p,handlers,posts,reads}=f;
+  handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},providers:{clore:{},runpod:{}},
+    public:{accounts:[],posts:[],questions:[]}});
+  handlers.learning=()=>({now,roster:handlers.snapshot().members.map(m=>({...m,simulated:false})),scope:"fixture-access",
+    actions:[],grants:[],studies:[],targets:[],service_members:[]});
+  assert.equal(await p.innerText("#sharing-title"),"Manage work & team");
+  await p.click("#hosting > summary");
+  assert.ok(await p.isVisible("#jump-invite")&&await p.isVisible("#jump-goal"));
+  await p.click("#jump-invite");
+  await p.waitForFunction(()=>document.activeElement===document.querySelector("#invite-address"));
+  assert.ok(await p.locator("#invite-address").evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}));
+  await p.click("#jump-goal");
+  await p.waitForFunction(()=>document.activeElement===document.querySelector("#shared-goal"));
+  assert.ok(await p.locator("#shared-goal").evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}));
+  assert.ok(await p.locator("#shared-work #goal-heading").isVisible());
+  assert.ok(await p.locator("#team-invitations #invite-address").isVisible());
+  assert.ok(await p.locator("#meet-connection #meet-pick").isVisible());
+  await p.click("#meet-heading");assert.ok(await p.isHidden("#meet-pick"));
+  await p.click("#meet-heading");assert.ok(await p.isVisible("#meet-pick"));
+  const order=await p.evaluate(()=>{
+    const goal=document.querySelector("#shared-work").getBoundingClientRect(),
+      invite=document.querySelector("#team-invitations").getBoundingClientRect(),
+      meet=document.querySelector("#meet-connection").getBoundingClientRect();
+    return {sideBySide:invite.left>goal.left,below:invite.top>=goal.bottom,
+      meetAfter:meet.top>=Math.max(goal.bottom,invite.bottom)};
+  });
+  assert.ok(order.meetAfter);
+  assert.ok(width===320?order.below:order.sideBySide);
+  assert.equal(await p.locator("#access-resources #resources").count(),1);
+  assert.equal(await p.locator("#access-resources #permissions").count(),1);
+  assert.ok(await p.locator("#access-resources + #service-health").count());
+  assert.ok(!reads.includes("resources")&&!reads.includes("learning"));
+  await p.fill("#shared-goal","A deliberate unsaved change");
+  await p.click("#resources > summary");await p.waitForSelector("#resource-body");
+  await p.click("#permissions > summary");await p.getByText("No shared services are available.").waitFor();
+  assert.equal(await p.inputValue("#shared-goal"),"A deliberate unsaved change");
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+  if(process.env.STUDIO_SETTINGS_SCREEN_DIR){
+    await p.fill("#shared-goal","Improve developer onboarding");
+    await p.screenshot({path:path.join(process.env.STUDIO_SETTINGS_SCREEN_DIR,"settings-"+width+".png"),fullPage:true});
+    await p.click("#permissions > summary");await p.click("#resources > summary");await p.click("#hosting > summary");
+    await p.screenshot({path:path.join(process.env.STUDIO_SETTINGS_SCREEN_DIR,"settings-compact-"+width+".png"),fullPage:true});
+  }
+});
+
 function commitAccess(team,body){
   const revision=team.access.revision+1;
   Object.assign(team,activeAssembly,{preserved:true,hosted:0});
@@ -9263,9 +9480,10 @@ for(const width of [320,1180])test("Team · returning owners reach recurring inv
   assert.equal(await p.inputValue("#shared-goal"),"Review the release.");
   assert.ok(await p.isVisible("#invite-agent"));assert.equal(new URL(p.url()).hash,"#settings");
   await p.click('[data-view="team"]');await p.waitForSelector("#team-sharing");
-  await p.getByRole("button",{name:"Conversation history",exact:true}).click();
+  assert.ok(!await p.isVisible("#team-threads"));
+  await enterHistory(p);
   await p.waitForSelector("#conversations button");
-  assert.equal(new URL(p.url()).hash,"#activity");
+  assert.equal(new URL(p.url()).hash,"#team");
   assert.match(await p.innerText("#conversations"),/Historical coordination/);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(posts,[]);
@@ -9313,8 +9531,8 @@ for(const width of [320,1180])test("Coordinator · a signed claim names the firs
   await p.click("#remote-chat");await p.waitForSelector("#detail");
   assert.equal(await p.innerText("#person"),person.name);await p.click("#close");
   await p.click("#assembly-team");await p.waitForSelector("#directory");
-  assert.equal(await p.locator("#people button").count(),1);
   assert.equal(await p.innerText("#root strong"),person.name);
+  await p.click("#team-people");assert.equal(await p.locator("#people button").count(),1);
   assert.ok(await p.isHidden("#branches"));
   assert.doesNotMatch(await p.innerText("#team"),/Aster|\b42\b|demo|API key/i);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -9641,7 +9859,7 @@ for(const width of [320,1180])test("Independent CPU · bounded grant and immedia
   p.once("dialog",d=>{prompt=d.message();return d.dismiss();});
   await allow.click();assert.deepEqual(posts,[]);
   assert.match(prompt,/Ren.*3 numeric jobs.*Build lab.*10 minutes/);
-  assert.match(prompt,/90 CPU seconds.*512 MiB.*hosted work is stopped.*managers/);
+  assert.match(prompt,/90 CPU seconds.*512 MiB.*Requires shared-work approval.*managers/);
   p.once("dialog",d=>d.accept());await allow.click();
   const revoke=box.getByRole("button",{name:"Revoke"});
   await revoke.waitFor();assert.match(await box.innerText(),/1 of 3 accepted/);
@@ -10230,7 +10448,7 @@ test("Task sidebar · keep a group post in place beneath a membership notice",as
   handlers.conversation=thread=>({thread,group:{id:8,title:"Builds",revision:2,members:["dev-1","eng"],
     changes:[{created_at:now,after_event:20,actor:"owner",action:"added",members:["eng"]}]},
     items:Array.from({length:40},(_,i)=>({id:oldest+i,member_id:"eng",body:"Build "+(oldest+i),created_at:now}))});
-  await open("/#activity");await p.click("#conversations button");
+  await open("/#activity");await enterHistory(p);await p.click("#conversations button");
   const marker=p.locator("#messages .membership");
   await marker.evaluate(el=>el.parentNode.scrollTop+=el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top+5);
   const offset=()=>p.locator('[data-message="21"]').evaluate(el=>el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top);
@@ -10690,7 +10908,7 @@ test("Live chat · group changes require fresh recipients and server errors pres
   handlers.conversation=thread=>({thread,group:{id:4,revision,members:revision===1?["eng"]:["eng","dev-1"]},items:[]});
   handlers["group-message"]=()=>({error:"Check the recipients.",status:409});
   await open("/#activity");const link=await ready();
-  await p.click("#conversations button");await p.fill("#draft","Ready?");
+  await enterHistory(p);await p.click("#conversations button");await p.fill("#draft","Ready?");
   await p.click("#post");await p.waitForSelector("#receipt:has-text('Check the recipients.')");
   assert.equal(await p.inputValue("#draft"),"Ready?");
   revision++;link.changed();await p.waitForSelector("#audience");
@@ -10955,7 +11173,7 @@ async function channelFixture(t,width,live=false){
   async function enter(){
     await open("/#activity");
     const link=live?await setup.ready():null;
-    await p.click("#conversations button");
+    await enterHistory(p);await p.click("#conversations button");
     await p.waitForSelector("#messages .thread-summary");
     return link;
   }
@@ -11439,9 +11657,10 @@ for(const width of [320,1180])test("Member discovery · Team, Group and Chats ag
     }
   }
   await open();await check("#find","#people strong");
-  await p.click("#workspace-work");await p.click("#new-group");
+  await p.click("#workspace-work");await enterNewChannel(p);
   await check("#group-find","#group-people .copy strong");
-  await p.click("#group-close");await p.click("#show-chats");
+  await p.click("#group-close");
+  if(!await p.isVisible("#detail"))await p.click("#show-chats");
   await check("#rail-search","#rail-dms .rail-name");
   // Local name folding must not change an authorized channel search term.
   const raw="O’Brien";
@@ -11471,6 +11690,7 @@ for(const width of [320,1180])test("Member initials · Team, Work and Chats shar
     assert.ok((await card.ariaSnapshot()).includes('button "'+accessibleStart));
   }
   await open();
+  await p.click("#team-people");
   for(const [person,initials] of people)await avatar(p.locator(`#people [data-member="${person.id}"]`),".avatar",initials,person.name+" ");
   await p.click("#workspace-work");await p.waitForSelector("#shared-activity #jobs button");
   for(const [person,initials] of people){
@@ -11512,7 +11732,7 @@ for(const width of [320,1180]){
     await deskActions(p,"#rail-close","#rail-inbox","#rail-new","#rail-tasks",channel,aster);
     assert.equal(await p.getAttribute("#rail-search","placeholder"),"Find chats");
     assert.equal(await p.textContent("#rail-tasks span"),"Tasks");
-    assert.equal(await p.textContent("#rail-history span"),"All work");
+    assert.equal(await p.textContent("#rail-history span"),"History");
     assert.ok(await p.locator("#rail-history span").evaluate(el=>el.scrollWidth<=el.clientWidth));
 
     assert.ok(await p.locator("#chat-rail").evaluate(el=>el.scrollWidth<=el.clientWidth));
@@ -11545,7 +11765,7 @@ for(const width of [320,1180]){
     await p.click("#detail .task-card[data-key='peer:31']:visible");
     await p.click("#detail .task-conversation:visible");await p.click("#detail .task-open:visible");
     await p.waitForSelector("#messages [data-message='44'].target-message");await p.click("#close");
-    await p.click("#people .task-jump");
+    await p.click("#team-people");await p.click("#people .task-jump");
     await p.waitForSelector("#side-work .task-title:has-text('Check the wallet upgrade')");
     assert.equal(await p.textContent("#person"),"Sam");
     await p.click("#side-close");await p.click("#profile-toggle");await p.click("#profile-work");
@@ -11558,18 +11778,56 @@ for(const width of [320,1180]){
   });
 }
 
-for(const width of [320,1180])test("Unified work · Chats reaches the same Work route and guards drafts at "+width,async t=>{
+for(const width of [320,1180])test("Chats history · exact current draft and route stay in place at "+width,async t=>{
   const {p,start,channel,rail,posts}=await chatDesk(t,width);
   await start();await p.click(channel);await p.waitForSelector("#messages article");
   await p.fill("#draft","Keep this draft");await rail();
+  const origin=new URL(p.url()).hash;
   await p.click("#rail-history");
-  await p.waitForSelector("#activity:visible");
-  assert.equal(new URL(p.url()).hash,"#activity");
-  assert.ok(await p.isVisible("#workspace-work[aria-current=page]"));
-  await p.waitForSelector("#conversations button");
+  await p.waitForSelector("#chat-history[open] #conversations button");
+  assert.equal(new URL(p.url()).hash,origin);
+  assert.equal(await p.locator("#conversations").count(),1);
+  assert.ok(!await p.isVisible("#new-group"));
   assert.match(await p.textContent("#conversations"),/Archived planning/);
-  await p.click("#show-chats");await p.click(channel);
-  await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this draft");
+  await p.click("#history-close");await p.waitForSelector("#chat-history:not([open])",{state:"attached"});
+  assert.ok(await p.isVisible("#draft"));
+  assert.equal(await p.inputValue("#draft"),"Keep this draft");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats history · Settings remains the underlying route at "+width,async t=>{
+  const {p,open,channel,rail,posts}=await chatDesk(t,width);
+  await open("/#settings");await p.click("#show-chats");await p.click(channel);
+  await p.waitForSelector("#messages article");await p.fill("#draft","Keep on the original page");
+  await rail();await p.click("#rail-history");await p.waitForSelector("#conversations button");
+  assert.equal(new URL(p.url()).hash,"#settings");
+  await p.keyboard.press("Escape");await p.waitForSelector("#chat-history:not([open])",{state:"attached"});
+  assert.ok(await p.isVisible("#draft"));
+  assert.equal(await p.inputValue("#draft"),"Keep on the original page");
+  await p.click("#close");await p.waitForSelector("#settings:visible");
+  assert.deepEqual(posts,[]);
+});
+
+test("Chats history · eligibility withdrawal removes the prior list",async t=>{
+  const {p,start,handlers,user,posts}=await chatDesk(t,320);
+  await start();await p.click("#rail-history");await p.waitForSelector("#conversations button");
+  const before=handlers.session;
+  handlers.session=()=>({...before(),briefing:false});
+  await p.clock.fastForward(15000);
+  await p.waitForSelector("#chat-history:not([open])",{state:"attached"});
+  assert.equal(await p.locator("#conversations button").count(),0);
+  assert.ok(!await p.isVisible("#rail-history"));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats starts with conversations, Tasks is explicit at "+width,async t=>{
+  const {p,start,reads,posts}=await chatDesk(t,width);
+  await start();
+  assert.ok(!reads.includes("worklog"));
+  if(width>=859)assert.ok(await p.isVisible("#rail-board-empty"));
+  assert.ok(!await p.locator("#rail-tasks").evaluate(el=>el.classList.contains("current")));
+  await p.click("#rail-tasks");await p.waitForSelector("#rail-board .task-card");
+  assert.equal(await p.textContent("#rail-board-title"),"Tasks");
   assert.deepEqual(posts,[]);
 });
 
@@ -11704,7 +11962,7 @@ test("Owner chats · a phone call keeps its original member during navigation",a
 
 test("Owner chats · a maximized desktop keeps its size when changing conversations",async t=>{
   const {p,start,channel,aster,posts}=await chatDesk(t,1280);
-  await start();await p.waitForSelector("#rail-board .task-card");
+  await start();await p.click("#rail-tasks");await p.waitForSelector("#rail-board .task-card");
   await p.click(channel);await p.waitForSelector("#messages [data-message='44']");
   assert.equal(await p.getAttribute("#rail-toggle","aria-expanded"),"true");
   await p.click("#expand-chat");await p.waitForSelector("#detail.maximized");
@@ -11874,7 +12132,7 @@ for(const width of [320,1180])test("Owner chats · a paused coordinator, open in
     await p.fill("#draft","Please check the build.");await p.click("#post");
     await p.waitForFunction(()=>!document.querySelector("#draft").value);
   };
-  await send();assert.match(await p.innerText("#receipt"),/Saved.*Open shared work in Settings/);
+  await send();assert.match(await p.innerText("#receipt"),/Saved.*Shared work is paused/);
   work.enabled=true;await p.clock.fastForward(4100);
   await p.waitForSelector("#work-paused",{state:"hidden"});
   assert.equal(await p.innerText("#receipt"),"Message saved.");
@@ -11983,7 +12241,7 @@ for(const width of [320,1180]){
       await p.waitForSelector(selector+":focus");
       assert.ok(Math.abs(await p.locator(selector).evaluate(el=>el.getBoundingClientRect().top)-y)<2);
     };
-    await start();if(width<500)await p.click("#rail-tasks");
+    await start();await p.click("#rail-tasks");
     const first=await center(key);
     await p.keyboard.press("Enter");await p.waitForSelector("#rail-board .task-title:focus");
     const second=await center(link);
@@ -12003,7 +12261,7 @@ for(const width of [320,1180]){
     handlers.worklog=(...args)=>({...base(...args),links:{items:[entry]}});
     handlers.conversation=(thread,b)=>{calls.push([thread,b]);return {thread,items:[entry]};};
     handlers.messages=(member,b)=>{calls.push([member,b]);return {member,items:b?[entry]:[],before:b?null:60};};
-    await start();if(width<500)await p.click("#rail-tasks");
+    await start();await p.click("#rail-tasks");
     await p.click("#rail-board .task-card");await p.click("#rail-board .task-conversation");
     await p.click("#rail-board .task-open");await p.waitForSelector("#messages [data-message='44']:focus");
     assert.deepEqual(calls,[["dm:eng","45"],["eng","45"]]);
@@ -13148,7 +13406,7 @@ test("Owner composer · blocked restore preserves shared pause after "+(lost?"lo
   await p.waitForSelector(restore);await p.press("#draft","Enter");
   await p.waitForSelector("#receipt:has-text('Sending')");
   await p.keyboard.type("Newer edits");second.resolve({event_id:8});
-  const warning=independent?"Open shared work in Settings for agents to pick up messages.":"Hosted work is stopped.";
+  const warning=independent?"Shared work is paused. Agents can still exchange messages.":"Hosted work is stopped.";
   await p.waitForSelector("#receipt:text-is('Saved. "+warning+"')");
   if(photo){
     await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
@@ -13193,11 +13451,11 @@ test("Owner composer · restored "+kind+" draft uses its own audience after sett
   config.enabled=work.enabled=false;
   await p.clock.fastForward(4100);await p.waitForSelector("#messages :text-is('After')");
   await p.fill("#draft","");await p.click(".thumb .remove");await p.click(restore);
-  const warning=people?"":independent?" Open shared work in Settings for agents to pick up messages.":" Hosted work is stopped.";
+  const warning=people?"":independent?" Shared work is paused. Agents can still exchange messages.":" Hosted work is stopped.";
   assert.equal(await p.innerText("#receipt"),"Draft restored. Not sent."+warning);
   await p.reload();await p.waitForSelector("#workspace");await p.click("#show-chats");
   await p.click(people?aster:channel);await p.waitForSelector("#messages :text-is('After')");
-  assert.doesNotMatch(await p.innerText("#receipt"),/Draft restored|work is stopped|Open shared work/);
+  assert.doesNotMatch(await p.innerText("#receipt"),/Draft restored|work is stopped|Shared work is paused/);
   assert.ok(await p.isHidden("#attachments"));assert.deepEqual(posts.map(r=>r.op),["upload",op,op]);
 });
 
@@ -13216,9 +13474,9 @@ for(const outcome of ["drop","refused","paused"])test("Owner composer · restore
   delivery.resolve(outcome==="drop"?"drop":{status:409,error:"Photo not saved."});
   await p.waitForSelector(".unsent");
   handlers.message=()=>({event_id:5});await p.press("#draft","Enter");
-  await p.waitForSelector(outcome==="paused"?"#receipt:has-text('Open shared work')":"#receipt:text-is('Message saved.')");
+  await p.waitForSelector(outcome==="paused"?"#receipt:has-text('Shared work is paused')":"#receipt:text-is('Message saved.')");
   await p.click(".unsent button:text-is('Restore draft')");await p.waitForSelector(".thumb img[src]");
-  assert.match(await p.innerText("#receipt"),outcome==="paused"?/Open shared work/:
+  assert.match(await p.innerText("#receipt"),outcome==="paused"?/Shared work is paused/:
     outcome==="drop"?/Draft restored.*unconfirmed/:/Draft restored.*not sent/i);
   assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);
 });
@@ -13449,7 +13707,7 @@ for(const width of [320,390,860,1320]){
     await open();
     for(const [view,label] of [["team","Team"],["activity","Work"],["settings","Settings"]]){
       if(view!=="team")await p.click('[data-view="'+view+'"]');
-      const tab='[data-view="'+view+'"][aria-current=page]';
+      const tab=view==="activity"?"#work-back":'[data-view="'+view+'"][aria-current=page]';
       await p.waitForSelector(tab);
       const hash=new URL(p.url()).hash,back="Back to "+label;
       await p.click("#show-chats");await p.waitForSelector(channel);
@@ -13502,6 +13760,7 @@ for(const width of [320,390,860,1320]){
     }
     await open();
     for(const selector of ['#people [data-member="eng"]','#branches [data-member="eng"]','#people .task-jump']){
+      await p.click(selector.startsWith("#people")?"#team-people":"#team-hierarchy");
       const source=p.locator(selector);
       await source.scrollIntoViewIfNeeded();await source.focus();
       const top=(await source.boundingBox()).y,old=await source.elementHandle();
@@ -13653,7 +13912,7 @@ test("Work intent · leaving cancels an open request even on a late roster respo
 for(const width of [320,390,1180])test("Work intent · active counts and first decision keep their place at "+width,async t=>{
   const page=await portal(t,{width}),{p,open}=page,gate=coldWork(page);
   await open("/#activity");
-  const measure=()=>p.evaluate(()=>["#members","#working","#briefing .chats h2","#new-group"].map(q=>{
+  const measure=()=>p.evaluate(()=>["#members","#working","#initiatives-title","#work-tools-heading"].map(q=>{
     const {x,y}=document.querySelector(q).getBoundingClientRect();
     return [Math.round(x),Math.round(y)];
   }));
@@ -13685,7 +13944,7 @@ for(const width of [320,390,1180])for(const cold of [false,true])
       return height?top+scrollY:null;
     }));
     const footprint=()=>p.evaluate(()=>({
-      left:["[data-view=activity]","#new-group"].map(q=>Math.round(document.querySelector(q).getBoundingClientRect().left)),
+      left:["[data-view=activity]","#work-tools-heading"].map(q=>Math.round(document.querySelector(q).getBoundingClientRect().left)),
       panels:Array.from(document.querySelectorAll("#briefing > .panel"),el=>Math.round(el.getBoundingClientRect().height))
     }));
     await p.waitForSelector('#activity[aria-busy=true]');
@@ -13701,7 +13960,7 @@ for(const width of [320,390,1180])for(const cold of [false,true])
     assert.ok(await p.isVisible('#activity[aria-busy=true]'));
     assert.equal(await p.locator("#activity .empty").count(),0);
     assert.deepEqual(await positions(),pending);
-    work.resolve(board);await p.waitForSelector("#conversations button");
+    work.resolve(board);await p.waitForSelector("#initiatives article");
     const ready=await positions();
     assert.ok(ready.every((y,i)=>Math.abs(y-pending[i])<3),JSON.stringify({pending,ready}));
     assert.deepEqual((await footprint()).left,shape.left);
@@ -13714,7 +13973,8 @@ for(const width of [320,390,1180])for(const cold of [false,true])
     assert.equal(reads.filter(op=>op==="briefing").length,1);
     assert.equal(reads.filter(op=>op==="community").length,1);
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0);
-    assert.ok(await p.isVisible("#conversations button"));
+    assert.ok(await p.isVisible("#initiatives article"));
+    assert.equal(await p.locator("#activity #conversations").count(),0);
     await p.click("[data-view=team]");await p.waitForSelector("#team");
     const clear=Promise.withResolvers();
     handlers.briefing=()=>clear.promise;
@@ -13723,7 +13983,7 @@ for(const width of [320,390,1180])for(const cold of [false,true])
     if(cold){await p.click("#task-directory summary");await p.waitForSelector("#task-directory:not([open])");}
     assert.doesNotMatch(await p.textContent("#activity"),/tested Android|Check the release build|Team chats will appear/);
     clear.resolve({retired:[],items:[],threads:[]});
-    await p.waitForSelector("#conversations .empty");
+    await p.waitForSelector("#initiatives .empty");
     assert.deepEqual(await positions(),ready);
     assert.deepEqual(await footprint(),shape);
     assert.equal(reads.filter(op=>op==="briefing").length,2);
@@ -13747,44 +14007,49 @@ test("Work shell · a delayed viewer snapshot never exposes owner tools",async t
 
 test("Work shell · polling preserves the focused conversation when the list changes",async t=>{
   const {p,open,user,handlers}=await portal(t,{width:320});
+  await p.setViewportSize({width:320,height:480});
   Object.assign(user,{briefing:true,conversations:true});
   const first={thread:"dm:eng",title:"Release notes",preview:"Review",created_at:now-10};
   const next={thread:"dm:dev-1",title:"Design",preview:"Ready",created_at:now};
-  let threads=[first];
+  const filler=Array.from({length:4},(_,i)=>({thread:"group:"+(i+1),title:"Long conversation "+i,preview:"Review work",created_at:now-3-i}));
+  let threads=[...filler.slice(0,3),first,filler[3]];
   handlers.briefing=()=>({items:[],retired:[],threads});
-  await open("/#activity");
+  await open("/#activity");await enterHistory(p);await p.waitForSelector("#conversations button");
   const row=p.locator("#conversations button").filter({hasText:"Release notes"});
-  await row.focus();
+  await row.evaluate(el=>{el.scrollIntoView({block:"center"});el.focus({preventScroll:true});});
   const pos=()=>row.evaluate(el=>[document.activeElement===el,Math.round(el.getBoundingClientRect().top)]);
   const before=await pos();
   assert.equal(before[0],true);
-  threads=[next,first];
+  threads=[next,...filler.slice(0,3),first,filler[3]];
   await p.clock.fastForward(5200);
-  await p.waitForSelector("#conversations button:nth-child(2)");
+  await p.waitForSelector("#conversations button:nth-child(6)");
   const after=await pos();
   assert.equal(after[0],true);
   // Scroll offsets are quantized to device pixels; preserve the reading
   // position to within one rounded CSS pixel after the row moves.
   assert.ok(Math.abs(after[1]-before[1])<=1,JSON.stringify({before,after}));
+  assert.ok(await row.evaluate(el=>{const r=el.getBoundingClientRect(),d=document.getElementById("chat-history").getBoundingClientRect();return r.top>=d.top&&r.bottom<=d.bottom;}));
   assert.ok(!await p.isVisible('#activity[aria-busy=true]'));
 });
 
-test("Work shell · scrolling to Conversation history before initiatives arrive on a phone",async t=>{
-  const {p,open,user,handlers}=await portal(t,{width:390});
+test("Chats history · first signed list does not move the underlying Work page",async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width:390});
   Object.assign(user,{briefing:true,conversations:true});
-  const pending=Promise.withResolvers();
-  handlers.briefing=()=>pending.promise;
   await open();
-  await p.click("[data-view=activity]");await p.waitForSelector('#activity[aria-busy=true]');
-  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
-  const top=()=>p.locator("#briefing .chats h2").evaluate(el=>el.getBoundingClientRect().top);
-  const before=await top();
-  assert.ok(before>0&&before<760);
-  pending.resolve({retired:[],items:Array.from({length:6},(_,i)=>({category:"Decision",id:i+1,revision:5,
+  const origin=new URL(p.url()).hash;
+  const pending=Promise.withResolvers();handlers.briefing=()=>pending.promise;
+  await enterHistory(p);
+  const top=()=>p.locator("#work-history-title").evaluate(el=>el.getBoundingClientRect().top);
+  const before=await top();assert.ok(before>0&&before<760);
+  pending.resolve({retired:[],items:[{category:"Decision",id:1,revision:5,
     title:"Check the release build",question:"Can we release the build?",recommendation:"Wait for review.",
-    lead_id:"eng",updated_at:now,status:"needs_decision"})),threads:[{thread:"dm:eng",preview:"I tested Android",created_at:now-40}]});
+    lead_id:"eng",updated_at:now,status:"needs_decision"}],threads:[{thread:"dm:eng",preview:"I tested Android",created_at:now-40}]});
   await p.waitForSelector("#conversations button");
   assert.ok(Math.abs((await top())-before)<2);
+  assert.equal(new URL(p.url()).hash,origin);
+  assert.ok(await p.isVisible("#team"));
+  assert.equal(await p.locator("#activity #conversations").count(),0);
+  assert.deepEqual(posts,[]);
 });
 
 test("Chat opening · a verified return and warm switch need one session, then polling follows the new DM",async t=>{
@@ -13861,7 +14126,7 @@ for(const width of [320,390,1180])test("Settings · shared permission and resour
   handlers.snapshot=()=>({...snapshot(),members:[{...snapshot().members[0],independent:true}],cases:[],activity:[]});
   await open("/#settings");
   await p.waitForSelector("#permissions>summary");
-  const headings=await p.locator("#settings>details.panel:visible").evaluateAll(cards=>cards.map(card=>{
+  const headings=await p.locator("#access-resources>.settings-disclosure:visible").evaluateAll(cards=>cards.map(card=>{
     const summary=card.querySelector("summary"),style=getComputedStyle(summary);
     const {x,y,width,height}=summary.getBoundingClientRect();
     const first=document.createRange();
@@ -13872,8 +14137,13 @@ for(const width of [320,390,1180])test("Settings · shared permission and resour
       panel:card.getBoundingClientRect().height};
   }));
   assert.equal(headings.length,2);
-  assert.ok(headings[0].height>=44);
-  assert.deepEqual(headings[0],headings[1]);
+  assert.ok(headings.every(heading=>heading.height>=44));
+  // Optional metadata may wrap on a phone; the two disclosure titles
+  // retain the same inset, width, typography and touch target.
+  const {height:resourceHeight,panel:resourcePanel,...resource}=headings[0];
+  const {height:permissionHeight,panel:permissionPanel,...permission}=headings[1];
+  assert.deepEqual(resource,permission);
+  assert.equal(resourcePanel-resourceHeight,permissionPanel-permissionHeight);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(posts,[]);
 });
@@ -13935,7 +14205,7 @@ test("Slow reads · Work draws headings first and changes status at two seconds"
   await p.clock.fastForward(101);
   await p.waitForSelector("#sync .still-loading");
   assert.equal(await top(),initial);
-  result.resolve(briefing());await p.waitForSelector("#conversations button");
+  result.resolve(briefing());await p.waitForSelector("#activity:not([aria-busy])");
   assert.equal(await p.locator("#sync .still-loading").count(),0);
   assert.ok(Math.abs((await top())-initial)<3);
   assert.deepEqual(posts,[]);
@@ -13954,7 +14224,7 @@ test("Work opening · first view draws while a previous socket refresh is still 
     await p.click("[data-view=activity]");
     await p.waitForSelector("#initiatives .empty");
     assert.equal(requests("snapshot").length,1);
-    assert.ok(await p.isVisible("#conversations .empty"));
+    assert.equal(await p.locator("#activity #conversations").count(),0);
     assert.deepEqual(posts,[]);
   }finally{earlier.resolve(snapshot());}
 });
@@ -13969,7 +14239,7 @@ test("Work opening · failed reads replace progress with a retry, returning to c
   assert.equal(await p.locator("#sync .still-loading").count(),0);
   handlers.briefing=base;
   await p.click("#alert button");
-  await p.waitForSelector("#conversations button");
+  await p.waitForSelector("#activity:not([aria-busy])");
   assert.ok(await p.isHidden("#alert"));
   assert.equal(await p.locator("#activity[aria-busy]").count(),0);
 });
@@ -14121,7 +14391,7 @@ test("Slow reads · an inline file opens immediately after a dismissed request",
   assert.equal(await p.locator("#messages .still-loading").count(),0);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,390])for(const spot of ["history","initiative","top"])
+for(const width of [320,390])for(const spot of ["initiative","top"])
   test("Work scroll · keep the "+spot+" position with pending decisions at "+width,async t=>{
     const {p,open,user,handlers}=await portal(t,{width});
     await p.setViewportSize({width,height:width===320?568:844});
@@ -14132,14 +14402,14 @@ for(const width of [320,390])for(const spot of ["history","initiative","top"])
     await p.waitForSelector('#activity[aria-busy=true]');
     if(spot!=="top")await p.evaluate(offset=>scrollTo(0,document.documentElement.scrollHeight-innerHeight-offset),
       spot==="history"?60:180);
-    const anchor=p.locator(spot==="history"?"#briefing .chats h2":"#initiatives-title");
+    const anchor=p.locator("#initiatives-title");
     const y=()=>anchor.evaluate(el=>el.getBoundingClientRect().top);
     const before=await y();
     if(spot!=="top")assert.ok(await anchor.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight));
     pending.resolve({retired:[],items:Array.from({length:6},(_,i)=>({category:"Decision",id:i+1,revision:5,
       title:"Check the release build",question:"Can we release the build?",recommendation:"Wait for review.",
       lead_id:"eng",updated_at:now,status:"needs_decision"})),threads:[{thread:"dm:eng",preview:"Ready",created_at:now}]});
-    await p.waitForSelector("#conversations button");
+    await p.waitForSelector("#initiatives article");
     assert.ok(Math.abs(await y()-before)<2);
     if(spot==="top")assert.equal(await p.evaluate(()=>scrollY),0);
   });
@@ -14178,11 +14448,11 @@ for(const width of [320,1180])test("Work return · an interrupted briefing resum
   await p.waitForSelector("#messages [data-message='44']");
   handlers.briefing=board;
   await p.click("#close");
-  await p.waitForSelector("#conversations button[data-thread='group:99']");
+  await p.waitForSelector("#activity:not([aria-busy])");
   first.resolve({items:[],threads:[],retired:[]});
   await p.clock.fastForward(500);
   assert.equal(reads.filter(op=>op==="briefing").length,2);
-  assert.ok(await p.isVisible("#conversations button[data-thread='group:99']"));
+  assert.equal(await p.locator("#activity #conversations").count(),0);
   assert.equal(await p.locator("#activity[aria-busy]").count(),0);
   assert.ok(await p.isVisible("#open-knowledge"));
   assert.deepEqual(posts,[]);
@@ -14194,20 +14464,22 @@ for(const close of ["button","Escape"])test("Work return · follow the same row 
   const board={items:[],retired:[],threads:[{thread:"dm:eng",preview:"Original",created_at:now-1}]};
   handlers.briefing=()=>board;
   await pauseBeforeOpen(p,3);
-  await open("/#activity");await p.waitForSelector(row);
+  await open("/#activity");await enterHistory(p);await p.waitForSelector(row);
   const top=()=>p.locator("#task-directory").evaluate(el=>el.getBoundingClientRect().top+scrollY);
   const before=await top();
   await p.focus(row);await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
   board.threads.unshift({thread:"dm:coordinator",preview:"Just arrived",created_at:now});
-  await p.clock.fastForward(6000);
-  await p.waitForSelector("#conversations button:nth-child(2)",{state:"attached"});
+  const refreshed=Promise.withResolvers(),stamp=await p.textContent("#sync");
+  handlers.briefing=()=>{refreshed.resolve();return board;};
+  await p.clock.fastForward(6000);await refreshed.promise;
+  await p.waitForFunction(before=>document.getElementById("sync").textContent!==before,stamp);
   const count=reads.filter(op=>op==="briefing").length;
   if(close==="button")await p.click("#close");else await p.keyboard.press("Escape");
-  await p.waitForSelector("#detail",{state:"hidden"});
+  await p.waitForSelector("#chat-history[open] "+row+":focus");
   assert.ok(await p.locator(row).evaluate(el=>document.activeElement===el));
   assert.ok(await p.isVisible("#open-knowledge"));
   assert.equal(await top(),before);
-  assert.equal(reads.filter(op=>op==="briefing").length,count);
+  assert.equal(reads.filter(op=>op==="briefing").length,count+1);
   assert.deepEqual(posts,[]);
 });
 
@@ -14288,12 +14560,12 @@ test("Work return · keep the fallback filter and its focus outline onscreen aft
   threads.push({thread:"dm:eng",preview:"Earlier",created_at:now-6});
   handlers.briefing=()=>({retired:[],items:[],threads});
   await open("/#activity");
-  await p.locator('#conversations [data-thread="dm:eng"]').press("Enter");
+  await enterHistory(p);await p.locator('#conversations [data-thread="dm:eng"]').press("Enter");
   await p.waitForSelector("#messages article");
   threads.unshift({thread:"dm:coordinator",preview:"Just in",created_at:now});
   await p.clock.fastForward(5100);
-  await p.waitForSelector('#conversations [data-thread="dm:coordinator"]',{state:"attached"});
   await p.locator("#close").press("Enter");
+  await p.waitForSelector('#conversations [data-thread="dm:coordinator"]',{state:"attached"});
   const filter=p.locator("#chat-filter [aria-pressed=true]");
   await filter.waitFor();
   assert.ok(await filter.evaluate(el=>{
@@ -14367,7 +14639,7 @@ test("Work return · a focused conversation rolling off the page leaves focus on
   const threads=Array.from({length:6},(_,i)=>({thread:"group:"+(i+1),title:"Team "+i,created_at:now-i}));
   handlers.briefing=()=>({retired:[],items:[],threads});
   await open("/#activity");
-  await p.locator('#conversations [data-thread="group:6"]').focus();
+  await enterHistory(p);await p.locator('#conversations [data-thread="group:6"]').focus();
   threads.unshift({thread:"dm:coordinator",preview:"New",created_at:now});
   await p.clock.fastForward(5100);
   await p.waitForSelector("#chat-filter [aria-pressed=true]:focus");
@@ -14420,6 +14692,7 @@ test("Owner composer · a lost receipt is visible in a long Team directory witho
   await open();await p.click("#ask-aster");await p.fill("#draft","First");
   await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Sending')");
   p.once("dialog",d=>d.accept());await p.click("#close");
+  await p.click("#team-people");
   const button=p.locator('#people button[data-member="staff-38"]');
   await button.click();await p.waitForSelector("#messages:has-text('Hello from staff-38')");
   gate.resolve("drop");await p.waitForSelector("#post:enabled");
@@ -14591,7 +14864,7 @@ test("Delivery notices · keyboard dismissal reveals the next warning on a short
     roster.push({id:name.split(" ")[0].toLowerCase(),name,manager_id:"eng",sector:"engineering",role:"Developer",working:false});
   handlers.conversations=()=>({channels:[],recent:[]});
   const chat=id=>p.tap('#people [data-member="'+id+'"]');
-  await open();await chat("alba");
+  await open();await p.click("#team-people");await chat("alba");
   for(const next of ["sam","alexandria","omar"]){
     const reply=Promise.withResolvers(),started=Promise.withResolvers();
     handlers.message=()=>{started.resolve();return reply.promise;};
@@ -15715,7 +15988,7 @@ for(const size of [100,301])for(const width of [320,1180])test("Team projection 
   const child=roster.find(p=>p.id==="lead-0-0");
   child.activity_status={source:"reported",state:"working",at:now,expires:now+20};
   const started=performance.now();
-  await open();await p.waitForSelector("#people [data-member="+roster.at(-1).id+"]");
+  await open();await p.click("#team-people");await p.waitForSelector("#people [data-member="+roster.at(-1).id+"]");
   const openMs=performance.now()-started;
   await p.locator('#filters [data-group=""]').focus();
   await p.evaluate(()=>{
@@ -15755,13 +16028,14 @@ for(const size of [100,301])for(const width of [320,1180])test("Team projection 
   await p.clock.fastForward(5200);
   await p.waitForFunction(n=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==n,nextStamp);
   assert.deepEqual(await p.evaluate(()=>probe),{added:0,removed:0});
+  await p.click("#team-hierarchy");
   await p.click('#branches [data-report-branch="lead-0"]');
   await p.waitForSelector("#branches [data-member=lead-0-0] .time:text-is('Working (reported)')");
   await p.locator('#filters [data-group=""]').focus();
   // The timer expiry is part of visible state; it cannot silently retain working.
   handlers.snapshot=()=>({now:now+140,enabled:false,version:7,usage:{calls:2,budget:0},members:roster,activity:[],cases:[],projects:[]});
   await p.clock.fastForward(5200);
-  await p.waitForSelector("#people [data-member=lead-0] .time:text-is('Activity unknown')");
+  await p.waitForSelector("#branches [data-member=lead-0] .time:text-is('Activity unknown')");
   assert.ok(await p.locator('#filters [data-group=""]').evaluate(el=>document.activeElement===el));
 });
 
@@ -15808,7 +16082,7 @@ for(const width of [320,1180])test("Work controls · current authorized conversa
   handlers.worklog=(...args)=>({...base(...args),links:{items:[entry]}});
   handlers.conversation=thread=>({thread,items:[entry]});
   handlers.messages=(member,b)=>({member,items:b?[entry]:[],before:b?null:60});
-  await start();if(width<500)await p.click("#rail-tasks");
+  await start();await p.click("#rail-tasks");
   await p.click("#rail-board .task-card");await p.click("#rail-board .task-conversation");
   const action=p.locator("#rail-board .task-open");
   await action.focus();
@@ -15956,7 +16230,7 @@ for(const width of [320,1180])test("Historical recording receipt · invalid timi
       media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
         {actor:"eng",state:"sampled",duration:"unknown",samples:[{frames:null,count:1,audio_start:"missing"},{frames:[.125,.25],count:2,audio_start:"missing"}],cleanup:"unknown"},
         {actor:"dev-1",state:"audio_sent"}]}]}]});
-  await open("/#activity");await p.click("#conversations button");
+  await open("/#activity");await enterHistory(p);await p.click("#conversations button");
   const analysis=p.locator(".analysis");await analysis.waitFor();await analysis.locator("summary").click();
   const copy=await analysis.innerText();assert.match(copy,/Sam.*Samples returned/);assert.match(copy,/Recorded timing details unavailable/);assert.match(copy,/Frames at 0.125s, 0.25s/);
   assert.match(copy,/Deletion status unknown/);assert.match(copy,/Alex Reed.*Audio sent inline/);
@@ -16000,7 +16274,7 @@ for(const width of [320,1180])test("Historical recording receipt · mixed timest
           {frames:[.75,-1],audio_start:null},{frames:[.9],count:0},{frames:[]},{frames:null,count:2}],cleanup:"unknown"},
         {actor:"dev-1",state:"sampled",duration:0,has_audio:false,samples:[{frames:[0,.1],count:2},
           {frames:[],count:0}],cleanup:"removed"}]}]}]});
-  await open("/#activity");await p.click("#conversations button");
+  await open("/#activity");await enterHistory(p);await p.click("#conversations button");
   const analysis=p.locator(".analysis");await analysis.waitFor();await analysis.locator("summary").click();
   const rows=analysis.locator("p");assert.equal(await rows.count(),2);
   const mixed=await rows.first().innerText(),valid=await rows.nth(1).innerText();
@@ -16049,11 +16323,11 @@ for(const width of [320,1180])test("Storyboard keyboard preview, retry and moved
   // A new explicit preview request may finish after the reader moves on.
   const request=new Promise(resolve=>{ready=resolve;});
   await p.keyboard.press("Enter");await request;
-  await p.focus("#workspace-work");
+  await p.focus("#work-back");
   complete({status:503,error:"Temporarily unavailable"});
   await p.getByText("Temporarily unavailable",{exact:true}).waitFor();
   await p.waitForSelector(".storyboard button:enabled");
-  assert.ok(await p.locator("#workspace-work").evaluate(el=>document.activeElement===el));
+  assert.ok(await p.locator("#work-back").evaluate(el=>document.activeElement===el));
   assert.deepEqual(posts.map(r=>r.body.action),["export","export","export"]);
 });
 
@@ -16133,4 +16407,256 @@ for(const width of [320,1320])for(const focus of ["detail","back","close"])test(
     await p.click("#knowledge-close");
   }
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Shared goal · current saved goal visible in Team and Work without another read at "+width,async t=>{
+  const {p,open,handlers,config,user,posts,reads}=await portal(t,{width});
+  const goal="Coordinate a release and publish reproducible test evidence. ".repeat(4).trim();
+  Object.assign(config,independentConfig,{founder_pending:false,goal,shared_work:{enabled:true,goal}});
+  user.briefing=true;user.conversations=true;
+  const snap=handlers.snapshot();snap.members.forEach(m=>m.independent=true);
+  handlers.snapshot=()=>({...snap,shared_work:{enabled:true,goal,revision:3},founder_pending:false});
+  hostingFixture(handlers);
+  handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+    access:{...accessView,explicit:true,enabled:true,goal}});
+  handlers.briefing=()=>({retired:[],items:[],threads:[]});
+  await open();await p.waitForSelector("#workspace-goal:visible");
+  const summary=p.locator("#workspace-goal"),text=p.locator("#workspace-goal-text");
+  assert.equal(await text.textContent(),goal);
+  assert.ok(await summary.evaluate(el=>{const line=el.querySelector("p");return line.clientHeight<=2*parseFloat(getComputedStyle(line).lineHeight)+1&&document.documentElement.scrollWidth<=innerWidth;}));
+  await p.click("#workspace-work");await p.waitForSelector("#activity:visible");
+  assert.ok(await summary.isVisible());assert.equal(await text.textContent(),goal);
+  assert.ok(!reads.includes("settings")&&!reads.includes("assembly"));
+  await p.click("#workspace-goal-link");await p.waitForSelector("#shared-goal:visible");
+  assert.equal(await p.inputValue("#shared-goal"),goal);
+  assert.ok(await summary.isHidden());
+  await p.goBack();await p.waitForSelector("#activity:visible");await summary.waitFor();
+  await p.click("#work-back");await p.waitForSelector("#team-sharing:visible");
+  const nextGoal="Review the next release.";
+  handlers.snapshot=()=>({...snap,shared_work:{enabled:false,goal:nextGoal,revision:4},founder_pending:false});
+  await p.clock.fastForward(16000);await p.waitForSelector("#work-paused:visible");
+  assert.equal(await text.textContent(),nextGoal);
+  assert.match(await p.locator("#work-paused").innerText(),/Agents can still exchange messages/);
+  assert.ok(await p.isHidden("#workspace-goal-link"));
+  assert.ok(await summary.evaluate(el=>{const a=el.getBoundingClientRect(),b=document.querySelector("#work-paused").getBoundingClientRect();return a.top>=b.bottom||b.top>=a.bottom;}));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Shared goal · role guard does not display or retain owner goal at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{role:"viewer",width});
+  const next=handlers.snapshot();next.members.forEach(m=>m.independent=true);
+  handlers.snapshot=()=>({...next,shared_work:{enabled:true,goal:"Owner-only saved direction",revision:4}});
+  await open();await p.waitForSelector("#team:visible");
+  assert.ok(await p.isHidden("#workspace-goal"));
+  assert.equal(await p.textContent("#workspace-goal-text"),"");assert.ok(await p.isHidden("#work-paused"));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,390,1180])test("Workspace hierarchy · Team and Work share the compact header and reachable controls at "+width,async t=>{
+  const {p,open,handlers,config,user,posts}=await portal(t,{width});
+  const goal="Coordinate release evidence and improve developer onboarding.";
+  Object.assign(config,independentConfig,{founder_pending:false,shared_work:{enabled:true,goal}});
+  user.briefing=true;user.conversations=true;
+  const snap=handlers.snapshot();snap.members.forEach(m=>m.independent=true);
+  handlers.snapshot=()=>({...snap,shared_work:{enabled:true,goal,revision:3},founder_pending:false});
+  hostingFixture(handlers);handlers.briefing=()=>({retired:[],items:[],threads:[]});
+  const geometry=()=>p.evaluate(()=>{
+    const rect=s=>document.querySelector(s).getBoundingClientRect();
+    return {heading:getComputedStyle(document.querySelector("#heading")).fontSize,
+      intro:rect(".intro").height,stats:rect(".stats").top,goal:rect("#workspace-goal").top,
+      width:innerWidth,documentWidth:document.documentElement.scrollWidth,
+      work:rect("#workspace-work").height,back:rect("#work-back").height,link:rect("#workspace-goal-link").height,
+      ask:rect("#ask-aster").height,settings:rect("#team-sharing").height,
+      knowledge:rect("#open-knowledge").top,team:rect("#team").top};
+  });
+  await open();await p.waitForSelector("#workspace-goal:visible");
+  const team=await geometry();await p.click("#workspace-work");await p.waitForSelector("#task-directory:visible");
+  const work=await geometry();
+  assert.equal(work.heading,team.heading);assert.ok(Math.abs(work.intro-team.intro)<1);
+  assert.ok(Math.abs(work.stats-team.stats)<1&&Math.abs(work.goal-team.goal)<1);
+  assert.ok(Math.abs(work.knowledge-team.team)<1);
+  assert.equal(team.documentWidth,width);assert.equal(work.documentWidth,width);
+  if(width<500)for(const n of [team.work,team.link,team.ask,team.settings,work.back,work.link])assert.ok(n>=44,n);
+  await p.click("#work-back");await p.waitForSelector("#team:visible");assert.equal(await p.innerText("#heading"),"The team");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("History modal · failed read retry and keyboard pager preserve focus at "+width,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  user.briefing=true;
+  let fail=true,gate;
+  handlers.briefing=(_,before,job,q)=>fail?{status:503,error:"Temporarily unavailable"}:gate?.promise||({
+    retired:[],items:[],more_threads:!q.has("page"),
+    threads:[{thread:"dm:eng",preview:"Page "+(q.get("page")||1),created_at:now}]});
+  await open();await enterHistory(p);
+  await p.waitForSelector("#history-retry");
+  assert.match(await p.innerText("#conversations"),/couldn’t be loaded/);
+  fail=false;
+  await p.locator("#history-retry").press("Enter");
+  await p.waitForSelector("#conversations [data-thread='dm:eng']:focus");
+  gate=Promise.withResolvers();
+  await p.locator("#chat-more").press("Enter");
+  try{
+    await p.waitForSelector("#work-history-title:focus");
+    assert.ok(await p.locator("#work-history-title").evaluate(e=>e.getBoundingClientRect().top>=0));
+    gate.resolve({retired:[],items:[],more_threads:false,threads:[{thread:"dm:eng",preview:"Page 2",created_at:now}]});
+    await p.waitForSelector("#conversations [data-thread='dm:eng']:focus");
+    assert.match(await p.innerText("#conversations"),/Page 2/);
+  }finally{gate.resolve({retired:[],items:[],threads:[]});}
+  gate=null;
+  await p.locator("#chat-back").press("Enter");
+  await p.waitForSelector("#conversations [data-thread='dm:eng']:focus");
+  assert.match(await p.innerText("#conversations"),/Page 1/);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("History modal · delayed return respects deliberate newer filter focus at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  await pauseBeforeOpen(p,2);
+  const rows={retired:[],items:[],threads:[{thread:"dm:eng",preview:"Earlier",created_at:now}]};
+  handlers.briefing=()=>rows;
+  await open();await enterHistory(p);
+  await p.locator('#conversations [data-thread="dm:eng"]').press("Enter");
+  await p.waitForSelector("#messages article");
+  const gate=Promise.withResolvers();handlers.briefing=()=>gate.promise;
+  try{
+    await p.locator("#close").press("Enter");
+    await p.waitForSelector("#history-close:focus");
+    await p.locator('#chat-filter [data-kind="dm"]').focus();
+    gate.resolve(rows);
+    await p.waitForSelector("#conversations [data-thread='dm:eng']");
+    assert.ok(await p.locator('#chat-filter [data-kind="dm"]').evaluate(e=>document.activeElement===e));
+    assert.deepEqual(posts,[]);
+  }finally{gate.resolve(rows);}
+});
+
+for(const width of [320,1180])test("History modal · disappearing filter returns focus to selected filter at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  await pauseBeforeOpen(p,2);
+  const rows={retired:[],items:[],stale_groups:1,more_threads:true,
+    threads:[{thread:"dm:eng",preview:"Earlier",created_at:now}]};
+  handlers.briefing=()=>rows;
+  await open();await enterHistory(p);
+  await p.waitForSelector("#stale-filter:visible");
+  const direct=p.locator('#chat-filter [data-kind="dm"]');
+  const all=p.locator('#chat-filter [data-kind=""]');
+  const stale=p.locator("#stale-filter");
+  // Each remote filter change has a current response pending. A reader may
+  // focus a still-visible filter while waiting, without selecting it.
+  for(const preserve of [false,true]){
+    const gate=Promise.withResolvers();handlers.briefing=()=>gate.promise;
+    try{
+      await direct.press("Enter");
+      await p.waitForSelector('#chat-filter [data-kind="dm"][aria-pressed="true"]');
+      await (preserve?all:stale).focus();
+      gate.resolve({...rows,stale_groups:0});
+      await p.waitForSelector("#stale-filter",{state:"hidden"});
+      assert.ok(await (preserve?all:direct).evaluate(e=>document.activeElement===e));
+      handlers.briefing=()=>rows;
+      await all.press("Enter");
+      await p.waitForSelector("#stale-filter:visible");
+    }finally{gate.resolve(rows);}
+  }
+  assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,240],[568,300],[320,760],[1180,760]])test("History modal · failed page reveals only the owned retry at "+width+"x"+height,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});user.briefing=true;
+  const response=(page=1)=>({retired:[],items:[],more_threads:page===1,
+    threads:[{thread:"dm:eng",preview:"Page "+page,created_at:now}]});
+  let gate;
+  handlers.briefing=(_,before,job,q)=>gate?.promise||response(Number(q.get("page")||1));
+  await open();await enterHistory(p);
+  for(const moved of [false,true]){
+    await p.waitForSelector("#chat-more:visible");
+    gate=Promise.withResolvers();
+    try{
+      await p.locator("#chat-more").press("Enter");
+      await p.waitForSelector("#work-history-title:focus");
+      if(moved){
+        await p.locator("#history-close").focus();
+        await p.locator("#chat-history").evaluate(el=>el.scrollTop=0);
+      }
+      gate.resolve({status:503,error:"Temporarily unavailable"});
+      const retry=p.locator("#history-retry");
+      await retry.waitFor();
+      if(moved){
+        assert.ok(await p.locator("#history-close").evaluate(el=>document.activeElement===el));
+        assert.equal(await p.locator("#chat-history").evaluate(el=>el.scrollTop),0);
+      }else{
+        assert.ok(await retry.evaluate(el=>{
+          const d=document.querySelector("#chat-history").getBoundingClientRect(),r=el.getBoundingClientRect();
+          return document.activeElement===el&&r.top>=d.top&&r.bottom<=d.bottom&&
+            el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        }),JSON.stringify({retry:await retry.boundingBox(),dialog:await p.locator("#chat-history").boundingBox()}));
+      }
+    }finally{gate.resolve(response(2));}
+    gate=null;
+    await p.locator("#history-retry").press("Enter");
+    await p.waitForSelector("#conversations:has-text('Page 2')");
+    await p.locator("#chat-back").press("Enter");
+    await p.waitForSelector("#conversations:has-text('Page 1')");
+  }
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("History return · moving away and back releases the pending focus at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  await pauseBeforeOpen(p,2);
+  const rows={retired:[],items:[],threads:[{thread:"dm:eng",preview:"Earlier",created_at:now}]};
+  handlers.briefing=()=>rows;
+  await open();await enterHistory(p);
+  await p.locator('#conversations [data-thread="dm:eng"]').press("Enter");
+  await p.waitForSelector("#messages article");
+  const gate=Promise.withResolvers();handlers.briefing=()=>gate.promise;
+  try{
+    await p.locator("#close").press("Enter");
+    await p.waitForSelector("#history-close:focus");
+    await p.locator('#chat-filter [data-kind=""]').focus();
+    await p.locator("#history-close").focus();
+    gate.resolve(rows);
+    await p.waitForSelector("#conversations [data-thread='dm:eng']");
+    assert.ok(await p.locator("#history-close").evaluate(el=>document.activeElement===el));
+    assert.deepEqual(posts,[]);
+  }finally{gate.resolve(rows);}
+});
+
+for(const width of [320,1180])for(const clipped of [true,false])test("History passive filter removal · preserves "+(clipped?"clipped":"offscreen")+" focus viewport at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  await p.setViewportSize({width,height:480});await pauseBeforeOpen(p,2);
+  const data={retired:[],items:[],stale_groups:1,threads:Array.from({length:6},(_,i)=>({
+    thread:"group:"+(i+1),title:"Discussion "+i,preview:"Long current conversation ".repeat(12),created_at:now-i}))};
+  handlers.briefing=()=>data;
+  await open();await enterHistory(p);
+  const stale=p.locator("#stale-filter");await stale.waitFor();
+  await stale.focus();
+  const before=await stale.evaluate((el,clipped)=>{
+    const box=document.querySelector("#chat-history");
+    box.scrollTop+=el.getBoundingClientRect().top-box.getBoundingClientRect().top+(clipped?8:el.offsetHeight+12);
+    const r=el.getBoundingClientRect(),d=box.getBoundingClientRect();
+    return {scroll:box.scrollTop,top:r.top,bottom:r.bottom,dialogTop:d.top};
+  },clipped);
+  assert.ok(before.top<before.dialogTop&&(clipped?before.bottom>before.dialogTop:before.bottom<before.dialogTop),JSON.stringify(before));
+  data.stale_groups=0;
+  await p.clock.fastForward(15100);
+  await stale.waitFor({state:"hidden"});
+  const all=p.locator('#chat-filter [data-kind=""]');
+  assert.ok(await all.evaluate(el=>document.activeElement===el));
+  const after=await p.locator("#chat-history").evaluate(el=>el.scrollTop);
+  assert.ok(Math.abs(after-before.scroll)<=1,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Workspace history · Back and Forward retain a safe visible Team or Work launcher at "+width,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});
+  user.briefing=true;handlers.briefing=()=>({retired:[],items:[],threads:[]});
+  await open("/#team");
+  await p.locator("#workspace-work").press("Enter");
+  await p.waitForSelector("#work-back:focus");
+  await p.goBack();await p.waitForSelector("#team:visible");
+  assert.ok(await p.locator("#workspace-work").evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+  await p.goForward();await p.waitForSelector("#activity:visible");
+  assert.ok(await p.locator("#work-back").evaluate(el=>document.activeElement===el&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+  assert.deepEqual(posts,[]);
 });

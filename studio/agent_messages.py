@@ -42,11 +42,9 @@ def poll(agent, transport, *, groups_after=None, media_previews=None, observe=Fa
 def _remember(db, reference, messages):
     db.execute("""CREATE TABLE IF NOT EXISTS arrival_incoming(
         reference TEXT, event INTEGER, source TEXT NOT NULL, started TEXT,
+        revised INTEGER NOT NULL DEFAULT 1, reply_style TEXT,
         PRIMARY KEY(reference,event))""")
-    # A draft addressed by event alone is ambiguous after any source change.
-    # Older inboxes did not keep that history. Require a reviewed version there too.
-    if not any(c[1] == "revised" for c in db.execute("PRAGMA table_info(arrival_incoming)")):
-        db.execute("ALTER TABLE arrival_incoming ADD COLUMN revised INTEGER NOT NULL DEFAULT 1")
+    # A changed source permanently requires an explicitly reviewed reply.
     db.executemany("""INSERT INTO arrival_incoming(reference,event,source,revised) VALUES(?,?,?,0)
         ON CONFLICT(reference,event) DO UPDATE SET source=excluded.source,revised=1
         WHERE source!=excluded.source""",
@@ -63,7 +61,7 @@ def deliver(agent, event, body, transport, *, source=None, supersedes=None, deli
         if not row:
             raise ValueError("Check current messages before replying.")
         if source is None:
-            if ("revised" not in row.keys() or row["revised"] or db.execute(
+            if (row["revised"] or db.execute(
                     "SELECT 1 FROM arrival_incoming WHERE event=? AND reference<>?",
                     (event, row["reference"])).fetchone()):
                 raise ValueError("Review this message again and include its source when replying.")

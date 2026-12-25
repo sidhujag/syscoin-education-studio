@@ -1,11 +1,11 @@
 """Verified inbox persistence is tied to its signed response transaction."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_messages, cloud_assembly, org_store, organization, sdk
+from studio import agent_arrival, agent_arrival_mail, agent_memory, agent_messages, cloud_assembly, org_store, organization, sdk
 from studio.agent import Agent
 from tests.peer_workspace import PeerWorkspace, peer_workspace
 
@@ -115,6 +115,58 @@ class InboxAtomic:
             with agent.store() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM arrival_incoming").fetchone()[0],1)
                 self.assertEqual(db.execute("SELECT count(*) FROM arrival_observations WHERE pending=1").fetchone()[0],1)
+
+    def test_current_inbox_schema_needs_no_migration_reads_on_warm_or_fresh_capture(self):
+        with peer_workspace(postgres=self.postgres) as team:
+            agent = team.agents[0]
+            event = dm(team, team.members[0], "Current signed question")
+
+            def capture(agent, *, select=True):
+                queries = []
+                original = agent.store
+
+                @contextmanager
+                def traced(*args, **kwargs):
+                    with original(*args, **kwargs) as db:
+                        db.set_trace_callback(queries.append)
+                        try:
+                            yield db
+                        finally:
+                            db.set_trace_callback(None)
+
+                with patch.object(agent, "store", traced):
+                    inbox = agent_messages.poll(agent, team.transport, observe=True)["result"]
+                    message = inbox["messages"][0]
+                    self.assertEqual(message["id"], event)
+                    with agent.store(write=True) as db:
+                        reference = db.execute("SELECT reference FROM arrival_link").fetchone()[0]
+                        if select:
+                            chosen, *_ = agent_arrival_mail._next(db, reference, inbox["messages"],
+                                False, {"state": "idle"}, None)
+                            self.assertEqual(chosen, message)
+                        row = db.execute("SELECT source,started,revised,reply_style FROM arrival_incoming WHERE event=?",
+                                         (event,)).fetchone()
+                        self.assertEqual(row["reply_style"], agent_memory.room_stamp(db, message))
+                self.assertEqual([sql for sql in queries if "PRAGMA table_info(arrival_incoming)" in sql
+                                  or "ALTER TABLE arrival_incoming" in sql], [])
+                return message, tuple(row)
+
+            old, first = capture(agent)
+            self.assertEqual(first[:3], (old["source"], old["source"], 0))
+            agent = Agent(agent.path)
+            self.assertEqual(capture(agent), (old, first))
+            team.share(False)
+            new, revised = capture(Agent(agent.path), select=False)
+            self.assertNotEqual(new["source"], old["source"])
+            self.assertEqual(revised[:3], (new["source"], old["source"], 1))
+            with self.assertRaises(ValueError):
+                agent_messages.deliver(agent, event, "Unreviewed", team.transport)
+            with self.assertRaises(ValueError):
+                agent_messages.deliver(agent, event, "Stale", team.transport, source=old["source"])
+            receipt = agent_messages.deliver(agent, event, "Reviewed", team.transport, source=new["source"])
+            self.assertEqual(receipt["result"]["state"], "delivered")
+            self.assertEqual(agent_messages.deliver(agent, event, "Reviewed", team.transport,
+                source=new["source"])["result"], receipt["result"])
 
     def test_older_inbox_return_cannot_overwrite_newer_exact_source(self):
         with peer_workspace(postgres=self.postgres) as team:

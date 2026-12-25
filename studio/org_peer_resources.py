@@ -240,7 +240,7 @@ def overview(db, actor, now, *, before=0):
     if not seats.installed(db,"org_peer_use") or not (view:=_reviewer(db,now,actor)):
         return dict(events=[],before=0)
     entries,active=[],{}
-    where, args = "(?=0 OR id<?)", [before,before]
+    where, args = ("id<?", [before]) if before else ("1", [])
     if not view.owner:
         # The original supervisor receipt is an exact lower bound; retain
         # the current reporting-line check before exposing any row.

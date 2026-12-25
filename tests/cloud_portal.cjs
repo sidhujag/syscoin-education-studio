@@ -28025,3 +28025,32 @@ for(const width of [320,1180])for(const mode of ["keyboard closed","pointer open
  assert.equal(count("worklog"),taskReads+(after.taskOpen?1:0));
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["wheel edge","wheel return","raw edge","raw return","resize stationary","resize wheel"])test("Peer work held reader · "+mode+" "+width,async t=>{
+ const {p,handlers,earlier,panel,refresh,posts,reads}=await ordinaryPeerFixture(t,width);await p.setViewportSize({width,height:340});
+ const older=p.locator("#peer-older"),status=p.locator("#peer-status");
+ await older.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve(earlier));handlers.peers=()=>{started.resolve();return pending.promise;};
+ const count=reads.filter(op=>op==="peers").length;
+ await p.keyboard.press("Enter");await started.promise;
+ const geo=()=>p.evaluate(()=>{const el=document.activeElement,r=el.getBoundingClientRect();return {id:el.id,y:scrollY,top:r.top,bottom:r.bottom,full:r.top>=0&&r.bottom<=innerHeight};});
+ const before=await geo();assert.ok(before.id==="peer-status"&&before.full,JSON.stringify(before));
+ if(mode.startsWith("resize")){await p.setViewportSize({width:width===320?568:320,height:300});await p.waitForTimeout(160);}
+ const parked=await geo();assert.ok(parked.id==="peer-status"&&parked.full,JSON.stringify(parked));
+ if(mode!=="resize stationary"){
+   const height=mode.startsWith("resize")?300:340,delta=-Math.floor(height-parked.bottom-3);assert.ok(delta<-8,JSON.stringify({parked,delta}));
+   if(mode.startsWith("raw"))await p.evaluate(delta=>scrollBy(0,delta),delta);
+   else{await p.mouse.move(5,160);await p.mouse.wheel(0,delta);}
+   await p.waitForFunction(y=>scrollY<y,parked.y);await p.waitForTimeout(180);
+   if(mode.endsWith("return")){
+     const reverse=parked.y-await p.evaluate(()=>scrollY);
+     if(mode.startsWith("raw"))await p.evaluate(reverse=>scrollBy(0,reverse),reverse);else await p.mouse.wheel(0,reverse);
+     await p.waitForFunction(y=>scrollY===y,parked.y);await p.waitForTimeout(180);
+   }
+ }
+ const chosen=await geo();assert.ok(chosen.id==="peer-status"&&chosen.full,JSON.stringify({before,parked,chosen}));
+ await p.evaluate(()=>{window.peerReveals=[];const old=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest("#peers"))peerReveals.push(this.id);return old.apply(this,args);};});
+ pending.resolve(earlier);await panel.getByText("Older ordinary note",{exact:true}).waitFor();await p.waitForSelector("#peer-refresh:enabled");
+ const after=await geo(),reveals=await p.evaluate(()=>peerReveals);console.log("PEER_SMALL_MOTION",JSON.stringify({width,mode,before,parked,chosen,after,reveals}));
+ assert.equal(after.id,"peer-refresh");if(mode==="resize stationary")assert.ok(after.full);else{assert.deepEqual(reveals,[]);assert.equal(after.y,chosen.y);}assert.equal(reads.filter(op=>op==="peers").length,count+1);assert.deepEqual(posts,[]);
+});

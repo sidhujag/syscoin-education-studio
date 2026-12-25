@@ -3663,6 +3663,50 @@ for(const width of [320,1180])test("Pass31 passive Settings · equivalent aggreg
   assert.deepEqual(posts,[]);
 });
 
+// Email guidance is static, unlike the current connector status. Reading
+// and selecting its text must not be disturbed by a Settings refresh.
+for(const width of [320,1180])for(const mode of ["unchanged","failed recovery"])test("Studio services · static Email guidance preserves selection "+mode+" at "+width,async t=>{
+ const {p,open,config,handlers,posts,reads}=await portal(t,{width});
+ await open("/#settings");await p.setViewportSize({width,height:440});
+ const guide=p.locator("#mail-health"),copy="Mailboxes are managed privately by each agent.";
+ await guide.waitFor();await guide.scrollIntoViewIfNeeded();
+ assert.equal(await guide.textContent(),copy);
+ const span=await guide.evaluate(el=>{
+   const range=document.createRange();range.setStart(el.firstChild,0);range.setEnd(el.firstChild,9);
+   const box=range.getBoundingClientRect();return {left:box.left,right:box.right,y:box.top+box.height/2};
+ });
+ // Genuine mouse drag selects the first word on both responsive layouts.
+ await p.mouse.move(span.left+.1,span.y);await p.mouse.down();await p.mouse.move(span.right-.1,span.y,{steps:8});await p.mouse.up();
+ const selected=await guide.evaluate(el=>{
+   window.staticMailNode=el.firstChild;window.staticMailChanges=0;
+   new MutationObserver(entries=>window.staticMailChanges+=entries.length).observe(el,{childList:true});
+   return {text:getSelection().toString(),focus:document.activeElement.id||document.activeElement.tagName};
+ });
+ assert.equal(selected.text,"Mailboxes");
+ const pulse=async(failed=false)=>{
+   const count=reads.filter(op=>op==="settings").length;
+   const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="settings");
+   await p.clock.fastForward(5100);await (await response).finished();
+   if(failed)await p.waitForFunction(()=>!document.getElementById("settings").dataset.ready);
+   else await p.waitForSelector('#settings[data-ready="true"]');
+   assert.equal(reads.filter(op=>op==="settings").length,count+1);
+   assert.equal(await guide.textContent(),copy);
+   return guide.evaluate(el=>({same:el.firstChild===window.staticMailNode,changes:window.staticMailChanges,text:getSelection().toString(),focus:document.activeElement.id||document.activeElement.tagName}));
+ };
+ if(mode==="failed recovery")handlers.settings=()=>({status:503,error:"Synthetic Settings unavailable."});
+ else config.last_seen=now-5;
+ const after=await pulse(mode==="failed recovery");
+ console.log("P58_STATIC_MAIL",JSON.stringify({width,mode,selected,after}));
+ assert.deepEqual(after,{same:true,changes:0,...selected});
+ if(mode==="failed recovery"){
+   assert.doesNotMatch(await p.textContent("#heartbeat"),/Studio service online|last heartbeat/i);
+   handlers.settings=()=>config;
+ }else config.last_seen=now-2;
+ assert.deepEqual(await pulse(),{same:true,changes:0,...selected});
+ assert.match(await p.textContent("#heartbeat"),/Studio service online/);
+ assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Studio services · failed read clears previous attachment usage at "+width,async t=>{
   const {p,open,config,handlers,posts}=await portal(t,{width});
   config.media={bytes:2*1048576,limit:10*1048576};

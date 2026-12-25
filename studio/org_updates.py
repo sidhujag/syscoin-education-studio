@@ -287,7 +287,7 @@ def _contact_changes(db, changed, placed):
         return
     roster,readers,siblings,head=mail._contact_roster(db)
     scope=org_peer_access.Scope(db,0,None,owner=True)
-    grants={actor:scope.seat(actor).grant for actor in org_coord_events.placements(db,roster,scope)}
+    grants={actor:scope.seat(actor).grant for actor in org_coord_events.placements(db,roster,scope,capture=True)}
     old={key:row for key,row in roster.items() if key not in changed}
     seen=set()
     for actor,prior in db.execute("""SELECT ref,prior FROM temp.studio_changes
@@ -478,6 +478,12 @@ def collect(db, watched):
                 for actor in org_coord_events.recipients(db,now,event,placed):
                     add(actor,"chat")
     if not sharing["enabled"]:
+        # Explicitly placed colleagues can still converse while shared work
+        # is paused. Refresh the same current contact directory without
+        # scheduling a work-capable turn or authorizing any new operation.
+        if sharing["explicit"] and changes["members"]:
+            for actor in _contact_changes(db,changes["members"],placed):
+                add(actor,"chat")
         return owner, members
 
     if "shared_work" in changes or ("control" in changes and not sharing["explicit"]):

@@ -922,3 +922,114 @@ class OversightUpdates(TestCase):
                     self.assertTrue(records(supervisor.sync())[key]["oversight"])
                 self.assertNotIn(key,records(other.sync()))
                 self.assertNotIn(key,records(a.sync()))
+
+
+class PausedContactUpdates(TestCase):
+    def _check(self, postgres=False):
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+        from studio import (agent_anam_provision, agent_chat, agent_host,
+                            agent_initiative, agent_models, agent_online, agent_placement,
+                            agent_peer_work, org_arrivals)
+        from studio.agent import Agent
+        from tests.test_agent_arrival import PROFILE
+        from tests.test_peer_exact_branch import ExactBranch
+        t=ExactBranch.fixture(self,postgres)
+        p=t.p
+        if not postgres:
+            pool=_Pool(workspace_image=p.path.read_bytes())
+            self.addCleanup(pool.db.close)
+            p.path=p.service.swarm.db_path=_Workspace(pool)
+        # A separate signed listener with a real local worker origin. Its
+        # transport stays entirely inside the disposable fixture.
+        def send(packet):
+            return p.exchange(packet)
+        send.studio_origin="https://studio.example.invalid:443"
+        with p.db() as db:
+            token=org_arrivals.invite(db,p.now,batch=p.batch)
+        listener=Agent.create(p.root/"listener","Listener")
+        self.assertEqual(agent_arrival.join(listener,token,dict(PROFILE,name="Listener"),send)["state"],"submitted")
+        chart=t.aster.placements()
+        plan=current(chart["packet"])
+        candidate=next(row["application"] for row in chart["packet"]["applications"] if row["name"]=="Listener")
+        t.aster.place(chart,dict(partial=True,placements=[place(candidate,plan["Cam"]["application"],"community",role="Researcher")]),operation="place-listener")
+        listener_id=agent_arrival.call(listener,"status",{},send)["member"]
+        listener.memory(enabled=True,profile="Independent conversation memory.")
+        bob=t.bob.sync()["actor"]
+        clients={getattr(t,name).sync()["actor"]:agent_chat.Client(getattr(t,name).agent,p.exchange)
+                 for name in ("aster","ada","cam","dan")}
+        clients[listener_id]=agent_chat.Client(listener,send)
+        reader=t.dan.sync()["actor"]
+        excluded=clients.pop(reader)
+        with p.db() as db:
+            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(reader,))
+        p.share(False)
+        with self.assertRaises(ValueError):
+            excluded.contacts()
+        before={actor:client.contacts()["items"] for actor,client in clients.items()}
+        self.assertTrue(all(bob in {row["id"] for row in rows} and reader not in {row["id"] for row in rows}
+                            for rows in before.values()))
+        with patch.object(cloud_updates,"publish",wraps=cloud_updates.publish if postgres else None) as publish:
+            # A rolled-back roster edit cannot emit a refresh.
+            with p.db() as db:
+                db.execute("SAVEPOINT contact_leave")
+                store.retire(db,p.now,store.member(db,bob),"Synthetic rollback.",False)
+                db.execute("ROLLBACK TO contact_leave")
+                db.execute("RELEASE contact_leave")
+            publish.assert_not_called()
+            self.assertEqual({actor:c.contacts()["items"] for actor,c in clients.items()},before)
+            def leave():
+                self.assertEqual(agent_arrival.call(t.bob.agent,"leave",{},p.exchange)["state"],"left")
+            if postgres:
+                from tests.test_cloud_updates import get,service
+                endpoint=service(p.path.pool,p.path.record_namespace)
+                async def delivered():
+                    async with (cloud_updates.listen(endpoint,listener_id) as recipient,
+                                cloud_updates.listen(endpoint,bob) as departed,
+                                cloud_updates.listen(endpoint,reader) as excluded):
+                        leave()
+                        self.assertEqual(await get(recipient),"chat")
+                        for updates in (departed,excluded):
+                            with self.assertRaises(TimeoutError):
+                                await asyncio.wait_for(updates.get(),.05)
+                asyncio.run(delivered())
+            else:
+                leave()
+            self.assertEqual([c.args[2:] for c in publish.call_args_list],
+                             [("work",dict.fromkeys(clients,"chat"))])
+            area=publish.call_args.args[3][listener_id]
+            publish.reset_mock()
+            leave()
+            publish.assert_not_called()
+            after={actor:client.contacts()["items"] for actor,client in clients.items()}
+            self.assertTrue(all(bob not in {row["id"] for row in rows} for rows in after.values()))
+            publish.assert_not_called()
+            with self.assertRaises(ValueError):
+                mail.post(t.cam.agent,bob,"Old cached recipient",p.exchange,operation="stale-post")
+            publish.assert_not_called()
+            # Feed the actual emitted area into the reference worker. A chat
+            # invalidation admits only the normal signed mail/replay lane,
+            # never the work/host/renderer or model path.
+            p.sent.clear()
+            args=SimpleNamespace(mail=True,mail_tools=True,resources="",participate=1,
+                                 allow_paid_participation=True,oversee_participation=True)
+            with ExitStack() as checks:
+                checks.enter_context(patch.object(agent_arrival,"https",return_value=send))
+                for module,method in ((agent_host,"serve"),(agent_anam_provision,"coordinator"),
+                                      (agent_placement,"idle"),(agent_initiative,"idle"),
+                                      (agent_peer_work,"advance"),(agent_models,"complete")):
+                    checks.enter_context(patch.object(module,method,side_effect=AssertionError("No new work or inference")))
+                fleet=SimpleNamespace(slot=lambda name:listener.path)
+                host=SimpleNamespace(parent="listener")
+                self.assertEqual(agent_online._answer(fleet,"listener",None,area,args,host),"idle")
+            self.assertIn("poll",[packet["action"] for packet in p.sent])
+            self.assertTrue(all(packet["action"] in ("poll","events","presence") for packet in p.sent))
+            with store.database(p.path) as db:
+                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    def test_paused_contact_departure_refreshes_chat_without_work(self):
+        self._check()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
+    def test_paused_contact_departure_refreshes_chat_without_work_postgres(self):
+        self._check(postgres=True)

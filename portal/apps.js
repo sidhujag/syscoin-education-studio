@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -44,29 +44,27 @@ const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCas
 // saved keys into the same visible name (or an empty-looking field name).
 function factNames(entries){
   const names=entries.map(([key])=>[key,label(key)]);
-  // Canonically equivalent text and default-ignorable characters can
-  // produce indistinguishable labels. Keep the raw keys in the data and
-  // use visible JSON escapes only when an exact quoted label is needed.
-  const visible=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
+  // Keep raw keys in the data and use visible JSON escapes only when
+  // an exact quoted label is needed.
   // Space is escaped in exact labels too: accessible names collapse
   // repeated spaces even when the visible quoted text differs.
   const exactName=key=>JSON.stringify(key).replace(/[^\x21-\x7e]/g,ch=>
     "\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"));
   const counts=new Map(),quoted=new Set(),used=new Set();
   for(const [,name] of names){
-    const text=visible(name);counts.set(text,(counts.get(text)||0)+1);
+    const text=visibleName(name);counts.set(text,(counts.get(text)||0)+1);
   }
   for(const [key,name] of names){
-    const text=visible(name);
-    if(!text||counts.get(text)>1){quoted.add(key);used.add(visible(exactName(key)));}
+    const text=visibleName(name);
+    if(!text||counts.get(text)>1){quoted.add(key);used.add(visibleName(exactName(key)));}
   }
   // Literal quotation marks can themselves appear in a key. Don't let a
   // humanized label collide with one of the newly explicit exact names.
   let changed;
   do{
     changed=false;
-    for(const [key,name] of names)if(!quoted.has(key)&&used.has(visible(name))){
-      quoted.add(key);used.add(visible(exactName(key)));changed=true;
+    for(const [key,name] of names)if(!quoted.has(key)&&used.has(visibleName(name))){
+      quoted.add(key);used.add(visibleName(exactName(key)));changed=true;
     }
   }while(changed);
   return new Map(names.map(([key,name])=>[key,quoted.has(key)?{name:exactName(key),exact:true}:{name,exact:false}]));
@@ -2733,7 +2731,18 @@ export function createApps(host){
   // A generic attachment submits one answer to its signed author. No app
   // lookup, tool execution, provider view, or room-visible form result.
   function interactiveCard(slot,c,full,entry,view){
-    const interactive=!!c.actions?.length;
+    const choices=c.actions||[],interactive=!!choices.length;
+    // The signed IDs select the responses. Keep authored labels unless two
+    // choices look alike; then make their exact IDs visible in both places.
+    const suffixes=identitySuffixes(choices,a=>a.label,a=>a.id);
+    function labelAction(el,action){
+      const suffix=suffixes.get(action.id);
+      if(!suffix)return;
+      const name=authoredDisplayName(action.label),text=node("span");
+      if(name)text.append(node("bdi","",name)," · ");
+      const marker=node("bdi","",suffix);marker.dir="ltr";text.append(marker);
+      el.replaceChildren(text);
+    }
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),
       node("small","",c.author)),node("span","ap-snapshot",interactive?"Interactive":"Read-only"));
     const box=div("card",header,resultBody(c),hint(c.audience));
@@ -2748,8 +2757,8 @@ export function createApps(host){
     slot.replaceChildren(box);
     const bound=host.origin(slot);
     const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&valid(bound);
-    for(const action of c.actions||[]){
-      const b=button(action.label,()=>choose(action,b),"ap-choice");
+    for(const action of choices){
+      const b=button(action.label,()=>choose(action,b),"ap-choice");labelAction(b,action);
       b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
     }
     cards.set(slot,render);
@@ -2791,6 +2800,7 @@ export function createApps(host){
           }
           send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
         },null,{author:c.author,again:sent});
+      labelAction(fields.form.firstElementChild,action);
       const cancel=button("Cancel",()=>{
         const owned=editor.contains(document.activeElement);dropResponse(view);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
       },"ap-link");

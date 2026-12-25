@@ -9,10 +9,10 @@ _CHANGED = "Check the current seat, shared work, service permission and plan."
 _PREVIEW = {"action", "grant", "grant_id", "revision", "target", "method", "arguments", "purpose"}
 
 
-def binding(scope, deployment):
+def binding(scope, deployment, *, actor=None):
     """A current shared-work scope, never an implied grant from a hosted Start."""
     if deployment and scope and scope.direction:
-        return uses._token(scope.db, scope, "services")
+        return uses._token(scope.db, scope, "services", actor=actor)
 
 
 def approval(db, now, deployment):

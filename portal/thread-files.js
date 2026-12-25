@@ -14,9 +14,13 @@ function button(cls,text){
 function save(title,filename,source,label="↓"){
   const b=button("shelf-save",label);
   b.title=b.ariaLabel="Download "+title;
+  let loading=false;
   b.onclick=async()=>{
-    if(b.disabled||!b.isConnected)return;
-    b.disabled=true;
+    if(loading||b.disabled||!b.isConnected)return;
+    // Keep the exact keyboard launcher focused while its original read
+    // is in flight. Repeated activation is guarded without disabling it.
+    loading=true;b.setAttribute("aria-disabled","true");
+    b.title=b.ariaLabel="Downloading "+title;
     try{
       const url=await source();
       if(!url||!b.isConnected)return;
@@ -26,7 +30,10 @@ function save(title,filename,source,label="↓"){
       b.textContent=label;b.title=b.ariaLabel="Download "+title;
     }catch{
       if(b.isConnected){b.textContent="↻";b.title=b.ariaLabel="Retry download";}
-    }finally{b.disabled=false;}
+    }finally{
+      loading=false;b.removeAttribute("aria-disabled");
+      if(b.ariaLabel==="Downloading "+title)b.title=b.ariaLabel="Download "+title;
+    }
   };
   return b;
 }

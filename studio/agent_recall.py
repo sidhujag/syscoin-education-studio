@@ -139,7 +139,7 @@ def _iteration_receipt(db, goal, memo):
         return
 
 
-def _practice(db, local):
+def _practice(db, local, args=()):
     # A practice note can repeat an assigned objective. Require the originating
     # personal exercise as well as its still-active private tool version.
     live = {(key, version, digest) for key, version, digest in db.execute("""
@@ -157,7 +157,7 @@ def _practice(db, local):
                     json_extract(value,CASE phase WHEN 'learn' THEN '$.version' ELSE '$.tool.version' END),
                     json_extract(value,CASE phase WHEN 'learn' THEN '$.digest' ELSE '$.tool.digest' END)
                 FROM checkpoints WHERE phase IN ('learn','plan','decision') AND json_valid(value)
-                AND goal IN ({local}) ORDER BY rowid"""):
+                AND goal IN ({local}) ORDER BY rowid""", args):
             current = (key, version, digest) in live
             if phase != "learn":
                 plans[goal] = current
@@ -205,10 +205,14 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
     local = (_local_goals(db,within="SELECT value FROM json_each(?)" if native is not None else None)
              if native is None or native else None)
     practice = None
-    def practices():
+    def practices(*, plans=False):
         nonlocal practice
         if practice is None:
-            practice = (_practice(db,local if native is None else _local_goals(db))
+            # Notes are visited before completed work and may need provenance
+            # from another goal. An exact plan alone needs only selected goals.
+            exact = native is not None and plans
+            practice = (_practice(db,local if native is None or exact else _local_goals(db),
+                                  (agent_store.encode(native),) if exact else ())
                         if local is not None else (set(),{}))
         return practice
     notes = set()
@@ -289,7 +293,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
             AND c.phase IN ('answer','decision','summarize','iterate')""",
             () if native is None else (agent_store.encode(native),)):
-        if (phase == "summarize" and not practices()[1].get(key)
+        if (phase == "summarize" and not practices(plans=True)[1].get(key)
                 or phase == "iterate" and not iteration_receipt(db,key,memo)):
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:

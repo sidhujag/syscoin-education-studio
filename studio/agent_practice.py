@@ -26,23 +26,34 @@ def _match(db, actor, row, examples, objective, request, now, preferred, *, retr
     # would learn. A broader method can return all the right sample values.
     expected = agent_synthesis.demonstrated(examples) if options else None
     checked = []
+    unavailable = False
     for tool in options[:3]:
         if tool.get("reader") != expected:
             checked.append(dict(id=tool["id"], version=tool["version"], result="mismatch"))
             continue
         for case in examples:
-            receipt = agent_tools.execute(db, actor, tool["id"], tool["version"], case["input"],
-                objective=objective, request_id=digest([request, tool["id"], tool["digest"], case]), now=now)
+            try:
+                receipt = agent_tools.execute(db, actor, tool["id"], tool["version"], case["input"],
+                    objective=objective, request_id=digest([request, tool["id"], tool["digest"], case]), now=now,
+                    defer_unavailable=True)
+            except agent_wasm.RunnerUnavailable:
+                # This case never ran. A named retry may still reuse it;
+                # keep the existing author fallback's version/parent fence.
+                unavailable = True
+                break
             if not receipt["ok"] or receipt["value"] != case["output"]:
                 checked.append(dict(id=tool["id"], version=tool["version"], result="mismatch"))
                 break
         else:
             return dict(ok=True, decision="reuse", id=tool["id"], version=tool["version"],
                         digest=tool["digest"], checked=checked, passed=len(examples))
+        if unavailable:
+            break
     name = "method-" + objective.split(":")[-1][:16]
     purpose = task_title(row["objective"])[:220]
     method = agent_tools.synthesize(db, actor, name, examples, purpose=purpose, objective=objective,
-                                    request_id=request, now=now, retry_unavailable=retry_unavailable)
+                                    request_id=request, now=now, retry_unavailable=retry_unavailable,
+                                    unavailable=unavailable)
     return dict(method, decision="author", checked=checked)
 
 

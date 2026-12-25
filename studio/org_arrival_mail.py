@@ -123,21 +123,22 @@ def _question(db, now, who, applicant, ctl, event, data, *, media=None):
 
 
 def _receipt(db, now, applicant, data):
-    """Confirm only an existing owner answer. This read cannot resend or acknowledge mail."""
+    """Exact own committed owner-DM receipt; no ambient replay or quoted source."""
     from . import org_agent_history
     event = store.integer(data["receipt"], 1, 2**63-1, "a message")
     checksum = data["checksum"]
     if (not isinstance(checksum, str) or len(checksum) != 64
             or not _installed(db, "org_arrival_mail")):
-        return 0
+        return {"event":0}
     actor = applicant["member"]
     try:
         placed = org_agent_history._placement(db, now, actor, communication=True)
     except store.Conflict:
-        return 0
+        return {"event":0}
     # A private lookup intentionally prevents model replay. Require the actual
-    # owner-visible question and reply in this seat's DM, without returning text.
-    row = db.execute("""SELECT r.id FROM org_arrival_mail m
+    # owner-visible question and reply in this seat's DM. Return only the
+    # original actor's own authored event, never the inputs or linked evidence.
+    row = db.execute("""SELECT r.id,r.created_at,r.kind,r.title,r.body,h.thread FROM org_arrival_mail m
         JOIN org_chat_answers a ON a.report=m.event AND a.message=:event
         JOIN org_events q ON q.id=a.message JOIN org_events r ON r.id=a.report
         JOIN org_chat_log l ON l.event_id=q.id AND l.thread=:thread AND NOT l.inferred
@@ -145,11 +146,20 @@ def _receipt(db, now, applicant, data):
         WHERE m.applicant=:applicant AND m.operation=:operation AND m.checksum=:checksum
           AND q.member_id='owner' AND q.peer_id=:actor AND q.kind='message'
           AND r.member_id=:actor AND r.kind='progress' AND r.peer_id IS NULL AND r.reply_to=q.id
+          AND r.work_id IS NULL AND length(r.body)>0
           AND q.created_at BETWEEN :placed AND :now AND r.created_at BETWEEN :placed AND :now
           AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id IN (q.id,r.id))""",
         dict(event=event, actor=actor, thread="dm:"+actor, applicant=applicant["id"],
              operation="reply:"+str(event), checksum=checksum, placed=placed, now=now)).fetchone()
-    return row[0] if row and _current(db, now, event, row[0]) else 0
+    if not row or not _current(db,now,event,row[0]):
+        return {"event":0}
+    key,at,kind,subject,body,thread=row
+    name=store.member(db,actor)["name"]
+    observation=dict(id=key,at=at,kind=kind,thread=thread,sender=actor,name=name,title=name,text=body,reply_to=event)
+    if subject:
+        observation["subject"]=subject
+    org_chat_sources.annotate(db,now,actor,[observation])
+    return dict(event=key,observation=observation)
 
 
 def _quote(db, now, applicant, group, event, participants):
@@ -463,10 +473,14 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             if (not ack or not _current(db, now, event, ack[0])
                     or ack[1]=="group" and not _group(db, now, actor, event, ack[0])):
                 return {"event": 0}
+            if ack[1]=="progress" and not applicant["sponsor"]:
+                own=_receipt(db,now,applicant,dict(receipt=event,checksum=checksum))
+                if own["event"]==ack[0]:
+                    return own
             return {"event":ack[0]}
         if set(data) == {"receipt", "checksum"}:
             allowed = communication and not busy and not applicant["sponsor"]
-            return {"event": _receipt(db, now, applicant, data) if allowed else 0}
+            return _receipt(db, now, applicant, data) if allowed else {"event":0}
         if set(data) in ({"event", "source", "lookup"}, {"event", "source", "recall"},
                          {"event", "source", "preview"}, {"event", "source", "preview_check"}):
             from . import org_arrival_context
@@ -588,4 +602,9 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 raise ValueError("An amendment needs a replacement message.")
             org_chat_sources.add(db,now,actor,sent,data["supersedes"])
         db.execute("INSERT INTO org_arrival_mail VALUES(?,?,?,?)", (applicant["id"], key, checksum, sent))
-    return {"state": "delivered" if body else "read", "event": sent}
+    result={"state":"delivered" if body else "read","event":sent}
+    if event and body and communication and not busy and not applicant["sponsor"]:
+        own=_receipt(db,now,applicant,dict(receipt=event,checksum=checksum))
+        if own["event"]==sent:
+            result.update(own)
+    return result

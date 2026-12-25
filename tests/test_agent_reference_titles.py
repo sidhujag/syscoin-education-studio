@@ -106,6 +106,19 @@ class ReferenceTitles(TestCase):
         page = self.reader.knowledge(grant=self.grant, query="HTTPS", purpose=PURPOSE)
         self.assertEqual([r["id"] for r in page["notes"]], [exact, related])
 
+    def test_field_report_title_uses_the_same_normalized_lookup(self):
+        self.p._large_chart_backend()
+        pairs = (("HTTP   HTTPS", '"HTTP HTTPS"'), ("É"*65, "e\u0301"*65),
+                 ("ß"*40, "SS"*40))
+        for i,(title,query) in enumerate(pairs):
+            with self.subTest(query=query):
+                report = self.report(title,f"normalized-{i}")
+                self.assertEqual([r["id"] for r in self.history(query)["lessons"]],[report])
+                page = self.reader.guides(query,operation=f"normalized-{i}",grant=self.grant,purpose=PURPOSE)
+                self.assertIn(report,{r["id"] for r in page["cards"] if "id" in r})
+                chronological = self.reader.lessons(query,operation=f"dated-{i}",grant=self.grant,purpose=PURPOSE)
+                self.assertEqual([r["id"] for r in chronological["cards"]],[report])
+
     def test_direct_knowledge_access_supersession_and_restriction(self):
         with self.p.db() as db:
             old = self.note(db, TITLE)

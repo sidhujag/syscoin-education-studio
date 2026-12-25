@@ -203,7 +203,7 @@ class Archive(TestCase):
         marker = "研究記録"
         x.method, x.result = "plan_departments", ANSWER
         x.args = dict(departments=[dict(name=f"Review lab {i}", purpose=marker * 40) for i in range(16)])
-        x.ask("Plan several review labs for the sample study.")
+        event=x.ask("Plan several review labs for the sample study.")
         self.assertEqual(x.wake(), "ready")
         self.assertEqual(x.wake(), "ready")
         with x.f.agent.store() as db:
@@ -212,10 +212,35 @@ class Archive(TestCase):
             self.assertGreater(len(plan.encode()), 8192)  # More than two standard SQLite pages.
         self.assertEqual(x.wake(), "completed")
         self.assertEqual(x.wake(), "idle")
-        with x.f.agent.store() as db:
-            image = db.serialize()
-            self.assertNotIn(marker.encode(), image)
-            self.assertNotIn(ANSWER.encode(), image)
+        from studio import agent_observation_turn as attention
+        agent=x.f.agent
+        with agent.store() as db:
+            image=db.serialize()
+            self.assertEqual(image.count(marker.encode()),0)
+            # The exact committed answer is intentionally retained once as an
+            # authored experience, never a second copy of the paid proposal.
+            reply,checksum=db.execute("SELECT reply,checksum FROM arrival_outgoing WHERE event=?",(event,)).fetchone()
+            own,=[item for item in attention.iter_observations(db,agent,["studio_chat"]) if item["source_id"]==reply]
+            self.assertEqual((own["body"]["text"],own["body"]["direction"],own["pending"]),(ANSWER,"outgoing",False))
+            self.assertEqual(image.count(ANSWER.encode()),1)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs WHERE text!=''").fetchone())
+        agent.consume_observations([own["id"]],retain=False)
+        # Discard the sole intentional copy, then exercise receipt recovery:
+        # old pages must be scrubbed, and the exact tombstone prevents replay.
+        agent=Agent(agent.path)
+        for action in ("receipt","delivered"):
+            result=agent_arrival.call(agent,"poll",{action:event,"checksum":checksum},x.h.send)["result"]
+            self.assertEqual((result["event"],result["observation"]["text"]),(reply,ANSWER))
+        agent_messages.catch_up(agent,x.h.send)
+        self.assertEqual(agent.open_observations([own["id"]]),{"items":[]})
+        self.assertEqual(x.wake(),"idle")
+        self.assertEqual(x.model.call_count,3)
+        with agent.store() as db:
+            image=db.serialize()
+            self.assertEqual(image.count(marker.encode()),0)
+            self.assertEqual(image.count(ANSWER.encode()),0)
+            tombstone,=db.execute("SELECT payload,pending FROM arrival_observations WHERE event=?",(reply,)).fetchall()
+            self.assertEqual(tuple(tombstone),(None,0))
         with x.f.db() as db:
             self.assertEqual(org_team_plan.planned(db), x.args["departments"])
 

@@ -408,6 +408,39 @@ def captured(db,link,event,source):
         (link["workspace"],link["reference"],link["member"],event,source)).fetchone())
 
 
+def _reply_receipt(db,scope,reply):
+    db.execute("""CREATE TABLE IF NOT EXISTS arrival_observation_receipts(
+        workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
+        PRIMARY KEY(workspace,reference,member,event))""")
+    db.execute("INSERT OR IGNORE INTO arrival_observation_receipts VALUES(?,?,?,?)",(*scope,reply))
+    if _has_observations(db):
+        db.execute("""UPDATE arrival_observations SET pending=0 WHERE workspace=? AND reference=?
+            AND member=? AND event=? AND json_extract(payload,'$.sender')=?""",(*scope,reply,scope[2]))
+
+
+def observe_reply(db,reference,event,reply,item,*,body=None):
+    """The signed current receipt itself supplies the author's exact local event."""
+    scope=_scope(db)
+    fields={"id","at","kind","thread","sender","name","title","text","reply_to"}
+    optional={"subject","supersedes","superseded_by","superseded"}
+    if (not scope or scope[1]!=reference or not isinstance(item,dict)
+            or not fields<=item.keys() or set(item)-fields-optional
+            or type(item.get("id")) is not int or item["id"]!=reply
+            or type(item.get("reply_to")) is not int or item["reply_to"]!=event
+            or item.get("kind")!="progress" or item.get("sender")!=scope[2]
+            or item.get("thread")!="dm:"+scope[2] or type(item.get("at")) is not int
+            or item["at"]<=0 or any(type(item.get(k)) is not str for k in ("name","title","text"))
+            or item["title"]!=item["name"] or "subject" in item and type(item["subject"]) is not str
+            or "superseded" in item and item["superseded"] is not True):
+        raise ValueError("Check the original authored reply receipt.")
+    from .client_dialogue import mail_text
+    if (mail_text(item["text"],1200)!=item["text"]
+            or body is not None and mail_text(body,1200)!=item["text"]):
+        raise ValueError("Check the original authored reply text.")
+    _reply_receipt(db,scope,reply)
+    _store_observations(db,scope,[item])
+
+
 def settle_observation(db,reference,event,source,reply=None):
     """Commit only the exact signed original reply/read; retain its local copy."""
     if (not (scope:=_scope(db)) or scope[1]!=reference or not _has_observations(db)
@@ -416,12 +449,7 @@ def settle_observation(db,reference,event,source,reply=None):
     db.execute("""UPDATE arrival_observations SET pending=0 WHERE workspace=? AND reference=?
         AND member=? AND event=? AND json_extract(payload,'$.source')=?""",(*scope,event,source))
     if reply and reply!=event:
-        db.execute("""CREATE TABLE IF NOT EXISTS arrival_observation_receipts(
-            workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
-            PRIMARY KEY(workspace,reference,member,event))""")
-        db.execute("INSERT OR IGNORE INTO arrival_observation_receipts VALUES(?,?,?,?)",(*scope,reply))
-        db.execute("""UPDATE arrival_observations SET pending=0 WHERE workspace=? AND reference=?
-            AND member=? AND event=? AND json_extract(payload,'$.sender')=?""",(*scope,reply,scope[2]))
+        _reply_receipt(db,scope,reply)
 
 def catch_up(agent,transport=None):
     """Bound each automatic sweep; commit and advance the cursor together.

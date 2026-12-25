@@ -1,5 +1,6 @@
 """Local assigned mailbox: real sealed-slot fixture, synthetic provider transport."""
-from unittest import TestCase
+import os
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_mailbox as local, agent_cloud, client_agentmail as org_mail, agent_local
@@ -299,6 +300,100 @@ class Mailbox(TestCase):
         self.assertEqual(len(self.sent),2)
         self.assertNotIn(KEY,str(self.agent.mailbox.status()))
         self.assertNotIn(KEY,str(self.agent.mailbox.receipt("first")))
+
+    def test_accepted_own_mail_is_retained_not_a_new_reply_or_wake(self):
+        from studio import agent_recall
+        self.configure()
+        text="A synthetic outgoing report about cedar."
+        self.assertEqual(self.send(text=text)["state"],"accepted")
+        self.assertEqual(self.agent.observations()["items"],[])
+        record,=[row for row in self.agent.history("cedar")["personal"]["items"] if row["source"]=="personal_mail"]
+        self.assertEqual((record["direction"],record["audience"]),("outgoing","mailbox"))
+        ident=record["id"]
+        body,=self.agent.open_observations([ident])["items"]
+        self.assertEqual((body["text"],body["recipient"]),(text,CONTACT))
+        self.assertNotIn("reply_allowed",body)
+        self.assertNotIn("reply_purpose",body)
+        # A cold actor still sees its own accepted local observation, never
+        # through a provider, portable archive or Studio exchange.
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from studio.agent import Agent
+        self.agent=Agent(self.agent.path)
+        with TemporaryDirectory() as directory:
+            archive=Path(directory)/"transfer"
+            self.agent.export(archive)
+            self.assertNotIn(text,archive.read_text())
+        with self.agent.store() as db:
+            self.assertTrue(agent_recall.record_pin(db,ident,self.agent))
+        self.agent.consume_observations([ident],retain=False)
+        self.assertEqual(self.send(text=text)["state"],"accepted")
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual(self.agent.open_observations([ident]),{"items":[]})
+        with self.agent.store() as db:
+            self.assertIsNone(agent_recall.record_pin(db,ident,self.agent))
+            self.assertEqual(db.execute("SELECT count(*) FROM personal_mail_observations WHERE payload IS NULL").fetchone()[0],1)
+        self.assertNotIn(text,str(self.f.f.sent))
+
+    def test_exact_recovery_captures_accepted_own_mail_once(self):
+        self.configure()
+        text="An outgoing report about fir."
+        self.lost=True
+        self.assertEqual(self.send(text=text)["state"],"unknown")
+        self.assertNotIn(text,str(self.agent.history("fir")))
+        self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=["sent"],to=[CONTACT],
+                            subject="Build",text=text,timestamp=self.f.now,**{"from":INBOX})
+        fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text=text,candidate="sent-lost",confirmed=True)
+        self.candidate["to"]=["other@example.org"]
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.recover("first",**fields)
+        self.assertNotIn(text,str(self.agent.history("fir")))
+        self.candidate["to"]=[CONTACT]
+        for _ in range(2):
+            self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
+        self.assertEqual(self.send(text=text)["state"],"accepted")
+        record,=[row for row in self.agent.history("fir")["personal"]["items"] if row["source"]=="personal_mail"]
+        self.assertEqual(record["direction"],"outgoing")
+        self.assertEqual(self.agent.observations()["items"],[])
+        self.assertEqual(len(self.sent),1)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM personal_mail_observations").fetchone()[0],1)
+        self.assertNotIn(text,str(self.f.f.sent))
+
+    def test_accepted_worker_reply_retains_own_mail_before_draft_compaction(self):
+        text=self._commit_worker_reply()
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"accepted")
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
+        record,=[row for row in self.agent.history(text)["personal"]["items"]
+                 if row["source"]=="personal_mail" and row.get("direction")=="outgoing"]
+        body,=self.agent.open_observations([record["id"]])["items"]
+        self.assertEqual((body["text"],body["recipient"]),(text,CONTACT))
+        self.assertNotIn("reply_allowed",body)
+        self.assertEqual(len(self.sent),1)
+        with self.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("accepted",None))
+            self.assertEqual(db.execute("SELECT count(*) FROM personal_mail_observations WHERE pending=1").fetchone()[0],0)
+        self.assertNotIn(text,str(self.f.f.sent))
+
+    def test_receipt_after_rotation_does_not_rebind_original_outgoing_memory(self):
+        self.configure()
+        text="A synthetic outgoing message about larch."
+        with self.agent.store() as db:
+            old=local._policy(db)["permission"]
+        def provider(host,key,path,**kw):
+            result=self.provider(host,key,path,**kw)
+            if path.endswith("/send"):
+                self.configure(replace=True)
+            return result
+        with patch.object(org_mail,"_request",side_effect=provider):
+            self.assertEqual(self.send(text=text)["state"],"accepted")
+        with self.agent.store() as db:
+            self.assertNotEqual(local._policy(db)["permission"],old)
+            self.assertEqual(db.execute("SELECT generation FROM personal_mail_observations").fetchone()[0],old)
+        self.assertNotIn(text,str(self.agent.history("larch")))
+        self.assertEqual(self.send(text=text)["state"],"accepted")
+        self.assertEqual(len(self.sent),1)
+        self.assertNotIn(text,str(self.agent.history("larch")))
 
     def test_wrong_scope_and_unrestricted_key_rejected_before_store(self):
         self.meta["inbox_id"]="other@agentmail.to"
@@ -827,3 +922,25 @@ class Mailbox(TestCase):
         with self.assertRaises(ValueError):
             self.send()
         self.assertEqual(self.sent,[])
+
+
+@skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+class PostgresSent(TestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        class FixturePool:
+            db=SimpleNamespace(close=lambda:None)
+            connection=pool.connection
+        self.enterContext(patch("tests.test_agent_hiring._Pool",return_value=FixturePool()))
+        Mailbox.setUp(self)
+
+    provider=Mailbox.provider
+    configure=Mailbox.configure
+    send=Mailbox.send
+    _commit_worker_reply=Mailbox._commit_worker_reply
+    test_accepted_own_mail_is_retained_not_a_new_reply_or_wake=Mailbox.test_accepted_own_mail_is_retained_not_a_new_reply_or_wake
+    test_exact_recovery_captures_accepted_own_mail_once=Mailbox.test_exact_recovery_captures_accepted_own_mail_once
+    test_accepted_worker_reply_retains_own_mail_before_draft_compaction=Mailbox.test_accepted_worker_reply_retains_own_mail_before_draft_compaction
+    test_receipt_after_rotation_does_not_rebind_original_outgoing_memory=Mailbox.test_receipt_after_rotation_does_not_rebind_original_outgoing_memory

@@ -133,3 +133,58 @@ class Lessons(TestCase):
         self.assertEqual(self.page("new","compiler")["cards"][0]["id"],item["id"])
         self.reader.withdraw(item["id"],grant=fresh,operation="retire")
         self.assertFalse(self.page("latest")["cards"])
+
+
+class RejoiningLessons(TestCase):
+    def test_original_signer_can_withdraw_public_observation_after_rejoining(self):
+        from studio import agent_arrival,org_arrivals
+        from tests.test_peer_tasks import Tasks
+        from tests.test_peer_placement import PROFILE
+        from tests.independent_fixtures import place
+
+        f = Tasks(); f.setUp(); self.addCleanup(f.doCleanups)
+        p = f.p
+        p._large_chart_backend()  # also exercises the actual PostgreSQL store
+        original = Client(f.bob.agent,p.exchange)
+        old = original.sync()["actor"]
+        def publish(client, operation):
+            auth=client.catalog()
+            return client.lesson(TITLE,TEXT,operation=operation,grant=auth["grant"],
+                                 knowledge=auth["resources"]["knowledge"])
+        item = publish(original,"first")
+        old_grant=original.catalog()["grant"]
+        self.assertEqual(agent_arrival.call(f.bob.agent,"leave",{},p.exchange)["state"],"left")
+        with p.db() as db:
+            code=org_arrivals.invite(db,p.now,batch=p.batch)
+        self.assertEqual(agent_arrival.join(f.bob.agent,code,dict(PROFILE,name="Bob"),p.exchange)["state"],"submitted")
+        view=f.aster.placements()
+        candidate=next(a["application"] for a in view["packet"]["applications"] if not a["current"])
+        manager=next(a["application"] for a in view["packet"]["applications"] if a["name"]=="Ada" and a["current"])
+        self.assertEqual(f.aster.place(view,dict(partial=True,placements=[
+            place(candidate,manager,"engineering",role="New role")]),operation="rejoin")["placed"],1)
+        current=agent_arrival.call(f.bob.agent,"status",{},p.exchange)
+        self.assertNotEqual(current["member"],old)
+        returned=Client(f.bob.agent,p.exchange)
+        self.assertEqual(publish(returned,"same-report"),item)
+        with self.assertRaises(ValueError):
+            original.withdraw(item["id"],grant=old_grant,operation="old")
+        with self.assertRaises(ValueError):
+            returned.withdraw(item["id"],grant=old_grant,operation="old-grant")
+        other=Client(f.ada.agent,p.exchange)
+        with self.assertRaises(ValueError):
+            other.withdraw(item["id"],grant=other.catalog()["grant"],operation="not-my-report")
+        auth=returned.catalog()["grant"]
+        result=returned.withdraw(item["id"],grant=auth,operation="withdraw")
+        self.assertEqual(result,dict(id=item["id"],state="withdrawn"))
+        self.assertEqual(returned.withdraw(item["id"],grant=auth,operation="withdraw"),result)
+        self.assertFalse(other.guides(f"report:{item['id']}",purpose=PURPOSE,operation="former",
+                                     grant=other.catalog()["resources"]["knowledge"])["cards"])
+        with p.db() as db:
+            row=db.execute("SELECT author,identity,withdrawn FROM org_field_reports WHERE id=?",(item["id"],)).fetchone()
+            self.assertEqual(row["author"],old)
+            self.assertIsNotNone(row["withdrawn"])
+            old_identity,new_identity=[tuple(db.execute("SELECT identity,public_key FROM org_arrivals WHERE member=?",
+                (member,)).fetchone()) for member in (old,current["member"])]
+            self.assertEqual(old_identity,new_identity)
+            self.assertEqual(row["identity"],old_identity[0])
+            self.assertEqual(db.execute("SELECT actor FROM org_peer_entries WHERE id=?",(item["id"],)).fetchone()[0],old)

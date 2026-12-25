@@ -41,11 +41,18 @@ def confirm(db, reference, action, data, result):
             agent_messages.settle_observation(db,reference,event,data.get("source"),reply)
         if result["state"]=="read":
             return
-    elif action == "poll" and set(result) == {"event"} and "checksum" in data:
+    elif action == "poll" and set(result) in ({"event"},{"event","observation"}) and "checksum" in data:
         event, checksum = data.get("receipt", data.get("delivered")), data["checksum"]
     else:
         return
-    if type(event) is not int or not 0 < event < reply < 2**63 or not _has(db, "arrival_outgoing"):
+    if type(event) is not int or not 0 < event < reply < 2**63:
+        return
+    if "observation" in result:
+        if action=="deliver" and set(result)!={"state","event","observation"}:
+            raise ValueError("Check the original authored reply receipt.")
+        agent_messages.observe_reply(db,reference,event,reply,result["observation"],
+                                     body=data.get("body") if action=="deliver" else None)
+    if not _has(db,"arrival_outgoing"):
         return
     row = db.execute("""UPDATE arrival_outgoing SET reply=?
         WHERE reference=? AND event=? AND checksum=? AND reply IS NULL RETURNING source""",

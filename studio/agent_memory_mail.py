@@ -221,7 +221,7 @@ def reconcile(agent, transport):
         reply = None
     result = reply and reply["result"]
     confirmed = (reply and reply["state"] == "placed" and isinstance(result, dict)
-                 and set(result) == {"event"} and type(result["event"]) is int
+                 and set(result) in ({"event"},{"event","observation"}) and type(result["event"]) is int
                  and result["event"] > row["event"])
     with agent.store(write=True) as db:
         key = (row["request"], row["checksum"])

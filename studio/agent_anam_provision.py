@@ -262,9 +262,22 @@ def advance(client,candidate,*,application=None,factory=None,inspect_only=False)
         if not _allowed(client,db,snapshot):
             return "held"
         _install(db)
+        # A definitive provider no-job response is durable even when its
+        # signed Studio settlement was lost. Replay only that exact receipt;
+        # neither inspect the nonexistent avatar nor acquire a new attempt.
+        busy=(render["state"]=="unknown" and not render["avatar"]
+              and settings(request,db=db,inspect_only=inspect_only)==approved
+              and db.execute("""SELECT 1 FROM agent_anam_creates WHERE grant_id=? AND name=? AND attempt=?
+                  AND terms=? AND state='busy' AND charged=0""",
+                  (request["grant"],render["name"],render["attempt"],
+                   digest([request["terms"],approved[0].pin]))).fetchone())
         cached=db.execute("SELECT sha256,pixels FROM agent_anam_source_pixels WHERE name=?",(render["name"],)).fetchone()
         if cached and cached["sha256"]!=candidate["sha256"]:
             return "held"
+    if busy:
+        client._call("render-result",application,revision=candidate["revision"],attempt=render["attempt"],
+                     name=render["name"],sha256=candidate["sha256"],result="busy",avatar="",pixels="")
+        return "waiting"
     raw=None
     if not cached or render["state"] in ("requested","busy") and not inspect_only:
         raw=client.read(candidate,application=application)

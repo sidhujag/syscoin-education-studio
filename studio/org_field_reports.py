@@ -86,8 +86,17 @@ def withdraw(scope, target, reason):
     row = db.execute("SELECT * FROM org_field_reports WHERE id=?",(target,)).fetchone()
     if not row:
         return None
-    if (row["author"]!=scope.actor or row["identity"]!=_identity(scope)
-            or row["withdrawn"] is not None):
+    # Public reports outlive a placement. The exact signing identity (which
+    # the join protocol binds to the same key across departures) owns their
+    # withdrawal; the original member attribution never moves.
+    identity = _identity(scope)
+    reference = scope._arrivals[scope.actor][1]
+    if (row["identity"]!=identity or row["withdrawn"] is not None
+            or not db.execute("""SELECT 1 FROM org_arrivals old JOIN org_arrivals current
+                ON current.identity=old.identity AND current.public_key=old.public_key
+                WHERE old.member=? AND old.identity=? AND old.sponsor=''
+                AND current.member=? AND current.reference=? AND current.state='placed'
+                AND current.sponsor=''""", (row["author"],identity,scope.actor,reference)).fetchone()):
         raise store.Conflict("Choose your own active observation.")
     reason = store.clean(reason,300,"reason",optional=True)
     db.execute("UPDATE org_field_reports SET withdrawn=? WHERE id=?",(scope.now,target))
@@ -115,8 +124,8 @@ def matches(scope, query, limit=6, *, vector=None, before=None, reference=None):
                   WHERE withdrawn IS NULL AND id<? ORDER BY id DESC LIMIT ?""",(end,limit))]
     elif not terms:
         ranked = [r[0] for r in db.execute("""SELECT id FROM org_field_reports
-            WHERE withdrawn IS NULL AND title=? COLLATE NOCASE AND id<? ORDER BY id DESC LIMIT ?""",
-            (org_agent_library.title_key(topic),end,limit))]
+            WHERE withdrawn IS NULL AND studio_title_key(title)=? AND id<? ORDER BY id DESC LIMIT ?""",
+            (org_agent_library.title_query(db,topic),end,limit))]
     else:
         order = "t.entry DESC"
         args = (end,encode(terms))

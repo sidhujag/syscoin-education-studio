@@ -76,6 +76,21 @@ def _mailbox(p):
     return store.digest([p["inbox"],p["address"]])
 
 
+def _observe_sent(db,p,key,remote,to,subject,text,at):
+    """Capture only an exact accepted own send, using its existing mailbox scope."""
+    from .agent_recall import _safe
+    if not _safe("sent-mail",p["address"],to,subject,text) or any(key in field for field in (subject,text)):
+        return
+    # Outgoing and incoming provider records occupy distinct source identities.
+    # Preserve the original permission generation, even if a provider receipt
+    # completes after local policy changes. An existing tombstone stays final.
+    source=org_outbound._hash(p["inbox"],"sent",remote)
+    body=dict(at=at,redacted=False,sender=p["address"],recipient=to,title=subject,text=text,direction="outgoing")
+    db.execute("""INSERT OR IGNORE INTO personal_mail_observations
+        (mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,0)""",
+        (_mailbox(p),source,p["permission"],store.encode(dict(body,observed=agent_local.now())),store.digest(body)))
+
+
 def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=False,recent=None,chronological=False,count_only=False):
     """Exact current local allowance; no Studio connection or model request."""
     try:
@@ -494,9 +509,12 @@ class Tools:
             # A transport exception before the durable dispatch callback
             # proves no POST. After that callback, only an explicit provider
             # refusal or receipt may resolve unknown.
-            db.execute("""UPDATE personal_mail_receipts
+            changed=db.execute("""UPDATE personal_mail_receipts
                 SET state=CASE WHEN state='reserved' AND ?='unknown' THEN 'refused' ELSE ? END,remote=?
-                WHERE operation=? AND state IN ('reserved','unknown')""",(state,state,remote,request))
+                WHERE operation=? AND binding=? AND mailbox=? AND state IN ('reserved','unknown')""",
+                (state,state,remote,request,binding,mailbox)).rowcount
+            if changed and state=="accepted":
+                _observe_sent(db,p,key,remote,to,subject,text,agent_local.now())
             return dict(db.execute("SELECT state,remote FROM personal_mail_receipts WHERE operation=?",
                                    (request,)).fetchone())
 
@@ -608,6 +626,7 @@ class Tools:
             _require(db.execute("""UPDATE personal_mail_receipts SET state='accepted',remote=?
                 WHERE operation=? AND binding=? AND mailbox=? AND state IN ('reserved','unknown')""",
                 (candidate,request,binding,mailbox)).rowcount==1)
+            _observe_sent(db,p,key,candidate,to,subject,text,org_mail._at(data["timestamp"]))
         return dict(state="accepted",remote=candidate)
 
     def stop(self):

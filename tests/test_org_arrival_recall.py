@@ -33,7 +33,13 @@ class Recall(TestCase):
     def receipt(self, reply, client=None):
         data = dict(receipt=reply["event"], checksum=digest(reply))
         result = self.f.call(client or self.bob, "poll", data)
-        self.assertEqual(set(result), {"event"})
+        if result["event"]:
+            self.assertEqual(set(result),{"event","observation"})
+            observation=result["observation"]
+            self.assertEqual((observation["id"],observation["reply_to"],observation["thread"],observation["sender"],observation["text"]),
+                             (result["event"],reply["event"],"dm:"+self.f.b,self.f.b,reply["body"]))
+        else:
+            self.assertEqual(result,{"event":0})
         return result["event"]
 
     def test_repeated_owner_questions_keep_their_original_sources_but_not_derived_answers(self):
@@ -271,7 +277,7 @@ class Recall(TestCase):
         data = dict(receipt=reply["event"], checksum=digest(reply))
         receipt = agent_arrival.call(agent, "poll", data, self.p.exchange)["result"]
         result = agent_arrival.call(agent, "deliver", reply, self.p.exchange)["result"]
-        self.assertEqual(receipt, {"event": result["event"]})
+        self.assertEqual(receipt, {"event":result["event"],"observation":result["observation"]})
         self.assertEqual(self.deliver(reply), result["event"])
         self.assertRaises(ValueError, self.deliver, dict(source, body=reply["body"]))
         with self.p.db() as db:
@@ -292,6 +298,11 @@ class Recall(TestCase):
         self.assertEqual(self.receipt(dict(reply, body="A different answer.")), 0)
         self.assertEqual(self.receipt(dict(reply, **follow)), 0)
         self.assertEqual(self.receipt(reply, self.f.ada), 0)
+        data=dict(delivered=reply["event"],checksum=digest(reply))
+        confirmed=self.f.call(self.bob,"poll",data)
+        self.assertEqual((confirmed["event"],confirmed["observation"]["text"]),(sent,reply["body"]))
+        self.assertEqual(self.f.call(self.f.ada,"poll",data),{"event":0})
+        self.assertEqual(self.f.call(self.bob,"poll",dict(data,checksum="0"*64)),{"event":0})
         for event in (0, -1, True, "1"):
             self.assertRaises(ValueError, self.f.call, self.bob, "poll",
                               dict(receipt=event, checksum=digest(reply)))

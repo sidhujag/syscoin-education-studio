@@ -15,7 +15,7 @@ from . import model, text_rules
 LOCAL = ("local:extractive", "bm25:passages")
 EFFORTS = ("low", "medium", "high", "xhigh")
 _WORD = re.compile(r"[\w]+(?:[.-]\w+)*", re.UNICODE)
-_NON_ASCII = re.compile(r"[^\x00-\x7f]")
+_MARK_CANDIDATE = re.compile(r"[^\w\s\x00-\x7f]")
 
 
 def _words(line):
@@ -26,7 +26,7 @@ def _words(line):
     # them. Keep attached marks in their words without altering punctuation
     # or the exact source spans selected by the existing word pattern.
     masked = None
-    for hit in _NON_ASCII.finditer(line):
+    for hit in _MARK_CANDIDATE.finditer(line):
         i = hit.start()
         if i and category(hit[0]).startswith("M"):
             previous = masked[i-1] if masked is not None else line[i-1]

@@ -1,10 +1,12 @@
 """Raw authored communication is not model-facing lexical history."""
 import os
+import json
+import sqlite3
 from unittest import TestCase, skipUnless
 
 from studio import (agent_messages, agent_observation_turn, organization, org_agent_history,
                     org_arrival_media, org_channel_media, org_chat, org_people, org_people_chat,
-                    org_personal, org_replies, org_store as store)
+                    org_personal, org_replies, org_task_threads, org_store as store)
 from tests import test_agent_chat as channels
 
 
@@ -83,6 +85,125 @@ class Communication:
             for actor,event in ((f.ids["lead"],peer),(f.ids["Bob"],owner)):
                 self.assertNotIn(event,[v["id"] for v in org_agent_history.page(db,f.team.now,actor,"")["items"]])
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    def test_exact_receipt_provenance_ignores_unrelated_retained_history(self):
+        f = self.f
+        now = f.team.now
+        room = f.ada.chat.create("Current packaging",operation="indexed-room")["group_id"]
+        f.join(room,f.ada,f.bob)
+        group = f.ada.chat.post(f.ada.chat.get(room),"Review the token.",operation="indexed-group")["event_id"]
+        peer = f.ada.post(f.ids["lead"],"Review the token.",operation="indexed-fyi",needs_reply=False)["result"]["event"]
+        owner = self.owner("message","indexed-owner",member_id=f.ids["Bob"],body="Can you review the token?")["event_id"]
+        for client,key,answer in ((f.lead,peer,""),(f.bob,owner,"I checked the release.")):
+            item = next(m for m in client.inbox()["result"]["messages"] if m["id"]==key)
+            agent_messages.deliver(client,key,answer,f.team.exchange,source=item["source"])
+        other_room = f.ada.chat.create("Independent packaging",operation="archive-room")["group_id"]
+        f.join(other_room,f.ada,f.cam,"archive-join")
+        other_group = f.ada.chat.post(f.ada.chat.get(other_room),"A local reference.",operation="archive-group")["event_id"]
+        other_peer = f.ada.post(f.ids["Bob"],"Another local reference.",operation="archive-peer",needs_reply=False)["result"]["event"]
+        other_owner = self.owner("message","archive-owner",member_id=f.ids["Cam"],body="Another ordinary question.")["event_id"]
+
+        def measure(client,actor,event):
+            def measured(db,call):
+                ticks = []
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    result = call()
+                finally:
+                    db.set_progress_handler(None,0)
+                return result,len(ticks)
+            with store.database(f.team.path) as db:
+                app = db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed' ORDER BY id DESC LIMIT 1",(actor,)).fetchone()
+                db.execute("PRAGMA query_only=ON")
+                direct = measured(db,lambda:org_task_threads._messages(db,now,actor,{event},history=True,wire=True))
+                page = measured(db,lambda:org_agent_history.events(db,now,app,dict(after=event-1,limit=1))["events"])
+            self.assertIn(event,direct[0])
+            self.assertEqual([r["id"] for r in page[0]],[event])
+            self.assertEqual(client.events(after=event-1,limit=1)["events"],page[0])
+            return direct,page
+        targets = ((f.bob,f.ids["Bob"],group),(f.lead,f.ids["lead"],peer),(f.bob,f.ids["Bob"],owner))
+        small = [measure(*target) for target in targets]
+        def copy_events(db,event):
+            source = db.execute("SELECT member_id,peer_id,kind FROM org_events WHERE id=?",(event,)).fetchone()
+            thread = db.execute("SELECT thread FROM org_chat_log WHERE event_id=?",(event,)).fetchone()[0]
+            start = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            ids = list(range(start+1,start+12001))
+            db.executemany("""INSERT INTO org_events(id,member_id,peer_id,kind,title,body,created_at)
+                VALUES(?,?,?,?, 'Former notes','Synthetic archive reference.',?)""",
+                ((key,*tuple(source),now) for key in ids))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(?,?,0)",((key,thread) for key in ids))
+            return ids
+        with f.team.db() as db:
+            receipt = db.execute("""SELECT applicant,checksum FROM org_arrival_receipts WHERE action='chat'
+                AND json_extract(result,'$.event_id')=?""",(other_group,)).fetchone()
+            db.executemany("INSERT INTO org_arrival_receipts VALUES(?,?,?,?,?)",
+                ((receipt["applicant"],"chat",f"archive-chat-{key}",receipt["checksum"],json.dumps({"event_id":key}))
+                 for key in copy_events(db,other_group)))
+            receipt = db.execute("SELECT applicant,checksum FROM org_arrival_mail WHERE event=?",(other_peer,)).fetchone()
+            db.executemany("INSERT INTO org_arrival_mail VALUES(?,?,?,?)",
+                ((receipt["applicant"],f"post:archive-{key}",receipt["checksum"],key)
+                 for key in copy_events(db,other_peer)))
+            receipt = db.execute("SELECT digest FROM org_receipts WHERE request_id='archive-owner'").fetchone()
+            db.executemany("INSERT INTO org_receipts VALUES(?,?,?,?)",
+                ((f"archive-owner-{key}",receipt["digest"],json.dumps({"event_id":key}),now)
+                 for key in copy_events(db,other_owner)))
+        for target,before,margin in zip(targets,small,(250,40,100)):
+            after = measure(*target)
+            self.assertEqual(after[0][0],before[0][0])
+            self.assertEqual(after[1][0],before[1][0])
+            self.assertLessEqual(after[0][1],before[0][1]+20)
+            self.assertLessEqual(after[1][1],before[1][1]+margin)
+        indexes = ("org_arrival_chat_receipt_event","org_arrival_mail_event","org_owner_receipt_event")
+        with f.team.db() as db:
+            for index in indexes:
+                db.execute(f"DROP INDEX {index}")
+        for target,before in zip(targets,small):
+            after = measure(*target)
+            self.assertEqual((after[0][0],after[1][0]),(before[0][0],before[1][0]))
+        def installed():
+            with store.database(f.team.path) as db:
+                return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}.intersection(indexes)
+        self.assertFalse(installed())
+        f.ada.chat.post(f.ada.chat.get(room),"A new current post.",operation="reinstall-group")
+        f.ada.post(f.ids["lead"],"A new current handoff.",operation="reinstall-peer",needs_reply=False)
+        self.owner("message","reinstall-owner",member_id=f.ids["Cam"],body="A new current question.")
+        self.assertEqual(installed(),set(indexes))
+        for target,before in zip(targets,small):
+            after = measure(*target)
+            self.assertEqual((after[0][0],after[1][0]),(before[0][0],before[1][0]))
+
+    def test_exact_receipt_indexes_roll_back_with_the_original_write(self):
+        f = self.f
+        room = f.ada.chat.create("Packaging review",operation="receipt-room")["group_id"]
+        f.join(room,f.ada,f.bob)
+        f.ada.chat.post(f.ada.chat.get(room),"A current post.",operation="first-indexed")
+        f.ada.post(f.ids["lead"],"A current handoff.",operation="first-mail",needs_reply=False)
+        self.owner("message","first-owner",member_id=f.ids["Cam"],body="A current question.")
+        cases = (
+            ("org_arrival_chat_receipt_event","org_arrival_receipts","NEW.action='chat' AND NEW.operation='rollback-group'",
+             lambda:f.ada.chat.post(f.ada.chat.get(room),"A retryable post.",operation="rollback-group"),"action='chat' AND operation='rollback-group'"),
+            ("org_arrival_mail_event","org_arrival_mail","NEW.operation='post:rollback-mail'",
+             lambda:f.ada.post(f.ids["lead"],"A retryable handoff.",operation="rollback-mail",needs_reply=False),"operation='post:rollback-mail'"),
+            ("org_owner_receipt_event","org_receipts","NEW.request_id='rollback-owner'",
+             lambda:self.owner("message","rollback-owner",member_id=f.ids["Cam"],body="A retryable question."),"request_id='rollback-owner'"))
+        for index,table,condition,invoke,where in cases:
+            with self.subTest(index=index):
+                with f.team.db() as db:
+                    before = db.execute("SELECT count(*) FROM org_events").fetchone()[0]
+                    db.execute(f"DROP INDEX {index}")
+                    db.execute(f"""CREATE TRIGGER synthetic_receipt_rollback BEFORE INSERT ON {table}
+                        WHEN {condition} BEGIN SELECT RAISE(ABORT,'Fixture receipt rollback'); END""")
+                with self.assertRaises(sqlite3.IntegrityError):
+                    invoke()
+                with f.team.db() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],before)
+                    self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(index,)).fetchone())
+                    self.assertFalse(db.execute(f"SELECT 1 FROM {table} WHERE {where}").fetchone())
+                    db.execute("DROP TRIGGER synthetic_receipt_rollback")
+                invoke()
+                with store.database(f.team.path) as db:
+                    self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(index,)).fetchone())
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table} WHERE {where}").fetchone()[0],1)
 
     def test_owner_and_verified_person_posts_still_require_exact_branch_and_current_stay(self):
         f=self.f

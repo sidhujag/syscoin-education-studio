@@ -74,8 +74,7 @@ def progress(db, scope):
     # hands. Keep assignment text, tool inputs, reasons and results out entirely.
     rows = db.execute(f"""SELECT g.id,g.state,g.phase,g.step,g.created,
                (SELECT recorded FROM checkpoints WHERE goal=g.id ORDER BY step DESC LIMIT 1) AS last_checkpoint
-        FROM agent_goal_scope s JOIN goals g ON g.id=s.goal
-        WHERE s.scope=? AND g.id IN ({agent_recall._local_goals(db)})
+        FROM goals g WHERE g.id IN ({agent_recall._local_goals(db,within="SELECT goal FROM agent_goal_scope WHERE scope=?")})
         ORDER BY coalesce(last_checkpoint,g.created) DESC,g.rowid DESC""", (scope,))
     counts, latest = {}, None
     for row in rows:
@@ -445,8 +444,9 @@ def _valid(db, origins, memo=None):
         if digest(_seed(db, key)) != expected:
             return False
     work = origins.get("work", [])
-    if work and db.execute(f"""SELECT value FROM json_each(?)
-        EXCEPT SELECT goal FROM ({agent_recall._local_goals(db)}) LIMIT 1""", (encode(work),)).fetchone():
+    if work and db.execute(f"""WITH wanted AS (SELECT value AS goal FROM json_each(?))
+        SELECT goal FROM wanted EXCEPT SELECT goal FROM ({agent_recall._local_goals(db,within="SELECT goal FROM wanted")})
+        LIMIT 1""", (encode(work),)).fetchone():
         return False
     iterations = origins.get("iterations", {})
     if not isinstance(iterations,dict) or any(goal not in work for goal in iterations):
@@ -1184,8 +1184,8 @@ def personal(db, goal, now):
     cfg = settings(db)
     if not cfg or not goal:
         return None
-    row = db.execute(f"""SELECT * FROM goals WHERE id=? AND context='private'
-        AND phase IN ('answer','iterate') AND memories='[]' AND id IN ({agent_recall._local_goals(db)})""",
+    row = db.execute(f"""SELECT g.* FROM goals g WHERE g.id=? AND context='private'
+        AND phase IN ('answer','iterate') AND memories='[]' AND g.id IN ({agent_recall._local_goals(db, exact=True)})""",
                      (goal,)).fetchone()
     if not row or row["phase"]=="iterate" and not agent_recall.iteration_current(db,goal):
         return None

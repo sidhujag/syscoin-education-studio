@@ -177,9 +177,9 @@ def _read(path):
 def _dispatch(factory, a):
     command, path = a.command, a.db
     if command == "init":
-        return factory.create(path, a.name, actor=a.actor).inspect()["person"]
+        return factory.create(path, a.name, actor=a.actor).inspect(person_only=True)["person"]
     if command == "restore":
-        return factory.restore(path, a.archive).inspect()["person"]
+        return factory.restore(path, a.archive).inspect(person_only=True)["person"]
     agent = factory(path)
     if command == "session":
         from . import agent_session_controls

@@ -80,10 +80,10 @@ class RequestLimits(TestCase):
         result = self.f.send()
         self.assertEqual((result["dispatches"],result["cost_micros"]), (2,7))
         self.assertEqual(self.f.send(actor=Agent(self.agent.path)), result)
-        guard = Mock(side_effect=[True, False])
+        guard = Mock(side_effect=[True, True, False])  # First claim, connected POST, alternate claim.
         denied = self.f.send("new", before_send=guard)
         self.assertEqual((denied["state"],denied["dispatches"]), ("failed",1))
-        self.assertEqual(guard.call_count, 2)
+        self.assertEqual(guard.call_count, 3)
         self.assertEqual(self.client.request.call_count, 3)
 
     def test_mixed_routes_apply_the_tighter_ceiling_in_both_directions(self):

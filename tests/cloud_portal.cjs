@@ -5014,6 +5014,52 @@ for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel or 
   assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
 });
 
+for(const [width,height,nextWidth,nextHeight] of [[1180,420,320,340],[568,320,320,240]])for(const mode of ["stationary","real wheel","real wheel after","canceled wheel after","newer focus"])test("Resources · owned pending resize "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height});
+  const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status"),count=reads.filter(op=>op==="resources").length;
+  await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const before=await resourceRefreshGeometry(refresh);assert.ok(before.focus&&before.top>=0&&before.bottom<=height&&before.hit,JSON.stringify(before));
+  const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+  handlers.resources=async()=>{started.resolve();await held.promise;return {status:503,error:"Synthetic unavailable"};};
+  await p.keyboard.press("Enter");await started.promise;await p.waitForSelector("#resource-refresh:disabled");
+  assert.ok(await status.evaluate(el=>el===document.activeElement));
+  const parked=await resourceRefreshGeometry(status);assert.ok(parked.focus&&parked.hit&&parked.top>=0&&parked.bottom<=height);
+  await p.evaluate(()=>{window.resourceMotion=[];for(const type of ["wheel","keydown","touchmove"])document.addEventListener(type,e=>{if(e.isTrusted)resourceMotion.push([type,e.deltaY||0]);},{capture:true,passive:true});window.resourceOwnedReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(["resource-refresh","resource-status"].includes(this.id))resourceOwnedReveals.push(this.id);return original.apply(this,args);};});
+  if(mode==="real wheel"){await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-50);await p.waitForFunction(y=>scrollY<y-20,parked.y);await p.waitForTimeout(180);}
+  const outside=p.locator("#prefs");if(mode==="newer focus")await outside.focus();
+  await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+  const resized=await resourceRefreshGeometry(status);
+  if(mode.endsWith("wheel after")){
+    assert.ok(resized.focus&&resized.hit&&resized.top>=0&&resized.bottom<=nextHeight,JSON.stringify(resized));
+    // The resize's own reveal must not consume a later deliberate gesture.
+    await p.evaluate(()=>{resourceOwnedReveals.length=0;});
+    if(mode==="canceled wheel after")await p.evaluate(()=>document.addEventListener("wheel",e=>e.preventDefault(),{once:true,passive:false}));
+    await p.mouse.move(nextWidth/2,nextHeight/2);await p.mouse.wheel(0,-50);
+    await p.waitForFunction(()=>resourceMotion.some(([kind,delta])=>kind==="wheel"&&delta===-50));
+    if(mode==="real wheel after")await p.waitForFunction(y=>scrollY<y-20,resized.y);
+    await p.waitForTimeout(180);
+    if(mode==="canceled wheel after")assert.equal(await p.evaluate(()=>scrollY),resized.y);
+  }
+  const rotated=await resourceRefreshGeometry(status),trace=await p.evaluate(()=>({input:resourceMotion,reveal:resourceOwnedReveals}));
+  console.log("RESOURCE_OWNED_PENDING",JSON.stringify({mode,width,nextWidth,before,parked,rotated,trace}));
+  if(mode==="stationary"||mode==="canceled wheel after"){if(mode==="stationary")assert.deepEqual(trace.input,[]);else assert.ok(trace.input.some(([kind,delta])=>kind==="wheel"&&delta===-50));assert.ok(rotated.focus&&rotated.hit&&rotated.top>=0&&rotated.bottom<=nextHeight,JSON.stringify(rotated));}
+  else if(mode==="real wheel"||mode==="real wheel after"){assert.ok(trace.input.some(([kind,delta])=>kind==="wheel"&&delta===-50));assert.ok(rotated.focus);assert.deepEqual(trace.reveal,[]);}
+  else {assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(trace.input,[]);assert.deepEqual(trace.reveal,[]);}
+  held.resolve();await p.waitForSelector("#resource-refresh:enabled");await p.getByText("Synthetic unavailable",{exact:true}).waitFor();
+  assert.ok(await p.isHidden("#resource-body"));const failed=await resourceRefreshGeometry(refresh);
+  console.log("RESOURCE_OWNED_SETTLED",JSON.stringify({mode,width,nextWidth,before,parked,rotated,failed,trace:await p.evaluate(()=>({input:resourceMotion,reveal:resourceOwnedReveals}))}));
+  if(mode==="stationary"||mode==="canceled wheel after"){assert.ok(failed.focus&&failed.top>=0&&failed.bottom<=nextHeight&&failed.hit,JSON.stringify({before,failed}));}
+  else {
+    if(mode==="newer focus")assert.ok(await outside.evaluate(el=>el===document.activeElement));
+    else {assert.ok(failed.focus);const max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);assert.ok(Math.abs(failed.y-Math.min(rotated.y,max))<=1);}
+    assert.deepEqual(await p.evaluate(()=>resourceOwnedReveals),[]);
+    assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);return;
+  }
+  handlers.resources=()=>inventory;await p.keyboard.press("Enter");await p.waitForSelector("#resource-body");await p.waitForSelector("#resource-refresh:enabled");
+  const after=await resourceRefreshGeometry(refresh);assert.ok(after.focus&&after.top>=0&&after.bottom<=nextHeight&&after.hit,JSON.stringify({before,failed,after}));
+  assert.equal(await status.textContent(),"");assert.equal(reads.filter(op=>op==="resources").length,count+2);assert.deepEqual(posts,[]);
+});
+
 test("Resources · explicit Refresh closed read cannot reclaim reopened keyboard context",async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width:320});
   const refresh=p.locator("#resource-refresh"),section=p.locator("#resources > summary"),status=p.locator("#resource-status"),outside=p.locator("#prefs"),count=reads.filter(op=>op==="resources").length;
@@ -10595,6 +10641,226 @@ test("Learning · rejected findings differ from early stops, withdrawals and ope
   assert.equal(posts.length,1);
 });
 
+
+for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["success","unknown retry","newer focus","declined"])test("Learning observation keyboard · "+mode+" at "+width+"x"+height,async t=>{
+ const {p,handlers,inspect,posts,reads,response}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");
+ await p.fill('[name=source_ref]',"cohort-es-04");await p.fill('[name=cost]',"0.001021");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message"),
+  retry=p.locator('#experiments button:text-is("Retry same request")'),summary=p.locator("#experiments > summary");
+ const view=el=>el.evaluate(el=>{const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=Math.min(innerHeight-1,Math.max(1,r.top+r.height/2));
+  return {focus:el===document.activeElement,active:document.activeElement.tagName+":"+document.activeElement.textContent.trim().slice(0,60),
+    y:scrollY,top:r.top,bottom:r.bottom,hit:el.contains(document.elementFromPoint(x,y))};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const initial=await view(submit);assert.ok(initial.focus&&initial.hit&&initial.top>=0&&initial.bottom<=height,JSON.stringify(initial));
+ const first=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=body=>{started.resolve(body);return first.promise;};
+ const readCount=reads.filter(x=>x==="learning").length;
+ p.once("dialog",d=>mode==="declined"?d.dismiss():d.accept());await p.keyboard.press("Enter");
+ if(mode==="declined"){assert.deepEqual(posts,[]);assert.ok(await submit.evaluate(el=>el===document.activeElement));return;}
+ const body=await started.promise;
+ assert.deepEqual(body,{action:"observe",id:7,revision:2,numerator:9,denominator:10,source_ref:"cohort-es-04",cost_micros:1021,request_id:body.request_id});
+ assert.ok(body.request_id);assert.equal(posts.length,1);
+ const pending=await view(message);
+ if(mode==="newer focus"){await summary.focus();const chosen=await view(summary);first.resolve(response(body));
+  await message.getByText(/Observation recorded/).waitFor();const final=await view(summary);
+  console.log(JSON.stringify({mode,width,initial,pending,chosen,final}));
+  assert.ok(final.focus&&Math.abs(final.y-chosen.y)<2,JSON.stringify({chosen,final}));
+ }else{
+  first.resolve(mode==="unknown retry"?"drop":response(body));
+  await message.getByText(mode==="unknown retry"?/No confirmation/:/Observation recorded/).waitFor();
+  const final=await view(message);console.log(JSON.stringify({mode,width,initial,pending,final}));
+  assert.ok(pending.focus&&pending.hit&&pending.top>=0&&pending.bottom<=height,JSON.stringify(pending));
+  assert.ok(final.focus&&final.hit&&final.top>=0&&final.bottom<=height,JSON.stringify(final));
+  if(mode==="unknown retry"){
+   assert.ok(await retry.isEnabled());assert.equal(posts.length,1);
+   const again=Promise.withResolvers(),began=Promise.withResolvers();handlers.learning_action=b=>{began.resolve(b);return again.promise;};
+   await retry.focus();p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
+   assert.deepEqual(await began.promise,body);assert.deepEqual(posts,[posts[0],posts[0]]);
+   assert.ok((await view(message)).focus);again.resolve(response(body));
+   await message.getByText(/Observation recorded/).waitFor();assert.ok((await view(message)).focus);
+  }
+ }
+ assert.equal(reads.filter(x=>x==="learning").length,readCount);
+ assert.equal(posts.length,mode==="unknown retry"?2:1);
+});
+
+for(const [width,height] of [[320,240],[1180,240]])for(const mode of ["definite refusal","conflict","offscreen","wheel","wheel return","newer refocus"])test("Learning observation keyboard reader · "+mode+" at "+width+"x"+height,async t=>{
+ const {p,handlers,inspect,posts,reads}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message"),
+  summary=p.locator("#experiments > summary");
+ await p.locator("#experiments").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const geometry=()=>message.evaluate(el=>{const active=document.activeElement,r=active.getBoundingClientRect(),
+  hit=active.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));return {focus:active===el,y:scrollY,
+    max:document.documentElement.scrollHeight-innerHeight,top:r.top,bottom:r.bottom,hit,full:r.top>=0&&r.bottom<=innerHeight};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ assert.ok(await submit.evaluate(el=>el===document.activeElement));
+ if(mode==="offscreen")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ const initial=await geometry();assert.ok(mode==="offscreen"?initial.top>=height:initial.full&&initial.hit,JSON.stringify(initial));
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return pending.promise;};
+ const count=reads.filter(x=>x==="learning").length;
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ assert.equal(body.id,7);assert.equal(body.revision,2);assert.ok(body.request_id);assert.equal(posts.length,1);
+ const parked=await geometry();assert.ok(parked.focus&&(mode==="offscreen"?parked.y===0:parked.full&&parked.hit),JSON.stringify(parked));
+ if(mode==="wheel"||mode==="wheel return"){
+   await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-120);
+   await p.waitForFunction(y=>scrollY<y,parked.y);await p.waitForTimeout(180);
+   if(mode==="wheel return"){
+    const from=await p.evaluate(()=>scrollY);await p.mouse.wheel(0,parked.y-from);
+    await p.waitForFunction(y=>scrollY===y,parked.y);await p.waitForTimeout(180);
+   }
+ }else if(mode==="newer refocus"){
+   await summary.focus();await message.evaluate(el=>{window.scrollTo({top:0,behavior:"instant"});el.focus({preventScroll:true});});
+ }
+ const chosen=await geometry();assert.ok(chosen.focus,JSON.stringify(chosen));
+ if(mode==="wheel return")assert.equal(chosen.y,parked.y);
+ if(mode==="wheel")assert.ok(chosen.y<parked.y);
+ if(mode==="offscreen"||mode==="newer refocus")assert.equal(chosen.y,0);
+ await message.evaluate(el=>{window.studyReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this===el)studyReveals.push(args);return native.apply(this,args);};});
+ pending.resolve(mode==="definite refusal"?{error:"synthetic refusal",status:422}:mode==="conflict"?{error:"synthetic conflict",status:409}:"drop");
+ await message.getByText(mode==="definite refusal"?/Could not save/:mode==="conflict"?/Access or the record changed/:/No confirmation/).waitFor();
+ const final=await geometry(),reveals=await p.evaluate(()=>studyReveals);
+ console.log("LEARNING_OBSERVATION_MOTION",JSON.stringify({mode,width,initial,parked,chosen,final,reveals}));
+ assert.ok(final.focus);
+ if(mode==="definite refusal"||mode==="conflict"){
+   assert.ok(final.full&&final.hit,JSON.stringify(final));
+   assert.equal(await submit.isEnabled(),mode==="definite refusal");
+   assert.ok(await p.locator('#experiments button:text-is("Retry same request")').isHidden());
+ }else{
+   assert.equal(final.y,Math.min(chosen.y,final.max),JSON.stringify({chosen,final}));
+   assert.deepEqual(reveals,[]);
+   assert.ok(await p.locator('#experiments button:text-is("Retry same request")').isEnabled());
+ }
+ assert.equal(reads.filter(x=>x==="learning").length,count);assert.equal(posts.length,1);
+});
+
+for(const [width,height] of [[320,240],[568,300],[1180,240]])test("Learning observation keyboard · enlarged stationary receipt and Tab retry at "+width+"x"+height,async t=>{
+ const {p,handlers,inspect,posts,reads,response}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message"),
+  retry=p.locator('#experiments button:text-is("Retry same request")');
+ await p.locator("#experiments").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ if(width===320)await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
+ const view=el=>el.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+  const glyphs=[...range.getClientRects()].filter(r=>r.width&&r.height);return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,
+    glyphTop:Math.min(...glyphs.map(r=>r.top)),glyphBottom:Math.max(...glyphs.map(r=>r.bottom)),y:scrollY,
+    hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const initial=await view(submit);assert.ok(initial.focus&&initial.hit&&initial.top>=0&&initial.bottom<=height,JSON.stringify(initial));
+ const first=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return first.promise;};
+ const count=reads.filter(x=>x==="learning").length;
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ const pending=await view(message);assert.ok(pending.focus&&pending.hit&&pending.top>=0&&pending.bottom<=height,JSON.stringify(pending));
+ await p.keyboard.press("Enter");assert.equal(posts.length,1);
+ await p.clock.fastForward(2200);await message.getByText("Still saving…",{exact:true}).waitFor();const slow=await view(message);
+ first.resolve("drop");await message.getByText(/No confirmation/).waitFor();const unknown=await view(message);
+ console.log("LEARNING_STATIONARY",JSON.stringify({width,initial,pending,slow,unknown}));
+ assert.ok(slow.focus&&slow.hit&&slow.glyphTop>=0&&slow.glyphBottom<=height,JSON.stringify(slow));
+ assert.ok(unknown.focus&&unknown.hit&&unknown.glyphTop>=0&&unknown.glyphBottom<=height,JSON.stringify(unknown));
+ await p.keyboard.press("Tab");const retryView=await view(retry);
+ // Native Tab can leave a subpixel border beyond the viewport. Unlike a
+ // programmatic status reveal, check the whole actionable label and hit target.
+ assert.ok(retryView.focus&&retryView.hit&&retryView.glyphTop>=0&&retryView.glyphBottom<=height&&retryView.top>=-.5&&retryView.bottom<=height+.5,JSON.stringify(retryView));
+ const second=Promise.withResolvers(),again=Promise.withResolvers();handlers.learning_action=b=>{again.resolve(b);return second.promise;};
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");assert.deepEqual(await again.promise,body);
+ const retryPending=await view(message);assert.ok(retryPending.focus&&retryPending.hit&&retryPending.top>=0&&retryPending.bottom<=height,JSON.stringify(retryPending));
+ second.resolve(response(body));await message.getByText(/Observation recorded/).waitFor();const receipt=await view(message);
+ console.log("LEARNING_STATIONARY_RETRY",JSON.stringify({width,retryView,retryPending,receipt}));
+ assert.ok(receipt.focus&&receipt.hit&&receipt.glyphTop>=0&&receipt.glyphBottom<=height,JSON.stringify(receipt));
+ assert.deepEqual(posts,[posts[0],posts[0]]);assert.equal(reads.filter(x=>x==="learning").length,count);
+});
+
+
+for(const [width,height,nextWidth,nextHeight,scale,mode="stationary"] of [[320,340,568,300,2],[568,300,320,240,2],
+ [1180,340,320,340,1],[320,340,1180,240,1],
+ ...["wheel before","wheel after","raw after","resize return","newer"].map(mode=>[320,340,1180,240,1,mode])])test("Learning observation keyboard · rotation "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight+" "+scale,async t=>{
+ const {p,handlers,inspect,posts}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
+ if(scale===2)await p.locator("#experiments").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const geometry=()=>message.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+  const glyphs=[...range.getClientRects()].filter(r=>r.width&&r.height);return {focus:el===document.activeElement,y:scrollY,max:document.documentElement.scrollHeight-innerHeight,top:r.top,bottom:r.bottom,
+   glyphTop:Math.min(...glyphs.map(r=>r.top)),glyphBottom:Math.max(...glyphs.map(r=>r.bottom)),hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=0&&r.bottom<=innerHeight};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const first=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return first.promise;};
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");await started.promise;
+ const before=await geometry();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const wheel=async()=>{const from=await p.evaluate(()=>scrollY);await p.mouse.move(100,100);await p.mouse.wheel(0,-120);await p.waitForFunction(y=>scrollY<y,from);await p.waitForTimeout(120);};
+ if(mode==="wheel before")await wheel();
+ await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+ const rotated=await geometry();assert.ok(rotated.focus,JSON.stringify(rotated));
+ if(mode==="wheel after")await wheel();
+ if(mode==="raw after")await p.evaluate(()=>scrollBy({top:-120,behavior:"instant"}));
+ if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);}
+ const summary=p.locator("#experiments > summary");if(mode==="newer")await summary.focus();
+ const chosen=await geometry();await message.evaluate(el=>{window.studyRotateReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this===el)studyRotateReveals.push(args);return native.apply(this,args);};});
+ first.resolve("drop");await message.getByText(/No confirmation/).waitFor();const after=await geometry(),reveals=await p.evaluate(()=>studyRotateReveals);
+ console.log("LEARNING_OBSERVATION_ROTATION",JSON.stringify({width,nextWidth,scale,mode,before,rotated,chosen,after,reveals}));
+ if(mode==="stationary"||mode==="resize return"){
+   assert.ok(after.focus&&after.hit&&after.glyphTop>=0&&after.glyphBottom<=(mode==="resize return"?height:nextHeight),JSON.stringify(after));
+ }else{
+   if(mode==="newer")assert.ok(await summary.evaluate(el=>el===document.activeElement));
+   else assert.ok(after.focus);
+   assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));assert.deepEqual(reveals,[]);
+ }
+ assert.equal(posts.length,1);
+});
+
+
+for(const [width,height,nextWidth,nextHeight,scale,mode] of [[1180,340,320,340,1,"pending"],[320,340,1180,240,1,"pending"],[320,340,568,300,2,"success"],
+ ...["wheel before","wheel after","raw before","raw after","offscreen","newer","resize return"].map(mode=>[320,340,1180,240,1,mode]),
+ [320,340,568,300,2,"positive raw before"],[320,340,568,300,2,"positive wheel after"]])
+test("Learning observation keyboard · pending responsive "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
+ const {p,handlers,inspect,posts,reads,response}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
+ if(scale===2)await p.locator("#experiments").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const geometry=()=>message.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+  const glyphs=[...range.getClientRects()].filter(r=>r.width&&r.height);return {focus:el===document.activeElement,y:scrollY,max:document.documentElement.scrollHeight-innerHeight,top:r.top,bottom:r.bottom,
+   glyphTop:Math.min(...glyphs.map(r=>r.top)),glyphBottom:Math.max(...glyphs.map(r=>r.bottom)),hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=0&&r.bottom<=innerHeight};});
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ if(mode==="offscreen")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ const first=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return first.promise;};
+ const count=reads.filter(x=>x==="learning").length;
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ const before=await geometry();assert.ok(before.focus&&(mode==="offscreen"?!before.hit:before.full&&before.hit),JSON.stringify(before));
+ const summary=p.locator("#experiments > summary");
+ const wheel=async()=>{const from=await p.evaluate(()=>scrollY);await p.mouse.move(100,100);await p.mouse.wheel(0,-120);await p.waitForFunction(y=>scrollY<y,from);await p.waitForTimeout(120);};
+ await message.evaluate(el=>{window.learningPendingReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this===el)learningPendingReveals.push(args);return native.apply(this,args);};});
+ if(mode==="wheel before")await wheel();
+ if(mode.endsWith("raw before")){await p.evaluate(()=>scrollBy({top:-120,behavior:"instant"}));await p.waitForTimeout(150);assert.ok((await geometry()).y<before.y);}
+ if(mode==="newer")await summary.focus();
+ await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+ const rotated=await geometry();
+ if(mode.endsWith("wheel after"))await wheel();
+ if(mode==="raw after")await p.evaluate(()=>scrollBy({top:-120,behavior:"instant"}));
+ if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);}
+ const stationary=["pending","success","resize return"].includes(mode),positive=mode==="success"||mode.startsWith("positive");
+ // A reader choosing newer movement after the resize may have allowed its
+ // prior native handoff; never impose another reveal after that choice.
+ const revealsAtChoice=await p.evaluate(()=>learningPendingReveals.length);
+ if(mode.endsWith("before")||mode==="offscreen"||mode==="newer")assert.equal(revealsAtChoice,0);
+ await p.clock.fastForward(2200);await message.getByText("Still saving…",{exact:true}).waitFor();const slow=await geometry();
+ first.resolve(positive?response(body):"drop");await message.getByText(positive?/Observation recorded/:/No confirmation/).waitFor();const after=await geometry(),reveals=await p.evaluate(()=>learningPendingReveals);
+ console.log("LEARNING_POSITIVE_PENDING_RESIZE",JSON.stringify({width,nextWidth,scale,mode,before,rotated,slow,after,revealsAtChoice,reveals}));
+ if(stationary){
+   const currentHeight=mode==="resize return"?height:nextHeight;
+   assert.ok(slow.focus&&slow.hit&&slow.glyphTop>=0&&slow.glyphBottom<=currentHeight,JSON.stringify(slow));
+   assert.ok(after.focus&&after.hit&&after.glyphTop>=0&&after.glyphBottom<=currentHeight,JSON.stringify(after));
+ }else{
+   if(mode==="newer")assert.ok(await summary.evaluate(el=>el===document.activeElement));
+   else assert.ok(after.focus);
+   assert.equal(after.y,Math.min(slow.y,after.max),JSON.stringify({slow,after}));
+   assert.equal(reveals.length,revealsAtChoice,JSON.stringify(reveals));
+ }
+ assert.equal(posts.length,1);assert.equal(reads.filter(x=>x==="learning").length,count);
+});
+
 test("Learning · stale observation waits for a new review",async t=>{
   const {p,inspect,handlers,posts,click}=await learningPage(t,1180,"activity");
   await inspect("Faster first transfer");await inspect("Add observation");
@@ -14060,6 +14326,9 @@ for(const width of [320,1180])test("Pass24 diagnostic · changed public member r
  await open();await p.click("#team-people");await p.locator('#people [data-member="eng"]').click();
  const description=p.locator("#description"),close=p.locator("#close");await description.waitFor();await p.waitForSelector("#person-more");
  const original=await description.evaluateHandle(el=>el.firstChild);
+ const manager=await description.locator("[data-manager]").elementHandle();
+ assert.equal(await manager.evaluate(el=>el.dataset.manager),"coordinator");
+ assert.equal(await manager.evaluate(el=>el.dataset.from),"eng");
  const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.snapshot=()=>{started.resolve();return pending.promise;};
  const count=reads.length,tick=p.clock.fastForward(5200);await started.promise;
  await close.focus();assert.ok(await close.evaluate(el=>el===document.activeElement));
@@ -14067,7 +14336,14 @@ for(const width of [320,1180])test("Pass24 diagnostic · changed public member r
  members.find(m=>m.id==="coordinator").name="Updated manager";
  handlers.snapshot=snap;pending.resolve(snap());await tick;
  await description.getByText(/Reviewer.*Reports to Updated manager.*Shared/i).waitFor();
- assert.doesNotMatch(await description.textContent(),/Working now/);assert.ok(!await original.evaluate(el=>el.isConnected));
+ assert.doesNotMatch(await description.textContent(),/Working now/);
+ // The exact reporting relationship is unchanged: update its current visible
+ // label and description in place, without discarding nodes or newer focus.
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===el.parentElement.firstChild));
+ assert.match(await original.evaluate(el=>el.data),/^Reviewer\b.*Reports to $/);
+ assert.deepEqual(await manager.evaluate(el=>({same:el.isConnected&&el===document.querySelector("#description [data-manager]"),
+   manager:el.dataset.manager,from:el.dataset.from,text:el.textContent,label:el.getAttribute("aria-label")})),
+   {same:true,manager:"coordinator",from:"eng",text:"Updated manager",label:"Open manager profile Updated manager"});
  assert.ok(await close.evaluate(el=>el===document.activeElement));assert.deepEqual(reads.slice(count),["session","snapshot"]);
  const current=await description.evaluateHandle(el=>el.firstChild),selected=await description.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();});
  const stamp=await p.textContent("#sync"),nextCount=reads.length;members.find(m=>m.id==="dev-1").name="Other display name";
@@ -15994,6 +16270,149 @@ async function taskChat(t,width=1180,long=false){
   };
   return {...shell,card};
 }
+for(const [width,height] of [[320,220],[568,240],[1180,220]])for(const mode of ["direct","retry","newer focus"])test("Pass27 task linkage compact heading "+mode+" at "+width+"x"+height,async t=>{
+ const {p,kept,posts,handlers,reads}=await taskChat(t,width===568?390:width);await p.setViewportSize({width,height});
+ const scope=p.locator("#side-work"),trigger=p.locator(".linked-task"),base=handlers.worklog;
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());let failed=mode==="retry";
+ handlers.worklog=async(...args)=>{
+   if(!args[3].has("item"))return base(...args);
+   if(failed)return {status:503,error:"Synthetic detail unavailable"};
+   if(mode==="newer focus"){started.resolve();await held.promise;}
+   return base(...args);
+ };
+ const count=reads.filter(op=>op==="worklog").length;
+ await trigger.focus();await p.keyboard.press("Enter");
+ if(mode==="retry"){
+   const retry=scope.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+   failed=false;await p.keyboard.press("Enter");
+ }else if(mode==="newer focus"){
+   await started.promise;await p.locator("#side-close").focus();held.resolve();
+ }
+ const heading=scope.locator(".task-title");await heading.waitFor();
+ const target=mode==="newer focus"?p.locator("#side-close"):heading;
+ const actual=await target.evaluate(el=>{
+   const pane=document.getElementById("side-work"),b=pane.getBoundingClientRect(),r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);
+   const top=b.top+pane.clientTop,bottom=Math.min(innerHeight,top+pane.clientHeight);
+   return {active:document.activeElement.id||document.activeElement.className,focus:el===document.activeElement,top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom,y:pane.scrollTop,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),glyphs:[...range.getClientRects()].map(g=>({top:g.top,bottom:g.bottom,hit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))}))};
+ });
+ console.log("TASK_SHORT_HEADING",JSON.stringify({width,height,mode,actual}));
+ if(mode==="newer focus")assert.ok(actual.focus&&actual.hit,JSON.stringify(actual));
+ else assert.ok(actual.focus&&actual.hit&&actual.top>=actual.paneTop-.5&&actual.bottom<=actual.paneBottom+.5&&actual.glyphs.every(g=>g.hit&&g.top>=actual.paneTop-.5&&g.bottom<=actual.paneBottom+.5),JSON.stringify(actual));
+ assert.equal(reads.filter(op=>op==="worklog").length,count+(mode==="retry"?2:1));assert.deepEqual(posts,[]);await kept();
+});
+
+for(const [width,height] of [[320,340],[1180,340]])for(const kind of ["unlink","add"])for(const mode of ["owned","newer focus"])test("Pass27 task linkage keyboard "+kind+" "+mode+" at "+width,async t=>{
+ const {p,kept,posts,handlers}=await taskChat(t,width);await p.setViewportSize({width,height});
+ await p.click(".linked-task");await p.waitForSelector("#side-work .task-unlink");
+ const scope=p.locator("#side-work");
+ if(kind==="add"){
+   await scope.locator(".task-unlink").click();await p.locator(".linked-task").waitFor({state:"hidden"});
+   await p.click("#side-close");await p.click('[data-message="81"] .link-to-task');await scope.locator(".task-card").waitFor();
+ }
+ const control=scope.locator(kind==="add"?".task-card[data-key='peer:31']":".task-unlink");
+ await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geom=target=>target.evaluate(el=>{const a=document.activeElement,r=el.getBoundingClientRect(),pane=document.getElementById("side-work").getBoundingClientRect();return {focus:el===a,active:a.id||a.className||a.tagName,top:r.top,bottom:r.bottom,width:r.width,height:r.height,h:innerHeight,within:r.top>=Math.max(0,pane.top)-.5&&r.bottom<=Math.min(innerHeight,pane.bottom)+.5,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await geom(control);assert.ok(before.focus&&before.hit&&before.within,JSON.stringify(before));
+ if(width===320){assert.ok(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches));assert.ok(before.width>=44&&before.height>=44,JSON.stringify(before));}
+ const base=handlers["task-link"],held=Promise.withResolvers(),started=Promise.withResolvers(),count=posts.length;t.after(()=>held.resolve());
+ handlers["task-link"]=async body=>{started.resolve();await held.promise;return base(body);};
+ await p.keyboard.press("Enter");await started.promise;
+ const progress=scope.locator(".task-caption").filter({hasText:kind==="add"?"Linking message":"Removing link"});await progress.waitFor();
+ const pending=await geom(progress);
+ if(mode==="newer focus")await p.locator("#side-close").focus();
+ held.resolve();await scope.locator(".task-title").waitFor();
+ await p.waitForSelector("#side-work:not([aria-busy])");
+ const target=mode==="newer focus"?p.locator("#side-close"):scope.locator(".task-refresh");
+ const after=await geom(target);console.log("TASK_LINK_KEYBOARD",JSON.stringify({width,kind,mode,before,pending,after}));
+ assert.ok(pending.focus&&pending.hit,JSON.stringify(pending));
+ assert.ok(after.focus&&after.hit&&(mode==="newer focus"||after.within),JSON.stringify(after));
+ if(width===320&&mode==="owned")assert.ok(after.width>=44&&after.height>=44,JSON.stringify(after));
+ assert.equal(await scope.locator(".task-unlink").count(),kind==="add"?1:0);
+ await kept();assert.equal(posts.length,count+1);const sent=posts.at(-1);
+ assert.equal(sent.op,"task-link");assert.equal(sent.body.key,"peer:31");assert.equal(sent.body.thread,"dm:eng");assert.equal(sent.body.event,81);assert.equal(sent.body.link,kind==="add");
+});
+for(const width of [320,1180])for(const mode of ["declined write","lost add confirmation","readback failure","newer focus during readback","close during readback","close during post"])test("Pass27 task linkage recovery "+mode+" at "+width,async t=>{
+ const {p,kept,posts,handlers,reads}=await taskChat(t,width);await p.setViewportSize({width,height:340});
+ await p.click(".linked-task");await p.waitForSelector("#side-work .task-unlink");const scope=p.locator("#side-work");
+ const adding=mode==="lost add confirmation";
+ if(adding){await scope.locator(".task-unlink").click();await p.locator(".linked-task").waitFor({state:"hidden"});await p.click("#side-close");await p.click('[data-message="81"] .link-to-task');await scope.locator(".task-card").waitFor();}
+ const control=scope.locator(adding?".task-card[data-key='peer:31']":".task-unlink");
+ const baseWrite=handlers["task-link"],baseRead=handlers.worklog,start=Promise.withResolvers(),postGate=Promise.withResolvers(),reading=Promise.withResolvers(),readGate=Promise.withResolvers();
+ t.after(()=>{postGate.resolve();readGate.resolve();});
+ let readbacks=0,posted=false;const n=posts.length,count=reads.filter(op=>op==="worklog").length;
+ handlers["task-link"]=async body=>{start.resolve();await postGate.promise;posted=true;if(mode==="declined write")return {status:409,error:"Synthetic task changed"};baseWrite(body);return adding?"drop":{...body,linked:body.link};};
+ handlers.worklog=async(...args)=>{if(posted&&args[3].has("item")){readbacks++;if(readbacks===1){reading.resolve();await readGate.promise;if(mode==="readback failure")return {status:503,error:"Synthetic readback unavailable"};}}return baseRead(...args);};
+ await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");await start.promise;
+ const progress=scope.locator('[role="status"][data-work-control="detail:link-progress"]');await progress.waitFor();
+ assert.ok(await progress.evaluate(el=>el===document.activeElement));
+ if(mode==="close during post"){
+   await p.click("#side-close");await p.waitForSelector("#chat-side",{state:"hidden"});
+   postGate.resolve();await p.clock.fastForward(1000);assert.ok(await p.isHidden("#chat-side"));
+   await kept();assert.equal(posts.length,n+1);assert.equal(readbacks,0);assert.equal(reads.filter(op=>op==="worklog").length,count);return;
+ }
+ postGate.resolve();await reading.promise;
+ await progress.getByText("Checking task…",{exact:true}).waitFor();assert.ok(await progress.evaluate(el=>el===document.activeElement));
+ if(mode==="newer focus during readback"){
+   if(width===1180){
+     const draft=p.locator("#draft");await draft.focus();await draft.fill("Updated private draft while checking.");await draft.evaluate(el=>el.setSelectionRange(4,10));
+   }else await p.locator("#side-close").focus();
+ }
+ if(mode==="close during readback"){await p.click("#side-close");await p.waitForSelector("#chat-side",{state:"hidden"});}
+ readGate.resolve();
+ if(mode==="close during readback"){
+   await p.clock.fastForward(1000);assert.ok(await p.isHidden("#chat-side"));assert.ok(await p.isVisible("#draft"));
+ }else if(mode==="readback failure"){
+   const retry=scope.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+   assert.ok(await retry.evaluate(el=>el===document.activeElement));assert.equal(posts.length,n+1);
+   await p.keyboard.press("Enter");await scope.locator(".task-title").waitFor();assert.equal(readbacks,2);
+ }else{
+   await scope.locator(".task-title").waitFor();const target=mode==="newer focus during readback"?p.locator(width===1180?"#draft":"#side-close"):scope.locator(".task-refresh");
+   if(mode==="declined write"||adding)await scope.locator(".task-warning").waitFor();
+   const after=await target.evaluate(el=>{const r=el.getBoundingClientRect(),b=document.getElementById("side-work").getBoundingClientRect();return {focus:el===document.activeElement,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,h:innerHeight,paneTop:b.top,paneBottom:b.bottom};});
+   assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.h,JSON.stringify(after));
+   assert.equal(await scope.locator(".task-unlink").count(),mode==="declined write"||adding?1:0);
+ }
+ if(mode==="newer focus during readback"&&width===1180){
+   assert.equal(await p.inputValue("#draft"),"Updated private draft while checking.");
+   assert.deepEqual(await p.locator("#draft").evaluate(el=>[el.selectionStart,el.selectionEnd]),[4,10]);
+   assert.ok(await p.locator("#quote").evaluate(el=>!el.hidden));
+ }else await kept();
+ assert.equal(posts.length,n+1);assert.equal(posts.at(-1).body.link,adding);
+ assert.equal(reads.filter(op=>op==="worklog").length,count+(mode==="readback failure"?2:1));
+ console.log("TASK_LINK_RECOVERY",JSON.stringify({width,mode,readbacks,posts:posts.length-n}));
+});
+test("Pass27 task linkage coarse touch controls remain whole and exact",async t=>{
+ const {p,kept,posts}=await taskChat(t,320);await p.setViewportSize({width:320,height:340});
+ await p.click(".linked-task");const scope=p.locator("#side-work"),unlink=scope.locator(".task-unlink");await unlink.waitFor();
+ const box=target=>target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});const r=el.getBoundingClientRect();return {w:r.width,h:r.height,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await box(unlink);assert.ok(before.w>=44&&before.h>=44&&before.hit,JSON.stringify(before));await unlink.tap();
+ await p.locator(".linked-task").waitFor({state:"hidden"});const refresh=scope.locator(".task-refresh");await refresh.waitFor();
+ const after=await box(refresh);assert.ok(after.w>=44&&after.h>=44&&after.hit,JSON.stringify(after));await refresh.tap();await p.waitForSelector("#side-work:not([aria-busy])");
+ assert.equal(posts.length,1);assert.equal(posts[0].body.link,false);await kept();
+});
+for(const [width,height] of [[320,240],[568,300]])test("Pass27 task linkage enlarged short lost confirmation retains reachable read-only focus at "+width+"x"+height,async t=>{
+ const {p,kept,posts,handlers}=await taskChat(t,width===568?390:width);await p.setViewportSize({width,height});
+ await p.emulateMedia({forcedColors:"active",colorScheme:"dark",reducedMotion:"reduce"});await p.click(".linked-task");
+ const scope=p.locator("#side-work"),unlink=scope.locator(".task-unlink");await unlink.waitFor();
+ await scope.evaluate(el=>{
+   const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));
+   const names=[".task-caption",".task-unlink",".task-refresh"];
+   const sizes=names.map(name=>[name,name===".task-caption"?13:parseFloat(getComputedStyle(el.querySelector(name)).fontSize)]);
+   for(const [name,size] of sizes)sheet.insertRule("#side-work "+name+"{font-size:"+(size*2)+"px!important}",sheet.cssRules.length);
+   sheet.insertRule("#side-work .task-warning{font-size:26px!important}",sheet.cssRules.length);
+ });
+ const measure=target=>target.evaluate(el=>{const r=el.getBoundingClientRect(),b=el.closest("#side-work").getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,scroll:el.closest("#side-work").scrollTop,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ await unlink.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});const before=await measure(unlink);
+ assert.ok(before.focus&&before.hit,JSON.stringify(before));
+ const original=handlers["task-link"];handlers["task-link"]=body=>{original(body);return "drop";};
+ await p.keyboard.press("Enter");const warning=scope.locator(".task-warning");await warning.waitFor();
+ const refresh=scope.locator(".task-refresh");await refresh.waitFor();const after=await measure(refresh);
+ console.log("TASK_LINK_SHORT",JSON.stringify({width,height,before,after}));
+ if(width===320)await p.screenshot({path:"/tmp/ux-pass27-task-link-short.png"});
+ assert.ok(after.focus&&after.hit&&after.top>=after.paneTop-.5&&after.bottom<=after.paneBottom+.5,JSON.stringify(after));
+ assert.equal(posts.length,1);assert.equal(posts[0].body.link,false);assert.equal(await scope.locator(".task-unlink").count(),0);await kept();
+});
+
 for(const width of [320,390,1180]){
   test("Task sidebar · assignments, pages and linked conversations at "+width,async t=>{
     const {p,kept,posts}=await taskChat(t,width);
@@ -19269,6 +19688,87 @@ test("Knowledge · a delayed withdrawn reference does not steal newer focus",asy
 });
 
 
+for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat failure then success","newer focus","deliberately refocused status","empty result","invalidated"])test("Pass26 Knowledge first-page Retry keyboard "+mode+" at "+width,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});await p.setViewportSize({width,height});
+ Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const item={key:"method:2",kind:"method",title:"Updated release reference",byline:"Alex Reed",timestamp:now-40,
+   summary:"Compare public evidence.",scope:"Studio",status:"reference",revision:1,task_key:"",body:"Current exact evidence.",checks:0,uses:0,evidence:[]};
+ const queries=[];let failure=true,held=null,started=null;
+ handlers.knowledge=(_a,_b,_c,q)=>{queries.push(Object.fromEntries(q));if(held){started.resolve();return held.promise;}return failure?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:1,disputed:0};};
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),status=box.locator("#knowledge-status");
+ const retry=box.getByRole("button",{name:"Try again",exact:true});
+ await retry.waitFor();
+ // Reproduce the actual first-page filtered read, not a stale cursor.
+ await box.getByRole("button",{name:"Methods",exact:true}).press("Enter");await retry.waitFor();
+ await pauseAfterSetup(p);await search.fill("release");await p.clock.fastForward(200);await retry.waitFor();
+ await retry.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
+ const geometry=target=>target.evaluate(el=>{const r=el.getBoundingClientRect();return {active:document.activeElement.id||document.activeElement.tagName,focus:el===document.activeElement,top:r.top,bottom:r.bottom,h:innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await geometry(retry);assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=height,JSON.stringify(before));
+ const gate=held=Promise.withResolvers();started=Promise.withResolvers();t.after(()=>gate.resolve({status:503,error:"Canceled synthetic request"}));
+ await p.keyboard.press("Enter");await started.promise;await retry.waitFor({state:"detached"});
+ const pending=await geometry(status);
+ let outside;if(mode==="newer focus"||mode==="deliberately refocused status"){
+   outside=box.locator("#knowledge-close");await outside.focus();
+   if(mode==="deliberately refocused status"){await status.focus();outside=status;}
+ }
+ held=null;failure=false;gate.resolve(mode==="invalidated"?{status:409,error:"Synthetic revision changed"}:
+   mode==="empty result"?{items:[],before:"",total:0,disputed:0}:
+   mode==="repeat failure then success"?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:1,disputed:0});
+ if(mode==="newer focus"||mode==="deliberately refocused status")await box.locator('[data-item="method:2"]').waitFor();
+ else if(mode==="empty result"){await status.getByText("No matches. Try a shorter search.",{exact:true}).waitFor();outside=search;}
+ else if(mode==="invalidated"){await status.getByText("The library changed. Refresh to see current results.",{exact:true}).waitFor();outside=box.locator("#knowledge-refresh");}
+ else await retry.waitFor();
+ if(mode==="deliberately refocused status")assert.equal(await status.textContent(),"Results loaded.");
+ const failed=await geometry(outside||retry);
+ console.log("KNOWLEDGE_FIRST_RETRY",JSON.stringify({width,mode,before,pending,failed,queries:queries.map(q=>({search:q.search||"",before:q.before||"",item:q.item||""}))}));
+ assert.ok(pending.focus&&pending.hit,JSON.stringify(pending));
+ assert.ok(failed.focus&&failed.hit&&failed.top>=0&&failed.bottom<=height,JSON.stringify(failed));
+ if(mode==="repeat failure then success"){
+   await p.keyboard.press("Enter");const card=box.locator('[data-item="method:2"]');await card.waitFor();
+   const recovered=await geometry(card);console.log("KNOWLEDGE_FIRST_RETRY_RECOVERED",JSON.stringify({width,recovered}));
+   assert.ok(recovered.focus&&recovered.hit&&recovered.top>=0&&recovered.bottom<=height,JSON.stringify(recovered));
+ }
+ assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","method","",""],["release","method","",""],["release","method","",""],...(mode==="repeat failure then success"?[["release","method","",""]]:[])]);
+ assert.deepEqual(posts,[]);
+});
+for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220,"failure"],[568,220,"failure"],[568,220,"boundary"]])test("Pass26 Knowledge first-page Retry keyboard reader wheel "+mode+" at "+width,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width:width===568?390:width});await p.setViewportSize({width,height});
+ Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const item={key:"method:2",kind:"method",title:"Updated release reference",byline:"Alex Reed",timestamp:now-40,summary:"Compare public evidence.",scope:"Studio",status:"reference",revision:1,task_key:"",body:"Current exact evidence.",checks:0,uses:0,evidence:[]};
+ let calls=0;const held=Promise.withResolvers(),began=Promise.withResolvers();t.after(()=>held.resolve({items:[],before:"",total:0,disputed:0}));
+ handlers.knowledge=()=>{calls++;if(calls<2)return {status:503,error:"Synthetic unavailable"};began.resolve();return held.promise;};
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const box=p.locator("#knowledge"),retry=box.getByRole("button",{name:"Try again",exact:true}),status=box.locator("#knowledge-status");await retry.waitFor();
+ await p.emulateMedia({forcedColors:"active",colorScheme:"dark"});
+ await box.evaluate(el=>{
+   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+   nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ await retry.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
+ const viewport=()=>box.evaluate(el=>{const browser=el.querySelector(".kb-browser"),results=el.querySelector("#knowledge-results"),a=document.activeElement,r=a.getBoundingClientRect();return {browser:browser.scrollTop,results:results.scrollTop,limit:browser.scrollHeight-browser.clientHeight+results.scrollHeight-results.clientHeight,active:a.id||a.dataset.item||a.tagName,top:r.top,bottom:r.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await viewport();await p.keyboard.press("Enter");await began.promise;await retry.waitFor({state:"detached"});const pending=await viewport();
+ assert.equal(pending.active,"knowledge-status");
+ const browser=box.locator(".kb-browser"),bounds=await browser.boundingBox(),initial=pending.browser+pending.results;
+ const direction=mode==="boundary"?-1:initial>10?-1:1,available=direction<0?initial:pending.limit-initial;
+ console.log("KNOWLEDGE_FIRST_RETRY_WHEEL_INITIAL",JSON.stringify({width,before,pending,available,direction}));
+ await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,70*direction);
+ if(available>10)await p.waitForFunction(({y,dir})=>{const b=document.querySelector("#knowledge .kb-browser"),r=document.getElementById("knowledge-results");return dir*(b.scrollTop+r.scrollTop-y)>5;},{y:initial,dir:direction});
+ await p.waitForTimeout(250);const chosen=await viewport();assert.equal(chosen.active,"knowledge-status");
+ held.resolve(mode==="failure"?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:1,disputed:0});
+ const target=mode==="failure"?retry:box.locator('[data-item="method:2"]');await target.waitFor();const after=await viewport();
+ console.log("KNOWLEDGE_FIRST_RETRY_WHEEL",JSON.stringify({width,mode,before,pending,chosen,after}));
+ assert.ok(await target.evaluate(el=>el===document.activeElement));
+ if(mode==="boundary"){
+   assert.equal(chosen.browser+chosen.results,initial);
+   assert.ok(after.hit&&after.top>=0&&after.bottom<=height,JSON.stringify(after));
+ }else{
+   assert.notEqual(chosen.browser+chosen.results,initial);
+   assert.equal(after.browser+after.results,chosen.browser+chosen.results);
+ }
+ assert.equal(calls,2);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1320])test("Knowledge · failed paging returns keyboard focus to retry and recovered card at "+width,async t=>{
   const {p,posts,item,handlers}=await libraryDesk(t,width),pages=[];
   let fail=true;
@@ -20493,13 +20993,18 @@ test("Knowledge filter keyboard · deliberate horizontal wheel stays put until n
   // Dispatch acknowledgement precedes native compositor scrolling. Hold the
   // actual boundary through a quiet interval before a separate gesture,
   // including platforms where a boundary wheel has no scrollend event.
-  const settleBoundary=async expected=>{
-    for(let frame=0;frame<5;frame++){
+  const settleBoundary=async (expected,frames=5)=>{
+    for(let frame=0;frame<frames;frame++){
       await p.waitForTimeout(60);
       assert.equal(await strip.evaluate(el=>el.scrollLeft),expected);
     }
   };
   await settleBoundary(prior.scroll);
+  // Release the wheel target and keep sampling before a separate touch
+  // gesture. The compositor can retain its wheel latch after a quiet
+  // boundary, particularly in headless mobile emulation.
+  await p.mouse.move(point.x+point.width/2,point.y-12);
+  await settleBoundary(prior.scroll,20);
   const boundary=await filterPosition(guides);
   assert.deepEqual(boundary,prior);
   // The mobile-width fixture has native touch enabled. Use a separate real

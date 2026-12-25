@@ -763,10 +763,6 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     return board.targets.some(t=>t.target===b.target&&t.action===b.operation)&&
       (b.scope===board.scope||board.grants.some(g=>matchesGrant(g,intent)));
   }
-  function feedback(copy,progress){
-    message.textContent=copy;
-    if(copy&&here()&&!progress)message.scrollIntoView({block:"nearest"});
-  }
   function revealControl(target){
     if(!target.getClientRects().length)return;
     target.scrollIntoView({block:"nearest",behavior:"instant"});
@@ -774,9 +770,9 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
     if(delta&&r.height<=innerHeight)scrollBy({top:delta,behavior:"instant"});
   }
-  // Access requests keep the exact confirmation/receipt path. Only the
-  // explicit launcher being disabled may park focus on the visible status.
-  function accessProgress(action,reading,initial,slow){
+  // Keep the exact confirmation/receipt path. Only the explicit launcher
+  // being disabled may park focus on the visible status.
+  function actionProgress(action,reading,initial,slow){
     const active=document.activeElement,owned=active===action;
     let follow=owned,show=owned?elementPlacement(active)?.full:true;
     const location=reading?auth:actions;
@@ -789,11 +785,33 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       follow=document.activeElement===message;
       if(follow){reveal(message);message.addEventListener("blur",moved);}
     }
-    const scroll=scrollY,park=document.activeElement;
+    const park=document.activeElement,limit=()=>Math.max(0,document.documentElement.scrollHeight-innerHeight);
+    const viewport=()=>innerWidth+":"+innerHeight;
+    let scroll=scrollY,layout=viewport();
+    const reader=watchReaderScroll({events:document,scrollEvents:window,
+      focused:()=>document.activeElement===park?park:null,position:()=>scrollY,limit});
+    const rawScroll=()=>{
+      // Record a chosen same-size offset before responsive layout can
+      // anchor or clamp it away. Actual trusted motion also counts.
+      if(viewport()===layout&&scrollY!==scroll){show=false;scroll=scrollY;}
+    };
+    const resized=()=>{
+      const next=viewport();
+      if(next===layout||!follow||document.activeElement!==message)return;
+      show=show&&!reader.snapshot();
+      layout=next;
+      // A viewport transition may move an otherwise still-owned status.
+      // Keep it readable while the request is pending, not just at receipt.
+      if(show&&here()&&!elementPlacement(message)?.full){reveal(message);reader.reset();}
+      scroll=scrollY;
+    };
+    window.addEventListener("resize",resized);
+    window.addEventListener("scroll",rawScroll,{passive:true});
     return {
       placeholder:message.firstChild,
-      beforeApply(){show=show&&document.activeElement===park&&scrollY===scroll;},
+      beforeApply(){resized();show=show&&document.activeElement===park&&scrollY===scroll&&!reader.snapshot();},
       finish(target=message){
+        window.removeEventListener("resize",resized);window.removeEventListener("scroll",rawScroll);reader.close();
         const current=follow&&document.activeElement===message;
         message.removeEventListener("blur",moved);
         if(!target||!here())return;
@@ -1038,7 +1056,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       position:()=>scrollY,limit:()=>Math.max(0,document.documentElement.scrollHeight-innerHeight)}):null;
     let revealReader=false;
     loading=true;
-    const progress=access&&action?accessProgress(action,true,"Loading…","Still loading access…"):null;
+    const progress=access&&action?actionProgress(action,true,"Loading…","Still loading access…"):null;
     controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
     let clearMessage=false;
     try{
@@ -1096,8 +1114,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const seq=++serial,request=intent.body,wasUnknown=!!pending;
     pending=intent;saving=true;
     const active=document.activeElement,action=active===retry||body.contains(active)&&active.matches("form button,.learn-change")?active:null;
-    const progress=access?accessProgress(action,false,"Saving…","Still saving…"):null;
-    controls();if(!progress)showProgress(message,"Saving…","Still saving…");
+    const progress=actionProgress(action,false,"Saving…","Still saving…");
+    controls();
     try{
       const data=await api("learning_action",request);
       if(!valid(data))throw Error();
@@ -1106,20 +1124,20 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       pending=null;
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      progress?.beforeApply();show(data,request);
-      feedback(copy,progress);
+      progress.beforeApply();show(data,request);
+      message.textContent=copy;
     }catch(error){
       if(pending!==intent)return;
       const certain=!wasUnknown&&error.status>=400&&error.status<500&&error.status!==408;
       if(certain)pending=null;
       if(seq!==serial||!here())return;
-      progress?.beforeApply();stale=error.status===409||error.status===428;
-      feedback(!certain?"No confirmation. Retry sends the same request.":stale?
-        "Access or the record changed. Refresh and review it again.":"Could not save. Check the selected scope and values.",progress);
+      progress.beforeApply();stale=error.status===409||error.status===428;
+      message.textContent=!certain?"No confirmation. Retry sends the same request.":stale?
+        "Access or the record changed. Refresh and review it again.":"Could not save. Check the selected scope and values.";
     }finally{
       saving=false;
       if(seq!==serial&&here())read();
-      controls();progress?.finish(seq===serial?message:null);
+      controls();progress.finish(seq===serial?message:null);
     }
   }
   function reset(){

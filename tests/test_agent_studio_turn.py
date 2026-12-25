@@ -110,6 +110,31 @@ class Turn(TestCase):
             self.assertTrue(any(item["name"]=="more_channels" for item in packet["methods"].values()))
 
     def test_model_selected_signed_catalog_and_tool_pages(self):
+        self._catalogue_menu()
+
+    def _catalogue_menu(self):
+        from studio import agent_iterative
+
+        checked = []
+        original = agent_iterative.Iterative._offer
+
+        def measured(driver, db, step, *args, **kwargs):
+            saved = bool(agent_iterative.policy(db, driver.goal)["offer"])
+            with patch.object(agent_studio_turn, "menu", wraps=agent_studio_turn.menu) as menu:
+                result = original(driver, db, step, *args, **kwargs)
+            count = sum("studio" in item for item in result[0].methods.values())
+            checked.append((saved, count, menu.call_count))
+            return result
+
+        with patch.object(agent_iterative.Iterative, "_offer", measured):
+            self._catalogue_pages()
+        # Initial offers and the separately reopened saved offers must each
+        # validate the same full current menu once, not once per capability.
+        for saved in (False, True):
+            self.assertTrue(any(prior == saved and count >= 20 for prior, count, _ in checked))
+        self.assertEqual([calls for _, _, calls in checked], [1]*len(checked), checked)
+
+    def _catalogue_pages(self):
         native=[]
         for i in range(13):
             def offer(ctx,i=i):
@@ -574,6 +599,9 @@ class PostgresMetadataRecovery(MetadataRecovery):
         f=self.turn.f
         with patch.object(pg_workspace,"_initial_image",return_value=f.path.read_bytes()):
             f.path=f.service.swarm.db_path=pg_workspace.Workspace(self.pool,None)
+
+    def test_model_selected_signed_catalog_and_tool_pages(self):
+        self.turn._catalogue_menu()
 
     def cold(self):
         from studio.agent_postgres import Postgres

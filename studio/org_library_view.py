@@ -74,7 +74,8 @@ def method_status(row):
 def _contributions(scope, kind, detail, ref, *, author=None):
     # This projection checks the actual author, parent and current objective.
     # It never fetches a tool or materializes unrelated tasks and invitations.
-    board = org_peers.Board(scope, references=True, reference=ref, author=author)
+    formats = {"method":("recipe",),"tool":("tool",),"note":("note",)}.get(kind)
+    board = org_peers.Board(scope, references=True, reference=ref, author=author,formats=formats)
     for row in board.records.values():
         if row["kind"]!="contribution" or row["state"]!="active":
             continue

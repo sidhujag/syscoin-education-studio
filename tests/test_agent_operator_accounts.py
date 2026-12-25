@@ -82,7 +82,7 @@ class Accounts(TestCase):
         guard = Mock(return_value=True)
         answer = self.send(before_send=guard)
         self.assertEqual((answer["state"], answer["cost_micros"], answer["dispatches"]), ("completed", 7, 2))
-        self.assertEqual(guard.call_count, 2)
+        self.assertEqual(guard.call_count, 4)  # Each reservation and each connected POST.
         self.assertEqual(self.auth(), ["Bearer "+k for k in KEYS[:2]])
         one, two = self.client.request.call_args_list
         self.assertEqual(one.kwargs["body"], two.kwargs["body"])
@@ -218,11 +218,41 @@ class Accounts(TestCase):
                 self.assertEqual((result["state"], result["cost_micros"]), ("failed", 0))
                 self.assertEqual(self.client.request.call_count, before+1)
 
+    def test_retired_grant_after_connect_never_posts_or_selects_another_account(self):
+        self.f.grant(self.a)
+        def withdrawn():
+            with self.a.store(write=True) as db:
+                ai.revoke(db,self.a.actor,MODEL)
+        self.client.connect.side_effect=withdrawn
+        result=self.send("retired-connected")
+        self.assertEqual((result["state"],result["cost_micros"],result["dispatches"]),("failed",0,1))
+        self.assertEqual(result["reason"],"Authorization changed before dispatch.")
+        self.client.request.assert_not_called()
+        self.client.getresponse.assert_not_called()
+        self.client.connect.assert_called_once()
+        self.assertEqual(self.send("retired-connected"),result)
+
+    def test_retired_grant_during_alternate_connect_never_posts_second_request(self):
+        self.f.grant(self.a)
+        def connected():
+            if self.client.connect.call_count==2:
+                with self.a.store(write=True) as db:
+                    ai.revoke(db,self.a.actor,MODEL)
+        self.client.connect.side_effect=connected
+        self.client.getresponse.side_effect=[reply(BUSY,503),success()]
+        result=self.send("retired-alternate")
+        self.assertEqual((result["state"],result["cost_micros"],result["dispatches"]),("failed",0,2))
+        self.assertEqual(result["reason"],"Authorization changed before dispatch.")
+        self.client.request.assert_called_once()
+        self.client.getresponse.assert_called_once()
+        self.assertEqual(self.client.connect.call_count,2)
+        self.assertEqual(self.send("retired-alternate"),result)
+
     def test_caller_cancels_before_alternate(self):
         self.f.grant(self.a)
         self.client.getresponse.side_effect = [reply(BUSY, 503), reply(BUSY, 503)]
         for i, cancel in enumerate((False, ValueError("cancelled"))):
-            result = self.send("cancel-"+str(i), before_send=Mock(side_effect=[True, cancel]))
+            result = self.send("cancel-"+str(i), before_send=Mock(side_effect=[True, True, cancel]))
             self.assertEqual((result["state"], result["dispatches"]), ("failed", 1))
         self.assertEqual(self.client.request.call_count, 2)
 

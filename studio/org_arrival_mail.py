@@ -196,12 +196,16 @@ def _group(db, now, actor, event, answer=None):
 
 
 
-def _card_audience(db,now,applicant,room):
+def _card_audience(db,now,applicant,room,*,scope=None):
     from . import org_agent_chat as channels, org_peer_access
     if not _installed(db,"org_assembly"):
         return  # No current native formation/card placement grant.
     try:
-        scope=org_peer_access.Scope(db,now,applicant["member"])
+        if scope is None:
+            scope=org_peer_access.Scope(db,now,applicant["member"])
+        elif (scope.db is not db or scope.now!=now or scope.actor!=applicant["member"]
+                or scope.owner or not scope.enabled or not getattr(scope,"grant",None)):
+            return
         current=channels._placed(db,applicant["member"],scope)
         if not current or current["id"]!=applicant["id"]:
             return
@@ -445,7 +449,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     org_chat_sources.annotate(db,now,actor,direct)
     card_questions=(_private_text(db,now,actor,direct) if replay_after is None and ctl["enabled"]
                     and not applicant["sponsor"] else ())
-    card_audience=_card_audience(db,now,applicant,None) if card_questions else None
+    # Reuse this inbox read's current full scope; every card still checks its
+    # exact placement and audience. No scope is retained for a later write.
+    card_audience=_card_audience(db,now,applicant,None,scope=scope) if card_questions else None
     for item in direct:
         item["recipient_rank"] = who["rank"]
         if not ctl["enabled"] and ctl["explicit"]:
@@ -503,7 +509,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             archive_pins[key]=native["archive_serial"]
             if replay_after is None and ctl["enabled"] and not applicant["sponsor"]:
                 if room not in card_audiences:
-                    card_audiences[room]=_card_audience(db,now,applicant,room)
+                    card_audiences[room]=_card_audience(db,now,applicant,room,scope=scope)
 
         try:
             body = _text(route["body"], 1200)

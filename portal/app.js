@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, departmentName, memberRole, memberDisambiguators, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
+import { $, node, text, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -29,7 +29,7 @@ const rosterRole=p=>rosterLabels.get(p.id)||memberRole(p);
 const rosterContact=(p,compact=false)=>{
   const detail=rosterLabels.get(p.id);
   // The exact key is enough when even the role collides.
-  return [p.name,compact&&detail&&detail!==memberRole(p)?p.id:detail].filter(Boolean).join(" · ");
+  return [p.name,compact?memberIdentity(p,detail)||detail:detail].filter(Boolean).join(" · ");
 };
 const coordinatorId=()=>[...roster.values()].find(p=>p.rank==="coordinator")?.id;
 let messageCursor=null,pageTrail=[];
@@ -1133,7 +1133,6 @@ function waitForSettings(){
   delete $("settings").dataset.ready;
   if($("resources").open)pool.update();
   hosting.hideInvitation();
-  text("mail-health","Mailboxes are managed privately by each agent.");
   text("invitation-health","Invitation status unavailable.");
   text("calendar-health","Meet connector status unavailable.");
   $("heartbeat").textContent="Checking Studio service…";
@@ -1171,7 +1170,6 @@ function meetHealth(status,seen){
   }
 }
 function drawConnections(next){
-  text("mail-health","Mailboxes are managed privately by each agent.");
   text("invitation-health",invitationStatus(next.invitation_check));
   text("calendar-health",meetHealth(next.calendar?.state,next.calendar?.seen));
 }
@@ -1797,28 +1795,50 @@ $("chat-more").onclick=()=>{
   maxChats+=12;const next=briefing;briefing=null;drawBriefing(next);
 };
 $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect(coordinatorId());$("draft").focus();};
+let calendarCopyReader;
 function calendarTag(value=""){
   // Copy only the exact tag from this private read. It is independent of
   // connector health and does not grant admission or start voice.
-  const panel=$("calendar-invite"),tag=$("calendar-tag"),button=$("copy-calendar-tag");
+  const panel=$("calendar-invite"),tag=$("calendar-tag"),button=$("copy-calendar-tag"),status=$("calendar-copy-status"),profile=$("person-more");
   if(typeof value!=="string")value="";
   if(tag.textContent===value)return;
+  const focused=document.activeElement===status;
+  calendarCopyReader?.close();calendarCopyReader=null;
   tag.textContent=value;
   panel.hidden=!value;
-  text("calendar-copy-status","");
+  status.textContent="";
   button.disabled=!value;
+  if(focused){
+    const next=value?button:$("side-close");
+    if(next.getClientRects().length)next.focus({preventScroll:true});
+  }
   const person=selected;
   button.onclick=!value?null:async function copy(){
-    if(currentMember()!==person||document.hidden||!$("detail").open||$("person-more").hidden||
-       Date.now()>=session.expires_at*1000||button.disabled)return;
-    button.disabled=true;
+    const current=()=>button.onclick===copy&&currentMember()===person&&!document.hidden&&$("detail").open&&
+      !profile.hidden&&Date.now()<session.expires_at*1000;
+    if(!current()||button.disabled)return;
+    const reader=calendarCopyReader=ownedReader(button,{port:profile,current});
+    status.textContent="Copying…";
+    const pending=()=>{button.disabled=true;};
+    if(reader)reader.park(status,pending);else pending();
     let receipt="Copied";
     try{await navigator.clipboard.writeText(value);}
     catch{receipt="Select the tag to copy it manually.";}
-    if(button.onclick!==copy)return;
+    if(button.onclick!==copy){reader?.close();return;}
+    reader?.beforeApply();
     button.disabled=false;
-    text("calendar-copy-status",receipt);
-    if($("detail").open&&!$("person-more").hidden)panel.scrollIntoView({block:"nearest"});
+    status.textContent=receipt;
+    const returning=document.activeElement===status;
+    let preserve=false;
+    reader?.handoff(button,()=>{preserve=true;});reader?.close();
+    // Keep the existing whole-tag reveal when it fits the stationary
+    // reader, never at the expense of a later deliberate focus or scroll.
+    if(returning&&document.activeElement===button&&!preserve){
+      const placement=elementPlacement(panel);
+      if(placement&&placement.rect.height<=placement.clip.bottom-placement.clip.top)
+        panel.scrollIntoView({block:"nearest",behavior:"instant"});
+    }
+    if(calendarCopyReader===reader)calendarCopyReader=null;
   };
 }
 function clearSchedule(){
@@ -2524,6 +2544,9 @@ function navigate(verified){
     $(b.dataset.view).hidden=b.dataset.view!==view;
     if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
   }
+  // A browser Back/Forward can change the underlying workspace while the
+  // conversation and its draft remain open. Its exit must name that route.
+  rail.route();
   if(state&&!channelsOnly())render();
   if(enteringWork){
     if($("alert").querySelector(".opening-workspace"))notice();

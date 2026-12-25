@@ -358,7 +358,7 @@ class Connection:
             self._check_placement(seat, paused)
         return seat
 
-    def _exchange(self, channel, request, *, settle=False, before_submit=None):
+    def _exchange(self, channel, request, *, settle=False, before_submit=None, before_apply=None):
         def check():
             # Recheck the owner's approval after acquiring the serial, even on retry.
             with self.agent.store() as db:
@@ -367,8 +367,16 @@ class Connection:
                         or before_submit and not before_submit(db)):
                     raise ValueError("This personal approval is no longer active.")
 
+        def received(db, message, reply):
+            # A read's optional local effects belong to the same approval.
+            # Refusal rolls back the receipt transaction; an authenticated
+            # departure still updates the placement.
+            if reply["state"] == "placed" and not before_apply(db):
+                raise ValueError("This personal approval is no longer active.")
+
         destination = dict(workspace=self.workspace, reference=self.reference)
-        answer = call(self.agent, channel, request, _bound(self.transport, destination, before_send=check))
+        answer = call(self.agent, channel, request, _bound(self.transport, destination, before_send=check),
+                      **({"received": received} if before_apply is not None else {}))
         with self.agent.store() as db:
             self._guard(db, settle=settle)
         if (not settle and answer["state"] != "placed") or not isinstance(answer["result"], dict):

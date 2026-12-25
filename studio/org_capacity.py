@@ -1,4 +1,4 @@
-"""Shared hosted admission. All mutations run inside the workspace writer transaction."""
+"""Retained hosted capacity metadata and historical accounting helpers."""
 
 SLOTS = tuple(f"Org worker {i}" for i in range(1,9))
 _DEFAULT = 2
@@ -9,15 +9,8 @@ def _row(db):
         return db.execute("SELECT * FROM org_api_capacity WHERE id=1").fetchone()
 
 
-def matches(db, swarm):
-    # Plans from before explicit parallelism require a fresh owner Start.
-    row = _row(db)
-    return bool(row and row["deployment"] == getattr(swarm,"org_deployment","")
-                and row["ceiling"] == getattr(swarm,"org_parallelism",1))
-
-
 def ensure_limits(db, ceiling):
-    """Even before the first Start, private replies must respect shared backoff."""
+    """Initialize historical capacity metadata for a recorded hosted plan."""
     db.execute("""CREATE TABLE IF NOT EXISTS org_api_capacity(
         id INTEGER PRIMARY KEY CHECK(id=1), approved INTEGER NOT NULL,
         effective INTEGER NOT NULL, retry_at INTEGER NOT NULL, healthy INTEGER NOT NULL,
@@ -52,37 +45,6 @@ def start(db, limit, now, *, deployment, ceiling):
                (limit,effective,retry_at,deployment,ceiling))
 
 
-def status(db, now, ceiling):
-    row = _row(db)
-    approved = min(ceiling,row["approved"] if row else _DEFAULT)
-    effective = min(approved,row["effective"]) if row else approved
-    retry_at = row["retry_at"] if row and row["retry_at"] > now else 0
-    reason = ("OpenAI asked Studio to pause all teams." if retry_at else
-              "Increasing parallel work gradually as calls succeed." if effective < approved else "")
-    return dict(limit=approved,effective=effective,retry_at=retry_at,reason=reason)
-
-
-def active(db, now, *, before=None, job_id=None):
-    # Count cancelled sends until their receipt or deadline. Only earlier
-    # preparations outrank this one when rechecking at the send boundary.
-    turns = db.execute("""SELECT count(*) FROM org_turns WHERE finished_at IS NULL AND deadline>?
-        AND (status IN ('working','interrupted') OR
-             (status='preparing' AND (? IS NULL OR id<?)))""",(now,before,before)).fetchone()[0]
-    from . import org_sessions
-    turns += org_sessions.active(db)
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_cloud_jobs'").fetchone():
-        return turns
-    # During checkout and verification the job owns one slot between its model
-    # turns. Once a turn is active the reservation is counted above instead.
-    return turns + db.execute("""SELECT count(*) FROM org_coding j
-        JOIN org_cloud_jobs h ON h.job_id=j.id
-        WHERE j.status IN ('working','testing') AND j.deadline>?
-        AND (? IS NULL OR j.id!=?)
-        AND NOT EXISTS(SELECT 1 FROM org_turns t WHERE t.id=j.turn_id
-             AND t.status IN ('preparing','working') AND t.deadline>?)""",
-        (now,job_id,job_id,now)).fetchone()[0]
-
-
 def reserved_calls(db, *, now, before=None, turn=None):
     """Keep approved work funded during checkout, testing and repairs.
 
@@ -102,13 +64,6 @@ def reserved_calls(db, *, now, before=None, turn=None):
           AND (j.status='queued' OR (j.status IN ('working','testing') AND j.deadline>?))
           AND (? IS NULL OR j.id<?) AND (? IS NULL OR a.prior_turn<?)""",
         (MAX_CALLS,now,now,before,before,turn,turn)).fetchone()[0]
-
-
-def available(db, now, ceiling, *, before=None, job_id=None):
-    state = status(db,now,ceiling)
-    if state["retry_at"]:
-        return 0
-    return max(0,state["effective"]-active(db,now,before=before,job_id=job_id))
 
 
 def observe(db, key, now, delay):

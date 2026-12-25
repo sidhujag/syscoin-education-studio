@@ -476,12 +476,14 @@ class Agent:
     def provide(self, goal, text, *, selection=None):
         """Supply missing evidence for an unanswered local question."""
         with self.store(write=True) as db:
-            row=db.execute("""SELECT id,phase,step FROM goals
+            row=db.execute("""SELECT id,phase,step,brief FROM goals
                     WHERE id=? AND state='help' AND lease='' AND (phase='answer'
-                        OR (trim(brief)='' AND memories='[]' AND
+                        OR (memories='[]' AND
                             ((phase='plan' AND arguments='null')
                               OR (phase='learn' AND json_extract(arguments,'$.input') IS NULL))))""",(goal,)).fetchone()
-            if not row:
+            # SQLite trim only removes spaces; use the same whitespace rule
+            # as the ordinary text input validation for an empty brief.
+            if not row or (row["phase"] != "answer" and row["brief"].strip()):
                 raise ValueError("Choose a question that needs evidence.")
             # The receipt can commit before the goal moves out of help.
             # Replacing its input would make cold recovery answer a new brief
@@ -578,7 +580,7 @@ class Agent:
                     # A named ordinary run can follow a failed decision at
                     # the same step. Its receipt then owns recovery.
                     retry = agent_local.decision_retry(db, goal)
-                    if ((retry or agent_local.initial_plan(db, goal) and goal["state"] != "ready")
+                    if ((retry or goal["state"] != "ready" and agent_local.initial_plan(db, goal))
                             and not agent_inference.receipt(db, self.actor, goal["request_id"])):
                         key = agent_local.decision_key(self.identity, goal["id"], goal["step"])
                         if retry or goal["state"] == "deciding" or agent_inference.receipt(db, self.actor, key):

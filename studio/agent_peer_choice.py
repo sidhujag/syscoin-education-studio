@@ -137,7 +137,7 @@ def step(study):
         if receipt and receipt["state"]=="unknown":
             return "unknown"
         if learning:
-            study.skip_unaffordable_revision(db,budget)
+            study.revision_budget(db,budget)
     if p.get("revision_hold"):
         # Give untouched cases a turn before spending a decision on a retry.
         rejected=p.get("rejected",{})

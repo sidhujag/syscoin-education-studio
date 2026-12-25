@@ -1,8 +1,9 @@
 """Real workspace grants and discussion history, with no browser, mail or services."""
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from tests import historical_hosted_receipts as archived
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 
 from studio import org_chat, org_people, org_people_chat, org_people_view as view, org_store as store
 from studio import org_task_threads
@@ -144,6 +145,105 @@ class Channel(TestCase):
                 self.assertEqual(held.call_count,1)
                 self.assertEqual(set(held.call_args.args[2]),expected)
             self.assertEqual({c["latest"] for c in data["channels"]},expected|{0})
+
+    def _dirty_heads(self, postgres):
+        from unittest.mock import patch
+        from studio import org_discussions
+        with store.database(self.path,write=True) as db:
+            rooms, roots, prejoins = [], [], []
+            for i in range(48):
+                room=create(db,f"Current room {i}")
+                rooms.append(room)
+                prejoins.append(post(db,room,"Before the invitation."))
+                self.assertEqual(add(db,room),self.sam)
+                roots.append(post(db,room,"Current update."))
+            dense=rooms[-1]
+            dense_posts=[post(db,dense,f"Current report {i}.") for i in range(64)]
+            elsewhere=post(db,create(db,"Uninvited room"),"Other audience.")
+
+        path=self.path
+        if postgres:
+            from studio import pg_workspace
+            from tests.pg_fixture import pg_pool
+            pool=self.enterContext(pg_pool())
+            with patch.object(pg_workspace,"_initial_image",return_value=path.read_bytes()):
+                path=pg_workspace.Workspace(pool,None)
+
+        recent=view._Room.recent
+        def snapshot(expected_fallback=None):
+            with store.database(path) as db:
+                db.execute("PRAGMA query_only=ON")
+                schema=db.execute("PRAGMA schema_version").fetchone()[0]
+                changes=db.total_changes
+                fallbacks,work=[],[]
+                def fallback(room,*args,**kw):
+                    fallbacks.append(room.thread)
+                    return recent(room,*args,**kw)
+                db.set_progress_handler(lambda:work.append(1) or 0,100)
+                try:
+                    with patch.object(view._Room,"recent",fallback), patch.object(
+                            org_chat,"_held",wraps=org_chat._held) as held:
+                        result=view.overview(db,NOW+10,self.sam)
+                finally:
+                    db.set_progress_handler(None,0)
+                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+                self.assertEqual(db.total_changes,changes)
+            if expected_fallback is not None:
+                self.assertCountEqual(fallbacks,expected_fallback)
+            return result, len(work), held.call_count
+
+        expected,clean,checks=snapshot([])
+        self.assertEqual(checks,1)
+        # A corrected post elsewhere is not a change to these exact stays.
+        with store.database(path,write=True) as db:
+            db.execute("UPDATE org_events SET created_at=? WHERE id=?",(NOW+1,elsewhere))
+            self.assertFalse(org_discussions.indexed(db))
+        same,unrelated,checks=snapshot([])
+        self.assertEqual(same,expected)
+        self.assertEqual(checks,1)
+        print(f"current participant heads VM100: clean {clean}, unrelated dirty {unrelated}")
+
+        # Only the actual dirty selected rooms need their original history.
+        # A held latest post and a prejoin branch must not become visible.
+        with store.database(path,write=True) as db:
+            db.execute("UPDATE org_events SET created_at=? WHERE id=?",(NOW+2,roots[0]))
+            db.execute("INSERT INTO org_held_events VALUES(?,?)",(dense_posts[-1],NOW+30))
+            db.execute("UPDATE org_events SET created_at=? WHERE id=?",(NOW+3,dense_posts[-1]))
+            hidden=post(db,dense,"Prejoin reply.",parent=prejoins[-1])
+            self.assertFalse(org_discussions.indexed(db))
+        dirty=[f"group:{rooms[0]}",f"group:{dense}"]
+        current,_,_=snapshot(dirty)
+        by_room={row["id"]:row for row in current["channels"]}
+        self.assertEqual(by_room[rooms[0]]["updated_at"],NOW+2)
+        self.assertEqual(by_room[dense]["latest"],dense_posts[-2])
+        self.assertNotIn(hidden,{row["latest"] for row in current["channels"]})
+        self.assertEqual(set(by_room),{self.g,*rooms})
+
+        # Restored indexless and pre-head workspaces preserve the same exact
+        # channel packet without read-time schema repair or widening access.
+        with store.database(path,write=True) as db:
+            db.execute("DROP INDEX org_chat_history")
+            # A writer might have repaired the dirty heads before this write.
+            db.execute("UPDATE org_events SET created_at=created_at WHERE id IN (?,?)",
+                       (roots[0],dense_posts[-1]))
+        self.assertEqual(snapshot(dirty)[0],current)
+        with store.database(path,write=True) as db:
+            for name, in db.execute("""SELECT name FROM sqlite_master WHERE type='trigger'
+                                        AND name LIKE 'org_discussion_%'""").fetchall():
+                db.execute(f"DROP TRIGGER {name}")
+            db.execute("DROP TABLE org_discussion_posts")
+            db.execute("DROP TABLE org_discussion_rooms")
+        self.assertEqual(snapshot()[0],current)
+        with store.database(path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_chat_log') WHERE name='org_chat_history'").fetchone())
+
+    def test_only_dirty_selected_stays_need_individual_latest_reads(self):
+        self._dirty_heads(False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL.")
+    def test_only_dirty_selected_stays_need_individual_latest_reads_postgres(self):
+        self._dirty_heads(True)
 
     def test_removal_rejoin_and_new_identity_after_last_room(self):
         with store.database(self.path,write=True) as db:

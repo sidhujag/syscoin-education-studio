@@ -99,8 +99,7 @@ def _members(db, room, scope, *, capture=False):
 
 
 def _people(db, room):
-    return [dict(p,after=db.execute("""SELECT joined_after FROM org_people_channels
-        WHERE group_id=? AND person=?""",(room,p["id"])).fetchone()[0]) for p in org_people.people(db,room)]
+    return org_people.people(db,room,joined=True)
 
 
 def _view(db, now, group, applicant, scope, *, participants=None):

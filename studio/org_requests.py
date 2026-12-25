@@ -62,10 +62,22 @@ def discover(db,actor,now,target=None,*,seat_grant=None):
         # Empty owner excludes every dedicated member credential.
         actions, owner = org_grants.MANAGED_SERVICES, ""
     choices=[]
+    # Only the signed inventory (its seat filter is read-only) can reuse
+    # this transaction's path. Exact target and other callers check fresh.
+    path = None
+    inventory = seat_grant is not None and target is None and db.in_transaction and type(now) is int
     for row in cloud_services.catalogue(db,owner).values():
         if row["action"] not in actions or target is not None and target!=row["target"]:
             continue
-        grant=org_grants.find(db,now,actor,row["action"],row["target"])
+        if inventory:
+            if path is None:
+                try:
+                    path = org_grants._path(db,actor)
+                except ValueError:
+                    return []
+            grant=org_grants._find_on_path(db,now,actor,row["action"],row["target"],path)
+        else:
+            grant=org_grants.find(db,now,actor,row["action"],row["target"])
         if not grant or (seat_grant is not None and not seat_grant(grant)):
             continue
         ops=[op for op in row["operations"] if op["max_micros"]<=grant["max_micros"]]

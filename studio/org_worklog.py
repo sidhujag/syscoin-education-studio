@@ -71,9 +71,9 @@ def _candidates(scope, before, *, public):
         AND e.state IN ('open','claimed','closed') {audience} {cursor}
         ORDER BY updated DESC,sort_key DESC""", params)
     for ref, actor, seat, state, stamp, sort_key in rows:
-        # A transfer invalidates open work, but the owner keeps closed history.
-        if (state == "closed" or scope.current(actor, seat) or scope.historical(actor, seat)
-                or scope.retired_root_history(actor,seat)):
+        # A transfer invalidates open work. Only owner pages retain history.
+        if (state == "closed" or scope.current(actor, seat) or not public and (
+                scope.historical(actor, seat) or scope.retired_root_history(actor,seat))):
             yield ref, (stamp, sort_key)
 
 
@@ -269,8 +269,8 @@ class View:
         def cards(board):
             items = {}
             for key, entry in board.records.items():
-                if public and (entry["audience"] != "studio" or board.circles[key]
-                               or entry["actor"] not in public_members):
+                if public and (entry["state"] not in ("open", "claimed") or entry["audience"] != "studio"
+                               or board.circles[key] or entry["actor"] not in public_members):
                     continue
                 card = self._peer(entry, board)
                 if card and not (public and card["closed"]):

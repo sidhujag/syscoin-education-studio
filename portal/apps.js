@@ -1012,19 +1012,34 @@ export function createApps(host){
       if(!complete&&(more.disabled||notice.querySelector("button")))return;
       notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
     }
-    async function load(append=false){
+    function retryRead(append,event){
+      if(v.kind!=="directory"||document.activeElement!==event.currentTarget)return load(append);
+      const r=event.currentTarget.getBoundingClientRect(),b=body.getBoundingClientRect();
+      const park={scroll:body.scrollTop,reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
+        r.bottom<=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight),guard:new AbortController()};
+      notice.tabIndex=-1;notice.focus({preventScroll:true});
+      if(document.activeElement!==notice)return load(append);
+      document.addEventListener("focusin",e=>{if(e.target!==notice&&e.target!==document.body)park.moved=true;},
+        {signal:park.guard.signal});
+      body.addEventListener("wheel",()=>{park.reveal=false;},{signal:park.guard.signal});
+      return load(append,park);
+    }
+    async function load(append=false,park=null){
       clearTimeout(timer);
       const number=++seq;
       if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
       if(!local&&Array.from(v.query||"").length>160){
-        notice.textContent="Use up to 160 characters.";return;
+        notice.textContent="Use up to 160 characters.";park?.guard.abort();return;
       }
       more.disabled=true;progressInStatus(notice,"Loading…","Still loading results…");
+      if(park)park.pending=body.scrollTop;
+      const rememberScroll=()=>{if(park&&body.scrollTop!==park.pending){park.scroll=body.scrollTop;park.reveal=false;}};
       const prior=out.childElementCount,move=append&&document.activeElement===more;
       try{
         do{
           const page=await read(next);
           if(!live(token)||number!==seq)return;
+          rememberScroll();
           if(filter)filters(filter,input);
           if(page.restart){
             out.replaceChildren();more.hidden=true;
@@ -1059,10 +1074,26 @@ export function createApps(host){
         }
       }catch(e){
         if(!live(token)||number!==seq)return;
+        rememberScroll();
         if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
-        notice.replaceChildren(message(e)+" ",button("Try again",()=>load(append),"ap-link"));
+        notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
       }finally{
         if(number===seq)more.disabled=false;
+        if(park){
+          park.guard.abort();
+          if(live(token)&&number===seq&&!park.moved&&[notice,document.body].includes(document.activeElement)){
+            const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
+            const target=notice.querySelector("button")||first?.querySelector("button")||first||input;
+            target.focus({preventScroll:true});
+            if(park.reveal){
+              target.scrollIntoView({block:"nearest",behavior:"instant"});
+              const r=target.getBoundingClientRect(),b=body.getBoundingClientRect(),top=b.top+body.clientTop;
+              const bottom=top+body.clientHeight;
+              const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+              if(document.activeElement===target&&r.height<=body.clientHeight&&delta&&Math.abs(delta)<=1)body.scrollTop+=delta;
+            }else body.scrollTop=park.scroll;
+          }
+        }
       }
     }
     // A snapshot can arrive between keystrokes. Retain this actual input,

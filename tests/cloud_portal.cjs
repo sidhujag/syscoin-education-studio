@@ -1771,6 +1771,33 @@ for(const width of [320,1180])test("Resources · live reports keep the open rece
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const fail of [false,true])test("Resources · disappearing receipt section returns focused launcher at "+width+" ("+(fail?"failed read":"empty")+")",async t=>{
+  const {p,inventory,handlers,posts}=await resourcesPage(t,{width});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  const item={id:1,device:"cpu",state:"completed",purpose:"Check reproducibility"};
+  inventory.compute={jobs:[item]};
+  const original=handlers.resources,removed=()=>fail?{status:503,error:"Resources unavailable"}:{...inventory,compute:{jobs:[]}};
+  const launcher=p.locator("#compute-receipts > summary");
+  const refresh=async()=>{handlers.resources=original;await p.click("#resource-refresh");await launcher.waitFor();};
+  await refresh();await launcher.focus();assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
+  handlers.resources=removed;
+  await p.clock.fastForward(31000);await launcher.waitFor({state:"hidden"});
+  assert.ok(await p.isVisible("#resources > summary:focus"));
+  assert.equal(await p.locator("#compute-results > details").count(),0);
+  // Recover, then let the reader move focus elsewhere while a second
+  // report is outstanding. Hiding an inactive section must not steal it.
+  await refresh();await launcher.focus();
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;return removed();};
+  await p.clock.fastForward(31000);await entered.promise;
+  await p.focus("#prefs");assert.ok(await p.isVisible("#prefs:focus"));
+  release.resolve();await launcher.waitFor({state:"hidden"});
+  assert.ok(await p.isVisible("#prefs:focus"));
+  assert.equal(await p.locator("#compute-results > details").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 test("Compute receipts preserve complete numeric output and label reuse without another run",async t=>{
   const {p,inventory,posts}=await resourcesPage(t,{width:320});
   const output="["+Array(64).fill("1.2345678901234567e-12").join(",")+"]";

@@ -300,6 +300,8 @@ export function resourcePanel({api,visible,expires,members}){
   function drawReceipts(jobs){
     const list=$("compute-results"),previous=new Map([...list.children].map(row=>[row.dataset.job,row]));
     const active=document.activeElement,focused=active?.closest("#compute-results > details");
+    const section=$("compute-receipts"),launcher=section.querySelector(":scope > summary");
+    const hidingLauncher=!jobs.length&&!section.hidden&&active===launcher&&launcher.getClientRects().length;
     const nested=focused&&active.parentElement!==focused;
     const visible=el=>{const r=el.getBoundingClientRect();return r.top>=-1&&r.bottom<=innerHeight+1;};
     const focusVisible=focused&&visible(active);
@@ -338,16 +340,19 @@ export function resourcePanel({api,visible,expires,members}){
     const keep=new Set(rows);
     for(const child of [...list.children])if(!keep.has(child))child.remove();
     rows.forEach((row,i)=>{if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);});
-    $("compute-receipts").hidden=!jobs.length;
+    section.hidden=!jobs.length;
     // Periodic server reports must not close a receipt under inspection or
     // leave keyboard focus in a detached row. Never transfer focus from an
     // old artifact to the detail of a different one.
-    if(focused&&resourceVisible()){
+    if(hidingLauncher&&resourceVisible()){
+      const fallback=$("resources").querySelector("summary");
+      fallback.focus({preventScroll:true});fallback.scrollIntoView({block:"nearest"});
+    }else if(focused&&resourceVisible()){
       const row=rows.find(item=>item.dataset.job===focused.dataset.job);
       const sameArtifact=receiptStates.get(row)?.artifact===receiptStates.get(focused)?.artifact;
       const target=row&&(!nested||sameArtifact)&&row.querySelector(nested?":scope > details > summary":":scope > summary");
       if(document.activeElement!==active||!active.isConnected){
-        const fallback=$("compute-receipts").hidden?$("resources").querySelector("summary"):$("compute-receipts").querySelector("summary");
+        const fallback=section.hidden?$("resources").querySelector("summary"):launcher;
         const next=target||fallback;
         next.focus({preventScroll:true});
         if(!target||focusVisible)next.scrollIntoView({block:"nearest"});

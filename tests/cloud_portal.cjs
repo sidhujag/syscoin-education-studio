@@ -18226,6 +18226,52 @@ for(const [width,height,scale,forced,scheme] of [
   assert.equal(reads.filter(op=>op==="knowledge").length,1);
   assert.deepEqual(posts,[]);
 });
+// Static native controls only: do not mount the application, load a page,
+// activate a filter or invoke any operation. The actual stylesheet supplies
+// all selected-state, focus and typography behavior.
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const [scale,forced,scheme] of [[1,"none","dark"],[2,"none","dark"],[1,"active","light"],[2,"active","light"],[1,"active","dark"],[2,"active","dark"]])test("Pass58 passive selected controls retain a distinct marker at "+width+"x"+height+" text="+scale+" "+forced+" "+scheme,async t=>{
+ const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block"});
+ const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
+ t.after(()=>p.close());await p.emulateMedia({forcedColors:forced,colorScheme:scheme,reducedMotion:"reduce"});
+ const fs=require("node:fs"),css=["style","apps","knowledge"].map(name=>fs.readFileSync(path.join(__dirname,"../portal",name+".css"),"utf8")).join("\n");
+ const groups={
+  task:'<div class="task-filter"><button id="task" aria-pressed="true">Example A</button><button id="task-other" aria-pressed="false">Example B</button></div>',
+  segment:'<div class="ap-panel" style="height:auto"><div class="ap-segments"><button id="segment" class="ap-btn ap-segment" aria-pressed="true">Example A</button><button id="segment-other" class="ap-btn ap-segment" aria-pressed="false">Example B</button></div></div>',
+  library:'<div id="knowledge" open style="width:100%;height:auto"><div id="knowledge-filters"><button id="library" aria-pressed="true">Example A</button><button id="library-other" aria-pressed="false">Example B</button></div></div>',
+  shelf:'<div class="shelf-tabs"><button id="shelf" class="shelf-tab" role="tab" aria-selected="true">Example A</button><button id="shelf-other" class="shelf-tab" role="tab" aria-selected="false">Example B</button></div>'
+ };
+ const measure=item=>item.evaluate(el=>{
+   const s=getComputedStyle(el),r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);const parts=[...range.getClientRects()].filter(q=>q.width&&q.height);
+   return {label:el.textContent,decoration:s.textDecorationLine,thickness:s.textDecorationThickness,decorationColor:s.textDecorationColor,outline:s.outline,weight:s.fontWeight,
+    rect:[r.width,r.height],focused:document.activeElement===el&&el.matches(":focus-visible"),root:document.documentElement.scrollWidth,
+    hit:parts.length>0&&parts.every(q=>q.left>=-.5&&q.right<=innerWidth+.5&&q.top>=-.5&&q.bottom<=innerHeight+.5&&el.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)))};
+ });
+ const ids=["task","segment","library","shelf"],expected=forced==="active"?"underline":"none";
+ for(const id of ids){
+   await p.setContent(`<meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style><main class="shell">${groups[id]}</main>`);
+   if(scale===2)await p.locator("main").evaluate(root=>{const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));nodes.forEach((el,i)=>el.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+   const item=p.locator("#"+id),attr=id==="shelf"?"aria-selected":"aria-pressed";await item.scrollIntoViewIfNeeded();
+   const on=await measure(item),selectedPixels=await item.screenshot({animations:"disabled"});
+   await item.evaluate((el,attr)=>el.setAttribute(attr,"false"),attr);await p.waitForTimeout(160);
+   const off=await measure(item),neutral=await item.screenshot({animations:"disabled"});
+   await item.evaluate((el,attr)=>el.setAttribute(attr,"true"),attr);await p.waitForTimeout(160);
+   assert.equal(on.label,"Example A");assert.equal(off.label,on.label);assert.deepEqual(on.rect,off.rect);assert.ok(on.hit&&off.hit&&!on.focused&&!off.focused,JSON.stringify({id,on,off}));assert.equal(on.root,width);assert.equal(off.root,width);
+   assert.notDeepEqual(selectedPixels,neutral,"The same static control must look different when selected");
+   assert.equal(on.decoration,id==="shelf"?"none":expected);assert.equal(off.decoration,"none");
+   if(forced==="active"&&id!=="shelf"){
+     assert.equal(on.thickness,"2px");assert.equal(on.decorationColor,scheme==="light"?"rgb(0, 0, 0)":"rgb(255, 255, 255)");
+   }
+   if(id==="shelf")assert.notEqual(on.weight,off.weight,"Existing shelf bold selection remains distinct");
+   if(process.env.STUDIO_PASS58_SHOTS){const fs=require("node:fs"),name=width+"-"+height+"-"+scale+"-"+forced+"-"+scheme+"-"+id;fs.writeFileSync(path.join(process.env.STUDIO_PASS58_SHOTS,name+"-on.png"),selectedPixels);fs.writeFileSync(path.join(process.env.STUDIO_PASS58_SHOTS,name+"-off.png"),neutral);}
+   await p.keyboard.press("Tab");const selected=await measure(p.locator("#"+id));
+   assert.ok(selected.focused&&selected.hit,JSON.stringify(selected));assert.match(selected.outline,/solid 2px$/);assert.equal(selected.decoration,id==="shelf"?"none":expected);
+   await p.keyboard.press("Tab");const alternate=await measure(p.locator("#"+id+"-other"));
+   assert.ok(alternate.focused&&alternate.hit,JSON.stringify(alternate));assert.match(alternate.outline,/solid 2px$/);assert.equal(alternate.decoration,"none");
+   assert.equal(await p.locator("#"+id).getAttribute(attr),"true");assert.equal(await p.locator("#"+id+"-other").getAttribute(attr),"false");
+ }
+ assert.deepEqual(requests,[]);
+});
+
 for(const width of [320,1180])test("Knowledge · category empty state describes only the selected type at "+width,async t=>{
   const {p,posts,handlers,item}=await libraryDesk(t,width),reads=[];
   const guide={...item,key:"starter:0123456789abcdef01234567",kind:"guide",title:"Starter guide",

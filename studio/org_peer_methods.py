@@ -89,20 +89,34 @@ def _selected(db, actor, now, ident):
 
 def reviews(db, actor, now, *, reader_metadata=True):
     """One private manager queue for both submission routes."""
-    from . import org_expenses, org_peer_access, org_peers, org_shared_work
+    from . import org_expenses, org_peer_access, org_peers, org_roster, org_shared_work
     cards = agent_tools.versions(db,actor,review=True,now=now,reader_metadata=reader_metadata)
     if not org_peer_access.installed(db):
         return cards
     try:
         goal=org_expenses.objective_id(org_shared_work.access(db)["goal"])
-        roots=[r[0] for r in db.execute("""SELECT DISTINCT target FROM org_peer_entries
+        pending=db.execute("""SELECT DISTINCT actor,target FROM org_peer_entries
             WHERE goal=? AND kind='contribution' AND state IN ('pending','checked') AND audience='studio'""",
-            (goal,))]
+            (goal,)).fetchall()
+        if not pending:
+            return cards
+        scope=_review_scope(db,actor,now)
+        # An awaiting reviewer must be a current strict reporting ancestor.
+        # This only selects candidate roots; Board still validates the saved
+        # route, current seats, parent, predecessor and ordered evidence.
+        authors=set()
+        for author in {row[0] for row in pending}:
+            try:
+                if any(row["id"]==actor for row in org_roster._lineage(db,author,members=scope._members)[1:]):
+                    authors.add(author)
+            except ValueError:
+                continue
+        roots=list(dict.fromkeys(target for author,target in pending if author in authors))
         if not roots:
             return cards
         # The complete selected branches retain the parent, predecessor,
         # audience and evidence checks. This queue never displays tasks.
-        board=org_peers.Board(_review_scope(db,actor,now),opportunities=roots,defer_tasks=True)
+        board=org_peers.Board(scope,opportunities=roots,defer_tasks=True)
     except (store.Conflict,ValueError):
         return cards
     cards.extend(row["review"] for row in board.records.values()

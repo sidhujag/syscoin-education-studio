@@ -64,12 +64,12 @@ def _reset_mail(db, cursor, replies, generation):
     return generation
 
 
-def _observe_mail(agent, transport):
+def _observe_mail(agent, transport, *, expected=None):
     # This read-only catch-up is independent of a model turn. A failed
     # connection or unavailable older server cannot starve ordinary mail.
     from . import agent_messages
     try:
-        return agent_messages.catch_up(agent,transport)
+        return agent_messages.catch_up(agent,transport,expected=expected)
     except Exception:
         return "waiting"
 

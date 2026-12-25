@@ -269,33 +269,56 @@ def _current_overview(db, view, members):
         if seats.installed(db,"org_peer_limits"):
             limits = {(r["actor"],r["resource"]):r for r in db.execute("""SELECT * FROM org_peer_limits
                 WHERE actor IN (SELECT value FROM json_each(?))""",(store.compact(members),))}
-    rows, active = [], {}
     indexes = {r[0] for r in db.execute("""SELECT name FROM sqlite_master WHERE type='index'
         AND name IN ('org_peer_use_latest','org_peer_use_current')""")}
-    seek = " INDEXED BY org_peer_use_current" if "org_peer_use_current" in indexes else ""
-    for member in members:
-        for resource in _RESOURCES:
-            limit = _limit(db, member, resource, current=limits)
-            if not (binding := _binding(view, member, resource, limit)):
-                continue
-            # A small exact ID-head seek avoids scanning a busy current day.
-            # If none qualifies, retain the indexed time-range fallback, which
-            # also handles clock correction and a legacy/indexless read.
-            head = (db.execute("""SELECT id FROM (
-                SELECT id,at,supervisors FROM org_peer_use INDEXED BY org_peer_use_latest
-                WHERE actor=? AND resource=? AND binding=? ORDER BY id DESC LIMIT 16)
-                WHERE at>? AND at<=? AND EXISTS
-                    (SELECT 1 FROM json_each(supervisors) WHERE key=? AND value=?)
-                ORDER BY id DESC LIMIT 1""",
-                (member,resource,binding,view.now-86400,view.now,view.actor,manager.key)).fetchone()
-                if "org_peer_use_latest" in indexes else None)
-            row = db.execute(f"""SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors
-                FROM org_peer_use WHERE id=coalesce(?,(SELECT max(id) FROM org_peer_use{seek}
-                WHERE actor=? AND resource=? AND binding=? AND at>? AND at<=?
-                AND EXISTS (SELECT 1 FROM json_each(supervisors) WHERE key=? AND value=?)))""",
-                (head[0] if head else None,member,resource,binding,view.now-86400,view.now,view.actor,manager.key)).fetchone()
-            if row and _can_review(db, view, row,members=view._members):
-                active[(member,resource)] = binding, limit
+    indexed = "org_peer_use_current" in indexes
+    seek = " INDEXED BY org_peer_use_current" if indexed else ""
+    match = ("actor=p.actor AND resource=p.resource AND binding=p.binding" if indexed else
+             "actor=:actor AND resource=:resource AND binding=:binding")
+    current = """at>:after AND at<=:now AND EXISTS
+            (SELECT 1 FROM json_each(supervisors) WHERE key=:manager AND value=:key)"""
+    # Preserve the exact bounded ID-head seek and time/clock correction
+    # fallback for each current actor/category binding.
+    head = (f"""SELECT id FROM (
+        SELECT id,at,supervisors FROM org_peer_use INDEXED BY org_peer_use_latest
+        WHERE {match} ORDER BY id DESC LIMIT 16)
+        WHERE {current} ORDER BY id DESC LIMIT 1""" if "org_peer_use_latest" in indexes else "")
+    candidate = ("("+head+")" if head else "NULL") if indexed else ":head"
+    selected = f"coalesce({candidate},(SELECT max(id) FROM org_peer_use{seek} WHERE {match} AND {current}))"
+
+    def pairs():
+        for member in members:
+            for resource in _RESOURCES:
+                limit = _limit(db, member, resource, current=limits)
+                if binding := _binding(view, member, resource, limit):
+                    yield member,resource,binding,limit
+
+    # A signed snapshot can seek its indexed category heads together.
+    # Without the time-range index use scalar lookup: correlated fallback
+    # otherwise repeats archive scanning with additional per-row work.
+    # Outside a transaction keep each scalar limit adjacent to its read.
+    batches = (list(pairs()),) if db.in_transaction and indexed else ([pair] for pair in pairs())
+    rows = []
+    for batch in batches:
+        if not batch:
+            continue
+        active = {(actor,resource):(binding,limit) for actor,resource,binding,limit in batch}
+        args = dict(after=view.now-86400,now=view.now,manager=view.actor,key=manager.key)
+        if not indexed:
+            actor,resource,binding,_ = batch[0]
+            args.update(actor=actor,resource=resource,binding=binding)
+            hit = db.execute(head,args).fetchone() if head else None
+            candidates = db.execute(f"""SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors
+                FROM org_peer_use WHERE id={selected}""",dict(args,head=hit[0] if hit else None))
+        else:
+            candidates = db.execute(f"""WITH pairs(actor,resource,binding) AS (
+                SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]')
+                FROM json_each(:pairs))
+                SELECT r.id,r.actor,r.name,r.resource,r.purpose,r.summary,r.at,r.reference,r.binding,r.supervisors
+                FROM pairs p CROSS JOIN org_peer_use r ON r.id={selected}""",
+                dict(args,pairs=store.compact([pair[:3] for pair in batch])))
+        for row in candidates:
+            if _can_review(db, view, row,members=view._members):
                 rows.append(_summary(view,row,active))
     return dict(events=sorted(rows,key=lambda r:r["id"],reverse=True),before=0)
 

@@ -382,6 +382,23 @@ def _amend_observation(db, scope, item):
     return item
 
 
+def _own_authored_replay(scope,item):
+    """Only a canonical signed ordinary message by this current placement."""
+    actor=scope[2]
+    if (item.get("sender")!=actor or not isinstance(thread:=item.get("thread"),str)
+            or type(item.get("at")) is not int or item["at"]<=0):
+        return False
+    kind=item.get("kind")
+    if kind=="group":
+        return bool(re.fullmatch(r"group:[1-9][0-9]*",thread))
+    if kind=="progress":
+        return thread=="dm:"+actor
+    if kind=="handoff" and thread.startswith("pair:"):
+        peers=thread[5:].split(":")
+        return len(peers)==2 and all(peers) and peers[0]<peers[1] and actor in peers
+    return False
+
+
 def _store_observations(db,scope,items,*,replay=False):
     if not items:
         return
@@ -402,6 +419,10 @@ def _store_observations(db,scope,items,*,replay=False):
         agent_store._check(item)
         coordination(item)
         item=_amend_observation(db,scope,item)
+        # A signed exact replay is enough to attribute authored experience,
+        # not to invent an operation receipt. The original ACK remains
+        # independently recoverable; do not wake on our own sent text alone.
+        own=replay and _own_authored_replay(scope,item)
         prior=db.execute("""SELECT payload,pending FROM arrival_observations WHERE workspace=? AND reference=?
                             AND member=? AND event=?""",(*scope,key)).fetchone()
         if prior:
@@ -425,13 +446,13 @@ def _store_observations(db,scope,items,*,replay=False):
             # visible. Never let an older cached page disclose its identifier.
             if merged.get("superseded"):
                 merged.pop("superseded_by",None)
-            if merged!=old:
-                db.execute("""UPDATE arrival_observations SET payload=? WHERE workspace=? AND reference=?
-                    AND member=? AND event=?""",(agent_store.encode(merged),*scope,key))
+            if merged!=old or own and prior["pending"]:
+                db.execute("""UPDATE arrival_observations SET payload=?,pending=? WHERE workspace=? AND reference=?
+                    AND member=? AND event=?""",(agent_store.encode(merged),0 if own else prior["pending"],*scope,key))
             continue
         # An already confirmed own reply is evidence of consideration, not
         # another unprocessed input just because the history feed sees it.
-        known=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_receipts'").fetchone()
+        known=own or bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_receipts'").fetchone()
             and db.execute("""SELECT 1 FROM arrival_observation_receipts WHERE workspace=? AND reference=?
                 AND member=? AND event=?""",(*scope,key)).fetchone() and item.get("sender")==scope[2])
         db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
@@ -699,7 +720,14 @@ def settle_observation(db,reference,event,source,reply=None):
     if reply and reply!=event:
         _reply_receipt(db,scope,reply)
 
-def catch_up(agent,transport=None):
+def replay_binding(db,agent):
+    """Pin one local replay continuation to the original occupied slot."""
+    link=agent_arrival._link(db)
+    return (agent.identity,db.execute("SELECT epoch FROM person").fetchone()[0],
+            *(link[k] for k in ("workspace","reference","id","member"))) if link else None
+
+
+def catch_up(agent,transport=None,*,expected=None):
     """Bound each automatic sweep; commit and advance the cursor together.
 
     Persist authorized inputs independently of optional consideration. The
@@ -710,7 +738,12 @@ def catch_up(agent,transport=None):
         scope=_scope(db)
         if not scope or not _active(db,agent,scope):
             return "off"
+        if expected is not None and replay_binding(db,agent)!=expected:
+            return "off"
         origin=agent_arrival._link(db)["origin"]
+    def current(db):
+        return (_active(db,agent,scope) and
+                (expected is None or replay_binding(db,agent)==expected))
     if transport is None:
         if not origin:
             return "off"
@@ -722,7 +755,8 @@ def catch_up(agent,transport=None):
     if unresolved:
         from . import agent_chat
         try:
-            agent_chat.Client(agent,transport).contacts(ids=sorted(unresolved)[:agent_chat._CONTACT_LIMIT])
+            agent_chat.Client(agent,transport,before_dispatch=current).contacts(
+                ids=sorted(unresolved)[:agent_chat._CONTACT_LIMIT],before_apply=current)
         except agent_arrival.ResponseRejected:
             raise
         except OSError:
@@ -732,9 +766,9 @@ def catch_up(agent,transport=None):
             pass
     for _ in range(_OBSERVATION_PAGES):
         page=events(agent,transport,limit=20,
-                    before_dispatch=lambda db:_active(db,agent,scope))
+                    before_dispatch=current)
         with agent.store(write=True) as db:
-            if not _active(db,agent,scope):
+            if not current(db):
                 return "off"
             pin=event_cursor(page["cursor"],*scope)
             saved=_acknowledged(db,*scope[:2])

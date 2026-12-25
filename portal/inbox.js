@@ -280,10 +280,11 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     if(rows.length<total){
       const viewed=page===1?"Showing the first "+rows.length+" of "+total:"Page "+page+" of "+pages;
       panel.append(node("small","",viewed+". Delete all includes every page."));
-      for(const [title,n] of [["Previous archives",page-1],["Next archives",page+1]]){
+      for(const [direction,title,n] of [["previous","Previous archives",page-1],["next","Next archives",page+1]]){
         if(n<1||n>pages)continue;
         const button=node("button","quiet",title);
-        button.onclick=()=>review("",n,digest);
+        button.dataset.archiveDirection=direction;
+        button.onclick=()=>review("",n,digest,{from:button,direction});
         navigation.push(button);
         panel.append(button);
       }
@@ -312,20 +313,36 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     panel.append(list,remove,all,node("small","","Restore deleted channels from Trash."));
     return panel;
   }
-  async function review(notice="",page=1,prior=""){
+  async function review(notice="",page=1,prior="",read=null){
     const section=$("cleanup-results"),seq=++cleanupSeq;
     if(!owner()||!$("organize").open)return;
-    const status=node("p","",notice);status.setAttribute("role","status");
-    section.replaceChildren(status,node("p","","Checking recent chats…"));
-    if(notice)status.scrollIntoView({block:"nearest"});
+    const owned=read?.from===document.activeElement,visible=owned&&(read.reveal??fullyVisible(read.from));
+    const originalScroll=read?.scroll??dialog.scrollTop;
+    const status=node("p","",notice),loading=node("p","","Checking recent chats…");
+    status.setAttribute("role","status");
+    loading.setAttribute("role","status");
+    section.replaceChildren(status,loading);
+    // Only an owned page read follows its disappearing launcher. A reader
+    // who uses another control or scrolls during the read takes precedence.
+    if(owned){loading.tabIndex=-1;loading.focus({preventScroll:true});if(visible)reveal(loading);}
+    else if(notice&&!read)status.scrollIntoView({block:"nearest"});
+    const parked=dialog.scrollTop;
     const live=()=>owner()&&seq===cleanupSeq&&dialog.open&&$("organize").open;
+    const handoff=()=>owned&&document.activeElement===loading?{from:loading,
+      reveal:visible&&dialog.scrollTop===parked,scroll:dialog.scrollTop===parked?originalScroll:dialog.scrollTop}:null;
+    const finish=(target,position)=>{
+      if(!position||!live()||document.activeElement!==document.body||!target?.getClientRects().length)return;
+      target.focus({preventScroll:true});
+      if(position.reveal)reveal(target);else dialog.scrollTop=position.scroll;
+    };
     const retry=node("button","quiet","Refresh list");
-    retry.onclick=()=>review(notice);
+    retry.onclick=()=>read?review(notice,1,"",{from:retry}):review(notice);
     try{
       const {deleted,quiet=[],empty_archives}=await api("cleanup",null,page>1?"&page="+page:"");
       if(!live())return;
+      const position=handoff();
       if(prior&&prior!==empty_archives?.digest)
-        return review("The archive list changed. Review it again from the first page.");
+        return review("The archive list changed. Review it again from the first page.",1,"",position||{});
       section.replaceChildren(status);
       let pending=false;
       const execute=async (data,op="cleanup")=>{
@@ -370,7 +387,14 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         b.onclick=()=>execute({restore:entry.id});
         section.append(b);
       }
-    }catch(e){if(live())section.replaceChildren(status,node("p","",e.message),retry);}
+      // A missing direction is not permission to switch to another action.
+      finish((read?.direction&&section.querySelector(`[data-archive-direction="${read.direction}"]:enabled`))||
+        $("empty-archives")?.querySelector(":scope > summary")||$("organize").querySelector(":scope > summary"),position);
+    }catch(e){
+      if(live()){
+        const position=handoff();section.replaceChildren(status,node("p","",e.message),retry);finish(retry,position);
+      }
+    }
   }
   $("organize").ontoggle=()=>review();
   return {update,seen,visibility,release,clear(){

@@ -11744,6 +11744,88 @@ test("Empty archives can review later pages, reset a changed list and select the
   assert.deepEqual(posts,[{op:"cleanup",body:{archives:page.digest,selected:[key]}}]);
 });
 
+for(const width of [320,1180])for(const mode of ["final","continues","previous endpoint","failure retry","changed digest","newer close","newer close with digest change","reader scroll","offscreen before","close and reopen"])test("Archive review · paging keeps only its owned read focus at "+width+" · "+mode,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height:340});
+  const total=mode==="continues"?257:129,pages=Math.ceil(total/128),first={...emptyArchivePage(total),page:1,pages};
+  const nextRows=Array.from({length:Math.min(total-128,128)},(_,i)=>({key:(129+i).toString(16).padStart(32,"0"),
+    group_id:129+i,title:i?"Second page room "+i:"Second page first room",sender:"eng",preview:"One"}));
+  const result=(page,digest=first.digest)=>({deleted:[],quiet:[],empty_archives:{...first,page,digest,rows:page===1?first.rows:nextRows}});
+  const gates=Array.from({length:2},()=>({started:Promise.withResolvers(),response:Promise.withResolvers()})),requested=[];
+  let armed=false;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.cleanup=(data,_before,_job,params)=>{
+    assert.equal(data,null);const page=Number(params.get("page")||1);
+    if(!armed)return result(page);
+    const gate=gates[requested.length];requested.push(page);assert.ok(gate,"unexpected extra archive read");gate.started.resolve();return gate.response.promise;
+  };
+  const area=await openEmptyArchives(p,open),dialog=p.locator("#chat-inbox"),close=p.locator("#inbox-close");
+  if(mode==="previous endpoint"){
+    await area.getByRole("button",{name:"Next archives",exact:true}).click();await area.getByText("Second page first room",{exact:true}).waitFor();
+  }
+  const readControl=area.getByRole("button",{name:mode==="previous endpoint"?"Previous archives":"Next archives",exact:true});
+  await readControl.scrollIntoViewIfNeeded();await readControl.focus();
+  const geometry=()=>p.evaluate(()=>{
+    const e=document.activeElement,r=e.getBoundingClientRect(),d=document.getElementById("chat-inbox"),b=d.getBoundingClientRect();
+    const top=Math.max(0,b.top+d.clientTop),bottom=Math.min(innerHeight,b.top+d.clientTop+d.clientHeight);
+    return {tag:e.tagName,id:e.id,text:e.textContent.slice(0,100),direction:e.dataset.archiveDirection,
+      top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom,scroll:d.scrollTop,
+      hit:r.top>=top-1&&r.bottom<=bottom+1&&e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};
+  });
+  const before=await geometry();assert.ok(before.direction&&before.hit,JSON.stringify(before));
+  async function scrollUp(from){
+    const r=await dialog.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-1500);
+    await p.waitForFunction(y=>document.getElementById("chat-inbox").scrollTop<y,from);
+    await p.waitForFunction(()=>document.getElementById("chat-inbox").scrollTop===0);
+  }
+  if(mode==="offscreen before"){await scrollUp(before.scroll);const chosen=await geometry();assert.ok(chosen.direction&&!chosen.hit&&chosen.scroll===0);}
+  const initial=reads.filter(n=>n==="cleanup").length;armed=true;
+  await p.keyboard.press("Enter");await gates[0].started.promise;
+  const changed=mode.includes("digest"),newer=mode.startsWith("newer close");
+  const awaitLoading=async()=>{
+    const state=await geometry();assert.equal(state.text,"Checking recent chats…");
+    if(mode!=="offscreen before")assert.ok(state.hit,JSON.stringify(state));return state;
+  };
+  try{
+    const pending=await awaitLoading();
+    if(newer){
+      for(let i=0;i<10&&await p.evaluate(()=>document.activeElement.id)!=="inbox-close";i++)await p.keyboard.press("Shift+Tab");
+      assert.ok(await close.evaluate(el=>el===document.activeElement));
+    }
+    if(mode==="reader scroll")await scrollUp(pending.scroll);
+    const chosen=await geometry();
+    if(mode==="close and reopen"){
+      await close.click();await dialog.waitFor({state:"hidden"});await p.click("#open-inbox");await p.click("#organize > summary");
+      await gates[1].started.promise;gates[1].response.resolve(result(1));await area.waitFor();
+      gates[0].response.resolve(result(2));await p.waitForTimeout(75);assert.equal(await area.locator("summary").textContent(),"Empty archives ("+total+")");
+      assert.equal(await area.getByText("Second page first room",{exact:true}).count(),0);
+    }else{
+      gates[0].response.resolve(mode==="failure retry"?{status:503,error:"Temporary archive read failure"}:
+        result(mode==="previous endpoint"?1:2,changed?"b".repeat(64):first.digest));
+      if(changed){
+        await gates[1].started.promise;
+        if(newer)assert.ok(await close.evaluate(el=>el===document.activeElement));else await awaitLoading();
+        gates[1].response.resolve(result(1,"b".repeat(64)));await p.getByText("The archive list changed.",{exact:false}).waitFor();
+        await area.waitFor();
+      }else if(mode==="failure retry"){
+        await p.getByRole("button",{name:"Refresh list",exact:true}).waitFor();
+        const failed=await geometry();assert.ok(failed.hit&&failed.text==="Refresh list",JSON.stringify(failed));
+        await p.keyboard.press("Enter");await gates[1].started.promise;await awaitLoading();gates[1].response.resolve(result(1));await area.waitFor();
+      }else if(mode==="previous endpoint")await area.getByText(/Showing the first 128/).waitFor();
+      else await area.getByText("Second page first room",{exact:true}).waitFor();
+      const after=await geometry();
+      if(newer){assert.equal(after.id,"inbox-close");assert.ok(Math.abs(after.scroll-chosen.scroll)<2,JSON.stringify({chosen,after}));}
+      else{
+        if(mode==="continues")assert.equal(after.direction,"next");else assert.ok(after.tag==="SUMMARY"&&after.text.startsWith("Empty archives"),JSON.stringify(after));
+        if(mode==="reader scroll"||mode==="offscreen before")assert.equal(after.scroll,0,JSON.stringify({chosen,after}));
+        else assert.ok(after.hit,JSON.stringify({chosen,after}));
+      }
+    }
+    const expected=mode==="previous endpoint"?[1]:changed||mode==="failure retry"||mode==="close and reopen"?[2,1]:[2];
+    assert.deepEqual(requested,expected);assert.equal(reads.filter(n=>n==="cleanup").length,initial+expected.length);assert.deepEqual(posts,[]);
+    assert.ok(await area.getByText("Delete selected (0)",{exact:true}).evaluate(el=>el.disabled));
+  }finally{for(const gate of gates)gate.response.resolve(result(1));}
+});
+
 async function independentCPU(t,{width=390,fresh=300,existing=false}={}){
   const actor={actor:"external-one",name:"Ren",scope:"a".repeat(64)};
   const server={slot:"worker",label:"Build lab",revision:9,available:true,cores:4,load100:125,

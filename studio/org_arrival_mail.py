@@ -630,7 +630,7 @@ def _deliver(db, now, actor, msg, body, *, mirror=False):
     if sent != source:
         org_review_links.bind(db, sent, {job for _, job, _ in org_review_links.links(db, [source])})
     if msg["kind"] != "group":
-        org_delivery.acknowledge(db, actor, {"messages": [msg]}, body, now=now)
+        org_delivery.acknowledge(db, actor, msg, now)
     return sent
 
 

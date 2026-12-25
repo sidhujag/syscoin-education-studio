@@ -1,4 +1,5 @@
 """Check historical guide offer pins without any hosted model dispatch."""
+from tests import historical_session_fixture as historical_sessions
 from unittest import TestCase
 
 from studio import org_quality, org_sessions, org_store as store
@@ -31,7 +32,7 @@ class MethodOffers(TestCase):
         context,_=m.offer()
         m.g.card("withdraw",1)
         with self.assertRaises(store.Conflict):
-            org_sessions.stage(m.db,store.member(m.db,q.AUTHOR),99,q.NOW,context,
+            historical_sessions.stage(m.db,store.member(m.db,q.AUTHOR),99,q.NOW,context,
                                m.task(effort="",helpers=0,**grant))
         self.assertFalse(m.db.execute("SELECT 1 FROM org_sessions").fetchone())
 

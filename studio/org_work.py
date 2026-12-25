@@ -1,124 +1,15 @@
 """Versioned internal work. The browser receives inert text, data and chart points."""
 
-from contextlib import nullcontext
 import json
 import math
-from urllib.parse import urlsplit
 
-from .org_store import clean, compact, database, event, integer
+from .org_store import clean, compact, event, integer
 
 
-READS = {
-    "rpc": "Public RPC + explorer samples. data.items has id, label, status, head, delta, observed_at, history.",
-    "upstream": "Recent public project, release and pull request metadata from Studio's cache.",
-    "developers": "Public change evidence and developer documentation.",
-    "media": "Citable reference material for an educational piece.",
-    "community": "Local terminology and public documentation for your audience.",
-    "settlement": "Dated comparison of Starknet's proposed L1 with Syscoin, including source links.",
-    "activity": "My team's internal workload. data.items has name, turns, pending, last_at. Never user adoption.",
-    "library": "Look up a Studio source by its ID from the reading list.",
-    "zksys": "Read-only zkSYS Genesis testnet height and SHA-256 check.",
-    "tanenbaum": "Read-only Tanenbaum testnet height and SHA-256 check.",
-}
-TESTNET = {"zksys", "tanenbaum"}
 KINDS = ("brief", "proposal", "design", "program", "chart", "storyboard", "funding")
 TITLE_LIMIT = 125
 BODY_LIMIT = 4500
 MAX_WORK_BYTES = 32768
-
-
-def can_read_capacity(swarm, who):
-    return callable(getattr(swarm,"org_server_capacity",None))
-
-
-def available(testnet):
-    from . import cloud_readings
-    if cloud_readings.enabled():
-        return {**READS, "rpc":"Dated public zkSYS and Tanenbaum RPC samples with history.",
-                **{chain:f"Cached {chain} chain ID and height. No live request." for chain in TESTNET}}
-    return {k:v for k,v in READS.items() if testnet or k not in TESTNET}
-
-
-def cached(db, read, now):
-    from . import cloud_readings, org_briefs
-    if read=="rpc" or read in TESTNET:
-        return cloud_readings.network(db,now,read)
-    if read in ("upstream","developers"):
-        report = (org_briefs.engineering if read=="upstream" else org_briefs.developers)(db,now)
-        return dict(report,public_cache=read)
-    return {}
-
-
-def last_read(db, who, now):
-    # A previous turn may predate a failed check or the freshness deadline.
-    saved = json.loads(who["tool"] or "{}")
-    if key:=saved.get("public_cache"):
-        from . import cloud_readings
-        return cached(db,key,now) if cloud_readings.enabled() else {}
-    return saved
-
-
-def observe(swarm, who, read, reference, now):
-    path = swarm.db_path
-    if not read:
-        return {}
-    if read == "infrastructure" and can_read_capacity(swarm,who):
-        return swarm.org_server_capacity()
-    if read == "library":
-        page = swarm.catalog.get(reference)
-        if not page:
-            return {"title":"Unknown reference", "body":"Choose a source ID from the reading list."}
-        return {"title":page["title"], "body":page["excerpt"][:2600],
-                "sources":[{"title":page["title"], "url":page["url"]}]}
-    from . import cloud_readings, operations, org_briefs, org_comparison, org_observations
-    if (cloud_readings.enabled() and read in ("rpc","upstream","developers",*TESTNET)
-            or read in TESTNET and (getattr(swarm,"model_provider",None)=="api" or not operations._enabled())):
-        with database(path) as db:
-            return cached(db,read,now)
-    if read == "rpc":
-        if getattr(swarm, "organization_only", False):
-            return {"title":"No network monitor in this workspace",
-                    "body":"Use the main Studio for live service health. This workspace has no RPC samples.",
-                    "items":[], "attention":False, "sources":[]}
-        # Legacy snapshots can also be present without the hosted sampler. Read
-        # both the summary and its public samples from the same saved snapshot.
-        with (database(path) if hasattr(path, "org_database") else nullcontext()) as db:
-            snapshot = operations.state(path, now=now, include_operator=False, db=db)
-            if db is not None and snapshot["checked_at"] is None:
-                return {"title":"No public RPC readings available",
-                        "body":"This workspace has no RPC samples available. Current network health is unknown.",
-                        "items":[], "attention":False, "sources":[]}
-            pack = org_observations.engineering(path, now, include_operator=False, db=db)
-        pack["items"] = [{k:item[k] for k in ("id","label","status","head","delta","observed_at","history")}
-                         for item in snapshot["checks"] if item["id"] not in operations.OPERATOR]
-        return pack
-    if read == "activity":
-        with database(path) as db:
-            group = who["parent_id"] if who["rank"] == "staff" else who["id"]
-            # A staff member sees only their own workload.
-            rows = db.execute("""SELECT m.name,b.turns,b.last_at,
-                (SELECT count(*) FROM org_events WHERE peer_id=m.id AND unread=1) AS pending
-                FROM org_members m JOIN org_minds b ON b.id=m.id
-                WHERE m.active AND (m.id=? OR (m.parent_id=? AND ?)) ORDER BY m.name""",
-                (who["id"], group, who["rank"] != "staff"))
-            return {"title":"Internal work", "body":"Agent work only. No external reach data.",
-                    "items":[dict(row) for row in rows]}
-    if read in TESTNET:
-        return org_observations.testnet(read)
-    if read == "community":
-        return org_briefs.community(path, now, who["region"])
-    return {"upstream":org_briefs.engineering, "developers":org_briefs.developers,
-            "media":org_briefs.marketing, "settlement":org_comparison.compare}[read](path, now)
-
-
-def sources(observation):
-    # Only built-in sources returned by the reader can become active links.
-    result = []
-    for entry in observation.get("sources", [])[:8]:
-        parsed = urlsplit(entry["url"])
-        if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
-            result.append({"title":(entry.get("title") or parsed.hostname)[:180], "url":entry["url"]})
-    return result
 
 
 def chart(data):

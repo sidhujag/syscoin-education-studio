@@ -1,4 +1,5 @@
 """A managed session cannot escape its research contract by changing tools."""
+from tests import historical_session_fixture as historical_sessions
 import json
 from unittest import TestCase
 from unittest.mock import patch
@@ -92,7 +93,7 @@ class SourceIdentity(TestCase):
                           verify=marker+q.CRITERION)
                 with self.assertRaises(store.Conflict):
                     self.f.launch(db,choice=task)
-                self.assertEqual(org_sessions.reserved(db,q.NOW),0)
+                self.assertEqual(historical_sessions.reserved(db,q.NOW),0)
                 self.assertEqual(org_research.board(db)[0]["subjects"],scopes.NAMES)
                 self.assertEqual(self.standing(db),(0,0,0))
 
@@ -106,7 +107,7 @@ class SourceIdentity(TestCase):
                 with self.assertRaises(store.Conflict):
                     self.f.launch(db,choice=dict(scopes.RED,kind="review",title="Notes",helpers=0,
                                                  brief=brief,verify=first+q.CRITERION))
-                self.assertEqual(org_sessions.reserved(db,q.NOW),0)
+                self.assertEqual(historical_sessions.reserved(db,q.NOW),0)
                 self.assertEqual(org_research.board(db)[0]["subjects"],scopes.NAMES)
                 self.assertEqual(self.standing(db),(0,0,0))
         with self.write() as db:
@@ -128,7 +129,7 @@ class SourceIdentity(TestCase):
                           brief=prefix+first+"\n2) "+last,verify="1) "+q.CRITERION)
                 with self.assertRaises(store.Conflict):
                     self.f.launch(db,choice=task)
-                self.assertEqual(org_sessions.reserved(db,q.NOW),0)
+                self.assertEqual(historical_sessions.reserved(db,q.NOW),0)
                 self.assertEqual(self.standing(db),(0,0,0))
         with self.write() as db:
             self.assertEqual(org_research.board(db)[0]["subjects"],scopes.NAMES)
@@ -299,7 +300,7 @@ class SourceIdentity(TestCase):
                 task=dict(scopes.RED,kind="review",helpers=0,title="Recheck notes")|fields
                 with self.assertRaises(store.Conflict):
                     self.f.launch(db,choice=task)
-                self.assertEqual(org_sessions.reserved(db,q.NOW),0)
+                self.assertEqual(historical_sessions.reserved(db,q.NOW),0)
                 self.assertEqual(self.standing(db),(0,0,0))
                 self.assertEqual(org_research.board(db)[0]["subjects"],scopes.NAMES)
         with self.write() as db:

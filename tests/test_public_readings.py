@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import cloud_readings as sampler, operations, org_signals, org_store, org_work, research_feed
+from studio import cloud_readings as sampler, operations, org_signals, org_store, org_briefs, research_feed
 from tests import seeded_roster
 
 
@@ -121,14 +121,17 @@ class Readings(TestCase):
             return sampler.status(db,self.f.now+after,running=True)
 
     def reading(self,key="rpc",after=0):
-        return org_work.observe(self.f.swarm,{},key,"",self.f.now+after)
+        now = self.f.now + after
+        if key in ("upstream", "developers"):
+            return (org_briefs.engineering if key == "upstream" else org_briefs.developers)(self.f.path, now)
+        with org_store.database(self.f.path) as db:
+            return sampler.network(db, now, key)
 
     def test_explicit_public_opt_in_and_process_shutdown_gate_requests(self):
         for disabled in ("","0","True","1,https://example.invalid/"):
             with patch.dict(os.environ,STUDIO_PUBLIC_READINGS=disabled):
                 self.assertFalse(self.tick())
                 self.assertIsNone(self.view())
-                self.assertNotIn("zksys",org_work.available(False))
                 self.assertEqual(self.reading("zksys")["status"],"off")
         self.f.swarm.org_shutdown.set()
         self.assertFalse(self.tick())

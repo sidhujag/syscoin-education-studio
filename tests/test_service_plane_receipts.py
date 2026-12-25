@@ -22,6 +22,18 @@ class RetiredReceipts(TestCase):
             guard=self.enterContext(patch(symbol,side_effect=AssertionError("Receipt-only test")))
             self.addCleanup(guard.assert_not_called)
 
+    def use_workspace(self,pool):
+        from studio import pg_workspace
+        with patch.object(pg_workspace,"_initial_image",return_value=self.path.read_bytes()):
+            self.path=self.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+
+    def restart(self):
+        from studio import pg_workspace
+        if isinstance(self.path,pg_workspace.Workspace):
+            self.path=self.service.swarm.db_path=pg_workspace.Workspace(self.path.pool,None)
+        else:
+            seeded_roster.init(self.path,self.now)
+
     def seed(self,state="queued",receipt=None,deadline=None,epoch=None):
         """Restore an exact synthetic prior authorization/receipt, not a live queue."""
         with store.database(self.path,write=True) as db:
@@ -55,6 +67,7 @@ class RetiredReceipts(TestCase):
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
         self.seed()
+        self.restart()
         self.assertFalse(self.tick())
         self.assertEqual(self.read()[2],(0,100,1))
         with store.database(self.path,write=True) as db:
@@ -66,10 +79,12 @@ class RetiredReceipts(TestCase):
 
     def test_expired_dispatch_is_unknown_no_retry_customer_budget_still_reserved(self):
         claim=self.seed("dispatch",deadline=self.now-1)
+        self.restart()
         self.assertTrue(self.tick())
         row,record,usage=self.read()
         self.assertEqual((row["state"],record["outcome"],record["spent_micros"],usage),
                          ("unknown","unknown",None,(0,100,1)))
+        self.restart()
         self.assertFalse(self.tick())
         with store.database(self.path,write=True) as db:
             with self.assertRaises(store.Conflict):
@@ -122,3 +137,11 @@ class RetiredReceipts(TestCase):
             self.assertEqual(tuple(db.execute("SELECT status,ended FROM org_public_attempts").fetchone()),
                              ("unknown",self.now))
             self.assertEqual(tuple(org_grants._usage(db,self.now,grant["id"])),(0,100,1))
+
+
+class PostgresRetiredReceipts(RetiredReceipts):
+    def setUp(self):
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        super().setUp()
+        self.use_workspace(pool)

@@ -28,7 +28,7 @@ function form(title,save){
 export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
-  const readingProjects=new WeakSet();
+  const readingProjects=new WeakSet(),readerRows=new WeakMap();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
   readInfo.dataset.communityRead="true";
@@ -71,10 +71,15 @@ export function communityPanel(api){
     return {id:box.dataset.project,unique:uniqueProject(boxes,box.dataset.project)===box,reveal,scroll:scrollY,marker};
   }
   function restoreProjectReading(reading){
-    if(!reading||root.hidden||!root.open||document.activeElement!==document.body)return;
+    if(!reading||root.hidden||!root.open)return;
     const boxes=projectBoxes(),box=reading.unique&&uniqueProject(boxes,reading.id);
-    const target=box?projectSummary(box):refreshControl();
-    restoreFocus(target,document.body,reading.reveal);
+    const target=box?projectSummary(box):refreshControl(),active=document.activeElement;
+    if(active!==document.body&&active!==target)return;
+    if(active!==target)restoreFocus(target,document.body,reading.reveal);
+    else if(reading.reveal){
+      const r=target.getBoundingClientRect();
+      if(r.top<0||r.bottom>innerHeight)restoreFocus(target,target,true);
+    }
     if(document.activeElement!==target||reading.reveal)return;
     const marker=box&&reading.marker&&uniqueProject(boxes,reading.marker.id);
     const summary=marker&&projectSummary(marker);
@@ -82,6 +87,35 @@ export function communityPanel(api){
       const delta=summary.getBoundingClientRect().top-reading.marker.top;
       if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
     }else if(scrollY!==reading.scroll)scrollTo({top:reading.scroll,behavior:"instant"});
+  }
+  function updateReaderRows(children){
+    // A current selection belongs to its actual retained DOM, not to saved
+    // text or offsets. Move surrounding rows rather than detaching that row.
+    const selection=window.getSelection(),active=document.activeElement;
+    const retained=children.filter(row=>row.parentElement===panel&&readerRows.has(row));
+    const pinned=retained.find(row=>selection&&!selection.isCollapsed&&
+      row.contains(selection.anchorNode)&&row.contains(selection.focusNode))||
+      retained.find(row=>row.contains(active));
+    const wanted=new Set(children);
+    for(const row of [...panel.children])if(!wanted.has(row))row.remove();
+    if(pinned){
+      const i=children.indexOf(pinned);
+      let next=pinned;
+      for(let j=i-1;j>=0;j--){
+        const row=children[j];
+        if(row.parentElement!==panel||row.nextElementSibling!==next)panel.insertBefore(row,next);
+        next=row;
+      }
+      let previous=pinned;
+      for(let j=i+1;j<children.length;j++){
+        const row=children[j];
+        if(previous.nextElementSibling!==row)panel.insertBefore(row,previous.nextElementSibling);
+        previous=row;
+      }
+      return;
+    }
+    for(let i=0;i<children.length;i++)
+      if(panel.children[i]!==children[i])panel.insertBefore(children[i],panel.children[i]||null);
   }
   function clear(){
     account=null;seq++;busy=false;last="";retry=null;checked=0;
@@ -388,9 +422,9 @@ export function communityPanel(api){
     if(sent||!retry)info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";
     const refresh=button(spanish?"Actualizar proyectos":"Refresh projects",()=>update(),"quiet");
     refresh.dataset.communityRefresh="true";
-    panel.replaceChildren(info,refresh);
-    if(readInfo.textContent)panel.prepend(readInfo);
-    if(can_invite)panel.append(invitation(null,projects,now));
+    const children=[info,refresh];
+    if(readInfo.textContent)children.unshift(readInfo);
+    if(can_invite)children.push(invitation(null,projects,now));
     for(const p of projects){
       const es=p.kind==="es-zksys",box=section(p.label+(es?" · zkSYS en español":""));
       box.dataset.project=p.id;
@@ -426,8 +460,15 @@ export function communityPanel(api){
         }
       }
       for(const m of p.members)box.append(member(p,m,owner,now));
-      panel.append(box);
+      if(readOnly&&account?.role==="viewer"&&p.kind==="general"){
+        const projection=JSON.stringify(p);
+        readerRows.set(box,projection);
+        if(prior&&readerRows.get(prior)===projection&&prior.isEqualNode(box)){children.push(prior);continue;}
+      }
+      children.push(box);
     }
+    if(passiveReader&&children.some(row=>row.parentElement===panel&&readerRows.has(row)))updateReaderRows(children);
+    else panel.replaceChildren(...children);
     for(const box of panel.querySelectorAll("[data-key]")){
       const old=forms.get(box.dataset.key);
       if(!old)continue;

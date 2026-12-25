@@ -11,7 +11,8 @@ from tests import seeded_roster
 
 class ViewIndexes(TestCase):
     now = 1800000000
-    indexes = ("org_activity_member", "org_activity_feed", "org_chat_returned", "org_chat_question")
+    indexes = ("org_activity_member", "org_activity_feed", "org_chat_returned", "org_chat_question",
+               "org_last_member_turn")
 
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / "workspace.sqlite"
@@ -59,6 +60,35 @@ class ViewIndexes(TestCase):
         after, large = self.read()
         self.assertEqual(after, original)
         self.assertLess(large, small+100)
+
+    def test_owner_snapshot_turn_projection_skips_historical_turns(self):
+        with store.database(self.path, write=True) as db:
+            # Completion order is not necessarily rowid order. An answered
+            # turn counts; unfinished, failed and currently working turns don't.
+            db.executemany("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
+                VALUES('engineering',0,?,?, 'fixture',?,?)""",
+                ((self.now-30,self.now-20,status,finished) for status,finished in (
+                    ("answered",self.now-3),("completed",self.now-5),
+                    ("completed",None),("failed",self.now-1))))
+            pending = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                VALUES('marketing',0,?,?,'fixture','working')""", (self.now-1,self.now+60)).lastrowid
+            db.execute("INSERT INTO org_reasoning VALUES(?,'low','Private reply')", (pending,))
+        original, small = self.read()
+        people = {person["id"]:person for person in original[0]["members"]}
+        self.assertEqual(people["engineering"]["last_turn"],self.now-3)
+        self.assertNotIn("last_turn",people["marketing"])
+        self.assertEqual(people["marketing"]["live"],[dict(label="Replying",threads=["dm:marketing"])])
+        with store.database(self.path, write=True) as db:
+            db.executemany("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
+                VALUES('engineering',0,?,?, 'fixture',?,?)""",
+                ((self.now-100,self.now-90,("completed","answered","failed")[i%3],self.now-80)
+                 for i in range(10000)))
+            db.execute("""INSERT INTO org_reasoning SELECT id,'low','Private reply' FROM org_turns
+                WHERE member_id='engineering' AND finished_at=?""",(self.now-80,))
+        after, large = self.read()
+        self.assertEqual(after,original)
+        # VM work is independent of wall clock, CPU contention and DB cache.
+        self.assertLess(large,small+100)
 
     def test_upgrade_existing_workspace_is_transactional_and_repeatable(self):
         with store.database(self.path, write=True) as db:

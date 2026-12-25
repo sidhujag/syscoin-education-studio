@@ -62,9 +62,12 @@ def read(db, now):
             speaking_now = marker and marker[0] and marker[1].get("at",0)>now-6
             label = "Connecting" if call["status"]=="opening" else "In Meet" if call["channel"]=="Meet" else "On a call"
             add(call["actor"],"Speaking" if speaking_now else label)
+    # Keep presence tied to active leases even when a worker has thousands of
+    # historical turns/reasons. SQLite needs the exact partial-index predicate.
     for actor, in db.execute("""SELECT t.member_id FROM org_turns t
-              JOIN org_reasoning r ON r.turn_id=t.id JOIN org_control c ON c.epoch=t.epoch
-              WHERE NOT c.enabled AND t.status='working' AND t.deadline>? AND r.reason='Private reply'""",(now,)):
+              CROSS JOIN org_reasoning r ON r.turn_id=t.id JOIN org_control c ON c.id=1 AND c.epoch=t.epoch
+              WHERE NOT c.enabled AND t.status IN ('preparing','working')
+                AND t.status='working' AND t.deadline>? AND r.reason='Private reply'""",(now,)):
         add(actor,"Replying",["dm:"+actor])
     if "org_coding" in tables:
         for actor, state, turn_id in db.execute("""SELECT engineer_id,status,turn_id FROM org_coding j
@@ -81,7 +84,8 @@ def read(db, now):
             add(row[0],"Running a job")
     for actor,key in db.execute("""SELECT t.member_id,t.id FROM org_turns t
             JOIN org_control c ON c.id=1 AND c.epoch=t.epoch
-            WHERE c.enabled AND t.status='working' AND t.deadline>?""",(now,)):
+            WHERE c.enabled AND t.status IN ('preparing','working')
+                AND t.status='working' AND t.deadline>?""",(now,)):
         if ("turn",key) in marks:
             phase,detail = marks["turn",key]
             if all(db.execute("""SELECT 1 FROM org_chat_members m JOIN org_chat_groups g ON m.group_id=g.id

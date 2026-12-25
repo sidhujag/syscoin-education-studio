@@ -18877,3 +18877,143 @@ for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"
   if(deliberate)assert.ok(after.bottom<=0&&Math.abs(after.y-deliberate.y)<=1,JSON.stringify({deliberate,after}));
   else assert.ok(after.top>=0&&after.bottom<=340&&after.hit,JSON.stringify({before,after}));
 });
+for(const width of [320,1180])for(const mode of ["auto","manual","moved"])test("Task filters · passive read failure and exact page recovery "+mode+" at "+width,async t=>{
+  const {p,handlers,reads,kept,posts}=await taskChat(t,width),original=handlers.worklog;
+  const calls=[];
+  let failure=false,reason="Task records temporarily unavailable";
+  const held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  handlers.worklog=async(member,before,job,q)=>{
+    calls.push({member,before,item:q.get("item")});
+    if(failure){
+      if(mode==="moved"){started.resolve();await held.promise;}
+      return {status:503,error:reason};
+    }
+    return original(member,before,job,q);
+  };
+  await p.click("#open-work");await p.waitForSelector("#side-work .task-card");
+  const work=p.locator("#side-work");
+  await work.getByRole("button",{name:"Everyone",exact:true}).press("Enter");
+  await work.locator('button[aria-pressed="true"]:has-text("Everyone")').waitFor();
+  await work.getByRole("button",{name:"Earlier tasks"}).press("Enter");
+  const card=work.locator('.task-card[data-key="project:11"]');
+  await card.waitFor();
+  const requested=calls.at(-1);
+  assert.deepEqual(requested,{member:null,before:"12:peer:31",item:null});
+  await pauseAfterSetup(p);
+  await card.focus();failure=true;
+  const timing=p.clock.fastForward(18000);
+  if(mode==="moved"){
+    await started.promise;await p.focus("#side-close");held.resolve();
+  }
+  await timing;
+  const retry=work.getByRole("button",{name:"Retry",exact:true});
+  await retry.waitFor();
+  assert.equal(await work.locator(".task-card").count(),0);
+  assert.deepEqual(calls.at(-1),requested);
+  const retryBox=await retry.boundingBox(),backBox=await work.getByRole("button",{name:"Tasks",exact:true}).boundingBox();
+  assert.ok(backBox.x-retryBox.x-retryBox.width>=8,"Error actions have separate hit areas and visible focus outlines");
+  if(width<500)for(const r of [retryBox,backBox])assert.ok(r.width>=44&&r.height>=44);
+  const focused=el=>el.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return document.activeElement===el&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+  if(mode==="moved")assert.ok(await p.isVisible("#side-close:focus"));
+  else{
+    assert.ok(await focused(retry));
+    // An identical failure retains the actionable DOM through the poll.
+    const old=await retry.elementHandle(),count=calls.length;
+    const repeated=p.waitForResponse(response=>{
+      const q=new URL(response.url()).searchParams;
+      return q.get("op")==="worklog"&&q.get("before")===requested.before&&
+        q.get("member")===requested.member&&q.get("item")===requested.item&&response.status()===503;
+    });
+    await p.clock.fastForward(18000);
+    await repeated;
+    await p.waitForSelector("#side-work:not([aria-busy])");
+    assert.ok(calls.length>count);
+    assert.ok(await old.evaluate(el=>el.isConnected));
+    assert.ok(await focused(retry));
+    // A different error replaces the old notice, not the keyboard owner.
+    reason="The task store is still unavailable";
+    await p.clock.fastForward(18000);
+    await work.getByText(reason,{exact:true}).waitFor();
+    assert.ok(await focused(retry));
+  }
+  failure=false;
+  // Passive polling may recover before Retry is activated. Retain a safe
+  // read action on that exact page rather than focus a neighboring task.
+  if(mode==="auto"){
+    await p.clock.fastForward(18000);await card.waitFor();
+    assert.ok(await focused(work.locator(".task-refresh")));
+  }else{
+    await retry.press("Enter");await card.waitFor();
+    assert.ok(await focused(card));
+  }
+  assert.deepEqual(calls.at(-1),requested);
+  assert.equal(reads.filter(op=>op==="conversation").length,0);
+  await kept();assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Task filters · passive failure and recovery preserve a deliberately scrolled Work view at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width),original=handlers.worklog;
+  handlers.briefing=()=>({threads:[],retired:[],items:Array.from({length:24},(_,i)=>({
+    id:100+i,category:"Project",lead_id:"eng",title:"Planning work "+i,status:"active",updated_at:now-i}))});
+  let failure=false;
+  handlers.worklog=(...args)=>failure?{status:503,error:"Task records temporarily unavailable"}:original(...args);
+  await open("/#activity");
+  await p.click("#task-directory > summary");
+  const work=p.locator("#directory-work"),card=work.locator(".task-card");
+  await card.waitFor();
+  await p.click("#show-more");await p.click("#show-more");
+  await p.waitForFunction(()=>document.querySelectorAll("#initiatives article").length===24);
+  await pauseAfterSetup(p);
+  await card.focus();
+  // Focus is retained, but the owner deliberately scrolls down to read Work updates.
+  await p.locator("#initiatives article").last().evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+  const above=el=>el.evaluate(el=>el.getBoundingClientRect().bottom<=0);
+  assert.ok(await above(card));
+  failure=true;await p.clock.fastForward(18000);
+  const retry=work.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>document.activeElement===el));
+  assert.ok(await above(retry));
+  failure=false;await p.clock.fastForward(18000);await card.waitFor();
+  const refresh=work.locator(".task-refresh");
+  assert.ok(await refresh.evaluate(el=>document.activeElement===el));
+  assert.ok(await above(refresh));
+  assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Task filters · an error Back remains offscreen after a passive recovery at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width),original=handlers.worklog;
+  handlers.briefing=()=>({threads:[],retired:[],items:Array.from({length:24},(_,i)=>({
+    id:100+i,category:"Project",lead_id:"eng",title:"Planning work "+i,status:"active",updated_at:now-i}))});
+  let failure=false;
+  handlers.worklog=(...args)=>failure?{status:503,error:"Task records temporarily unavailable"}:original(...args);
+  await open("/#activity");
+  await p.click("#task-directory > summary");
+  const work=p.locator("#directory-work"),card=work.locator(".task-card");
+  await card.waitFor();await card.press("Enter");
+  const back=work.locator(".task-back");
+  await back.waitFor();
+  await p.click("#show-more");await p.click("#show-more");
+  await p.waitForFunction(()=>document.querySelectorAll("#initiatives article").length===24);
+  await pauseAfterSetup(p);await back.focus();
+  await p.locator("#initiatives article").last().evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+  const measure=el=>el.evaluate(el=>({bottom:el.getBoundingClientRect().bottom,y:scrollY,focus:document.activeElement===el}));
+  const reading=p.locator("#initiatives article").last(),position=()=>reading.evaluate(el=>el.getBoundingClientRect().bottom);
+  const prior=await position();
+  assert.ok((await measure(back)).bottom<=0);
+  failure=true;await p.clock.fastForward(18000);
+  await work.getByRole("button",{name:"Retry",exact:true}).waitFor();
+  const failed=await measure(back);
+  assert.ok(failed.focus&&failed.bottom<=0);
+  assert.ok(Math.abs(await position()-prior)<2);
+  failure=false;await p.clock.fastForward(18000);await work.locator(".task-title").waitFor();
+  const recovered=await measure(back);
+  assert.ok(recovered.focus&&recovered.bottom<=0);
+  assert.ok(Math.abs(await position()-prior)<2);
+  assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
+});

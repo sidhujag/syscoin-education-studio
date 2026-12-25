@@ -367,10 +367,14 @@ function decimalKey(text){
   const significant=digits.replace(/0+$/,"");
   return (base.startsWith("-")?"-":"")+significant+"e"+(Number(power)-fraction.length+digits.length-significant.length);
 }
+// Inherited constraints are resolved by the exact signed server contract,
+// not by guessing from the sibling fields of an unresolved schema.
+const composedInput=s=>s&&(Object.hasOwn(s,"$ref")||Object.hasOwn(s,"allOf"));
 function field(schema,required,native,textBytes=0){
   if(!schema||typeof schema!=="object")return;
   const options=(schema.anyOf||schema.oneOf)?.filter(v=>v.type!=="null");
   if(options?.length===1)schema={...schema,...options[0]};
+  if(composedInput(schema))return;
   const type=Array.isArray(schema.type)?schema.type.filter(v=>v!=="null"): [schema.type];
   const kind=type.length===1?type[0]:null;
   const choices=schema.enum??(Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
@@ -433,7 +437,10 @@ function selectedTarget(choice,app=null,tool=null){
 }
 function requiredInputs(schema){
   const draft3=schema.$schema==="http://json-schema.org/draft-03/schema"||schema.$schema==="http://json-schema.org/draft-03/schema#";
-  if(!draft3)return schema.required===undefined?[]:Array.isArray(schema.required)?schema.required:null;
+  if(!draft3){
+    const keys=schema.required===undefined?[]:Array.isArray(schema.required)?schema.required:null;
+    return !keys||composedInput(schema)||keys.some(key=>composedInput(schema.properties?.[key]))?null:keys;
+  }
   const properties=Object.entries(schema.properties||{});
   // Draft-03 marks properties as required. References and inheritance can
   // supply different fields; let the SDK and Studio resolve those contracts.

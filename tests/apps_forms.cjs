@@ -1279,3 +1279,19 @@ for(const [role,width] of [["owner",320],["participant",1180]])for(const root of
   assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);
   assert.deepEqual(log("call"),[]);
 });
+
+for(const [role,width] of [["owner",320],["participant",1180]])for(const shape of ["root allOf","root ref","field allOf","field ref"])test("Modern composed shared form stays explicitly unsupported · "+role+" "+shape,async t=>{
+ const {p,row,log,tool}=await mount(t,role,width);
+ const schema={type:"object",properties:{stage:{type:"string",title:"Stage",enum:["Test","Release"]}}};
+ const build={type:"string",title:"Build",minLength:1},required={type:"object",properties:{build},required:["build"]};
+ if(shape==="root allOf")schema.allOf=[required];
+ else if(shape==="root ref"){schema.$defs={build:required};schema.$ref="#/$defs/build";}
+ else{schema.required=["build"];schema.properties.build={type:"string",title:"Build"};
+   if(shape==="field allOf")schema.properties.build.allOf=[{enum:["735"]}];
+   else{schema.$defs={build:{enum:["735"]}};schema.properties.build.$ref="#/$defs/build";}}
+ tool.inputSchema=schema;
+ await button(row,"Fill privately").press("Enter");await p.locator(".ap-form").waitFor();
+ await p.getByText(/can’t display yet/).waitFor();
+ assert.equal(await button(p,"Run privately").count(),0);assert.equal(await p.getByLabel("Build",{exact:true}).count(),0);
+ assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);assert.deepEqual(log("call"),[]);
+});

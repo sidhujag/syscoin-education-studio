@@ -1570,3 +1570,34 @@ for(const width of [320,1180])for(const root of [true,false])test("Draft-03 exte
   assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);
   assert.deepEqual(await calls(p,"call"),[]);
 });
+
+for(const width of [320,1180])for(const shape of ["root allOf","root ref","field allOf","field ref","optional composition"])test("Modern composed standard form · "+shape+" at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(shape=>{
+   const schema={type:"object",properties:{stage:{type:"string",title:"Stage",enum:["Test","Release"]}}};
+   const build={type:"string",title:"Build",minLength:1},required={type:"object",properties:{build},required:["build"]};
+   if(shape==="root allOf")schema.allOf=[required];
+   else if(shape==="root ref"){schema.$defs={build:required};schema.$ref="#/$defs/build";}
+   else if(shape==="optional composition"){
+     schema.required=["build"];schema.properties.build=build;
+     schema.properties.optional={type:"string",title:"Optional extra",allOf:[{enum:["known"]}]};
+     schema.properties.ready={type:["boolean","null"],title:"Ready"};
+   }else{schema.required=["build"];schema.properties.build={type:"string",title:"Build"};
+     if(shape==="field allOf")schema.properties.build.allOf=[{enum:["735"]}];
+     else{schema.$defs={build:{enum:["735"]}};schema.properties.build.$ref="#/$defs/build";}}
+   fx.tool.inputSchema=schema;fx.open();
+ },shape);
+ await p.locator(".ap-form").waitFor();
+ if(shape==="optional composition"){
+   await p.getByText("Optional extra is optional and will be omitted.",{exact:true}).waitFor();
+   const build=p.getByLabel("Build",{exact:true});await build.fill("735");
+   assert.equal(await p.getByLabel("Optional extra",{exact:true}).count(),0);assert.equal(await p.getByLabel("Stage",{exact:true}).count(),1);
+   await p.getByLabel("Ready",{exact:true}).selectOption({label:"true"});
+   await click(p,"Run privately");await p.getByText("Only you in Studio",{exact:true}).waitFor();
+   assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{build:"735",ready:true}]);
+ }else{
+   await p.getByText(/can’t display yet/).waitFor();assert.equal(await byName(p,"Run privately").count(),0);
+   assert.equal(await p.getByLabel("Build",{exact:true}).count(),0);assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);
+   assert.deepEqual(await calls(p,"call"),[]);
+ }
+});

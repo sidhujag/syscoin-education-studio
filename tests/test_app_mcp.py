@@ -253,6 +253,35 @@ class Remote(unittest.TestCase):
         schema["$defs"] = {"key": {"type": "integer"}}
         self.assertEqual(self._invoke(self._version())["summary"], "OK")
 
+    def test_composed_modern_inputs_remain_available_to_exact_sdk(self):
+        for shape in ("root allOf", "root ref", "field allOf", "field ref"):
+            with self.subTest(shape=shape):
+                schema = {"type": "object", "properties": {"stage": {"type": "string", "enum": ["Test", "Release"]}}}
+                build = {"type": "string", "enum": ["735"]}
+                required = {"type": "object", "properties": {"build": build}, "required": ["build"]}
+                if shape == "root allOf":
+                    schema["allOf"] = [required]
+                elif shape == "root ref":
+                    schema.update({"$defs": {"build": required}, "$ref": "#/$defs/build"})
+                else:
+                    schema["required"] = ["build"]
+                    field = schema["properties"]["build"] = {"type": "string"}
+                    if shape == "field allOf":
+                        field["allOf"] = [build]
+                    else:
+                        schema["$defs"] = {"build": build}
+                        field["$ref"] = "#/$defs/build"
+                self.pages[0][0]["inputSchema"] = schema
+                version = self._version()
+                prior = len(self.calls), len(self.starts)
+                for args in ({}, {"stage": "Test"}, {"build": "other", "stage": "Test"}):
+                    with self.assertRaises(app_mcp.Rejected):
+                        self._invoke(version, args)
+                self.assertEqual((len(self.calls), len(self.starts)), prior)
+                wanted = {"build": "735", "stage": "Test"}
+                self.assertEqual(self._invoke(version, wanted)["summary"], "OK")
+                self.assertEqual(self.calls[-1], ("lookup", wanted, prior[0] + 1))
+
     def test_extensible_contract_preserves_optional_fields_without_auth_context(self):
         del self.pages[0][0]["inputSchema"]["additionalProperties"]
         args = {"id": 3, "flags": ["a", "b"], "optional": {"day": 1}}

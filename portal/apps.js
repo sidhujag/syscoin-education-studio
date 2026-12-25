@@ -605,7 +605,7 @@ export function createApps(host){
   frame.setAttribute("role","region");frame.ariaLabel="Apps";
   body.append(main);frame.append(top,tabs,body,bar);host.root.replaceChildren(frame);
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
-  const cards=new Map();
+  const cards=new Map(),contactChecks=new WeakMap();
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
   let discovery=false,reloadSearch,settingsChange=0,checking,providerView;
   const installs=new Map();
@@ -619,8 +619,13 @@ export function createApps(host){
     if(document.activeElement===document.body&&control?.isConnected&&!document.hidden)
       control.focus({preventScroll:true});
   }
+  function dropResponse(view){
+    view?.responseDraft?.draft.clear();
+    if(view)delete view.responseDraft;
+  }
   function close(){
     if(!stack.length)return;
+    stack.forEach(dropResponse);
     stopProvider();
     finishCheck(true);
     serial++;clearTimeout(timer);stack.length=0;origin=null;reloadSearch=null;
@@ -646,7 +651,7 @@ export function createApps(host){
     origin=host.origin(launcher);
     if(!valid(origin))return;
     finishCheck(true);
-    stack.length=0;expanded=false;frame.classList.remove("ap-wide");
+    stack.forEach(dropResponse);stack.length=0;expanded=false;frame.classList.remove("ap-wide");
     host.show(false,launcher);
     document.addEventListener("visibilitychange",visibility);
     push(view);
@@ -661,13 +666,13 @@ export function createApps(host){
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
   }
   function push(view,replace=false){
-    if(replace)stack.pop();
+    if(replace)dropResponse(stack.pop());
     else remember();
     stack.push(view);paint(Boolean(view.scroll),stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body);
   }
   function back(){
     if(stack.length<2)return close();
-    const from=stack.pop();
+    const from=stack.pop();dropResponse(from);
     // A provider view checks its own operation. Its prior page can still
     // hold old preferences, even the opposite value of Enabled.
     if(from.kind==="provider"&&current()?.app?.id){
@@ -767,10 +772,10 @@ export function createApps(host){
         if(c&&v.projection===JSON.stringify(c)&&main.querySelector(".ap-slot"))return;
         serial++;main.replaceChildren();bar.replaceChildren();
         if(c)presentCard(v,c);
-        else {delete v.projection;main.append(hint("This shared item is no longer available."));}
+        else {dropResponse(v);delete v.projection;main.append(hint("This shared item is no longer available."));}
       }catch(e){
         if(!relevant())return;
-        serial++;delete v.projection;bar.replaceChildren();
+        serial++;dropResponse(v);delete v.projection;bar.replaceChildren();
         main.replaceChildren(hint(message(e)),button("Try again",()=>refresh(),"ap-retry"));
       }
       return;
@@ -1137,15 +1142,16 @@ export function createApps(host){
       notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
     }
     function retryRead(append,event){
-      if(v.kind!=="directory"||document.activeElement!==event.currentTarget)return load(append);
+      if(!["directory","shared"].includes(v.kind)||document.activeElement!==event.currentTarget)return load(append);
       const r=event.currentTarget.getBoundingClientRect(),b=body.getBoundingClientRect();
       const park={scroll:body.scrollTop,reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
         r.bottom<=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight),guard:new AbortController()};
       if(!notice.textContent)notice.textContent="Loading…";
       notice.tabIndex=-1;notice.focus({preventScroll:true});
       if(document.activeElement!==notice)return load(append);
-      document.addEventListener("focusin",e=>{if(e.target!==notice&&e.target!==document.body)park.moved=true;},
-        {signal:park.guard.signal});
+      // Losing the actual parked control releases ownership, even when the
+      // reader clicks non-focusable copy or deliberately returns later.
+      notice.addEventListener("blur",()=>{park.moved=true;},{once:true,signal:park.guard.signal});
       body.addEventListener("wheel",()=>{park.reveal=false;},{signal:park.guard.signal});
       return load(append,park);
     }
@@ -1293,21 +1299,9 @@ export function createApps(host){
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
       if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
         node("small","",operatorGroupEvidence(hit.checks,hit.uses)));
-      if(kind!=="person"||!host.owner||!host.openPerson)return result;
-      const info=status(),direct=button("Message",async()=>{
-        if(!live(token)||!direct.isConnected||direct.disabled)return;
-        direct.disabled=true;progressInStatus(info,"Opening…","Still opening…");
-        const current=()=>live(token)&&direct.isConnected;
-        try{
-          await exactMatch(ref);
-          if(current()&&[direct,document.body].includes(document.activeElement))
-            info.textContent=host.openPerson(id,false)||"";
-          else if(current())info.textContent="";
-        }catch(e){if(current())info.textContent=message(e);}
-        finally{direct.disabled=false;if(current())recoverFocus(direct);}
-      },"ap-link");
-      direct.ariaLabel="Message "+hit.title;direct.dataset.returnKey="message:"+id;
-      return div("person-result",result,direct,info);
+      if(kind!=="person")return result;
+      const contact=contactAction(id,token,{ref});
+      return contact.length?div("person-result",result,...contact):result;
     }
     const ready=list(v,token,{name:"Find in Studio",filters,read,item,empty:v.author?"No published methods or tools found.":"No apps available here."});
     if(v.searchOnOpen&&live(token)){
@@ -1359,6 +1353,82 @@ export function createApps(host){
       hit.version!==ref.version)throw changedMatch();
     return hit;
   }
+  // Discovery identifies public authors, not a contact grant. A person may
+  // still have published evidence after leaving the Team. The same current
+  // roster and exact identity check serve search, profiles and source authors.
+  const contactMember=id=>host.owner&&host.openPerson&&host.members?.()?.get(id);
+  function contactAction(id,token,{ref={kind:"person",id},source,profile=false,cls="ap-link",title}={}){
+    const member=contactMember(id);
+    if(!member)return [];
+    const eligible=()=>contactMember(id)?.name===member.name;
+    const info=status(),direct=button(title||(profile?"Open profile":"Message"),async()=>{
+      if(!live(token)||!direct.isConnected||direct.disabled||direct.hidden)return;
+      if(!eligible()){check();return;}
+      const current=()=>live(token)&&direct.isConnected&&!direct.hidden;
+      const focused=document.activeElement===direct;
+      const reveal=focused&&elementPlacement(direct)?.full;
+      const pane=direct.closest(".ap-scroll,.ap-bar");
+      // The new status may fall below a short pane even when the triggering
+      // control was completely visible. Move only its own scrollport.
+      function revealStatus(){
+        if(!pane||!info.getClientRects().length)return;
+        const rect=info.getBoundingClientRect(),box=pane.getBoundingClientRect();
+        const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
+        if(rect.top<top||rect.height>pane.clientHeight)pane.scrollTop+=Math.floor(rect.top-top);
+        else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
+      }
+      progressInStatus(info,"Opening…","Still opening…");
+      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});if(reveal)revealStatus();}
+      const scroll=pane?.scrollTop;
+      let owned=focused&&document.activeElement===info;
+      const abandon=()=>{owned=false;};
+      if(owned)info.addEventListener("blur",abandon,{once:true});
+      const follows=()=>current()&&(owned&&document.activeElement===info||
+        !focused&&[direct,document.body].includes(document.activeElement));
+      direct.disabled=true;
+      try{
+        if(source){
+          const {item}=await host.knowledge(source.key);
+          if(!current())return;
+          if(item?.key!==source.key||item.kind!==source.kind||item.author!==id||
+            item.revision!==source.revision||item.version!==source.version)throw changedMatch();
+        }
+        const hit=await exactMatch(ref);
+        if(current()){
+          const now=contactMember(id);
+          if(!now||now.name!==member.name||hit.title!==member.name)throw changedMatch();
+          info.textContent=follows()?host.openPerson(id,profile)||"":"";
+        }
+      }catch(e){
+        if(current()){
+          const show=owned&&document.activeElement===info&&reveal&&pane?.scrollTop===scroll;
+          info.textContent=message(e);
+          if(show)revealStatus();
+        }
+      }
+      finally{
+        info.removeEventListener("blur",abandon);
+        direct.disabled=false;
+        if(current()&&owned&&document.activeElement===info){
+          // Keep a readable status focused when returning to the button would
+          // put the keyboard focus outside the pane.
+          if(!info.textContent||elementPlacement(direct)?.full)direct.focus({preventScroll:true});
+        }
+        else if(current()&&!focused)recoverFocus(direct);
+      }
+    },cls);
+    if(!profile)direct.ariaLabel="Message "+member.name;
+    direct.dataset.returnKey=(profile?"profile:":"message:")+id;
+    direct.dataset.contact=id;
+    function check(){
+      if(eligible()||direct.hidden)return;
+      info.textContent="This contact changed. Refresh results.";
+      if(document.activeElement===direct){info.tabIndex=-1;info.focus({preventScroll:true});}
+      direct.hidden=true;
+    }
+    contactChecks.set(direct,check);
+    return [direct,info];
+  }
   async function matchPage({ref},token){
     const {kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
     function action(title,go){
@@ -1391,6 +1461,8 @@ export function createApps(host){
         node("p","ap-reading",item.body));
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
+      const author=["method","tool","note"].includes(kind)&&contactMember(item.author);
+      if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+author.name}));
       if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
       return;
     }
@@ -1404,11 +1476,9 @@ export function createApps(host){
         row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
           ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
       main.append(button("Published methods & tools",()=>push({kind:"directory",title:"Published by "+hit.title,author:id}),"ap-link"));
-      action("Open profile",async()=>{
-        await exact();
-        if(live(token)&&(host.root.contains(document.activeElement)||document.activeElement===document.body))
-          return host.openPerson(id);
-      });
+      const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary"});
+      if(contact.length)bar.append(...contact);
+      else main.append(hint("This published contributor is not currently in the Team."));
     }
     if(kind!=="app"&&kind!=="operation")return;
     const operation=kind==="operation";
@@ -2045,12 +2115,21 @@ export function createApps(host){
     else container.append(link);
   }
   function providerStopped(view,text,retry=false){
+    const prior=document.activeElement,owned=current()===view&&live(serial)&&(main.contains(prior)||bar.contains(prior));
+    const reveal=owned&&elementPlacement(prior)?.full;
     ++serial;
     view.opened=false;
     stopProvider();
     main.replaceChildren(status(text));
-    bar.replaceChildren(button("Back to Studio",back));
+    const exit=button("Back to Studio",back);
+    bar.replaceChildren(exit);
     if(retry)bar.append(button("Open again",()=>paint()));
+    // Never take over a different conversation or an external editor when
+    // retiring a private view. Only its actual removed focus needs a fallback.
+    if(owned&&[prior,document.body].includes(document.activeElement)&&!prior.getClientRects().length){
+      exit.focus({preventScroll:true});
+      if(reveal&&!elementPlacement(exit)?.full)exit.scrollIntoView({block:"nearest",behavior:"instant"});
+    }
   }
   function providerReceipt(v){
     const record=v.submission,token=serial;
@@ -2290,18 +2369,22 @@ export function createApps(host){
   }
   function presentCard(v,c){
     if(c.mode==="interactive"){
-      v.card=c;v.projection=JSON.stringify(c);
+      // A hidden full card keeps only its existing local editor map. Never
+      // restore fields until this exact current projection is reauthorized.
+      const projection=JSON.stringify(c);
+      if(v.projection!==projection||!c.can_respond)dropResponse(v);
+      v.card=c;v.projection=projection;
     }
     if(v.justShared)main.append(div("private",icon("ok"),"Shared in chat"));
     main.append(hint(line("Shared by "+c.author,c.audience)));
     const slot=div("slot");main.append(slot);
-    card(slot,c,true);
+    card(slot,c,true,v);
   }
   async function detail(v,token){
     const c=await currentCard(v.card);
     if(!live(token))return;
     if(!c){
-      main.append(hint("This shared item is no longer available."));return;
+      dropResponse(v);main.append(hint("This shared item is no longer available."));return;
     }
     presentCard(v,c);
     if(c.mode==="interactive")return;
@@ -2404,7 +2487,7 @@ export function createApps(host){
   }
   // An inline card receives only the current chat projection. Reading or
   // voting on it never calls a provider. Reuse the same ID after a lost ACK.
-  function card(slot,c,full=false){
+  function card(slot,c,full=false,view){
     // A chat draw can register several slots in a detached fragment before
     // inserting any of them. Prune once the current draw has finished.
     if(!pruning){
@@ -2418,7 +2501,7 @@ export function createApps(host){
     slot.dataset.appEvent=String(c.event);
     slot.dataset.appStamp=c.stamp;
     slot.dataset.appFull=String(full);
-    if(c.mode==="interactive")return interactiveCard(slot,c,full,entry);
+    if(c.mode==="interactive")return interactiveCard(slot,c,full,entry,view);
     const livePoll=c.mode==="live",blank=c.mode==="form";
     const source=appSource(c);
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),node("small","",source)),
@@ -2528,14 +2611,14 @@ export function createApps(host){
   }
   // A generic attachment submits one answer to its signed author. No app
   // lookup, tool execution, provider view, or room-visible form result.
-  function interactiveCard(slot,c,full,entry){
+  function interactiveCard(slot,c,full,entry,view){
     const interactive=!!c.actions?.length;
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),
       node("small","",c.author)),node("span","ap-snapshot",interactive?"Interactive":"Read-only"));
     const box=div("card",header,resultBody(c),hint(c.audience));
     box.setAttribute("role","group");box.ariaLabel=line(c.name,"Shared by "+c.author);
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
-    let sent=c.sent===true;
+    let sent=c.sent===true,editing=null;
     if(interactive)box.append(actions,editor,notice);
     if(!full)box.append(button("Open",e=>openCard(c,false,e.currentTarget),"ap-open"));
     slot.replaceChildren(box);
@@ -2546,19 +2629,36 @@ export function createApps(host){
     }
     cards.set(slot,render);
     render();
+    const restored=view?.responseDraft;
+    if(restored){
+      const index=c.actions?.findIndex(action=>action.id===restored.action);
+      if(index>=0&&mounted()&&!bound.readOnly&&c.can_respond&&!votes.get(c.event))
+        choose(c.actions[index],buttons[index],restored.draft);
+      else dropResponse(view);
+    }
     function focus(control,reveal=true){
       if(mounted()&&control?.getClientRects().length){
         control.focus({preventScroll:true});
         if(reveal)control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       }
     }
-    function choose(action,trigger){
+    function choose(action,trigger,restoredDraft){
       const job=votes.get(c.event),context=host.origin(slot);
       if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done)return;
+      if(editing?.action===action.id&&editing.fields.form.isConnected){
+        focus(editing.fields.form.querySelector("input,select,textarea")||editing.fields.run);
+        return;
+      }
+      if(editing?.draft.size&&editing.fields.form.isConnected){
+        notice.textContent="Finish or cancel this response before choosing another.";
+        if(document.activeElement===trigger)focus(editing.cancel);
+        return;
+      }
       if(job?.done)votes.delete(c.event);
       notice.textContent="";
-      const fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
-        new Map(),values=>{
+      if(!restoredDraft)dropResponse(view);
+      const draft=restoredDraft||new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
+        draft,values=>{
           if(!fields.form.isConnected||!mounted())return;
           // Match the signed response bound before removing the editable form.
           if(new TextEncoder().encode(JSON.stringify(values)).length>2000){
@@ -2566,10 +2666,14 @@ export function createApps(host){
           }
           send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
         },null,{author:c.author,again:sent});
+      const cancel=button("Cancel",()=>{
+        const owned=editor.contains(document.activeElement);dropResponse(view);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
+      },"ap-link");
+      editing={action:action.id,draft,fields,cancel};
+      if(view)view.responseDraft={action:action.id,draft};
       editor.replaceChildren(fields.form);
-      if(fields.run)editor.append(fields.run,button("Cancel",()=>{
-        const owned=editor.contains(document.activeElement);editor.replaceChildren();render();if(owned)focus(trigger);
-      },"ap-link"));
+      if(fields.run)editor.append(fields.run);
+      editor.append(cancel);
       if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
     }
     function render(attempt,item,error){
@@ -2585,7 +2689,7 @@ export function createApps(host){
         return;
       }
       if(job.done)sent=true;
-      editor.replaceChildren();
+      dropResponse(view);editing=null;editor.replaceChildren();
       notice.textContent=job.done?"Sent privately.":job.pending?"Sending privately…":"Delivery unconfirmed.";
       let retry;
       if(!job.done&&!job.pending){
@@ -2621,5 +2725,8 @@ export function createApps(host){
     }
   }
   return {open,find,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear,
-    refreshMembers(){for(const input of host.root.querySelectorAll('input[role="combobox"]'))memberFields.get(input)?.();}};
+    refreshMembers(){
+      for(const input of host.root.querySelectorAll('input[role="combobox"]'))memberFields.get(input)?.();
+      for(const control of host.root.querySelectorAll("button[data-contact]"))contactChecks.get(control)?.();
+    }};
 }

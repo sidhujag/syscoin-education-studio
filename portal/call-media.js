@@ -1,4 +1,4 @@
-import {$, node, pathIcon} from "./ui.js";
+import {$, node, pathIcon, elementPlacement} from "./ui.js";
 import {portraitImage} from "./portraits.js";
 import {createPortrait} from "./presence.js";
 import {createStage} from "./stage.js";
@@ -28,7 +28,7 @@ function button(id,label){
 // These are the agent's outgoing Meet permissions, separate from sharing the
 // caller's devices. Only opening this disclosure reads them, never a DM poll.
 export function meetVideoSettings(api,member){
-  const panel=$("meet-video"),options=$("meet-video-options"),status=$("meet-video-status");
+  const panel=$("meet-video"),options=$("meet-video-options"),status=$("meet-video-status"),summary=panel.querySelector("summary");
   const pane=$("person-more");
   const camera=$("meet-camera"),present=$("meet-present"),save=$("meet-video-save");
   const retry=$("meet-video-retry"),confirm=$("meet-video-confirm");
@@ -49,10 +49,20 @@ export function meetVideoSettings(api,member){
     status.textContent="";
   }
   function show(p,allowed){
+    let prior,reveal;
     if(person?.id!==p?.id||person?.portrait!==p?.portrait||person?.role!==p?.role||
-       person?.manager_id!==p?.manager_id||voice!==allowed)close();
+       person?.manager_id!==p?.manager_id||voice!==allowed){
+      if(p&&person?.id===p.id&&active()&&panel.contains(document.activeElement)){
+        prior=document.activeElement;reveal=visibleOwner(prior);
+      }
+      close();
+    }
     person=p;voice=allowed;
     panel.hidden=!p;
+    // A changed binding erases the old choices. Only its actually hidden
+    // focus returns to this same, still-current member's disclosure.
+    if(prior&&prior!==summary&&!panel.open&&!pane.hidden&&$("detail").open&&
+       [prior,document.body].includes(document.activeElement))focusInPane(summary,reveal);
   }
   function controls(note=""){
     const unchanged=same(saved,choice());
@@ -75,18 +85,63 @@ export function meetVideoSettings(api,member){
     const top=panel.getBoundingClientRect().top-pane.getBoundingClientRect().top;
     pane.scrollTop+=Math.max(0,Math.min(top-6,top+panel.offsetHeight-pane.clientHeight+6));
   }
-  async function read(submitted){
-    if(!active())return;
+  // A submitted control becomes disabled or hidden. Keep its keyboard
+  // place on the current status, and reveal only inside the Profile pane.
+  function paneBounds(){
+    const b=pane.getBoundingClientRect();return {top:Math.max(0,b.top+pane.clientTop),
+      bottom:Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight)};
+  }
+  function visibleOwner(el){
+    const placement=elementPlacement(el);
+    if(placement?.full)return true;
+    if(!placement?.visible)return false;
+    // Enlarged text can make a button taller than the whole pane. Only
+    // treat it as visible when it meaningfully fills that pane and is hit.
+    const r=placement.rect,{top,bottom}=paneBounds(),overlap=Math.min(r.bottom,bottom)-Math.max(r.top,top);
+    return r.height>bottom-top&&overlap>=bottom-top-1&&el.contains(document.elementFromPoint(
+      (r.left+r.right)/2,(Math.max(top,r.top)+Math.min(bottom,r.bottom))/2));
+  }
+  function focusInPane(el,reveal){
+    el.focus({preventScroll:true});
+    if(!reveal||document.activeElement!==el)return;
+    const r=el.getBoundingClientRect(),{top,bottom}=paneBounds();
+    if(r.top<top||r.height>bottom-top)pane.scrollTop+=Math.floor(r.top-top);
+    else if(r.bottom>bottom)pane.scrollTop+=Math.ceil(r.bottom-bottom);
+  }
+  function progressFocus(trigger,copy){
+    let owned=document.activeElement===trigger,reveal=owned&&visibleOwner(trigger);
+    status.textContent=copy;
+    if(!owned)return null;
+    status.tabIndex=-1;focusInPane(status,reveal);owned=document.activeElement===status;
+    if(!owned)return null;
+    const moved=()=>{owned=false;};
+    status.addEventListener("blur",moved,{once:true});
+    let scroll=pane.scrollTop;
+    const release=()=>status.removeEventListener("blur",moved);
+    return {check(){reveal=reveal&&pane.scrollTop===scroll;},drawn(){
+      if(owned&&document.activeElement===status)focusInPane(status,reveal);
+      scroll=pane.scrollTop;
+    },finish(target){
+      release();
+      if(owned&&document.activeElement===status&&target&&!target.hidden&&!target.disabled)focusInPane(target,reveal);
+    },release};
+  }
+  async function read(submitted,handoff=null,fromRetry=false){
+    if(!active()){handoff?.release();return;}
     const id=person.id,turn=++generation;
     const current=()=>generation===turn&&active();
+    const copy=submitted?"Checking saved settings…":"Loading settings…";
+    if(handoff){handoff.check();status.textContent=copy;}
+    else if(fromRetry)handoff=progressFocus(retry,copy);
+    else status.textContent=copy;
     saved=null;options.hidden=retry.hidden=save.hidden=confirm.hidden=true;
-    status.textContent=submitted?"Checking saved settings…":"Loading settings…";
-    if(!submitted)reveal();
+    handoff?.drawn();
+    if(!submitted&&!handoff)reveal();
     const at=pane.scrollTop,focus=document.activeElement;
     // Reopening the same member during a save must not read ahead of it.
     const pending=writing.get(id);
     if(pending)await pending.catch(()=>{});
-    if(!current())return;
+    if(!current()){handoff?.release();return;}
     try{
       const data=await api("voice",{action:"visuals",member:id});
       if(!current())return;
@@ -98,40 +153,41 @@ export function meetVideoSettings(api,member){
         else if(data.revision>submitted.revision)message="Confirmed.";
         else message="Save unconfirmed. Current choices shown.";
       }
-      display(data,message);
-      if(!submitted&&pane.scrollTop===at&&document.activeElement===focus)reveal();
+      handoff?.check();display(data,message);
+      if(handoff)handoff.finish(submitted?status:!camera.disabled?camera:!present.disabled?present:summary);
+      else if(!submitted&&pane.scrollTop===at&&document.activeElement===focus)reveal();
     }catch{
       if(!current())return;
-      status.textContent=submitted?"Save unconfirmed. Check the settings.":"Couldn’t load settings.";
-      retry.hidden=false;
-    }
+      handoff?.check();status.textContent=submitted?"Save unconfirmed. Check the settings.":"Couldn’t load settings.";
+      retry.hidden=false;handoff?.finish(retry);
+    }finally{handoff?.release();}
   }
   panel.ontoggle=()=>panel.open?read():close();
-  retry.onclick=()=>read();
+  retry.onclick=()=>read(undefined,null,true);
   camera.onchange=present.onchange=()=>{if(saved)controls();};
   save.onclick=async()=>{
     if(!active()||document.hidden||!saved||save.disabled||writing.has(person.id)||same(saved,choice()))return;
     const turn=generation,{revision,binding}=saved;
     const request={action:"visuals",member:person.id,revision,binding,...choice()};
+    let handoff=progressFocus(save,"Saving…");
     save.disabled=camera.disabled=present.disabled=confirm.hidden=true;
-    status.textContent="Saving…";
     const pending=api("voice",request);
     writing.set(request.member,pending);
     try{
       const data=await pending;
       if(turn!==generation||!active())return;
       if(!valid(data)||data.binding!==binding||data.revision!==revision+1||!same(data,request))throw Error();
-      display(data,"Saved.");
+      handoff?.check();display(data,"Saved.");handoff?.finish(status);
     }catch(error){
       if(turn!==generation||!active())return;
       if(error.status===428){
-        display(saved,"Confirm your sign-in before enabling video.");
-        confirm.hidden=false;
+        handoff?.check();display(saved,"Confirm your sign-in before enabling video.");
+        confirm.hidden=false;handoff?.finish(confirm);
       }else if(error.status===400||error.status===403){
-        display(saved,"Not saved. Check this agent’s Meet voice permission.");
-      }else read(request);
+        handoff?.check();display(saved,"Not saved. Check this agent’s Meet voice permission.");handoff?.finish(status);
+      }else{read(request,handoff);handoff=null;}
     }finally{
-      writing.delete(request.member);
+      handoff?.release();writing.delete(request.member);
     }
   };
   return {show,close};

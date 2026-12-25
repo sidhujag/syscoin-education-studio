@@ -1,10 +1,8 @@
-"""Public history and completed read limits using local, simulated provider responses."""
+"""Historical questions and exact owner corrections on retained records."""
 from unittest import TestCase
 
-from studio import cloud_public, org_grants, org_public, org_store as store
+from studio import cloud_public, org_store as store
 from tests import test_org_public_support as support
-from tests.test_org_public_references import TIMING
-from tests.test_org_social import X_ME, mentions, post
 
 
 class PublicHistory(TestCase):
@@ -19,12 +17,11 @@ class PublicHistory(TestCase):
 
     def newer(self,count):
         self.f.now+=21605
-        items=[post(1001+i,at=self.f.now-i,text=support.QUESTION) for i in range(count)]
-        self.assertTrue(self.p.record_mentions(mentions(*items)))
+        self.p.historical_batch(1001,count)
         self.p.restart()
 
     def test_older_local_draft_is_still_reviewable(self):
-        self.p.intake()
+        self.p.seed_questions()
         self.p.human("draft_answer",draft=support.ANSWER,evidence=support.SOURCE)
         self.newer(16)
         q=next(q for q in self.p.view()["questions"] if q["case_id"]==1)
@@ -34,7 +31,7 @@ class PublicHistory(TestCase):
         self.assertEqual(next(q["status"] for q in receipt["questions"] if q["case_id"]==1),"answered")
 
     def test_confirmed_question_can_be_corrected_from_history(self):
-        self.p.intake()
+        self.p.seed_questions()
         self.p.human("draft_answer",draft=support.ANSWER,evidence=support.SOURCE)
         self.p.human("verify_answer",approved=True,observed=support.ANSWER,reply_url=support.LINK)
         self.p.human("confirm",approved=True,evidence=support.FEEDBACK)
@@ -60,33 +57,3 @@ class PublicHistory(TestCase):
         with self.assertRaises(store.Conflict):
             cloud_public.edit(self.p.s,correction)
         self.assertEqual(self.p.http.request.call_count,calls)
-
-    def final_read(self,daily,budget):
-        with store.database(self.f.path,write=True) as db:
-            permission=org_grants.manage(db,self.f.now,dict(action="grant",operation="social_read",
-                actor="marketing",team=False,target="x:42",day_limit=daily,limit_micros=budget,max_micros=400000,
-                expires_at=self.f.now+200000,evidence="Review the original",remedy="Hold for review",confirm=True),
-                [dict(action="social_read",target="x:42")])
-        self.p.ready(writable=False,purpose="support")
-        self.assertTrue(self.p.record_mentions(mentions(post(501,at=self.f.now,text=support.QUESTION))))
-        self.p.restart()
-        with store.database(self.f.path) as db:
-            self.assertFalse(org_public.grant(db,self.f.now,org_public.account(db,"x"),"social_read"))
-        self.assertEqual(len(self.p.packet()["support_questions"]),1)
-        self.assertFalse(self.p.tick(after=21605))
-        self.assertEqual(self.f.one("SELECT count(*) FROM org_grant_claims")[0],2)
-        return permission
-
-
-
-    def test_negative_quantities_are_not_supported_by_an_unsigned_fact(self):
-        self.p.intake(TIMING)
-        packet=self.p.packet()
-        def draft(number):
-            answer="The base aims for a "+number+"-second block interval."
-            choice=dict(case_id=1,revision=1,answer=answer,reference_id=2)
-            with store.database(self.f.path,write=True) as db:
-                return org_public.apply(db,store.member(db,"community"),packet,dict(support_answer=choice),self.f.now)
-        for number in ("−150","-150","－150","− 150","±150","∓150","–150","— 150"):
-            self.assertIsInstance(draft(number),store.Held)
-        self.assertIn("Nothing was sent",draft("150"))

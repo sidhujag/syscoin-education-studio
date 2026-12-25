@@ -24,7 +24,7 @@ class Refused(MailError):
     """An explicit refusal, distinct from an unconfirmed provider write."""
 
 
-def _request(host, credential, path, *, params=None, body=None, before_send=None, connect=None):
+def _request(host, credential, path, *, params=None, body=None, before_send=None, before_read=None, connect=None):
     """One direct HTTPS call. Sending requires the separate outbound authority gate."""
     if host not in (HOST, "api.botsinbox.com") or not path.startswith("/v0/"):
         raise MailError("Unsupported inbox provider.")
@@ -34,6 +34,9 @@ def _request(host, credential, path, *, params=None, body=None, before_send=None
     headers = {"Accept": "application/json", "Authorization": "Bearer " + credential,
                "User-Agent": "Syscoin-Education-Studio/1.0"}
     payload = None
+    if before_read is not None and (host != HOST or not callable(before_read) or body is not None
+                                    or before_send is not None):
+        raise MailError("Unsupported guarded inbox read.")
     if before_send is not None:
         if (host != HOST or not callable(before_send) or params is not None or not body
                 or not re.fullmatch(r"/v0/inboxes/[^/?#]+/messages/(?:send|[^/?#]+/reply)", path)):
@@ -48,10 +51,13 @@ def _request(host, credential, path, *, params=None, body=None, before_send=None
     try:
         with closing((connect or HTTPSConnection)(host, timeout=10)) as client:
             client.set_debuglevel(0)
-            if before_send is not None:
+            if before_send is not None or before_read is not None:
                 client.connect()
                 client.auto_open = False
-                before_send()
+                guard = before_send if before_send is not None else before_read
+                decision = guard()
+                if before_read is not None and decision is False:
+                    raise MailError("The inbox permission changed.")
             client.request("POST" if payload else "GET", target, body=payload, headers=headers)
             with client.getresponse() as reply:
                 if host=="api.botsinbox.com" and payload and reply.status==403:

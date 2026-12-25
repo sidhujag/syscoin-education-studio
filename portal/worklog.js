@@ -11,12 +11,14 @@ const labels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progr
   accept:"Accepted",question:"Needs clarification",answer:"Clarified",useful:"Useful",revise:"Revision requested",duplicate:"Duplicate"};
 const label=key=>labels[key]||key.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
 const button=(caption,run,cls="task-action")=>control(caption,run,cls);
-function time(at,now){
+function relativeTime(at,now){
   const date=new Date(at*1000),s=Math.max(0,now-at);
-  const elapsed=s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
+  return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
     s<604800?Math.floor(s/86400)+"d ago":date.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
-  const t=node("time","",elapsed);
-  t.dateTime=date.toISOString();t.title=date.toLocaleString();
+}
+function time(at,now){
+  const date=new Date(at*1000),t=node("time","",relativeTime(at,now));
+  t.dateTime=date.toISOString();t.title=date.toLocaleString();t.dataset.taskTime=at;
   return t;
 }
 function query(fields){
@@ -32,11 +34,69 @@ function browser({root,api,name,openChat,current,changed}){
   const display=(names,key)=>names?.[key]||name(key)||key;
   const embedded=root.id==="directory-work";
   const scroller=embedded?document.scrollingElement:root;
+  const outputKeys=new WeakMap();
   const offset=el=>el.getBoundingClientRect().top-(embedded?0:root.getBoundingClientRect().top);
   // Remember a position and an identifier, not the old list or its contents.
   // Only a fresh authorized page can supply the card or source on return.
+  function readingBounds(){
+    const r=root.getBoundingClientRect(),top=embedded?0:r.top+root.clientTop,left=embedded?0:r.left+root.clientLeft;
+    return {top:Math.max(0,top),bottom:Math.min(innerHeight,embedded?innerHeight:top+root.clientHeight),
+      left:Math.max(0,left),right:Math.min(innerWidth,embedded?innerWidth:left+root.clientWidth)};
+  }
+  function fullyVisible(el){
+    const r=el.getBoundingClientRect(),b=readingBounds();
+    return r.width>0&&r.height>0&&r.left>=b.left&&r.right<=b.right&&r.top>=b.top&&r.bottom<=b.bottom;
+  }
+  function readingFocus(el){
+    const r=el.getBoundingClientRect(),b=readingBounds();
+    return {fullyVisible:fullyVisible(el),offscreen:r.bottom<=b.top||r.top>=b.bottom,scroll:scroller.scrollTop};
+  }
+  function focusReading(el,reading,keepAnchor=false){
+    el.focus({preventScroll:true});
+    if(document.activeElement!==el)return;
+    if(!reading.fullyVisible){
+      // An unchanged detail control can be offscreen while the reader
+      // looks at evidence. Preserve that reading position, not auto-reveal.
+      if(!keepAnchor)scroller.scrollTop=reading.scroll;
+      return;
+    }
+    if(!fullyVisible(el)){
+      el.scrollIntoView({block:"nearest",behavior:"instant"});
+      const r=el.getBoundingClientRect(),b=readingBounds();
+      const delta=r.top<b.top?Math.floor(r.top-b.top):r.bottom>b.bottom?Math.ceil(r.bottom-b.bottom):0;
+      if(delta&&Math.abs(delta)<=1)scroller.scrollBy({top:delta,behavior:"instant"});
+    }
+  }
+  // A visual reading position can differ from keyboard focus. Keep an exact
+  // current article, not a raw scroll offset, when offscreen detail focus survives.
+  function outputAnchor(){
+    const rows=[...root.querySelectorAll(".task-update")].filter(row=>outputKeys.has(row));
+    const b=readingBounds();
+    for(const row of rows){
+      const r=row.getBoundingClientRect(),top=Math.max(r.top,b.top),bottom=Math.min(r.bottom,b.bottom),
+        left=Math.max(r.left,b.left),right=Math.min(r.right,b.right);
+      if(top>=bottom||left>=right||!row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))continue;
+      const key=outputKeys.get(row);
+      if(rows.filter(el=>outputKeys.get(el)===key).length===1)return {key,y:offset(row)};
+    }
+  }
+  function restoreOutputAnchor(box,at){
+    if(!at)return false;
+    const rows=[...box.querySelectorAll(".task-update")].filter(row=>outputKeys.get(row)===at.key);
+    if(rows.length===1){
+      const delta=offset(rows[0])-at.y;
+      if(Math.abs(delta)>1)scroller.scrollTop+=delta;
+      return true;
+    }
+    return false;
+  }
   function anchor(el){
-    return {key:el.dataset.key,source:el.dataset.source,action:el.dataset.workControl,y:offset(el)};
+    const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
+    const detailControl=action?.startsWith("detail:")||
+      (page?.item&&!signature.startsWith("error:")&&(action==="refresh"||action==="back"||/^(links|outputs|events):(older|newer):/.test(action||"")));
+    if(detailControl)at.reading=readingFocus(el);
+    if(at.reading?.offscreen)at.article=outputAnchor();
+    return at;
   }
   function action(caption,run,key,cls){
     const b=button(caption,run,cls);b.dataset.workControl=key;return b;
@@ -46,14 +106,22 @@ function browser({root,api,name,openChat,current,changed}){
     return r.height>0&&r.top>=Math.max(0,area.top)&&r.bottom<=Math.min(innerHeight,area.bottom);
   }
   function focusControl(el,reveal){
-    el.focus({preventScroll:true});
-    if(reveal)el.scrollIntoView({block:"nearest",behavior:"instant"});
+    if(reveal)focusReading(el,{fullyVisible:true});
+    else el.focus({preventScroll:true});
   }
   function position(box,at,focusPage,reveal=true){
     if(!root.getClientRects().length)return;
     const row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation,[data-work-control]")).find(el=>
       at.key?el.dataset.key===at.key:at.source?el.dataset.source===at.source:at.action&&el.dataset.workControl===at.action);
     if(row){
+      if(at.reading&&reveal){
+        if(at.reading.fullyVisible)scroller.scrollTop+=offset(row)-at.y;
+        const keepAnchor=at.reading.offscreen&&!!at.article;
+        focusReading(row,at.reading,keepAnchor);
+        if(keepAnchor&&document.activeElement===row&&!restoreOutputAnchor(box,at.article))
+          scroller.scrollTop=at.reading.scroll;
+        return;
+      }
       if(reveal)scroller.scrollTop+=offset(row)-at.y;
       row.focus({preventScroll:true});
       const y=offset(row),height=embedded?innerHeight:root.clientHeight;
@@ -64,7 +132,10 @@ function browser({root,api,name,openChat,current,changed}){
       // Removed or changed controls are not interchangeable. Keep one safe
       // way to continue reading rather than selecting another action.
       const safe=box.querySelector(".task-refresh");
-      if(safe)focusControl(safe,reveal);
+      if(safe){
+        if(at.reading&&reveal)focusReading(safe,at.reading);
+        else focusControl(safe,reveal);
+      }
       return;
     }
     if(embedded){
@@ -132,7 +203,8 @@ function browser({root,api,name,openChat,current,changed}){
       box.append(bar);
     }
     if(selection)box.append(node("p","task-caption","Link message #"+selection.id+". Links keep existing chat access."));
-    if(!data.items.length)box.append(node("p","task-empty",filter?"No assignments or submissions recorded yet.":"No tasks on this page."));
+    if(!data.items.length)box.append(node("p","task-empty",filter&&!page.path.length&&!data.before?
+      "No assignments or submissions recorded yet.":"No tasks on this page."));
     const grid=node("div","task-cards");
     for(const card of data.items){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item)):
@@ -161,7 +233,9 @@ function browser({root,api,name,openChat,current,changed}){
     const {card,names,now,links}=data;
     if(card.key!==page.item)throw Error();
     heading(box);
-    box.append(title(card,now),node("h4","task-title",card.title),status(card));
+    const headingText=node("h4","task-title",card.title);
+    headingText.tabIndex=-1;headingText.dataset.workControl="detail:title:"+card.key;
+    box.append(title(card,now),headingText,status(card));
     box.append(facts([
       ["Created by",card.creator?display(names,card.creator):""],
       ["Responsible",card.assignees.map(id=>display(names,id)).join(", ")||"No assignee"],
@@ -191,9 +265,18 @@ function browser({root,api,name,openChat,current,changed}){
     paginator(box,"links",links.before);
     if(data.commitments?.length){
       box.append(node("h4","","Participation"));
+      // This packet already defines the authorized names and current
+      // participation judgment. Never resolve a missing reviewer or
+      // handoff sender through the wider roster (or expose an opaque ID).
+      const known=id=>typeof id==="string"&&names&&Object.hasOwn(names,id)&&typeof names[id]==="string"&&names[id];
       for(const c of data.commitments){
         const by=node("div","task-byline");
-        by.append(node("span","",display(names,c.member)),node("span","",label(c.state)));
+        const reviewer=["approved","changes"].includes(c.state)&&known(c.reviewer);
+        const sender=c.state==="offered"&&known(c.from_member);
+        const context=reviewer?" · Reviewed by "+reviewer:sender?" · Handoff from "+sender:"";
+        by.append(node("span","",display(names,c.member)),node("span","",label(c.state)+context));
+        if(Number.isSafeInteger(c.at)&&c.at>0&&Number.isFinite(new Date(c.at*1000).getTime()))
+          by.append(time(c.at,now));
         box.append(by);
       }
     }
@@ -201,10 +284,16 @@ function browser({root,api,name,openChat,current,changed}){
       box.append(node("h4","","Submissions"));
       for(const out of data.outputs){
         const post=node("article","task-update");
+        if(Number.isSafeInteger(out.id)&&Number.isSafeInteger(out.version))outputKeys.set(post,JSON.stringify([out.id,out.version]));
         post.append(node("strong","",out.title),node("small","",out.name+" · v"+out.version),node("p","task-copy",out.body));
         const assessment=out.contested?"Contested":out.recommended?"Used by a peer":"Reported";
         post.append(node("small","",assessment+" · "+operatorGroupEvidence(out.checks,out.uses)));
-        if(out.source)post.append(citation(out.source,"Open source")||node("small","","Source · "+out.source));
+        if(out.source){
+          const sourceLink=citation(out.source,"Open source");
+          // Same text or URL on a different output isn't the same source.
+          if(sourceLink)sourceLink.dataset.workControl="detail:source:"+JSON.stringify([out.id,out.version,out.source]);
+          post.append(sourceLink||node("small","","Source · "+out.source));
+        }
         box.append(post);
       }
       paginator(box,"outputs",data.outputs_before);
@@ -283,9 +372,16 @@ function browser({root,api,name,openChat,current,changed}){
         page.item?query({item:page.item,before:page.events?.at(-1),linked_before:page.links?.at(-1),
           outputs_before:page.outputs?.at(-1)}):query({member:page.filter,before:page.path.at(-1)}),false,cycle.signal);
       if(!valid())return;
-      const mark=JSON.stringify({...data,now:Math.floor(data.now/60)});
+      const {now:observed,...projection}=data,mark=JSON.stringify(projection);
       lastRead=Date.now();
-      if(mark===signature&&previous===page)return;
+      if(mark===signature&&previous===page){
+        // A clock-only read has new labels, not a new page or focus target.
+        if(Number.isFinite(observed))for(const t of root.querySelectorAll("time[data-task-time]")){
+          const label=relativeTime(Number(t.dataset.taskTime),observed);
+          if(t.textContent!==label)t.textContent=label;
+        }
+        return;
+      }
       const box=node("div","task-page");
       if(m)discussion(box,data);
       else if(page.item)detail(box,data);

@@ -3,14 +3,12 @@
 The caller owns the transaction. No token, incoming message or provider response belongs here.
 """
 
-from . import org_roster
-from difflib import SequenceMatcher
 from hashlib import sha256
 import json
 import re
 import unicodedata
 
-from . import (org_cases as cases, org_public_media as media, org_public_support as support,
+from . import (org_roster, org_cases as cases, org_public_media as media, org_public_support as support,
                org_reference_sources as origins,
                org_social as social, org_store as store)
 
@@ -48,7 +46,6 @@ SCHEMA = (
     support.REOPEN,
 )
 STAGES = {"guide":"Guide", "proposal":"Proposal", "testnet":"Testnet", "release":"Release"}
-ACTIONS = ("", "draft", "correct", "approve", "decline")
 PROVIDERS = ("x","reddit")
 DAY = store.DAY
 CHANGED = "Reviewed evidence changed. Prepare a new draft."
@@ -152,23 +149,8 @@ def grant(db,now,a,action,*,check_daily=True):
         return g
 
 
-def _eligible(db,who,context):
-    return (installed(db) and not any(k in context for k in
-        ("huddle","group_request","simulation","voice_request","voice_followup","reading_project"))
-        and _actor(db,who["id"]))
-
-
 def stale(db,post):
     return bool(origins.hidden(db,"public",post))
-
-
-def hold_changed(db,post):
-    """Keep a stale review off the queue even if a change interrupted the reviewer's turn."""
-    if stale(db,post):
-        db.execute("UPDATE org_public_posts SET state='held',issue=? WHERE id=? AND state='review'",
-                   (CHANGED,post["id"]))
-        return True
-    return False
 
 
 def _status(db,row):
@@ -202,84 +184,6 @@ def _measurement(db,now,item):
     item["measurement"]=dict(state=state,recorded=count-empty,missing=max(0,2-count+empty),next_at=None,note=note)
 
 
-def offer(db,who,context,schema,now):
-    if not _eligible(db,who,context):
-        return ""
-    actor=who["id"]
-    summaries=[dict(provider=a["provider"],days=30,**outcomes(db,now,a)) for a in db.execute("""
-        SELECT a.* FROM org_public_accounts a JOIN org_members m ON m.id=a.member_id
-        WHERE a.state='ready' AND (a.member_id=? OR m.parent_id=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator'))""",(actor,actor,actor))]
-    if summaries:
-        context["public_outcomes"]=summaries
-    available=[]
-    for a in db.execute("SELECT * FROM org_public_accounts WHERE member_id=? AND state='ready'",(actor,)):
-        actions=[name for name in ("publish","correct") if grant(db,now,a,name)]
-        if actions and who["parent_id"]:
-            available.append({**{k:a[k] for k in ("provider","revision","handle","purpose","subreddit")},
-                              "permissions":actions})
-    reviews=[dict(r) for r in db.execute("""SELECT p.id,p.revision,p.digest,p.title,p.text,p.source,p.stage,p.author,
-        p.provider,p.prior,p.account_id,a.handle,a.subreddit,a.purpose,a.fee AS max_micros
-        FROM org_public_posts p JOIN org_public_accounts a USING(provider,revision,account_id)
-        WHERE p.state='review' AND reviewer=? ORDER BY p.id LIMIT 4""",(actor,)) if not stale(db,r)]
-    for r in list(reviews):
-        if media.get(db,r["id"]):
-            p=db.execute("SELECT * FROM org_public_posts WHERE id=?",(r["id"],)).fetchone()
-            proof=authorization(db,now,account(db,p["provider"]),p)
-            if proof is None:
-                reviews.remove(r)
-            else:
-                r["media"]=proof["media"]
-    recent=[_status(db,r) for r in db.execute("""SELECT id,revision,provider,state,url,prior,issue,stage,
-            account_id,subreddit,next_at,
-            (SELECT counters FROM org_public_samples WHERE post=p.id ORDER BY at DESC LIMIT 1) AS observed
-        FROM org_public_posts p WHERE author=? OR reviewer=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') ORDER BY id DESC LIMIT 6""",
-        (actor,actor,actor))]
-    if recent:
-        for item in recent:
-            _measurement(db,now,item)
-            for key in ("revision","account_id","subreddit","next_at"):
-                del item[key]
-        context["public_results"]=recent
-    guidance=support.offer(db,who,context,schema,now)
-    if not available and not reviews:
-        return guidance
-    context["project_accounts"]=available
-    for review in reviews:
-        del review["revision"]
-        _publication(db,now,review["stage"],review["source"],review=review)
-    context["post_reviews"]=reviews
-    actions=list(ACTIONS)
-    revisions=media.choices(db,now,actor) if available else []
-    if revisions:
-        context["media_revisions"]=revisions
-        actions.extend(["media_draft","media_correct"])
-        guidance+="""
-For an illustrated lesson use media_draft (post_id 0) or media_correct (prior post_id) with one
-media_revisions track digest and its exact stage and source. Never substitute a text post for media.
-Only the human custodian can post media. An attested post is a human report, unverified by Studio."""
-    fields={k:{"type":"string"} for k in ("provider","stage","source","copy","digest")}
-    fields.update(action={"type":"string","enum":actions},post_id={"type":"integer"})
-    schema["properties"]["public_post"]={"type":"object","properties":fields,"required":list(fields),
-                                            "additionalProperties":False}
-    schema["required"].append("public_post")
-    return guidance+"""
-For public_post, leave action and all strings empty and post_id zero unless useful. Use draft for a new
-educational post or correct with the prior public post_id. Choose one project_accounts provider and
-stage guide, proposal, testnet or release. Include a public Syscoin documentation or GitHub source.
-Use concise, original copy, no links in copy, ads, names, private details or testimonials. A release
-requires its exact official tag in Studio's current GitHub readings. A tag alone does not
-establish deployment. Use read=upstream to find recent tags. Cite only the exact version,
-without deployment claims. Check release_reading for published_at and checked_at UTC seconds.
-Decline an unsupported claim. Studio supplies disclosure, source and any correction link.
-Only the independent reviewer may approve or decline an exact post_reviews id using post_id and digest.
-The 30-day outcomes show accepted posts, custodian-attested answers, repeated question text and
-operation ceilings in USD micros. Actual billing and adoption may be unknown.
-Text approval queues real publication under the standing grant. A media approval only prepares a
-manual handoff. Check the exact captions, language, license and sources. Never report it as delivered.
-Verify rights, source, stage, public
-scope and accuracy first. Decline if uncertain. Never report publication without an external receipt."""
-
-
 def _check_version(source,body):
     """One release reference cannot verify other versions or a rollout."""
     if "/releases/tag/" not in source.casefold():
@@ -302,14 +206,6 @@ def _copy(stage,value):
     return body
 
 
-def _fit(provider,text):
-    # Conservatively allow two X character units per non-ASCII character and 23 per HTTPS link.
-    weighted=sum(23 if w.startswith("https://") else sum(2 if ord(c)>127 else 1 for c in w)
-                 for w in re.split(r"(https://\S+)",text))
-    if provider=="x" and weighted>280:
-        raise ValueError("Shorten the X copy to fit the disclosure and sources.")
-
-
 def source_url(stage,value):
     if stage not in STAGES:
         raise ValueError("Choose an evidence stage.")
@@ -319,26 +215,6 @@ def source_url(stage,value):
     if stage=="release" and not re.fullmatch(r"https://github\.com/syscoin/[\w.-]+/releases/tag/[\w.-]+",source,re.ASCII):
         raise ValueError("Cite the exact published release.")
     return source
-
-
-def _compose(a,decision,old):
-    stage=decision.get("stage")
-    source=source_url(stage,decision.get("source"))
-    body=_copy(stage,decision.get("copy"))
-    _check_version(source,body)
-    header=("Correction to "+old["url"]+"\n" if old else "")+STAGES[stage]+" · Syscoin automated project update"
-    text=header+"\n"+body+"\n"+source
-    _fit(a["provider"],text)
-    title=("Correction · " if old else "")+STAGES[stage]+" · "+body[:95]
-    return stage,source,body,title,text
-
-
-def _same(db,now,provider,body,replaced=0):
-    norm=lambda s: " ".join(re.findall(r"\w+",s.casefold()))
-    return any(SequenceMatcher(None,norm(body),norm(row[0]),autojunk=False).ratio()>=.9
-               for row in db.execute("""SELECT copy FROM org_public_posts WHERE provider=? AND created>?
-               AND id!=? AND state NOT IN ('declined','held','rejected') ORDER BY id DESC LIMIT 100""",
-               (provider,now-30*DAY,replaced)))
 
 
 def _publication(db,now,stage,source,*,review=None):
@@ -400,154 +276,6 @@ def authorization(db,now,a,post,*,claimed=False):
     except ValueError:
         pass
     return None
-
-
-def _apply(db,who,context,d,now):
-    actor=who["id"]
-    op=d["action"]
-    post=db.execute("SELECT * FROM org_public_posts WHERE id=?",
-                    (store.integer(d["post_id"],0,cases.MAX_ID,"post"),)).fetchone()
-    if op in ("approve","decline"):
-        seen=next((r for r in context.get("post_reviews",()) if r["digest"]==d["digest"]
-                   and r["id"]==d["post_id"]),None)
-        if (not post or post["state"]!="review" or post["reviewer"]!=actor or post["author"]==actor
-                or d["digest"]!=post["digest"] or not seen):
-            raise ValueError("Choose an exact current revision from your review queue.")
-        status="declined"
-        if op=="approve":
-            if hold_changed(db,post):
-                return store.Held("Public action held. "+CHANGED)
-            proof=authorization(db,now,account(db,post["provider"]),post)
-            if proof is None or proof.get("media")!=seen.get("media"):
-                raise ValueError("The account, grant, reviewer, evidence, media or review window changed.")
-            status="handoff" if "media" in proof else "queued"
-        db.execute("UPDATE org_public_posts SET state=?,reviewed=? WHERE id=?",(status,now,post["id"]))
-        if status=="handoff":
-            return f"Media handoff #{post['id']} ready for the custodian. Nothing published."
-        return f"Public draft #{post['id']} {status}. No publication receipt yet."
-    illustrated=op in ("media_draft","media_correct")
-    if illustrated:
-        op=op.removeprefix("media_")
-    elif d.get("digest"):
-        raise ValueError("Use media_draft or media_correct to bind a storyboard.")
-    if op not in ("draft","correct") or (op=="draft" and d["post_id"]):
-        raise ValueError("Choose a new draft or a prior post to correct.")
-    a=account(db,d["provider"])
-    action="correct" if op=="correct" else "publish"
-    if (not a or a["member_id"]!=actor or not who["parent_id"]
-            or not any(p["provider"]==a["provider"] and p["revision"]==a["revision"]
-                       and action in p["permissions"] for p in context.get("project_accounts",()))):
-        raise ValueError("Choose one of your authorized project identities.")
-    g=grant(db,now,a,action)
-    if not g or not _actor(db,who["parent_id"]):
-        raise ValueError("A current grant and an independent reviewer are required.")
-    if op=="correct" and (not post or not (post["state"]=="sent" or illustrated and post["state"]=="attested")
-            or post["provider"]!=a["provider"]
-            or post["account_id"]!=a["account_id"] or post["subreddit"]!=a["subreddit"].lower() or db.execute(
-                "SELECT 1 FROM org_public_posts WHERE prior=? AND state IN ('sent','attested')",(post["id"],)).fetchone()):
-        raise ValueError("Choose the latest acknowledged post on this account.")
-    stage,source,body,title,text=_compose(a,d,post)
-    publication=_publication(db,now,stage,source)
-    if publication is None:
-        raise ValueError("This release is missing from Studio's current GitHub readings. Check the tag before trying again.")
-    binding=media.prepare(db,now,actor,context,d,stage,source) if illustrated else None
-    # A panel correction need not rewrite already-correct copy. Only exempt its exact predecessor.
-    replaced=post["id"] if post and publication and post["source"]!=source else 0
-    if binding and post and (prior:=media.get(db,post["id"])):
-        old=json.loads(prior["binding"])
-        if (old["project_id"]==binding["project_id"] and old["language"]==binding["language"]
-                and old["panels_sha256"]!=binding["panels_sha256"]):
-            replaced=post["id"]
-    if _same(db,now,a["provider"],body,replaced) or db.execute("""SELECT 1 FROM org_public_posts WHERE
-        provider=? AND account_id=? AND state IN ('review','queued','checking','sending','unknown','handoff')""",
-        (a["provider"],a["account_id"])).fetchone():
-        raise ValueError("Resolve the prior submission or choose distinct educational copy.")
-    citations=origins.quotations(db,context,post,copy=body,source=source)
-    pin=digest([target(a),a["revision"],actor,who["parent_id"],stage,title,text,d["post_id"],g["id"],g["revision"],now]
-               +publication+([binding] if binding else []))
-    ident=db.execute("""INSERT INTO org_public_posts(provider,account_id,subreddit,revision,author,reviewer,
-        stage,source,title,text,copy,prior,digest,state,created,grant_id,grant_revision)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'review',?,?,?)""",(a["provider"],a["account_id"],a["subreddit"].lower(),a["revision"],actor,
-        who["parent_id"],stage,source,title,text,body,d["post_id"] or None,pin,now,g["id"],g["revision"])).lastrowid
-    if binding:
-        media.attach(db,ident,binding)
-    origins.bind_public(db,ident,a["revision"],citations)
-    store.event(db,now,"studio","public","Review exact public copy",f"Check public draft #{ident} and its evidence.",
-                peer=who["parent_id"],notify=True)
-    return f"Draft #{ident} awaits independent review. Nothing published."
-
-
-def apply(db,who,context,result,now):
-    d=result.get("public_post")
-    answer=result.get("support_answer")
-    if answer is not None:
-        try:
-            if (not _eligible(db,who,context) or not isinstance(answer,dict)
-                    or set(answer) not in ({"case_id","revision","answer"},{"case_id","revision","answer","reference_id"})
-                    or d and (not isinstance(d,dict) or d.get("action"))):
-                raise ValueError("Choose just one current support question for a local draft.")
-            return support.apply(db,who,context,answer,now,other_answer=result.get("other_answer"))
-        except (ValueError,KeyError,TypeError) as error:
-            return store.Held("Support draft held. "+(str(error) if isinstance(error,ValueError) else "Refresh the case."))
-    if not isinstance(d,dict) or not d.get("action"):
-        return None
-    if not _eligible(db,who,context):
-        return store.Held("Public action held. No publishing authority in this turn.")
-    try:
-        return _apply(db,who,context,d,now)
-    except (ValueError,TypeError,KeyError) as error:
-        return store.Held("Public action held. "+(str(error) if isinstance(error,ValueError) else "Check the draft fields."))
-
-
-def collect(db,a,items,now):
-    """Use only confirmed public, addressed questions. Never put provider text into model instructions."""
-    lead=db.execute("""SELECT id FROM org_members WHERE active AND parent_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')
-                       AND sector='community'""").fetchone()
-    if not items:
-        return 0
-    support.install(db)
-    permission=_permission(db,now,a,"social_read")
-    readings=support.library() if permission else None
-    count=0
-    for item in items:
-        recheck=item.get("recheck",False)
-        if not 0 < item["at"] <= now or (not recheck and item["at"]<=a["connected"]):
-            continue
-        if a["provider"]=="reddit" and not item["url"].lower().startswith(
-                "https://www.reddit.com/r/"+a["subreddit"].lower()+"/comments/"):
-            continue
-        raw=item["url"] if a["provider"]=="reddit" else "https://x.com/i/web/status/"+item["id"]
-        _,source,url=cases._public(raw)
-        if publication(db,source):
-            continue
-        hint=support.classify(item["text"],a["handle"],None if recheck else readings)
-        topic=digest(re.findall(r"\w+",re.sub(r"@\w+","",item["text"].casefold())))
-        if recheck or db.execute("SELECT 1 FROM org_case_sources WHERE source=?",(source,)).fetchone():
-            # The wording digest ignores mentions. An edit that adds a contact or
-            # makes the sample incomplete must also invalidate a manual draft.
-            db.execute("""INSERT INTO org_public_briefs(case_id,connection,permission,revision,subject,language,held)
-                SELECT q.case_id,0,0,0,'','',1 FROM org_public_questions q
-                LEFT JOIN org_public_briefs b ON b.case_id=q.case_id
-                WHERE q.provider=? AND q.account_id=? AND q.source=?
-                    AND (q.topic!=? OR ? OR (? AND coalesce(b.language,'unknown')!=''))
-                ON CONFLICT(case_id) DO UPDATE SET held=1""",
-                (a["provider"],a["account_id"],source,topic,hint is None or not re.search(r"[?¿？]",item["text"]),
-                 hint==("","")))
-            continue
-        if not lead or hint is None or not re.search(r"[?¿？]",item["text"]):
-            continue
-        case=cases.act(db,now,dict(action="case_create",approved=True,lead_id=lead[0],url=url,
-            request_id="public:"+source,title=f"Public {a['provider']} question · {item['id']}",
-            criteria="Use approved public facts only. The custodian checks the original discussion and resolution.",
-            next_action="Prepare a local sourced draft if available or flag it for human review. No automatic reply.",
-            due_at=now+DAY,call_budget=0),assigned_by="studio")
-        db.execute("""INSERT INTO org_public_questions(provider,account_id,source,at,case_id,topic)
-            VALUES(?,?,?,?,?,?)""",(a["provider"],a["account_id"],source,item["at"],case["case_id"],topic))
-        if permission:
-            db.execute("""INSERT INTO org_public_briefs(case_id,connection,permission,revision,subject,language)
-                VALUES(?,?,?,?,?,?)""",(case["case_id"],a["revision"],permission["id"],permission["revision"],*hint))
-        count+=1
-    return count
 
 
 def confirm(db,now,data):

@@ -12,6 +12,13 @@ from . import agent_tools, client_expenses
 from .agent_store import digest, encode, identifier, text
 
 
+def _queue_index(db):
+    # Automatic polls and fair rotation need only current studies. SQLite's
+    # implicit rowid suffix keeps the existing same-timestamp ordering.
+    db.execute("""CREATE INDEX IF NOT EXISTS peer_study_queue ON peer_studies(updated)
+        WHERE state IN ('ready','waiting')""")
+
+
 def _setup(db):
     db.execute("""CREATE TABLE IF NOT EXISTS peer_studies(
         operation TEXT PRIMARY KEY, approval TEXT NOT NULL, assignment TEXT NOT NULL,
@@ -19,6 +26,7 @@ def _setup(db):
         state TEXT NOT NULL, updated INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS peer_validations(
         binding TEXT, entry INTEGER, ref TEXT, PRIMARY KEY(binding,entry,ref))""")
+    _queue_index(db)
 
 
 def _link(db):
@@ -117,6 +125,7 @@ def stop(agent, operation):
     """Withdraw local consent. Already committed receipts are retained."""
     with agent.store(write=True) as db:
         if _row(db,operation):
+            _queue_index(db)
             db.execute("""UPDATE peer_studies SET version=version+1,state='stopped'
                           WHERE operation=? AND state IN ('ready','waiting','held')""",
                        (identifier(operation),))
@@ -247,6 +256,7 @@ class Study:
 
     def save(self, db, state="ready", reason=""):
         self.current(db)
+        _queue_index(db)
         self.progress["waiting"] = reason
         # Publish a new validation on the next automatic poll so a sibling
         # can use it without another check or decision. A failed send still
@@ -639,6 +649,7 @@ class Study:
 def _rotate(agent, operation, version):
     # Yield the automatic poll, never the intent or its reservation.
     with agent.store(write=True) as db:
+        _queue_index(db)
         db.execute("""UPDATE peer_studies SET updated=? WHERE operation=? AND version=?
                       AND EXISTS(SELECT 1 FROM peer_studies WHERE operation<>?
                                  AND state IN ('ready','waiting'))""",

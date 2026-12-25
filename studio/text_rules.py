@@ -1,5 +1,6 @@
 """Shared text validation for chats, team members and code reviews."""
 import re
+from unicodedata import normalize
 
 
 CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -20,3 +21,8 @@ SECRET = re.compile(
     r"|https?://[^/\s:@]+:[^/\s@]+@",
     re.IGNORECASE,
 )
+
+
+def canonical_casefold(text):
+    """Match canonically equivalent text without removing accents or punctuation."""
+    return normalize("NFC", normalize("NFD", text).casefold())

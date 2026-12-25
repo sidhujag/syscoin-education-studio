@@ -591,7 +591,6 @@ class _Relay:
             return "",set()
         if self.draining or not self.grant.current():
             raise ValueError("Check the current call authority.")
-        ambient_visible=bool(context and (not shared or self.grant.context_fresh(shared)))
         recall=self.recall_results.copy()
         native=ids-recall.keys()
         # Identical ordered pages and exact source/body pins share checks
@@ -600,29 +599,27 @@ class _Relay:
         for call in sorted(ids & recall.keys()):
             entry=recall[call]
             groups.setdefault(agent_store.encode(entry), (entry,set()))[1].add(call)
-        visible=[]
-        for (page,pins,shared_pins,_),calls in groups.values():
-            visible.append((page,pins,agent_call_memory.shared_context_visible(self.grant,shared_pins),calls))
+        required=[shared if context else {},*(entry[2] for entry,_ in groups.values())]
+        visible=agent_call_memory.shared_context_visible(self.grant,required)
         native_visible=self.native.visible_results(native) if self.native and native else {}
-        # One exact voice observer after all initial remote checks, then
-        # reopen all still-visible sources before any result is exposed.
-        if (context and shared) or (self.native and native) or any(entry[2] for entry,_ in groups.values()):
+        # Reopen the union of current shared sources in a single signed
+        # snapshot after the final observer, not separately per output page.
+        if (self.native and native) or any(required):
             if not read_current(self.grant.observer_current,self.grant.current):
                 raise ValueError("Check the current call authority.")
-        if ambient_visible and shared:
-            ambient_visible=self.grant.context_fresh(shared)
-        visible=[(page,pins,agent_call_memory.shared_context_visible(self.grant,shared_pins),calls)
-                 for page,pins,shared_pins,calls in visible]
+        visible=agent_call_memory.shared_context_visible(self.grant,visible)
         native_allowed=self.native.confirm_results(native_visible) if self.native and native else set()
         allowed=set()
-        for page,pins,shared_pins,calls in visible:
-            current=self.grant.recall_current(page,pins,shared_pins)
+        for (page,pins,shared_pins,_),calls in groups.values():
+            current=self.grant.recall_current(page,pins,
+                 {key:stamp for key,stamp in shared_pins.items() if visible.get(key)==stamp})
             _require(current is not None)
             if current==page:
                 allowed.update(calls)
         if native_allowed and self.native.approved_results():
             allowed.update(native_allowed)
-        context=context if ambient_visible and self.grant.context_access(sources,pins=ambient) else ""
+        context=context if (context and all(visible.get(key)==stamp for key,stamp in shared.items())
+                            and self.grant.context_access(sources,pins=ambient)) else ""
         if self.draining or not self.grant.current():
             raise ValueError("Check the current call authority.")
         return context,allowed

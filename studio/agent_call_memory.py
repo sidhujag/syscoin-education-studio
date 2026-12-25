@@ -3,6 +3,7 @@
 Not Studio dialogue, transferable memory, a tool result or a new model
 request. Preserve provider event IDs and distinguish unconfirmed speech drafts.
 """
+import json
 from . import client_dialogue, client_live
 from .agent_store import digest, encode, text
 
@@ -440,32 +441,36 @@ def shared_context_current(grant,pins):
 
 
 def shared_context_visible(grant,pins):
-    """Return the exact shared pins still visible, without discarding peers."""
+    """Exact shared source pins from one signed current projection snapshot."""
     from . import agent_arrival as wire, agent_messages, agent_observation_turn as attention
     visible={}
-    if not pins:
+    # Several renderer pages can carry different historical versions of one
+    # ID. Only the actual current local pin may participate in the common read.
+    wanted={}
+    for page in (pins,) if isinstance(pins,dict) else pins:
+        for ident,stamp in page.items():
+            wanted.setdefault(ident,set()).add(stamp)
+    if not wanted:
         return visible
     agent=grant._agent
     try:
         with agent.store() as db:
-            items=attention.open_ids(db,agent,list(pins))
+            keys=list(wanted)
+            items=[item for start in range(0,len(keys),128)
+                   for item in attention.open_ids(db,agent,keys[start:start+128])
+                   if item["body_stamp"] in wanted[item["id"]]]
             own=_own_replies(db,items)
+            expected={}
+            for item in items:
+                row=attention._row(db,agent,item)
+                if row and row["payload"] is not None:
+                    expected[item["source_id"]]=(item,agent_messages.event_body_stamp(
+                        item["scope"],json.loads(row["payload"])))
         transport=wire.https(grant._cfg.origin)
-        pending={item["source_id"]:item for item in items if pins.get(item["id"])==item["body_stamp"]}
-        while pending:
-            first=min(pending)
-            page=agent_messages.events(agent,transport,after=first-1,limit=20)
-            events={event["id"]:event for event in page["events"]}
-            for key in {first} | (pending.keys() & events.keys()):
-                item=pending[key]
-                fresh=(attention._item(item["source"],item["scope"],key,events[key],item["observed"])
-                       if key in events else None)
-                if (fresh and fresh["body_stamp"]==item["body_stamp"] or item["id"] in own and
-                        _own_reply_visible(agent,transport,item,own[item["id"]])):
-                    visible[item["id"]]=item["body_stamp"]
-            # The exact first ID was either checked or absent. Other sparse
-            # IDs can still be validated on their own bounded signed page.
-            pending={key:item for key,item in pending.items() if key!=first and key not in events}
+        stamps=agent_messages.event_stamps(agent,transport,list(expected)) if expected else {}
+        for key,(item,stamp) in expected.items():
+            if stamps.get(key)==stamp or item["id"] in own and _own_reply_visible(agent,transport,item,own[item["id"]]):
+                visible[item["id"]]=item["body_stamp"]
     except (OSError,ValueError,KeyError,TypeError,wire.Superseded):
         pass
     return visible

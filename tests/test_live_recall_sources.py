@@ -238,7 +238,7 @@ class RemoteConsent(TestCase):
         render=SimpleNamespace(media=True,context=grant.context,api_key=grant.api_key,
             current=grant.current,observer_current=grant.observer_current,
             context_access=grant.context_access,context_fresh=grant.context_fresh,
-            live_context=grant.live_context)
+            live_context=grant.live_context,_agent=grant._agent,_cfg=grant._cfg)
         live=SimpleNamespace(private_input_context=None)
         relay=agent_live_sdk._Relay(render,live,None,set(),"fixture",worker=object())
         with patch.object(agent_arrival,"https",return_value=send):

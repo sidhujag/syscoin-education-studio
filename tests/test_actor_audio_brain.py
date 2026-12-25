@@ -609,6 +609,49 @@ class ActorAudio(IsolatedAsyncioTestCase):
         self.assertEqual(calls,[{}])
         await self.close()
 
+    async def test_sparse_renderer_sources_use_one_final_signed_event_snapshot(self):
+        from studio import agent_observation_turn as attention
+        await self.open()
+        first=self.owner("Exact earlier signed source for a sparse page.")
+        for i in range(24):
+            self.owner(f"Independent intervening source {i}.")
+        second=self.owner("Exact later signed source for a sparse page.")
+        self.catch()
+        with self.agent.store() as db:
+            keys={i["source_id"]:i["id"] for i in attention.observations(db,self.agent,["studio_chat"],limit=128)}
+        relay=agent_live_sdk._Relay(self.grant,None,None,set(),SID)
+        for event,call in ((first,"a"),(second,"b")):
+            args=json.dumps(dict(query="",cursor="",open=[keys[event]]))
+            raw=self.grant.local_recall(args)
+            page=self.grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+            self.assertEqual([i["id"] for i in page["items"]],[keys[event]])
+            relay.remember_recall(call,page,raw)
+        original=agent_live.Grant.observer_current
+        phase=False
+        final=[]
+        def observer(grant,*args,**kwargs):
+            nonlocal phase
+            current=original(grant,*args,**kwargs)
+            phase=True
+            return current
+        def exchange(packet):
+            if phase and packet["action"]=="events":
+                final.append(packet["data"])
+                with self.hiring.db() as db:
+                    version=org_store.settings(db)["version"]
+                self.live_fixture.now+=1
+                organization.act(NS(db_path=self.hiring.path,model_provider="local"),
+                    dict(action="message",version=version,request_id=token_hex(16),member_id="coordinator",
+                         body="Corrected the earlier exact source before the combined snapshot.",supersedes=first),
+                    now=self.live_fixture.now)
+            return self.exchange(packet)
+        exchange.studio_origin=self.hiring.send.studio_origin
+        with patch.object(agent_arrival,"https",return_value=exchange), \
+                patch.object(agent_live.Grant,"observer_current",observer):
+            self.assertEqual(relay.current_tool_results({"a","b"}),{"b"})
+        self.assertEqual(final,[{"ids":[first,second]}])
+        await self.close()
+
     async def test_mixed_renderer_recall_and_native_share_final_voice_boundary(self):
         from studio import agent_observation_turn as attention
         selected,calls=await self.native_measurement()

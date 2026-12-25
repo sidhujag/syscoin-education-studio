@@ -593,7 +593,8 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             self.assertIn(secret,context)
             from threading import get_ident
             original=agent_live.Grant.observer_current
-            check_source=agent_live.Grant.context_fresh
+            from studio import agent_call_memory
+            check_source=agent_call_memory.shared_context_visible
             changed=checked=False
             boundary_thread=None
             def check():
@@ -605,7 +606,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                 nonlocal checked
                 current=check_source(grant,pins)
                 if get_ident()==boundary_thread:
-                    checked=current
+                    checked=bool(current)
                 return current
             def withdraw(grant,*args,**kwargs):
                 nonlocal changed
@@ -614,7 +615,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                     changed=True
                     action("remove_group",members=[self.member],group_id=room,revision=1)
                 return current
-            with patch.object(agent_live.Grant,"observer_current",withdraw),patch.object(agent_live.Grant,"context_fresh",fresh):
+            with patch.object(agent_live.Grant,"observer_current",withdraw),patch.object(agent_call_memory,"shared_context_visible",fresh):
                 for _ in range(20):
                     context=await asyncio.to_thread(check)
                     if changed:

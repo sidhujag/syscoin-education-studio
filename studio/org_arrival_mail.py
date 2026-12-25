@@ -366,7 +366,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         args += (replay_after,applicant["placed"])
     if candidates is not None:
         # A scoped reply needs only enough eligible messages to detect ambiguity.
-        limit = 2
+        if replay_after is None:
+            limit=2
         extra += " AND e.id IN (SELECT value FROM json_each(?))"
         args += (store.compact(sorted(candidates)),)
     quiet="0"
@@ -468,7 +469,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     groups = []
     archive_pins, native_rooms, card_audiences = {}, {}, {}
     participants = _installed(db, "org_people_channels")
-    routes = org_replies.pending(db, now, actor=actor, after=replay_after)
+    routes = org_replies.pending(db, now, actor=actor, after=replay_after, events=candidates)
     if replay_after is not None:
         routes = sorted(routes,key=lambda r:r["event"])
     for route in routes:

@@ -78,7 +78,56 @@ class RecallBatch(TestCase):
         self.assertNotEqual(first,second)
         self.assertEqual(relay.recall_results["first"][:3],relay.recall_results["last"][:3])
         self.signed.clear()
-        with patch.object(self.grant,"observer_current",return_value=True) as observer:
+        with patch.object(self.grant,"observer_current",return_value=True) as observer, \
+                patch.object(self.grant,"recall_current",wraps=self.grant.recall_current) as local:
             self.assertEqual(relay.current_tool_results({"first","last"}),{"first","last"})
-            self.assertEqual([p["action"] for p in self.signed],["events"]*4)
+            self.assertEqual([p["action"] for p in self.signed],["events"]*2)
             observer.assert_called_once()
+            self.assertEqual(local.call_count,2)
+
+    def test_sparse_distinct_sources_share_exact_signed_final_snapshot(self):
+        room=self.f.room()
+        first=self.f.post(room,"A sparse exact group source.")
+        between=[self.f.dm(f"Separate intermediary source {i}.") for i in range(30)]
+        second=self.f.dm("Later independent exact owner source.")
+        hidden=self.f.act("message",member_id="coordinator",body="Not in this seat.")["event_id"]
+        agent_messages.catch_up(self.agent,self.f.team.exchange)
+        with self.agent.store() as db:
+            ids={i["source_id"]:i["id"] for i in attention.observations(db,self.agent,["studio_chat"],limit=128)}
+        self.assertGreater(second-first,20)
+        cursor=agent_messages.observations(self.agent)["acknowledged"]
+        relay=self.relay()
+        for call,event in (("a",first),("b",second)):
+            self.capture(relay,call,ids=[ids[event]])
+        # The generic exact read is not an event cursor, exposes no raw
+        # additional bodies, and ignores other audiences even by exact ID.
+        self.signed.clear()
+        stamps=agent_messages.event_stamps(self.agent,self.f.team.exchange,[first,second,hidden])
+        self.assertEqual(set(stamps),{first,second})
+        self.assertEqual(set(agent_messages.event_stamps(self.agent,self.f.team.exchange,
+                                                        [first,*between,second,hidden])),{first,second,*between})
+        for bad in ([first,first],[0],[True],list(range(1,642))):
+            with self.assertRaises(ValueError):
+                agent_messages.event_stamps(self.agent,self.f.team.exchange,bad)
+        self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],cursor)
+        phase=False
+        final=[]
+        def observer():
+            nonlocal phase
+            phase=True
+            return True
+        def exchange(packet):
+            if phase and packet["action"]=="events":
+                final.append(packet["data"])
+                self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+            reply=self.f.team.exchange(packet)
+            if packet["action"]=="events":
+                self.assertEqual(set(reply["result"]),{"stamps"})
+            return reply
+        from studio import agent_arrival
+        with patch.object(self.grant,"observer_current",side_effect=observer), \
+                patch.object(agent_arrival,"https",return_value=exchange):
+            self.assertEqual(relay.current_tool_results({"a","b"}),{"b"})
+        self.assertEqual(final,[{"ids":[first,second]}])
+        self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],cursor)
+        self.assertIn("A sparse exact group source.",str(self.agent.history("A sparse exact group source")))

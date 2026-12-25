@@ -1,4 +1,4 @@
-import { $, node, localTimestamp as stamp } from "./ui.js";
+import { $, node, localTimestamp as stamp, watchReaderScroll } from "./ui.js";
 
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const states=["queued","running","completed","failed","unknown","cancelled"];
@@ -124,12 +124,34 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   async function inspect(job){
     clear();
     const key=serial,at=scope(),action=actionKey("inspect",job),prior=document.activeElement,y=scrollY,stayed=followFocus(prior);
-    let item,follow;
-    try{item=await send({action:"compute_inspect",id:job.id});}
-    finally{follow=stayed()&&owns(prior);}
-    // Even an owned explicit inspection must not undo newer scrolling
-    // while its private read was pending.
-    const reveal=Math.abs(scrollY-y)<2;
+    let item,follow,readerMoved=false,finishReader=()=>{};
+    try{
+      const pending=send({action:"compute_inspect",id:job.id},()=>finishReader());
+      // Busy feedback can reflow the page. Start after that setup and sample
+      // before the response replaces the list, keeping actual reader travel
+      // even when it returns to the same offset.
+      const position=()=>({y:scrollY,w:innerWidth,h:innerHeight,top:prior.getBoundingClientRect().top});
+      let last=position(),observing=true;
+      const sample=()=>{
+        const next=position();
+        if(next.w===last.w&&next.h===last.h&&next.y!==last.y&&Math.abs(next.top-last.top)>.5)readerMoved=true;
+        last=next;
+      };
+      const reader=watchReaderScroll({events:document,scrollEvents:window,
+        focused:()=>stayed.owns()&&owns(prior)?prior:null,position:()=>scrollY,
+        limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),sampled:sample});
+      window.addEventListener("resize",sample);
+      finishReader=()=>{
+        if(!observing)return;
+        observing=false;
+        if(reader.snapshot())readerMoved=true;
+        sample();reader.close();window.removeEventListener("resize",sample);
+      };
+      item=await pending;
+    }
+    finally{finishReader();follow=stayed()&&owns(prior);}
+    // Preserve native layout anchoring, not an old forced reveal.
+    const reveal=!readerMoved&&Math.abs(scrollY-y)<2;
     if(key!==serial||!allowed()||!item){
       if(follow)fallback(box.isConnected?findAction(action):$("hosting-refresh"),reveal);
       return;

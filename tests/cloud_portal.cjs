@@ -29348,6 +29348,93 @@ for(const width of [320,1180])for(const mode of ["direct","channel","changed cha
   assert.deepEqual(posts,[]);
 });
 
+// The explicitly opened signed CPU receipt may take time. A real reader
+// excursion still owns the viewport after returning to its parked offset.
+for(const width of [320,1180])for(const mode of [
+  "stationary","wheel return","raw return","wheel away","wheel small return","stationary rotate","wheel return rotate","raw return rotate",
+  "newer focus","key away","touch away","failure stationary","failure wheel return","failure raw return","changed wheel return"
+])test("Independent CPU · held inspection reader context "+width+" "+mode,async t=>{
+  const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,server,posts,reads}=f;
+  await p.setViewportSize({width,height:340});
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve({...team,inspection}));
+  f.submit=()=>{started.resolve();return pending.promise;};
+  const inspect=box.getByText("Inspect #41",{exact:true}),detail=p.locator("#peer-inspection");
+  await inspect.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  const geo=()=>p.evaluate(()=>{
+    const b=[...document.querySelectorAll("#peer-compute button")].find(el=>el.textContent==="Inspect #41"),
+      d=document.getElementById("peer-inspection"),a=document.activeElement;
+    const rect=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,full:r.height>0&&r.top>=0&&r.bottom<=innerHeight};};
+    return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,
+      focus:a===b?"inspect":a===d?"detail":a===document.querySelector("#hosting > summary")?"hosting summary":a.id||a.tagName,inspect:rect(b),detail:rect(d)};
+  });
+  const before=await geo();assert.ok(before.focus==="inspect"&&before.inspect.full);
+  await p.keyboard.press("Enter");await started.promise;const parked=await geo();
+  if(mode.includes("wheel")){
+    const distance=mode.includes("small")?12:140;
+    await p.mouse.move(10,170);await p.mouse.wheel(0,-distance);
+    await p.waitForFunction(({y,distance})=>scrollY<y-distance/2,{y:parked.y,distance});
+    if(mode.includes("return")){
+      const away=await geo();await p.mouse.wheel(0,parked.y-away.y);
+      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y);
+    }
+  }else if(mode.includes("raw")){
+    const raw=y=>p.evaluate(y=>new Promise(resolve=>{
+      window.addEventListener("scroll",resolve,{once:true});scrollTo({top:y,behavior:"instant"});
+    }),y);
+    await raw(parked.y-140);assert.equal((await geo()).y,parked.y-140);
+    await raw(parked.y);assert.equal((await geo()).y,parked.y);
+  }else if(mode==="newer focus"){
+    await p.locator("#hosting > summary").focus();assert.equal((await geo()).focus,"hosting summary");
+  }else if(mode==="key away"){
+    await p.keyboard.press("PageUp");await p.waitForFunction(y=>scrollY<y-60,parked.y);await p.waitForTimeout(180);
+  }else if(mode==="touch away"){
+    const cdp=await p.context().newCDPSession(p);
+    if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+    const dispatch=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:10,y}]});
+    await dispatch("touchStart",110);
+    for(const y of [140,170,200,230,260]){await dispatch("touchMove",y);await p.waitForTimeout(60);}
+    await dispatch("touchEnd");await cdp.detach();await p.waitForFunction(y=>scrollY<y-30,parked.y);await p.waitForTimeout(300);
+  }
+  const chosen=await geo();
+  await p.evaluate(()=>{
+    window.cpuHeldReveals=[];
+    const original=Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView=function(...args){cpuHeldReveals.push(this.id||this.textContent.slice(0,40));return original.apply(this,args);};
+  });
+  if(mode.includes("rotate")){
+    await p.setViewportSize({width:width===320?568:320,height:width===320?300:260});
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  }
+  const rotated=await geo(),count=reads.filter(r=>r==="assembly").length;
+  const failed=mode.startsWith("failure"),changed=mode.startsWith("changed");
+  if(changed)server.revision++;
+  pending.resolve(failed?{status:503,error:"Unavailable"}:{...team,inspection});
+  if(failed)await p.locator("#assembly-message:has-text('No confirmation')").waitFor();
+  else if(changed)await detail.getByText(/scope changed/).waitFor();
+  else await detail.getByText("Signed request").waitFor();
+  await p.waitForSelector("#hosting-refresh:enabled");
+  const after=await geo(),reveals=await p.evaluate(()=>cpuHeldReveals);
+  console.log("CPU_HELD_READER",JSON.stringify({width,mode,before,parked,chosen,rotated,after,reveals}));
+  if(failed)assert.equal(after.focus,"hosting-refresh");
+  else if(mode==="newer focus")assert.equal(after.focus,"hosting summary");
+  else if(mode==="key away"||mode==="touch away")assert.notEqual(after.focus,"detail");
+  else assert.equal(after.focus,"detail");
+  if(changed)assert.doesNotMatch(await detail.textContent(),/worker-signature|print\(42\)/);
+  assert.deepEqual(posts,[{op:"assembly",body:{action:"compute_inspect",id:41,batch:team.batch}}]);
+  assert.equal(reads.filter(r=>r==="assembly").length,count);
+  // Preserve explicit stationary reveal and existing native resize anchoring.
+  if(mode==="stationary"||mode==="stationary rotate"&&width===1180)assert.ok(reveals.includes("peer-inspection"));
+  else{
+    assert.deepEqual(reveals,[]);
+    // Returning feedback removes its busy line above the selected job.
+    // The stable retained Inspect marker, not raw scrollY, proves the
+    // reader's position survives native anchoring of that layout change.
+    if(failed)assert.equal(after.y,Math.min(rotated.y,after.max),JSON.stringify({rotated,after}));
+    else if(!changed&&mode!=="newer focus")assert.ok(Math.abs(after.inspect.top-rotated.inspect.top)<1,
+      JSON.stringify({rotated,after}));
+  }
+});
+
 // On a compact rail the same selected conversation is still hidden. An Inbox
 // jump must resume that existing chat, rather than opening its unread target behind the rail.
 for(const width of [320,568,1180])for(const group of [false,true])for(const mode of ["current","history","newer focus"])test(

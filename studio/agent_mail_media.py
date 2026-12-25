@@ -109,6 +109,12 @@ def read(agent, transport, msg, member, route, current):
     """Recheck each signed file on this same message before a fresh model request."""
     images = [item for item in _files(msg) if item["preview"]]
     views = []
+    def before_send():
+        # Signing the request acquires its own transaction. Recheck the
+        # exact selected local turn before the signed transport can fetch bytes.
+        with agent.store() as db:
+            if not current(db) or not agent_inference.media_allowed(db, agent.actor, route):
+                raise ValueError(_CHECK)
     for item in images:
         # No transaction or model reservation spans a signed read.
         with agent.store() as db:
@@ -116,7 +122,9 @@ def read(agent, transport, msg, member, route, current):
                 raise ValueError(_CHECK)
             if not agent_inference.media_allowed(db, agent.actor, route):
                 return ()
-        views.append(_fetch(agent, transport, msg, member, item))
+            link = agent_arrival._link(db)
+        views.append(_fetch(agent, agent_arrival._bound(transport, link, before_send=before_send),
+                            msg, member, item))
     return tuple(views)
 
 

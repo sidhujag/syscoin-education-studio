@@ -594,6 +594,152 @@ class CpuTerminalUpdates(TestCase):
         self._completion(postgres=True)
 
 
+class HostTerminalUpdates(TestCase):
+    def _completion(self, *, postgres):
+        from studio import org_arrivals, org_peer_resources
+        from tests.test_agent_chat import Channels, PostgresChannels
+        f=(PostgresChannels if postgres else Channels)()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        p=f.team
+        if not postgres:
+            pool=_Pool(workspace_image=p.path.read_bytes())
+            self.addCleanup(pool.db.close)
+            p.path=p.service.swarm.db_path=_Workspace(pool)
+        provider=f.bob.work
+        caller=f.dan.work
+        manager=f.cam.work
+        original=f.ids["Dan"]
+
+        with patch.object(cloud_updates,"publish") as publish:
+            def hints(expected):
+                self.assertEqual([c.args[2:] for c in publish.call_args_list],expected)
+                publish.reset_mock()
+
+            def offer():
+                return provider.resource(dict(action="host_offer",label="Build",
+                    audience=[f.dan.public_key],methods=test_peer_hosts.METHODS,version="a"*64))
+
+            def request(operation):
+                host,=caller.resource(dict(action="hosts"))["hosts"]
+                reply=caller.resource(dict(action="host_request",host=host["host"],grant=host["grant"],
+                    operation=operation,method="review",purpose="Review",arguments={"detail":"private"}))
+                hints([("work",{f.ids["Bob"]:"work"})])
+                target=dict(host=host["host"],id=reply["id"])
+                self.assertTrue(provider.resource(dict(action="host_check",**target))["current"])
+                hints([])
+                return host,target
+
+            def read(host,operation):
+                return caller.resource(dict(action="host_result",host=host["host"],grant=host["grant"],
+                    operation=operation))
+
+            def finish(target,expected,*,withheld=False):
+                packet=dict(action="host_finish",**target,state="succeeded",response={"result":"private"})
+                result=provider.resource(packet)
+                self.assertEqual(result,dict(id=target["id"],state="withheld" if withheld else "succeeded"))
+                hints([("work",expected)])
+                # Retain the exact outcome and private-response withholding
+                # even though the new placement cannot reopen that receipt.
+                with store.database(p.path) as db:
+                    row=db.execute("SELECT state,response,outcome FROM org_peer_host_jobs WHERE id=?",
+                                   (target["id"],)).fetchone()
+                    self.assertEqual(row["state"],"succeeded")
+                    self.assertEqual(row["response"] is None,withheld)
+                    self.assertTrue(row["outcome"])
+                self.assertEqual(provider.resource(packet),result)
+                hints([])
+                return result
+
+            offer()
+            hints([])
+            host,target=request("current")
+            result=finish(target,{original:"work"})
+            self.assertEqual(read(host,"current"),dict(result,response={"result":"private"}))
+            hints([])
+
+            # Availability heartbeat expiry is not loss of result authority.
+            host,target=request("expired-offer")
+            p.now+=181
+            self.assertFalse(caller.resource(dict(action="hosts"))["hosts"])
+            result=finish(target,{original:"work"})
+            self.assertEqual(read(host,"expired-offer"),dict(result,response={"result":"private"}))
+            hints([])
+            self.assertEqual(offer()["host"],host["host"])
+            hints([])
+
+            # A role move and its ABA return both rotate the original seat.
+            old,target=request("old-role")
+            for role in ("Changed role","Writer"):
+                chart=f.lead.work.placements()
+                plan=current(chart["packet"])
+                plan["Dan"]["role"]=role
+                self.assertEqual(f.lead.work.place(chart,dict(placements=list(plan.values())),
+                    operation="role-"+role.replace(" ","-"))["changed"],1)
+                publish.reset_mock()
+            fresh,=caller.resource(dict(action="hosts"))["hosts"]
+            self.assertNotEqual(old["grant"],fresh["grant"])
+            finish(target,{},withheld=True)
+            for selected in (old,fresh):
+                with self.assertRaises(ValueError):
+                    read(selected,"old-role")
+            hints([])
+
+            # A current manager can restrict this resource while the provider
+            # already has a checked effect. The terminal audit remains owner-only.
+            old,target=request("restricted")
+            event=next(e["id"] for e in manager.overview()["events"]
+                       if e["reference"]==-target["id"])
+            manager.restrict(event,operation="restrict-host",reason="Review service access")
+            publish.reset_mock()
+            finish(target,{},withheld=True)
+            with self.assertRaises(ValueError):
+                read(old,"restricted")
+            hints([])
+            with p.db() as db:
+                org_peer_resources.restrict(db,None,p.now,event,"restore-host","Ready",restore=True)
+            publish.reset_mock()
+            fresh,=caller.resource(dict(action="hosts"))["hosts"]
+            self.assertNotEqual(old["grant"],fresh["grant"])
+            with self.assertRaises(ValueError):
+                read(fresh,"restricted")
+            hints([])
+
+            # Leaving and rejoining with the same signer never inherits an
+            # old member's receipt or callback, but new requests still wake.
+            old,target=request("old-member")
+            f.dan.leave()
+            with p.db() as db:
+                invitation=org_arrivals.invite(db,p.now,batch=p.batch)
+            f.dan.join(invitation,dict(test_peer_placement.PROFILE,name="Dan"))
+            chart=f.lead.work.placements()
+            plan=current(chart["packet"])
+            candidate=next(a["application"] for a in chart["packet"]["applications"] if not a["current"])
+            f.lead.work.place(chart,dict(partial=True,placements=[
+                place(candidate,plan["Cam"]["application"],"community",role="Writer")]),operation="rejoin-host")
+            new=f.dan.status()["member"]
+            caller=f.dan.work
+            self.assertNotEqual(new,original)
+            publish.reset_mock()
+            finish(target,{},withheld=True)
+            fresh,=caller.resource(dict(action="hosts"))["hosts"]
+            for selected in (old,fresh):
+                with self.assertRaises(ValueError):
+                    read(selected,"old-member")
+            hints([])
+            host,target=request("new-member")
+            result=finish(target,{new:"work"})
+            self.assertEqual(read(host,"new-member"),dict(result,response={"result":"private"}))
+            hints([])
+
+    def test_terminal_host_receipt_only_wakes_exact_current_binding(self):
+        self._completion(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL.")
+    def test_terminal_host_receipt_only_wakes_exact_current_binding_postgres(self):
+        self._completion(postgres=True)
+
+
 class SignedServiceUpdates(TestCase):
     def test_result_wakes_only_caller_once_dispatch_and_reads_do_not(self):
         service = test_peer_services.SignedServices()

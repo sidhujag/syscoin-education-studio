@@ -179,7 +179,7 @@ class Agent:
         from .client_terms import _terms
         terms = set(_terms(plain(query, 2000)))
         with self.store() as db:
-            profile = json.loads(db.execute("SELECT preferences FROM person").fetchone()[0])
+            profile = agent_store.preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0])
             matches = []
             for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
                 # Expand the note only. A phrase in the query stays one concept.
@@ -197,9 +197,8 @@ class Agent:
         if "voice" in changes:
             plain(changes["voice"], 32, empty=True)
         with self.store(write=bool(changes)) as db:
-            current = json.loads(db.execute("SELECT preferences FROM person").fetchone()[0])
+            current = agent_store.preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0], **changes)
             if changes:
-                current.update(changes)
                 db.execute("UPDATE person SET preferences=?", (encode(current),))
             return current
 
@@ -543,7 +542,7 @@ class Agent:
         """Read the local snapshot, or just the person record after init/restore."""
         with self.store() as db:
             person = dict(db.execute("SELECT actor,identity,name,paused,preferences FROM person").fetchone())
-            person.update(paused=bool(person["paused"]), preferences=json.loads(person["preferences"]))
+            person.update(paused=bool(person["paused"]), preferences=agent_store.preference_profile(person["preferences"]))
             if person_only:
                 return dict(person=person)
             goals = [dict(r, memories=json.loads(r["memories"])) for r in db.execute(

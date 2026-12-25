@@ -34,20 +34,32 @@ class FreshCommunity:
             with patch.object(pg_workspace,"_initial_image",return_value=path.read_bytes()):
                 path = pg_workspace.Workspace(service.pool,None)
         service.swarm = SimpleNamespace(db_path=path)
-        service.identity = SimpleNamespace(validate=self.validate)
+        service.identity = SimpleNamespace(validate=self.validate,confirm_owner_commit=self.confirm_owner_commit)
         self.path, self.fresh_limit, self.fresh_identity = path, None, self.owner
-        self.checks = []
+        self.checks, self.commit_checks = [], []
+        self.current_owner = self.owner
 
     def validate(self,token,fresh=False):
         # Only the shorter freshness window changes. Ordinary login remains
         # valid, and the fixture never verifies or submits real credentials.
-        user = {"owner":self.owner,"viewer":self.viewer}.get(token)
+        user = {"owner":self.current_owner,"viewer":self.viewer}.get(token)
         if fresh:
             self.checks.append(token)
-            if self.fresh_limit is not None and len(self.checks)>self.fresh_limit:
+            if user is None or self.fresh_limit is not None and len(self.checks)>self.fresh_limit:
                 return None
             return self.fresh_identity if token=="owner" else user
         return user
+
+    def confirm_owner_commit(self,token,expected,pg):
+        from psycopg.pq import TransactionStatus
+        # The production Identity helper obtains the auth lock on this same
+        # transaction. Model only its exact session/freshness result here.
+        self.assertIs(self.service.pool.local.connection,pg)
+        self.assertFalse(pg.autocommit)
+        self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
+        self.commit_checks.append(token)
+        return (token=="owner" and self.current_owner==self.fresh_identity==expected
+                and (self.fresh_limit is None or len(self.checks)<self.fresh_limit))
 
     def call(self,token,op="community",data=None,status=200):
         result = self.service.handle(op,data or {},token,"","")
@@ -89,6 +101,36 @@ class FreshCommunity:
         self.assertEqual(self.call("owner","contribute",invite),original)
         self.assertEqual(self.checks,["owner"])
         self.assertEqual(self.ledger(),current)
+
+    def test_historical_replay_rechecks_current_login_not_freshness(self):
+        invite=self.invite()
+        original=self.call("owner","contribute",invite)
+        before=self.ledger()
+        view=org_community._view
+        rotated=cloud_identity.Principal(self.owner.email,"owner",self.now+7200,self.now+300)
+        for current in (None,rotated,self.owner):
+            with self.subTest(current=current):
+                self.current_owner=self.owner
+                self.fresh_limit=None
+                self.checks.clear(); self.commit_checks.clear()
+                def after_projection(*args,**kwargs):
+                    result=view(*args,**kwargs)
+                    self.current_owner=current
+                    # Ordinary login can remain valid after fresh confirmation
+                    # expires. A committed exact retry must not write again.
+                    self.fresh_limit=1
+                    return result
+                with patch.object(org_community,"_view",side_effect=after_projection):
+                    result=self.call("owner","contribute",invite,200 if current==self.owner else 403)
+                if current==self.owner:
+                    self.assertEqual(result,original)
+                else:
+                    self.assertNotIn("projects",result)
+                self.assertEqual(self.checks,["owner"])
+                self.assertEqual(self.commit_checks,[])
+                self.assertEqual(self.ledger(),before)
+        self.current_owner=self.owner
+        self.assertEqual(self.call("owner")["projects"],original["projects"])
 
     def pending_question(self):
         self.call("owner","contribute",self.invite())
@@ -181,3 +223,54 @@ class LocalFreshCommunity(FreshCommunity,TestCase):
 @skipUnless(_HOSTED and os.getenv("STUDIO_TEST_PG_URL"),"Requires hosted API dependencies and disposable loopback PostgreSQL")
 class PostgresFreshCommunity(FreshCommunity,TestCase):
     postgres=True
+
+    def late_commit(self, data, *, revoked=False):
+        from studio import pg_workspace
+        persist=pg_workspace._persist
+        before=self.ledger()
+        revision=self.path.revision()
+        self.fresh_limit=None; self.current_owner=self.owner
+        self.checks.clear(); self.commit_checks.clear()
+        staged=[]
+        def after_serialization(pg,*args,**kwargs):
+            checksum=persist(pg,*args,**kwargs)
+            if checksum:
+                staged.append(pg.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0])
+                self.assertEqual(self.checks,["owner","owner","owner"])
+                if revoked:
+                    self.current_owner=None
+                else:
+                    self.fresh_limit=len(self.checks)
+            return checksum
+        with patch.object(pg_workspace,"_persist",side_effect=after_serialization):
+            self.call("owner","contribute",data,428)
+        self.assertEqual(staged,[revision+1])
+        self.assertEqual(self.commit_checks,["owner"])
+        self.assertEqual(self.path.revision(),revision)
+        self.assertEqual(self.ledger(),before)
+        # A cold hosted process also sees only the original image.
+        self.path=self.service.swarm.db_path=pg_workspace.Workspace(self.service.pool,None)
+        self.assertEqual(self.ledger(),before)
+        self.fresh_limit=None; self.current_owner=self.owner
+        self.checks.clear(); self.commit_checks.clear()
+        result=self.call("owner","contribute",data)
+        self.assertEqual(self.commit_checks,["owner"])
+        self.assertEqual(self.path.revision(),revision+1)
+        after=self.ledger()
+        self.fresh_limit=1; self.checks.clear(); self.commit_checks.clear()
+        self.assertEqual(self.call("owner","contribute",data),result)
+        self.assertEqual(self.checks,["owner"])
+        self.assertEqual(self.commit_checks,[])
+        self.assertEqual(self.ledger(),after)
+
+    def test_first_invite_rolls_back_after_postgres_serialization(self):
+        self.late_commit(self.invite())
+        self.assertEqual(len(self.ledger()[0]),1)
+
+    def test_reply_rolls_back_after_postgres_serialization(self):
+        member,post=self.pending_question()
+        data=dict(action="answer",member=member["id"],revision=member["revision"],post=post["id"],
+                  approved=True,body="Review the example.",request_id="community-answer-fresh-002")
+        self.late_commit(data,revoked=True)
+        replied,=self.call("viewer")["projects"][0]["members"][0]["posts"]
+        self.assertEqual((replied["state"],replied["reply"]),("replied","Review the example."))

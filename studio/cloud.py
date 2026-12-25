@@ -495,8 +495,13 @@ class Service:
             try:
                 if authorize and not authorize():
                     raise cloud_identity.Denied()
-                return response(org_community.route(self,user,data if op=="contribute" else None,
-                                                     authorize=authorize))
+                # Keep the hosted transaction open until the fresh owner
+                # session is checked against the persisted workspace blocks.
+                with controls(self.pool) if authorize and isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
+                    commit = (lambda: auth.confirm_owner_commit(session,user,pg)) if pg is not None else None
+                    result = org_community.route(self,user,data if op=="contribute" else None,
+                        authorize=authorize,current=lambda: auth.validate(session)==user,authorize_commit=commit)
+                return response(result)
             except cloud_identity.Denied:
                 return error(428, "Confirm your Google sign-in to share this invitation or reply.")
             except PermissionError:

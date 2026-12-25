@@ -393,7 +393,7 @@ def _view(db, now, user, owner, viewers):
     return result
 
 
-def route(service, user, data=None, *, now=None, authorize=None):
+def route(service, user, data=None, *, now=None, authorize=None, current=None, authorize_commit=None):
     """Read or change only the signed-in human's invitations in a workspace transaction."""
     import time
     now = int(time.time()) if now is None else now
@@ -424,6 +424,17 @@ def route(service, user, data=None, *, now=None, authorize=None):
                 db.execute("INSERT INTO org_community_changes VALUES(?,?)",(identity,digest))
                 changed = True
         result = _view(db,now,user,owner,viewers)
-        if changed and authorize and not authorize():
-            raise cloud_identity.Denied()
-        return result
+        if changed:
+            if authorize:
+                if not authorize():
+                    raise cloud_identity.Denied()
+            elif current and not current():
+                raise PermissionError()
+    # Hosted owner changes still belong to the caller's outer transaction.
+    if changed and authorize_commit and not authorize_commit():
+        raise cloud_identity.Denied()
+    # A historical receipt or projection returns current private information,
+    # but does not need renewed fresh consent for a previously settled edit.
+    if not changed and current and not current():
+        raise PermissionError()
+    return result

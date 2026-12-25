@@ -16736,6 +16736,54 @@ for(const width of [320,1280])test("Shared work · a pause in another tab retire
   assert.equal(posts.length,1);
 });
 
+// The current shared goal limit is Unicode code points, not UTF-16 units.
+// Real insertion must not change a valid draft or its exact saved direction.
+for(const width of [320,1180])for(const mode of ["unicode","padded Unicode","ASCII","overlimit Unicode","overlimit ASCII"])test("Shared goal authoring exact characters · "+mode+" at "+width,async t=>{
+ const access={...accessView,enabled:false,explicit:true,goal:"Original direction"};
+ const f=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}}),{p,posts,team}=f;
+ f.submit=body=>commitAccess(team,body);
+ const field=p.locator("#shared-goal"),save=p.locator("#shared-save");
+ const intro="Review the exhibit captions for all readers, including the Japanese names 𠮷 and 𠮷野 and the reference symbols 🧭🔍. ";
+ const tail="Keep the final annotated caption distinct.";
+ const limit=1200,head=mode.endsWith("ASCII")?"Review each example. ":intro.repeat(8);
+ const boundary=head+"A".repeat(limit-[...head+tail].length)+tail;
+ const value=mode.startsWith("overlimit")?boundary+"Z":mode.startsWith("padded")?"  "+boundary+"  ":boundary;
+ assert.equal([...boundary].length,limit);
+ if(!mode.endsWith("ASCII"))assert.ok(boundary.length>limit);
+ await p.setViewportSize({width,height:440});await field.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText(value);
+ const actual=await field.inputValue(),expected=mode.startsWith("overlimit")?false:true;
+ const enabled=await save.isEnabled();
+ console.log("P53_SHARED_GOAL",JSON.stringify({width,mode,expectedPoints:[...value.trim()].length,actualPoints:[...actual.trim()].length,expectedUnits:value.length,actualUnits:actual.length,enabled,keptSuffix:actual.trim().endsWith(tail+(mode.startsWith("overlimit")?"Z":""))}));
+ assert.equal(actual,value,"the exact authoring draft must remain intact");
+ assert.equal(enabled,expected);
+ if(expected){
+   await save.focus();await p.keyboard.press("Enter");
+   await p.locator("#shared-state").filter({hasText:"Open"}).waitFor();
+   assert.equal(posts.length,1);assert.deepEqual(posts[0],{op:"assembly",body:{action:"access",preview:"shared-1",enabled:true,goal:boundary}});
+   assert.equal(await p.textContent("#shared-overview"),boundary);
+ }else{
+   assert.match(await p.textContent("#shared-hint"),/1200 characters/);assert.deepEqual(posts,[]);
+   await p.keyboard.press("Backspace");
+   assert.equal(await field.inputValue(),boundary);assert.ok(await save.isEnabled());assert.deepEqual(posts,[]);
+ }
+});
+
+for(const width of [320,1180])test("Shared goal authoring exact characters · overlimit draft can still pause saved work at "+width,async t=>{
+ const access={...accessView,enabled:true,explicit:true,goal:"Original saved direction"};
+ const f=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}}),{p,posts,team}=f;
+ f.submit=body=>commitAccess(team,body);
+ const draft="A".repeat(1200)+"Z",field=p.locator("#shared-goal"),save=p.locator("#shared-save"),pause=p.locator("#shared-pause"),reset=p.locator("#shared-reset");
+ await p.setViewportSize({width,height:440});await field.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText(draft);
+ assert.equal(await field.inputValue(),draft);assert.ok(await save.isDisabled()&&await pause.isEnabled());
+ assert.match(await p.textContent("#shared-hint"),/1200 characters/);
+ await pause.focus();await p.keyboard.press("Enter");await p.locator("#shared-state").filter({hasText:"Paused"}).waitFor();
+ assert.deepEqual(posts,[{op:"assembly",body:{action:"access",preview:"shared-1",enabled:false,goal:access.goal}}]);
+ assert.equal(await field.inputValue(),draft);assert.ok(await save.isDisabled());
+ assert.equal(await p.textContent("#shared-overview"),access.goal);
+ await reset.focus();await p.keyboard.press("Enter");assert.equal(await field.inputValue(),access.goal);
+ assert.ok(await save.isEnabled());assert.equal(posts.length,1);
+});
+
 test("Shared work · lost pause preserves edits and a later refresh retires the pause receipt",async t=>{
   const access={...accessView,enabled:true,explicit:true,goal:"Track releases"};
   const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,team,config,posts}=f;
@@ -29582,52 +29630,4 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   if(mode==="history")assert.ok(await p.isHidden("#latest"));
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
-});
-
-// The current shared goal limit is Unicode code points, not UTF-16 units.
-// Real insertion must not change a valid draft or its exact saved direction.
-for(const width of [320,1180])for(const mode of ["unicode","padded Unicode","ASCII","overlimit Unicode","overlimit ASCII"])test("Shared goal authoring exact characters · "+mode+" at "+width,async t=>{
- const access={...accessView,enabled:false,explicit:true,goal:"Original direction"};
- const f=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}}),{p,posts,team}=f;
- f.submit=body=>commitAccess(team,body);
- const field=p.locator("#shared-goal"),save=p.locator("#shared-save");
- const intro="Review the exhibit captions for all readers, including the Japanese names 𠮷 and 𠮷野 and the reference symbols 🧭🔍. ";
- const tail="Keep the final annotated caption distinct.";
- const limit=1200,head=mode.endsWith("ASCII")?"Review each example. ":intro.repeat(8);
- const boundary=head+"A".repeat(limit-[...head+tail].length)+tail;
- const value=mode.startsWith("overlimit")?boundary+"Z":mode.startsWith("padded")?"  "+boundary+"  ":boundary;
- assert.equal([...boundary].length,limit);
- if(!mode.endsWith("ASCII"))assert.ok(boundary.length>limit);
- await p.setViewportSize({width,height:440});await field.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText(value);
- const actual=await field.inputValue(),expected=mode.startsWith("overlimit")?false:true;
- const enabled=await save.isEnabled();
- console.log("P53_SHARED_GOAL",JSON.stringify({width,mode,expectedPoints:[...value.trim()].length,actualPoints:[...actual.trim()].length,expectedUnits:value.length,actualUnits:actual.length,enabled,keptSuffix:actual.trim().endsWith(tail+(mode.startsWith("overlimit")?"Z":""))}));
- assert.equal(actual,value,"the exact authoring draft must remain intact");
- assert.equal(enabled,expected);
- if(expected){
-   await save.focus();await p.keyboard.press("Enter");
-   await p.locator("#shared-state").filter({hasText:"Open"}).waitFor();
-   assert.equal(posts.length,1);assert.deepEqual(posts[0],{op:"assembly",body:{action:"access",preview:"shared-1",enabled:true,goal:boundary}});
-   assert.equal(await p.textContent("#shared-overview"),boundary);
- }else{
-   assert.match(await p.textContent("#shared-hint"),/1200 characters/);assert.deepEqual(posts,[]);
-   await p.keyboard.press("Backspace");
-   assert.equal(await field.inputValue(),boundary);assert.ok(await save.isEnabled());assert.deepEqual(posts,[]);
- }
-});
-
-for(const width of [320,1180])test("Shared goal authoring exact characters · overlimit draft can still pause saved work at "+width,async t=>{
- const access={...accessView,enabled:true,explicit:true,goal:"Original saved direction"};
- const f=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}}),{p,posts,team}=f;
- f.submit=body=>commitAccess(team,body);
- const draft="A".repeat(1200)+"Z",field=p.locator("#shared-goal"),save=p.locator("#shared-save"),pause=p.locator("#shared-pause"),reset=p.locator("#shared-reset");
- await p.setViewportSize({width,height:440});await field.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText(draft);
- assert.equal(await field.inputValue(),draft);assert.ok(await save.isDisabled()&&await pause.isEnabled());
- assert.match(await p.textContent("#shared-hint"),/1200 characters/);
- await pause.focus();await p.keyboard.press("Enter");await p.locator("#shared-state").filter({hasText:"Paused"}).waitFor();
- assert.deepEqual(posts,[{op:"assembly",body:{action:"access",preview:"shared-1",enabled:false,goal:access.goal}}]);
- assert.equal(await field.inputValue(),draft);assert.ok(await save.isDisabled());
- assert.equal(await p.textContent("#shared-overview"),access.goal);
- await reset.focus();await p.keyboard.press("Enter");assert.equal(await field.inputValue(),access.goal);
- assert.ok(await save.isEnabled());assert.equal(posts.length,1);
 });

@@ -1530,6 +1530,35 @@ test("Duplicate titles have distinct Details names and unrelated results stay co
   await check(p,"distinct-keys");
 });
 
+for(const width of [320,1180])for(const full of [false,true])test("Native reference "+(full?"article":"list")+" · field report topic is inert at "+width,async t=>{
+  const p=await mount(t,width,844);
+  const url="https://example.invalid/lesson-topic";
+  const report={title:"Field observation",summary:"A local observation.",key:"report:7",
+    kind:"note",scope:"Field report",source:url,status:"reference",byline:"Studio"};
+  const note={...report,title:"Shared note",scope:"Studio",key:"knowledge:2"};
+  const data=full?{...report,body:report.summary}:{items:[report,note]};
+  await readReply(p,data);
+  const rows=full?p.locator(".ap-article"):p.locator(".ap-articles>li");
+  const row=rows.nth(0),toggle=row.getByLabel("Details · "+report.title,{exact:true});
+  await toggle.focus();await toggle.press("Enter");
+  const topic=row.locator("dt").filter({hasText:/^Topic$/});
+  await topic.waitFor();
+  assert.equal(await topic.evaluate(el=>el.nextElementSibling.innerText),url);
+  assert.equal(await row.locator("dt").filter({hasText:/^Source$/}).count(),0);
+  assert.equal(await row.locator("a").count(),0);
+  if(!full){
+    const other=rows.nth(1);
+    await other.getByLabel("Details · "+note.title,{exact:true}).click();
+    const source=other.locator("dt").filter({hasText:/^Source$/});
+    await source.waitFor();
+    assert.equal(await source.evaluate(el=>el.nextElementSibling.innerText),url);
+    assert.equal(await other.locator("dt").filter({hasText:/^Topic$/}).count(),0);
+    assert.equal(await other.locator("a").count(),0);
+  }
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
+  assert.equal((await calls(p,"call")).length,1);
+});
 for(const status of ["reference","untested","contested"])test("Article evidence stays visible for "+status,async t=>{
   const p=await mount(t,390,690);
   const data={title:"Orchard schedule",summary:"Plant the west field.",body:"Plant the west field.",

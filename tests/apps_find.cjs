@@ -128,6 +128,23 @@ for(const pending of ["warming","partial"]){
   });
 }
 
+for(const width of [320,1180])test("Find · lesson topic is unverified text, guide source stays distinct at "+width,async t=>{
+  const {panel,directory,find,pick,button,rows,calls}=await mount(t,width);
+  const url="https://example.invalid/lesson-topic";
+  rows.find(row=>row.id==="report:7").source=url;
+  rows.find(row=>row.id==="guide:5:2").source=url;
+  await directory();await find();
+  await pick("The first release").click();
+  await panel.getByText("Topic · "+url,{exact:true}).waitFor();
+  assert.match(await panel.innerText(),/Unverified/);
+  assert.equal(await panel.locator("a").count(),0);
+  await button("Back").click();
+  await pick("Starting a release").click();
+  await panel.getByText(url,{exact:true}).waitFor();
+  assert.equal(await panel.getByText("Topic · "+url,{exact:true}).count(),0);
+  assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),["report:7","guide:5:2"]);
+  assert.equal(calls.some(d=>["describe","resolve","tools","call"].includes(d.action)),false);
+});
 for(const [w,h] of [[320,568],[390,844],[568,320],[880,760],[1320,856]]){
   test("One Find outside chat, all source types and exact Back at "+w,async t=>{
     const {p,panel,directory,find,pick,button,search,calls,shot}=await mount(t,w,h);

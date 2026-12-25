@@ -662,6 +662,87 @@ test("Inbox labels each decision once and keeps its status",async t=>{
   assert.deepEqual(await p.locator("#inbox-items .copy small").allTextContents(),
     ["Decision needed · Action unconfirmed","Decision needed","Decision needed · Release review"]);
 });
+for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass15 passive Inbox · long list labels, close and empty keyboard at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const title="Reference review — "+"教育資料の比較".repeat(9);
+  let latest=[{thread:"group:1",id:21,title,sender:"eng",count:1,kind:"mention"}];
+  handlers.inbox=()=>({unread:latest.length,latest});
+  await open("/#activity");await p.click("#open-inbox");
+  const dialog=p.locator("#chat-inbox"),row=p.locator("#inbox-items button"),close=p.locator("#inbox-close");
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.match(await row.innerText(),new RegExp(title));
+  await p.keyboard.press("Tab");assert.ok(await row.evaluate(el=>el===document.activeElement));
+  latest=[];await p.clock.fastForward(5500);
+  await dialog.getByText("You’re caught up.",{exact:true}).waitFor();
+  const fallback=await close.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right};});
+  assert.ok(fallback.focus&&fallback.top>=0&&fallback.bottom<=height&&fallback.left>=0&&fallback.right<=width,JSON.stringify(fallback));
+  await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass15 passive Inbox · deliberate nested read scroll survives row refresh at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Reference review "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,0),latest});
+  await open("/#activity");await p.click("#open-inbox");
+  const list=p.locator("#inbox-items"),focused=list.getByText("Mentioned you in Reference review 16",{exact:true}).locator("../..");
+  await focused.focus();
+  const initial=await list.evaluate(el=>el.scrollTop);
+  assert.ok(initial>100,JSON.stringify({initial}));
+  await list.evaluate(el=>el.scrollTo({top:0,behavior:"instant"}));
+  const before=await focused.evaluate(el=>{const box=el.closest("#inbox-items"),r=el.getBoundingClientRect(),clip=box.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,clipBottom:clip.bottom,y:box.scrollTop};});
+  assert.ok(before.focus&&before.top>before.clipBottom&&before.y===0,JSON.stringify(before));
+  latest[0].count=2;
+  await p.clock.fastForward(5500);await p.waitForSelector('#inbox-items [data-thread="group:1"] .count:text-is("2")');
+  const after=await focused.evaluate(el=>{const box=el.closest("#inbox-items");return {focus:el===document.activeElement,y:box.scrollTop};});
+  console.log(JSON.stringify({width,height,before,after}));
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+  assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));
+});
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of ["visible","clipped","outside","removed","removed-clipped","status-only"])test("Pass15 passive Inbox · "+mode+" owned row across passive refresh at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Reference review "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  let extra=0;
+  handlers.inbox=()=>({unread:latest.reduce((sum,row)=>sum+row.count,0)+extra,latest});
+  await open("/#activity");await p.click("#open-inbox");
+  const list=p.locator("#inbox-items"),row=list.locator('[data-thread="group:16"]'),close=p.locator("#inbox-close");
+  const state=el=>{const r=el.getBoundingClientRect(),list=document.getElementById("inbox-items"),box=list.getBoundingClientRect(),dialog=document.getElementById("chat-inbox"),d=dialog.getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:Math.max(0,box.top,d.top+dialog.clientTop),clipBottom:Math.min(innerHeight,box.bottom,d.bottom-dialog.clientTop),y:list.scrollTop,outer:dialog.scrollTop};};
+  const fullyVisible=r=>r.top>=r.clipTop&&r.bottom<=r.clipBottom;
+  await row.evaluate((el,mode)=>{
+    const list=el.closest("#inbox-items"),box=list.getBoundingClientRect(),r=el.getBoundingClientRect();
+    list.scrollTop+=mode.includes("clipped")?r.bottom-box.top-8:(r.top+r.bottom-box.top-box.bottom)/2;
+    el.focus({preventScroll:true});
+  },mode);
+  const before=await row.evaluate(state);
+  assert.ok(before.focus&&(mode.includes("clipped")?before.top<before.clipTop&&before.bottom>before.clipTop:fullyVisible(before)),JSON.stringify(before));
+  if(mode==="outside")await close.evaluate(el=>el.focus({preventScroll:true}));
+  const original=await row.elementHandle();
+  if(mode.startsWith("removed"))latest.splice(15,1);
+  else if(mode==="status-only")extra=5;
+  else if(mode==="visible")for(let i=0;i<4;i++)latest.unshift({thread:"group:"+(51+i),id:201+i,title:"New reference "+i,sender:"eng",count:1,kind:"mention"});
+  else latest[0].count=2;
+  await p.clock.fastForward(5500);
+  if(mode.startsWith("removed")){
+    await row.waitFor({state:"detached"});
+    const result=await close.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,h:innerHeight};});
+    assert.ok(result.focus&&result.top>=0&&result.bottom<=result.h,JSON.stringify(result));
+    if(mode==="removed-clipped")assert.equal(await list.evaluate(el=>el.scrollTop),before.y);
+  }else{
+    if(mode==="visible")await list.locator('[data-thread="group:54"]').waitFor();
+    else if(mode==="status-only")await p.getByText("5 unread messages in other conversations are not shown in this list.",{exact:true}).waitFor();
+    else await p.waitForSelector('#inbox-items [data-thread="group:1"] .count:text-is("2")');
+    const after=await row.evaluate(state);
+    if(mode==="outside"){
+      assert.ok(await close.evaluate(el=>el===document.activeElement));
+      assert.equal(after.y,before.y);
+    }else if(mode==="status-only"){
+      assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));
+      assert.ok(fullyVisible(after),JSON.stringify({before,after}));
+    }else if(mode==="clipped")assert.ok(after.focus&&after.y===before.y&&after.outer===before.outer,JSON.stringify({before,after}));
+    else assert.ok(after.focus&&fullyVisible(after),JSON.stringify({before,after}));
+  }
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
 
 for(const width of [320,1180])test("Owner decision stays in Inbox and Work until answered at "+width,async t=>{
   const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
@@ -13185,6 +13266,47 @@ async function libraryDesk(t,width,previews=false){
   const row=p.locator("#knowledge-list .kb-entry").filter({has:p.locator('[data-item="method:2"]')});
   return {...desk,row,item,terms,config};
 }
+for(const width of [320,1180])test("Knowledge · field-report topic is not source evidence at "+width,async t=>{
+  const {p,posts,handlers,item}=await libraryDesk(t,width);
+  const url="https://example.invalid/lesson-topic";
+  const topic={...item,key:"report:7",kind:"note",title:"URL-shaped topic",scope:"Field report",
+    source:url,task_key:"",revision:0,status:"reference",evidence:[]};
+  const empty={...topic,key:"report:8",title:"No recorded topic",source:""};
+  const guide={...topic,key:"starter:0123456789abcdef01234567",title:"Guide",kind:"guide",scope:"Public guide"};
+  const rows=[topic,empty,guide],reads=[];
+  handlers.knowledge=(_member,_before,_job,q)=>{
+    reads.push(q.get("item"));
+    return q.has("item")?{item:rows.find(row=>row.key===q.get("item"))}:
+      {items:rows,before:"",total:rows.length,disputed:0};
+  };
+  await p.fill("#draft","Keep this draft.");
+  await p.click("#top-knowledge");
+  const row=key=>p.locator(".kb-entry").filter({has:p.locator('[data-item="'+key+'"]')});
+  const details=p.locator("#knowledge-detail");
+  const topicRow=row(topic.key);
+  const action=topicRow.getByRole("button",{name:"Topic",exact:true});
+  await action.focus();await action.press("Enter");
+  await topicRow.getByText("Topic · "+url,{exact:true}).waitFor();
+  assert.equal(await topicRow.locator("a").count(),0);
+  await topicRow.locator(".kb-card").click();
+  await details.getByText("Topic · "+url,{exact:true}).waitFor();
+  assert.equal(await details.locator("a").count(),0);
+  await p.click("#knowledge-back");
+  const emptyRow=row(empty.key);
+  await emptyRow.getByRole("button",{name:"Details",exact:true}).click();
+  await details.getByText(empty.title,{exact:true}).waitFor();
+  assert.equal(await details.locator(".kb-source").count(),0);
+  await p.click("#knowledge-back");
+  const guideRow=row(guide.key);
+  await guideRow.getByRole("button",{name:"Source",exact:true}).click();
+  const link=guideRow.getByRole("link",{name:"Open source · example.invalid",exact:true});
+  await link.waitFor();
+  assert.equal(await link.getAttribute("href"),url);
+  await p.click("#knowledge-close");
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.deepEqual(posts,[]);
+  assert.deepEqual(reads.filter(Boolean),[topic.key,topic.key,empty.key,empty.key,guide.key]);
+});
 for(const width of [320,1180])test("Knowledge · removed inline reference returns keyboard focus at "+width,async t=>{
   const {p,row,config,posts,terms}=await libraryDesk(t,width);
   await p.fill("#draft","Keep this draft.");

@@ -14190,6 +14190,77 @@ async function libraryDesk(t,width,previews=false){
   const row=p.locator("#knowledge-list .kb-entry").filter({has:p.locator('[data-item="method:2"]')});
   return {...desk,row,item,terms,config};
 }
+for(const width of [320,1180])test("Knowledge · category empty state describes only the selected type at "+width,async t=>{
+  const {p,posts,handlers,item}=await libraryDesk(t,width),reads=[];
+  const guide={...item,key:"starter:0123456789abcdef01234567",kind:"guide",title:"Starter guide",
+    scope:"Public guide",source:"",status:"reference",task_key:"",revision:0,evidence:[]};
+  let hasGuide=true,hasDispute=false;
+  handlers.knowledge=(_member,_before,_job,q)=>{
+    const kind=q.get("kind")||"",term=q.get("search")||"";
+    reads.push([kind,term]);
+    const items=hasGuide&&!term&&(!kind||kind==="guide")?[guide]:[];
+    if(hasDispute&&!term&&(!kind||kind==="method"||kind==="contested"))items.push({...item,status:"contested"});
+    return {items,before:"",total:items.length,disputed:items.filter(row=>row.status==="contested").length};
+  };
+  const filter=name=>p.locator("#knowledge-filters").getByRole("button",{name,exact:true});
+  const status=p.locator("#knowledge-status"),card=p.locator('[data-item="'+guide.key+'"]');
+  await p.fill("#draft","Keep this draft.");await p.click("#top-knowledge");
+  await card.waitFor();
+  for(const [name,empty] of [["Methods","No methods found."],["Tools","No tools found."],["Notes","No notes found."]]){
+    const control=filter(name);await control.press("Enter");
+    await status.getByText(empty,{exact:true}).waitFor();
+    assert.equal(await control.getAttribute("aria-pressed"),"true");
+    assert.equal(await card.count(),0);
+  }
+  await filter("Guides").press("Enter");await card.waitFor();
+  await filter("All").press("Enter");await card.waitFor();
+  hasGuide=false;
+  await filter("Guides").press("Enter");await status.getByText("No guides found.",{exact:true}).waitFor();
+  await filter("All").press("Enter");await status.getByText("Nothing shared here yet.",{exact:true}).waitFor();
+  await p.fill("#knowledge-search","absent");
+  await p.clock.fastForward(220);
+  await status.getByText("No matches. Try a shorter search.",{exact:true}).waitFor();
+  hasDispute=true;
+  await p.fill("#knowledge-search","");
+  await p.clock.fastForward(220);
+  await p.locator("#knowledge-issues").waitFor();
+  hasDispute=false;
+  await p.locator("#knowledge-issues").press("Enter");
+  await status.getByText("No disputed methods or tools.",{exact:true}).waitFor();
+  assert.deepEqual(reads,[["",""],["method",""],["tool",""],["note",""],["guide",""],["",""],["guide",""],["",""],["","absent"],["",""],["contested",""]]);
+  assert.deepEqual(posts,[]);
+  await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});
+for(const width of [320,1180])test("Knowledge · empty restored cursor keeps its page scope at "+width,async t=>{
+  const {p,posts,handlers,item}=await libraryDesk(t,width),reads=[];
+  const rows=Array.from({length:3},(_,i)=>({...item,key:"method:"+(i+10),title:"Method "+(i+1),
+    task_key:"",status:"reference",evidence:[]}));
+  let withdrawn=false;
+  handlers.knowledge=(_member,before,_job,q)=>{
+    const key=q.get("item");reads.push(key||before||"first");
+    if(key)return withdrawn?{status:409,error:"No longer available."}:{item:rows.find(r=>r.key===key)};
+    const index=Number(before||1)-1;
+    if(withdrawn) return {items:index?[]:[rows[0]],before:"",total:1,disputed:0};
+    return {items:[rows[index]],before:index<2?String(index+2):"",total:3,disputed:0};
+  };
+  await p.fill("#draft","Keep this draft.");await p.click("#top-knowledge");
+  await p.locator('[data-item="'+rows[0].key+'"]').waitFor();
+  for(const item of rows.slice(1)){
+    await p.click("#knowledge-more");await p.locator('[data-item="'+item.key+'"]').waitFor();
+  }
+  await p.locator('[data-item="'+rows[2].key+'"]').click();
+  await p.locator("#knowledge-detail h3").getByText(rows[2].title,{exact:true}).waitFor();
+  withdrawn=true;
+  await p.click("#knowledge-refresh");
+  await p.locator("#knowledge-detail").getByText("This reference is no longer available.",{exact:true}).waitFor();
+  await p.click("#knowledge-back");
+  await p.locator("#knowledge-status").getByText("No results on this page.",{exact:true}).waitFor();
+  await p.getByRole("button",{name:"First results",exact:true}).press("Enter");
+  await p.locator('[data-item="'+rows[0].key+'"]').waitFor();
+  assert.deepEqual(reads,["first","2","3",rows[2].key,"2",rows[2].key,"first"]);
+  assert.deepEqual(posts,[]);
+  await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});
 for(const width of [320,1180])test("Knowledge · field-report topic is not source evidence at "+width,async t=>{
   const {p,posts,handlers,item}=await libraryDesk(t,width);
   const url="https://example.invalid/lesson-topic";

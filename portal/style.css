@@ -553,8 +553,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .contact label:first-child{flex:1}
 .contact .expand{font-size:12px;color:var(--muted)}
 #group-notice:empty,#people-status:empty,#people-list:empty{display:none}
-#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:flex;flex-direction:column;overflow:hidden}
-#group-picker[open]:has(#people-form:not([hidden])) #group-form{flex:none}
+#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:grid;grid-template-rows:minmax(0,max-content) minmax(min(120px,40dvh),1fr);overflow:hidden}
+/* A wrapped title or enlarged tabs must not cover the people editor on a
+   short screen. Give each its own natural scroll only when necessary. */
+#group-picker[open]:has(#people-form:not([hidden])) #group-form{min-height:0;overflow:auto;overscroll-behavior:contain;padding:5px;margin:-5px -5px 0;scroll-padding:5px}
 #group-picker[open]:has(#people-form:not([hidden])) #group-notice{display:none}
 #people-form{display:grid;min-height:0;gap:14px;overflow:auto;overscroll-behavior:contain;padding:14px 3px 3px;margin:0 -3px}
 #people-form label,#people-note{margin:0}
@@ -829,9 +831,15 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-caption,.task-empty,.task-warning{margin:12px 0;font-size:13px}
 .task-warning{color:#ffd4a5}
 @media(any-pointer:coarse){.task-error-actions>button{min-height:44px;min-width:44px}}
-.task-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px}
+.task-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px;container:task-facts / inline-size}
 .task-facts dt{color:var(--muted)}
 .task-facts dd{margin:0}
+/* Task facts are also read in docked panes. Use their own text-relative
+   width so ordinary names need not break just to keep two columns. */
+@container task-facts (max-width:18em){
+  .task-facts>:is(dt,dd){grid-column:1/-1}
+  .task-facts>dd:not(:last-child){margin-bottom:4px}
+}
 .task-copy{white-space:pre-wrap;color:#dcebe3;margin:6px 0 12px;line-height:1.5}
 .task-source{border:1px solid var(--hair);border-radius:10px;background:#0e201b;margin:7px 0}
 .task-conversation{display:block;text-align:left;width:100%;border:0;padding:11px 12px;background:transparent}

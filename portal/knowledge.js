@@ -405,9 +405,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
       const handoff=ownsFocus();
       const readingStatus=append&&!handoff&&document.activeElement===status;
-      const empty=list.childElementCount?"":term?"No matches. Try a shorter search.":
-        kind==="contested"?"No disputed methods or tools.":"Nothing shared here yet.";
-      status.textContent=empty||(readingStatus?(rows.length?"More results loaded.":"No additional results on this page."):"");
+      const empty=({method:"No methods found.",tool:"No tools found.",note:"No notes found.",
+        guide:"No guides found.",contested:"No disputed methods or tools."})[kind]||"Nothing shared here yet.";
+      status.textContent=list.childElementCount?(readingStatus?(rows.length?"More results loaded.":"No additional results on this page."):""):
+        data.total>0&&(initial||before)?"No results on this page.":term?"No matches. Try a shorter search.":empty;
       if(handoff)(cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search).focus();
       if(saved){
         scroll.scrollTop=saved.offset;

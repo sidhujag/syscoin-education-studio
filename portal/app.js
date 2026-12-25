@@ -224,14 +224,16 @@ const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>
   assignment:id=>roster.get(id)?.assignment,
   openChat(row){
     if(!owner()||retired)return;
-    if(busy||tools.busy())return switchingBusy;
     if(conversation()!==row.thread){
       const reason=switchReason();
       if(reason||!canLeaveChat())return reason;
       showConversation(row,false,row.id+1);
       inboxTarget={thread:row.thread,id:row.id};
       return;
-    }else if($("detail").dataset.side)tools.collapse();
+    }else{
+      if(busy||tools.busy())return switchingBusy;
+      if($("detail").dataset.side)tools.collapse();
+    }
     inboxTarget={thread:row.thread,id:row.id};
     const target=$("messages").querySelector('article[data-message="'+row.id+'"]');
     if(target){focusMessage(target);inboxTarget=null;}
@@ -239,12 +241,18 @@ const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>
   }
 });
 function switchReason(){
-  if(busy||tools.busy())return switchingBusy;
+  // Once the exact post is on the wire, its late receipt already belongs
+  // to the captured request and original conversation. A deliberately
+  // cleared draft can leave; do not unlock sending or unresolved drafts.
+  const sent=busy&&pendingPost?.dispatched&&!pendingPost.uncertain&&
+    !chat.hasDraft()&&!tools.hasDraft()&&!profileEdits();
+  if((busy&&!sent)||tools.busy())return switchingBusy;
   if(voice.active())return "Finish the current call before switching chats.";
   if(pendingPost?.uncertain)return "Delivery is unconfirmed. Close this panel and check the last message before switching chats.";
-  if(pendingPost)return "Finish sending the current message before switching chats.";
+  if(pendingPost&&!sent)return "Finish sending the current message before switching chats.";
 }
 function createReason(){
+  if(busy)return switchingBusy;
   const reason=switchReason();
   if(reason)return reason;
   if((chat.hasDraft()&&!parkable())||tools.hasDraft()||profileEdits())return "Save or clear your draft before creating a channel.";
@@ -297,9 +305,10 @@ const inbox=inboxPanel({api,name:memberName,unread:rail.unread,owner:()=>owner()
     return conversation();
   },
   canSwitch(key){
-    if(busy||retired||!owner()||tools.busy()||tools.hasDraft())return false;
-    if(conversation()===key)return true;
-    if(voice.active()||chat.hasDraft()||profileEdits()||pendingPost||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")){
+    if(retired||!owner()||tools.busy()||tools.hasDraft())return false;
+    if(conversation()===key)return !busy;
+    if(busy&&key.startsWith("decision:"))return false;
+    if(switchReason()||chat.hasDraft()||profileEdits()||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")){
       if($("detail").open)text("receipt","New message in your inbox. Finish here to open it.");
       return false;
     }

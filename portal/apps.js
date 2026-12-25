@@ -2394,7 +2394,7 @@ export function createApps(host){
 
   function formButton(c,box,notice,open){
     const toggle=button("Fill privately",fill,"ap-open");
-    toggle.ariaExpanded="false";
+    toggle.dataset.returnKey="fill-card";toggle.ariaExpanded="false";
     open.addEventListener("click",hide);
     function hide(){
       toggle.ariaExpanded="false";toggle.textContent="Fill privately";
@@ -2501,7 +2501,7 @@ export function createApps(host){
     }else if(livePoll)notice.textContent="Only the shared summary is available.";
     if(!full){
       const open=button("Open",e=>{if(session===entry)openCard(c,false,e.currentTarget);},"ap-open");
-      open.ariaDescription=source;
+      open.dataset.returnKey="open-card";open.ariaDescription=source;
       if(blank&&c.can_fill)box.append(div("foot",formButton(c,box,notice,open),open));
       else box.append(div("foot",time,open));
     }
@@ -2596,12 +2596,16 @@ export function createApps(host){
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
     let sent=c.sent===true,editing=null;
     if(interactive)box.append(actions,editor,notice);
-    if(!full)box.append(button("Open",e=>openCard(c,false,e.currentTarget),"ap-open"));
+    if(!full){
+      const open=button("Open",e=>openCard(c,false,e.currentTarget),"ap-open");
+      open.dataset.returnKey="open-card";box.append(open);
+    }
     slot.replaceChildren(box);
     const bound=host.origin(slot);
     const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&valid(bound);
     for(const action of c.actions||[]){
-      const b=button(action.label,()=>choose(action,b),"ap-choice");buttons.push(b);actions.append(b);
+      const b=button(action.label,()=>choose(action,b),"ap-choice");
+      b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
     }
     cards.set(slot,render);
     render();

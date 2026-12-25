@@ -1049,14 +1049,21 @@ export function createApps(host){
             if(term)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
             out.append(el);
           }
-          if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
-          if(page.warming||page.partial){
-            const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
-            notice.replaceChildren(page.warming?"Text results only while more matches load. ":
-              "Some matches by meaning are still unavailable. ",retry);
-          }
           next=local?(page.more?page.after:null):page.next;
           loaded++;
+          // A retry may rebuild several already loaded pages. Clearing its
+          // focused status between pages hides the anchor before the next
+          // response arrives. Keep the loading message only while owned;
+          // publish the terminal page feedback once the rebuild settles.
+          const rebuilding=retryFrom&&follow&&!append&&next!=null&&loaded<(v.pages||1);
+          if(!rebuilding){
+            if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
+            if(page.warming||page.partial){
+              const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
+              notice.replaceChildren(page.warming?"Text results only while more matches load. ":
+                "Some matches by meaning are still unavailable. ",retry);
+            }
+          }
         }while(!append&&next!=null&&loaded<(v.pages||1));
         v.pages=loaded;
         more.hidden=next==null;

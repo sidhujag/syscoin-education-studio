@@ -42,6 +42,9 @@ class Agent:
                 action == "deliver" or "checksum" in data):
             from . import agent_mail_outbox
             agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"],agent=self)
+        if reply["state"]=="placed" and (action=="post" or action=="chat" and data.get("action") in ("post","receipt")):
+            from . import agent_messages
+            agent_messages.observe_post(db,message["reference"],data,reply["result"],channel=action=="chat")
         if (action=="voice" and data.get("enabled") is False and reply["state"]=="placed"
                 and reply["result"].get("enabled") is False):
             from . import agent_live

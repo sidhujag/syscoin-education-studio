@@ -138,9 +138,9 @@ class ViewIndexes(TestCase):
             db.execute("INSERT INTO org_reasoning VALUES(?,'low','Private reply')", (pending,))
         original, small = self.read()
         people = {person["id"]:person for person in original[0]["members"]}
-        self.assertEqual(people["engineering"]["last_turn"],self.now-3)
+        self.assertNotIn("last_turn",people["engineering"])
         self.assertNotIn("last_turn",people["marketing"])
-        self.assertEqual(people["marketing"]["live"],[dict(label="Replying",threads=["dm:marketing"])])
+        self.assertNotIn("live",people["marketing"])
         with store.database(self.path, write=True) as db:
             db.executemany("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
                 VALUES('engineering',0,?,?, 'fixture',?,?)""",

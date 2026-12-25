@@ -19,34 +19,14 @@ _SHARED_EVENT = """
 """
 
 
-def _members(db, now):
-    # The explicit IN predicate matches the active-turn partial index;
-    # SQLite does not infer membership from the narrower equality alone.
+def _members(db):
     rows = db.execute(f"""
         SELECT m.id,m.name,m.role,m.sector,m.rank,m.parent_id AS manager_id,
-            EXISTS (SELECT 1 FROM org_turns t
-                WHERE t.member_id=m.id AND t.status IN ('preparing','working')
-                  AND t.status='working' AND t.deadline>?
-                  AND t.epoch=(SELECT epoch FROM org_control WHERE id=1 AND enabled)
-                  AND (t.result='' OR t.result GLOB 'Org worker [1-8]')
-                  AND NOT EXISTS (SELECT 1 FROM org_reasoning WHERE turn_id=t.id
-                      AND reason IN ('Live spoken reply','Spoken public lookup','Engineering issue','Private reply'))
-            ) AS working,
             (SELECT e.created_at FROM org_events e
                 WHERE e.member_id=m.id AND {_SHARED_EVENT}
                 ORDER BY e.id DESC LIMIT 1) AS last_at
-        FROM {org_roster.active_source(db,"m")} WHERE m.active=1 ORDER BY m.rowid""", (now,))
-    from . import org_sessions, org_compute
-    working = set()
-    if org_sessions.policy(db):
-        working.update(r[0] for r in db.execute(
-            """SELECT actor FROM org_sessions WHERE epoch=(SELECT epoch FROM org_control WHERE enabled) AND state='running' AND cancel=0
-               AND started>?-CASE WHEN effort='persistent' THEN ? ELSE ? END""",
-            (now,org_sessions.PERSISTENT_WINDOW,org_sessions.QUICK_WINDOW)))
-    if org_compute.installed(db):
-        working.update(r[0] for r in db.execute(
-            "SELECT actor FROM org_compute WHERE epoch=(SELECT epoch FROM org_control WHERE enabled) AND state='running' AND deadline>?",(now,)))
-    return [dict(row, working=bool(row["working"]) or row["id"] in working) for row in rows]
+        FROM {org_roster.active_source(db,"m")} WHERE m.active=1 ORDER BY m.rowid""")
+    return [dict(row, working=False) for row in rows]
 
 
 def snapshot(swarm, now=None, *, owner=False):
@@ -62,7 +42,7 @@ def snapshot(swarm, now=None, *, owner=False):
         calls = db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>?",
                            (now - org_store.DAY,)).fetchone()[0]
         pending = org_founder.pending(db)
-        members = _members(db, now) if owner or not pending else []
+        members = _members(db) if owner or not pending else []
         org_portraits.members(db, members)
         from . import org_team_plan
         departments = org_team_plan.planned(db) if owner else []
@@ -88,11 +68,6 @@ def snapshot(swarm, now=None, *, owner=False):
                     app_revision = org_apps.owner_preferences_stamp(db)
             signals = cloud_presence.read(db,now)
             reports = cloud_presence.reported(db,now)
-            recent = dict(db.execute(f"""SELECT m.id,
-                    (SELECT t.finished_at FROM org_turns t
-                        WHERE t.member_id=m.id AND t.status IN ('completed','answered')
-                        AND t.finished_at IS NOT NULL ORDER BY t.finished_at DESC LIMIT 1)
-                    FROM {org_roster.active_source(db,"m")} WHERE m.active=1"""))
             for person in members:
                 if person["id"] in tasks:
                     person["assignment"]=tasks[person["id"]]
@@ -101,8 +76,6 @@ def snapshot(swarm, now=None, *, owner=False):
                     person["activity_status"] = {"state":"unknown"}
                 if report := reports.get(person["id"]):
                     person["activity_status"] = report
-                if last := recent.get(person["id"]):
-                    person["last_turn"] = last
                 if entries := signals.get(person["id"]):
                     person.update(working=True,live=entries)
         # Neither a project title nor a support case title is public by default.

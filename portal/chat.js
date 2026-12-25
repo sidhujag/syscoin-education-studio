@@ -528,7 +528,6 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     members=[];people.clear();humanPortraits.clear();dismiss();
     active=speaking=target=null;signature="";draftVisit=undefined;
     viewer.reset();media.reset();emojis(false);
-    $("typing").hidden=true;text("typing","");
     $("quote").hidden=true;$("quote").replaceChildren();
     $("person-more").hidden=true;$("manage-group").hidden=true;
     input.value="";mentions.clear();input.style.removeProperty("height");
@@ -876,16 +875,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
   function presence(roster,selected,thread,memberLabels){
     if(!active)return;
     const p=roster.get(selected);
-    const relevant=thread||"dm:"+selected;
-    const focused=[],labels=new Set();
-    for(const m of roster.values()){
-      const action=m.live?.find(job=>job.threads?.includes(relevant));
-      if(action){
-        focused.push(m.name.split(" ")[0]);
-        labels.add((action.label||"Thinking").toLowerCase());
-      }
-    }
-    const phase=speaking===selected?"Speaking":p?.live?.filter(job=>!job.threads?.includes(relevant)).map(job=>job.label).join(" · ");
+    const phase=speaking===selected?"Speaking":p?.live?.map(job=>job.label).join(" · ");
     if(p&&p.name!==active.title){
       active.title=p.name;
       text("person",p.name);text("chat-avatar",avatarInitials(p.name));
@@ -906,12 +896,6 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     identifyContact(active.group?active.identity||"":detail?memberIdentity(p,detail)||p.id:"");
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);
-    const activity=$("typing");
-    activity.hidden=!focused.length;
-    const action=labels.size===1?[...labels][0]:"working";
-    const line=focused.length?focused.slice(0,3).join(", ")+(focused.length>3?" +"+(focused.length-3):"")+
-        (focused.length===1?" is ":" are ")+action:"";
-    if(activity.textContent!==line)activity.textContent=line;
   }
   return {reset,begin,channelIdentity,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,
           speaker:id=>{speaking=id;}};

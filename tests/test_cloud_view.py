@@ -17,6 +17,17 @@ NOW = 1_800_000_000
 PRIVATE = "Owner-only detail"
 
 
+def historical_marker(db, actor, turn, label, *, threads=(), groups=()):
+    # Restored hosted work can retain its original marker and receipts, but
+    # it is not current activity in an independent workspace.
+    db.execute("""CREATE TABLE IF NOT EXISTS org_activity_now(
+        actor TEXT, source TEXT, ref INTEGER, phase TEXT, detail TEXT,
+        PRIMARY KEY(actor,source)) WITHOUT ROWID""")
+    db.execute("INSERT OR REPLACE INTO org_activity_now VALUES(?,?,?,?,?)",
+               (actor,"turn",turn,label,org_store.compact({
+                   "threads":list(threads),"groups":list(groups),"at":0})))
+
+
 class CloudView(TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", {"STUDIO_MODEL_PROVIDER": "codex"}, clear=True))
@@ -121,7 +132,7 @@ class CloudView(TestCase):
             turn = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
                 VALUES('engineering',?,?,?,'fixture','working','Org worker 1')""",
                 (epoch,NOW-1,NOW+60)).lastrowid
-            cloud_presence._mark(db,"engineering","turn",turn,"Thinking")
+            historical_marker(db,"engineering",turn,"Thinking")
             return turn
         def roster(owner=False):
             snapshot=cloud_view.snapshot(self.swarm,NOW,owner=owner)
@@ -129,8 +140,8 @@ class CloudView(TestCase):
         with org_store.database(self.path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
             old=working(db)
-        self.assertTrue(roster()["working"])
-        self.assertEqual(roster(True)["live"],[dict(label="Thinking")])
+        self.assertFalse(roster()["working"])
+        self.assertNotIn("live",roster(True))
         with org_store.database(self.path, write=True) as db:
             org_shared_work.change(db,NOW,org_store.settings(db)["goal"],False,initial=True)
             org_shared_work.change(db,NOW,"Review the new build.",True)
@@ -146,14 +157,14 @@ class CloudView(TestCase):
         with org_store.database(self.path,write=True) as db:
             org_store.interrupt(db,NOW,"engineering")
             new=working(db)
-        self.assertTrue(roster()["working"])
-        self.assertEqual(roster(True)["live"],[dict(label="Thinking")])
+        self.assertFalse(roster()["working"])
+        self.assertNotIn("live",roster(True))
         with org_store.database(self.path,write=True) as db:
             db.execute("UPDATE org_turns SET deadline=? WHERE id=?",(NOW,new))
         self.assertFalse(roster()["working"])
         self.assertNotIn("live",roster(True))
 
-    def test_restored_turn_marker_requires_exact_current_group_stay(self):
+    def test_restored_turn_marker_never_reveals_group_activity(self):
         from studio import cloud_presence, org_chat
         with org_store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
@@ -165,17 +176,16 @@ class CloudView(TestCase):
             def revision():
                 return db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
             def mark(ref=key):
-                cloud_presence._mark(db,"engineering","turn",ref,"Reading messages",
+                historical_marker(db,"engineering",ref,"Reading messages",
                                      threads=[f"group:{room}"],groups=[(room,revision())])
             def read():
                 return cloud_presence.read(db,NOW).get("engineering")
-            current=[dict(label="Reading messages",threads=[f"group:{room}"])]
             mark()
-            self.assertEqual(read(),current)
+            self.assertIsNone(read())
             org_chat.change(db,NOW,dict(action="add_group",group_id=room,revision=revision(),members=["rpc"]))
             self.assertIsNone(read())
             mark()
-            self.assertEqual(read(),current)
+            self.assertIsNone(read())
             # A current-looking marker for the wrong turn cannot reveal a
             # thread, and a fresh group revision cannot restore an old stay.
             mark(key+1)
@@ -185,7 +195,7 @@ class CloudView(TestCase):
             mark()
             self.assertIsNone(read())
 
-    def test_provider_block_hides_ordinary_leases_without_hiding_private_replies(self):
+    def test_historical_provider_block_retains_billing_without_live_activity(self):
         from studio import cloud_presence, org_capacity
         def turn(db, actor, result, *, private=False):
             epoch=org_store.settings(db)["epoch"]
@@ -194,15 +204,15 @@ class CloudView(TestCase):
             if private:
                 db.execute("INSERT INTO org_reasoning VALUES(?,'low','Private reply')",(key,))
             else:
-                cloud_presence._mark(db,actor,"turn",key,"Thinking")
+                historical_marker(db,actor,key,"Thinking")
             return key
         def members(owner=False):
             return {p["id"]:p for p in cloud_view.snapshot(self.swarm,NOW,owner=owner)["members"]}
         with org_store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
             old=turn(db,"engineering","Org worker 1")
-        self.assertTrue(members()["engineering"]["working"])
-        self.assertEqual(members(True)["engineering"]["live"],[dict(label="Thinking")])
+        self.assertFalse(members()["engineering"]["working"])
+        self.assertNotIn("live",members(True)["engineering"])
         with org_store.database(self.path,write=True) as db:
             org_capacity.block(db,0,NOW,"Provider needs attention.")
             self.assertFalse(org_store.settings(db)["enabled"])
@@ -216,8 +226,8 @@ class CloudView(TestCase):
         self.assertFalse(owner["engineering"]["working"])
         self.assertNotIn("live",owner["engineering"])
         self.assertFalse(public["marketing"]["working"])
-        self.assertTrue(owner["marketing"]["working"])
-        self.assertEqual(owner["marketing"]["live"],[dict(label="Replying",threads=["dm:marketing"])])
+        self.assertFalse(owner["marketing"]["working"])
+        self.assertNotIn("live",owner["marketing"])
         # A legacy hosted restart advances the epoch; an old receipt must
         # never renew public activity simply because the provider recovers.
         with org_store.database(self.path,write=True) as db:
@@ -228,8 +238,8 @@ class CloudView(TestCase):
         with org_store.database(self.path,write=True) as db:
             org_store.interrupt(db,NOW,"engineering")
             new=turn(db,"engineering","Org worker 1")
-        self.assertTrue(members()["engineering"]["working"])
-        self.assertEqual(members(True)["engineering"]["live"],[dict(label="Thinking")])
+        self.assertFalse(members()["engineering"]["working"])
+        self.assertNotIn("live",members(True)["engineering"])
         with org_store.database(self.path,write=True) as db:
             db.execute("UPDATE org_turns SET deadline=? WHERE id=?",(NOW,new))
         self.assertFalse(members()["engineering"]["working"])
@@ -253,5 +263,5 @@ class CloudView(TestCase):
         self.assertTrue(data["enabled"])
         self.assertEqual(data["version"], 3)
         self.assertEqual(data["usage"], dict(calls=3,budget=96,reserve=24))
-        self.assertEqual([m["id"] for m in data["members"] if m["working"]], ["engineering"])
+        self.assertEqual([m["id"] for m in data["members"] if m["working"]], [])
         self.assertEqual(data["activity"], [])

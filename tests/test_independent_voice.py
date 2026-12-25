@@ -78,7 +78,7 @@ def marker_history(case, path, now, speak, end):
         prior=db.execute("""INSERT INTO org_calls(ticket,actor,sector,channel,status,start,expires,last_ping,room,revision,deployment,finished,live_seconds)
             SELECT 'previous-current-call',actor,sector,channel,'ended',?-240,?-120,?-121,room,revision,deployment,?-120,120
             FROM org_calls WHERE actor=? AND status='live'""",(now,now,now,now,ACTOR)).lastrowid
-        cloud_presence._mark(db,ACTOR,"call",prior,"Speaking",at=now)
+        cloud_presence.speaking(db,{"actor":ACTOR,"id":prior},True,now)
     case.assertEqual(read()[0],{ACTOR:[{"label":"On a call"}]})
     speak(True)
     case.assertEqual(read()[0],initial)

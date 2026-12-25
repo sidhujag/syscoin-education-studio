@@ -29590,3 +29590,36 @@ for(const width of [320,568,1180])test("Chats channel collision · long current 
  assert.ok(await p.locator("#messages").evaluate(e=>e.clientHeight>25));
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Channel labels · nested authored identity suffixes cannot collide at "+width,async t=>{
+ const {p,start,handlers,rail,posts}=await chatDesk(t,width);
+ const rows=[
+   {id:7,title:"Design"},{id:25,title:"Design"},
+   {id:31,title:"Design · Channel #7"},{id:32,title:"Design · Channel #7 · Channel #31"},
+   {id:33,title:"De\u200Bsign"},{id:34,title:"Design  "},{id:35,title:"Ordinary channel"},
+   {id:36,title:"\u200B"},{id:37,title:"Channel #36"},{id:38,title:"Channel #36 · Channel #37"}
+ ].map((r,i)=>({...r,updated_at:now-i}));
+ handlers.conversations=()=>({channels:rows,recent:["eng","coordinator"],before:null});
+ handlers.conversation=thread=>{
+   const id=Number(thread.split(":")[1]),title=rows.find(c=>c.id===id).title;
+   return {thread,group:{id,title,revision:1,members:["eng"]},items:[{id:100+id,member_id:"eng",body:"Exact "+id,created_at:now}]};
+ };
+ await start();
+ await p.locator("#rail-expand").click();
+ const labels=await p.locator("#rail-channels [data-thread]").evaluateAll(els=>els.map(e=>({
+   id:e.dataset.thread,title:e.title,accessible:e.getAttribute("aria-label")||e.innerText,detail:e.querySelector(".rail-contact-detail")?.textContent||""
+ })));
+ const normalized=s=>s.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/gu," ").trim().toLowerCase();
+ console.log("NESTED_OWNER_CHANNEL_LABELS",JSON.stringify({width,labels}));
+ assert.equal(new Set(labels.map(x=>normalized(x.title))).size,rows.length);
+ assert.equal(new Set(labels.map(x=>normalized(x.accessible))).size,rows.length);
+ assert.equal(labels.find(x=>x.id==="group:35").title,"Ordinary channel");
+ for(const id of [7,25,31,32,33,34,36,37,38]){
+   const label=labels.find(x=>x.id==="group:"+id);assert.match(label.detail,new RegExp("Channel #"+id+"(?:$| · )"));
+   await p.locator("#rail-channels [data-thread='group:"+id+"']").press("Enter");
+   await p.getByText("Exact "+id,{exact:true}).waitFor();assert.match(await p.textContent("#chat-member-key"),new RegExp("Channel #"+id+"(?:$| · )"));
+   await p.fill("#draft","Draft "+id);await rail();
+ }
+ await p.locator("#rail-channels [data-thread='group:7']").press("Enter");await p.waitForFunction(()=>document.querySelector("#draft").value==="Draft 7");
+ assert.deepEqual(posts,[]);
+});

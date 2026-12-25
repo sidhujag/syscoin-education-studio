@@ -291,22 +291,47 @@ export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]
 export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).join(" · ");
 // Current roster presentation only: names can collide even after a search.
 // Show the existing role label, and the exact ID only if that also collides.
-function labelDisambiguators(items,nameOf,detailOf,identityOf){
+export function memberDisambiguators(people){
   const names=new Map(),roles=new Map(),key=s=>s.normalize("NFC").toLowerCase();
-  const roleKey=p=>JSON.stringify([key(nameOf(p)),key(detailOf(p))]);
-  const current=[...items];
-  for(const p of current){
-    const name=key(nameOf(p)),role=roleKey(p);
+  const roleKey=p=>JSON.stringify([key(p.name),key(memberRole(p))]);
+  const members=[...people];
+  for(const p of members){
+    const name=key(p.name),role=roleKey(p);
     names.set(name,(names.get(name)||0)+1);roles.set(role,(roles.get(role)||0)+1);
   }
-  return new Map(current.filter(p=>names.get(key(nameOf(p)))>1).map(p=>[p.id,
-    [detailOf(p),roles.get(roleKey(p))>1?identityOf(p):""].filter(Boolean).join(" · ")||identityOf(p)]));
+  return new Map(members.filter(p=>names.get(key(p.name))>1).map(p=>[p.id,
+    [memberRole(p),roles.get(roleKey(p))>1?p.id:""].filter(Boolean).join(" · ")||p.id]));
 }
-export const memberDisambiguators=people=>labelDisambiguators(people,p=>p.name,memberRole,p=>p.id);
+// Compare what the reader can actually distinguish, rather than the raw
+// authored string. Keep the raw title as the navigation identity.
+export const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
+  .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
+// Check the complete rendered labels too: an authored title may be identical
+// to another title plus its generated identity. Add a suffix only to the
+// still-ambiguous entries until every label is distinct.
+export function identitySuffixes(items,nameOf,identityOf){
+  const current=[...items],suffixes=new Map();
+  for(;;){
+    const groups=new Map();
+    current.forEach((item,i)=>{
+      const key=visibleName([visibleName(nameOf(item)),suffixes.get(item.id)].filter(Boolean).join(" · ")).toLowerCase();
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push(i);
+    });
+    const collisions=[...groups].filter(([key,indices])=>!key||indices.length>1);
+    if(!collisions.length)return suffixes;
+    for(const [,indices] of collisions){
+      const plain=indices.filter(i=>!suffixes.has(current[i].id));
+      for(const i of plain.length?plain:indices){
+        const item=current[i],prior=suffixes.get(item.id);
+        suffixes.set(item.id,prior?prior+" · Option "+(i+1):identityOf(item));
+      }
+    }
+  }
+}
 // Only the currently authorized title list is available, not its hidden or
 // off-page channels. A visible collision gets the exact existing room ID.
-export const channelDisambiguators=channels=>labelDisambiguators(channels,
-  c=>c.title.trim().replace(/\s+/gu," "),()=>"",c=>"Channel #"+c.id);
+export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>"Channel #"+c.id);
 // Display labels stay unchanged. Discovery tolerates accent, apostrophe and
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.

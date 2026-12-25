@@ -1953,3 +1953,31 @@ for(const [width,height] of [[320,340],[320,500],[568,340],[1180,340]])for(const
  assert.equal(await p.evaluate(()=>fixture.calls.length),reads);
  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
 });
+
+for(const width of [320,1180])test("Participant channel labels · nested authored identity suffixes cannot collide at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   const titles=["Design","Design","Design · Channel #1","Design · Channel #1 · Channel #3","De\u200Bsign","Design  ","Ordinary channel","\u200B","Channel #8","Channel #8 · Channel #9"];
+   fixture.info.channels.splice(0,fixture.info.channels.length,...titles.map((title,i)=>({id:i+1,title,revision:1,latest:0})));
+   for(let id=3;id<=titles.length;id++)fixture.messages[id]=[];
+   await home.refresh();
+ });
+ await menu(p,width);
+ const rows=p.locator(".ph-nav[data-anchor^='channel:']");
+ const labels=await rows.evaluateAll(els=>els.map(e=>({id:e.dataset.anchor,label:e.innerText,aria:e.getAttribute("aria-label")||e.innerText})));
+ const normalized=s=>s.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").replace(/\s+/gu," ").trim().toLowerCase();
+ console.log("NESTED_PARTICIPANT_CHANNEL_LABELS",JSON.stringify({width,labels}));
+ assert.equal(new Set(labels.map(x=>normalized(x.label))).size,10);
+ assert.equal(new Set(labels.map(x=>normalized(x.aria))).size,10);
+ assert.equal(labels[6].label.trim(),"#\nOrdinary channel");
+ for(const id of [1,2,3,4,5,6,8,9,10]){
+   const row=p.locator('.ph-nav[data-anchor="channel:'+id+'"]');
+   await row.press("Enter");const draft=p.locator(".ph-main textarea");await draft.waitFor();
+   assert.match(await p.locator(".ph-main .ph-heading small").innerText(),new RegExp("Channel #"+id+"(?:$| · )"));
+   await draft.fill("Exact draft "+id);
+   await menu(p,width);
+ }
+ await p.locator('.ph-nav[data-anchor="channel:1"]').press("Enter");
+ await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="Exact draft 1");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
+});

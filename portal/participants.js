@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {mentionDraft} from "./chat.js";
-import {avatarHue,avatarInitials,node,channelDisambiguators,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {avatarHue,avatarInitials,node,channelDisambiguators,visibleName,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -144,7 +144,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const owner={id:"owner",name:"Owner"};
   const channel=id=>overview?.channels.find(g=>g.id===id);
   const channelKey=id=>channelDisambiguators(overview?.channels||[]).get(id);
-  const channelName=(g,labels=channelDisambiguators(overview?.channels||[]))=>[g.title,labels.get(g.id)].filter(Boolean).join(" · ");
+  const channelName=(g,labels=channelDisambiguators(overview?.channels||[]))=>{
+    const identity=labels.get(g.id);
+    return identity?[visibleName(g.title),identity].filter(Boolean).join(" · "):g.title;
+  };
   const member=id=>overview?.members.find(m=>m.id===id);
   const portraits=portraitPicker({api,refresh,members:()=>overview.members,person:id=>
     session()&&overview?.id===id?{id,name:overview.name,human:true,portrait:overview.portrait}:null});
@@ -568,7 +571,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const subtitle=(sub="")=>thread?"# "+channelName(channel(id)):[channelKey(id),sub].filter(Boolean).join(" · ");
     function identifyHeading(header){
       const title=header.querySelector("h2"),identity=channelKey(id);
-      if(identity)title.ariaLabel=title.textContent+" · "+identity;
+      if(identity)title.ariaLabel=visibleName(title.textContent)+" · "+identity;
       else title.removeAttribute("aria-label");
       return header;
     }

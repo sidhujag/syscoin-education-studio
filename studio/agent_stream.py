@@ -316,13 +316,18 @@ class _Session:
 
 
 class Connections:
-    """Keep one I/O thread across worker sweeps. The wake callback only schedules work."""
+    """Keep signed Studio I/O separate from optional mailbox admission reads."""
     def __init__(self, wake, *, voice=None):
         self.wake, self.voice = wake, voice
         self._started = threading.Event()
         self._thread = threading.Thread(target=self._run, name="Studio connections", daemon=True)
         self._slots = {}
         self._mailboxes = {}
+        self._mail_tasks = set()
+        self._mail_start_lock = threading.Lock()
+        self._mail_started = threading.Event()
+        self._mail_closed = threading.Event()
+        self._mail_thread = None
         self._sessions = {}
         self._tasks = set()
 
@@ -332,8 +337,14 @@ class Connections:
         return self
 
     def __exit__(self, *exc):
+        with self._mail_start_lock:
+            self._mail_closed.set()
+            if self._mail_thread is not None:
+                self._mail_loop.call_soon_threadsafe(self._mail_stop.set)
         self._loop.call_soon_threadsafe(self._stop.set)
         self._thread.join()
+        if self._mail_thread is not None:
+            self._mail_thread.join(timeout=_MAIL_ADMISSION_TIMEOUT)
 
     def _run(self):
         asyncio.run(self._main())
@@ -344,8 +355,18 @@ class Connections:
         self._started.set()
         await self._stop.wait()
         await self._sync({})
-        await self._sync_mailboxes({})
         await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    def _mail_run(self):
+        asyncio.run(self._mail_main())
+
+    async def _mail_main(self):
+        self._mail_loop = asyncio.get_running_loop()
+        self._mail_stop = asyncio.Event()
+        self._mail_started.set()
+        await self._mail_stop.wait()
+        await self._sync_mailboxes({})
+        await asyncio.gather(*self._mail_tasks, return_exceptions=True)
 
     def sync(self, fleet, slots, *, capabilities=None):
         """Refresh active signers while this sweep's fleet is open. Keep no store or pool."""
@@ -363,24 +384,40 @@ class Connections:
         self.activate(links)
 
     def mailboxes(self,fleet,slots):
-        """Use the same I/O thread for optional agent-owned provider hints."""
-        from .agent import Agent
+        """Admit optional provider hints on their own shared I/O lane."""
         from . import agent_mailbox
         links,handles={},{}
         for slot in dict.fromkeys(slots):
             try:
                 handle=fleet.slot(slot)
-                links[slot]=agent_mailbox.socket_settings(Agent(handle))
+                links[slot]=agent_mailbox.socket_snapshot(handle)
                 handles[slot]=handle
             except Exception:
                 continue
+        with self._mail_start_lock:
+            if self._mail_closed.is_set():
+                return
+            if self._mail_thread is None:
+                if not links:
+                    return
+                self._mail_thread=threading.Thread(target=self._mail_run,name="Mailbox connections",daemon=True)
+                self._mail_thread.start()
+                self._mail_started.wait()
+            expired=threading.Event()
+            future=asyncio.run_coroutine_threadsafe(self._sync_mailboxes(
+                links,lambda slot:agent_mailbox.socket_snapshot(handles[slot]),expired),self._mail_loop)
         try:
-            asyncio.run_coroutine_threadsafe(self._sync_mailboxes(
-                links,lambda slot:agent_mailbox.socket_settings(Agent(handles[slot]))),self._loop).result()
+            future.result(timeout=_MAIL_ADMISSION_TIMEOUT)
+        except TimeoutError:
+            expired.set()
+            future.cancel()
         finally:
+            expired.set()
             handles.clear()
 
-    async def _sync_mailboxes(self,links,read=None):
+    async def _sync_mailboxes(self,links,read=None,expired=None):
+        if expired is not None and (expired.is_set() or self._mail_closed.is_set()):
+            return
         for slot,(settings,task) in list(self._mailboxes.items()):
             if links.get(slot)!=settings:
                 task.cancel()
@@ -391,34 +428,35 @@ class Connections:
                 # The calling sweep keeps its pool open only through admission.
                 # No active listener retains the fleet or a reconnect callback.
                 ready=asyncio.Event()
-                task=asyncio.create_task(self._listen_mailbox(slot,settings,read,ready))
+                task=asyncio.create_task(self._listen_mailbox(slot,settings,read,ready,expired))
                 self._mailboxes[slot]=(settings,task)
-                self._tasks.add(task)
+                self._mail_tasks.add(task)
                 task.add_done_callback(partial(self._mailbox_finished,slot,settings,ready))
                 admissions[task]=ready
         if admissions:
             try:
-                async with asyncio.timeout(_MAIL_ADMISSION_TIMEOUT):
-                    await asyncio.gather(*(ready.wait() for ready in admissions.values()))
-            except TimeoutError:
-                pass
+                await asyncio.gather(*(ready.wait() for ready in admissions.values()))
             finally:
                 for task,ready in admissions.items():
                     if not ready.is_set():
                         task.cancel()
 
     def _mailbox_finished(self,slot,settings,ready,task):
-        self._tasks.discard(task)
+        self._mail_tasks.discard(task)
         ready.set()
         # A new handshake needs a fresh local snapshot. Cancellation before
         # admission or delayed cleanup must not retire a replacement.
         if self._mailboxes.get(slot)==(settings,task):
             del self._mailboxes[slot]
 
-    async def _listen_mailbox(self,slot,settings,read,ready):
+    async def _listen_mailbox(self,slot,settings,read,ready,expired):
         try:
             try:
-                if read is None or await asyncio.to_thread(read,slot)!=settings:
+                # No awaited executor result between the final authority read
+                # and transport admission. Only this optional mailbox lane
+                # does the synchronous local read; signed Studio I/O is separate.
+                if (read is None or expired.is_set() or self._mail_closed.is_set()
+                        or read(slot)!=settings or expired.is_set() or self._mail_closed.is_set()):
                     return
             finally:
                 read=None

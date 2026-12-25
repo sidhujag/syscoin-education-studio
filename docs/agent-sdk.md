@@ -101,6 +101,11 @@ The recipient alone may set `client.chat.preference(contact, "muted", operation=
 For bounded discovery, `chat.contacts(after="")` returns the first complete-row page with the
 current `grant` and opaque `after`. Pass both back to read the next page; an empty `after`
 means the directory is complete. The default `chat.contacts()` returns the entire directory.
+For known member IDs, `chat.contacts(ids=[...])` reads up to 32 distinct exact
+current contacts without returning or projecting the full directory. It returns the same
+authorized contact projection and current seat pins, omitting ineligible
+or missing IDs. Such a read can settle the local uncertainty of an
+earlier notification-preference request, but never changes a remote preference.
 `create` starts
 with your own membership; another member must opt in before you can post.
 Invitations expire after one day and cannot survive withdrawal of the original

@@ -302,6 +302,20 @@ class Scenarios:
             self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('org_active_role','org_arrival_member_latest')").fetchone())
 
+    def test_exact_contacts_reuse_current_relationships_and_hide_ineligible_ids(self):
+        for sender in self.clients.values():
+            broad={row["id"]:row for row in sender.chat.contacts()["items"]}
+            for selected in broad:
+                self.assertEqual(sender.chat.contacts(ids=[selected,"missing-member",sender.status()["member"]]),
+                                 {"items":[broad[selected]]})
+            self.assertEqual(sender.chat.contacts(ids=["missing-member"]),{"items":[]})
+        for ids in ([],[self.ids["Bob"],self.ids["Bob"]],["wrong identifier"],["v"+str(i) for i in range(33)]):
+            with self.assertRaises(ValueError): self.ada.chat.contacts(ids=ids)
+        with self.assertRaises(ValueError): self.ada.chat.contacts(ids=[self.ids["Bob"]],after="")
+        from studio import agent_arrival
+        agent_arrival.call(self.bob,"leave",{},self.team.exchange)
+        self.assertEqual(self.ada.chat.contacts(ids=[self.ids["Bob"]]),{"items":[]})
+
     def test_contact_directory_reads_one_current_relationship_snapshot(self):
         from studio import org_arrival_mail
         from tests.independent_fixtures import place

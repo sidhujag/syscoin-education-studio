@@ -35,7 +35,8 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         client = await self.enterAsyncContext(text_client(self.responses, self.requests))
 
         @asynccontextmanager
-        async def connect(key, media, *, account, speaker=None):
+        async def connect(key, media, *, account, duration_current, speaker=None):
+            self.assertTrue(callable(duration_current))
             self.assertEqual((key,media),(self.grant.api_key,MEDIA))
             self.assertEqual(account.key,self.anam_key)
             self.assertEqual(account.organization,"test-org")

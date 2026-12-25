@@ -714,7 +714,7 @@ def jpeg(frame):
 
 
 @asynccontextmanager
-async def connect(key, media, *, account, speaker=None):
+async def connect(key, media, *, account, duration_current, speaker=None):
     import anam
     from openai import AsyncOpenAI, DefaultAsyncHttpxClient
     # Build an ephemeral persona with a persistent media identity. Never
@@ -724,7 +724,8 @@ async def connect(key, media, *, account, speaker=None):
     async with AsyncOpenAI(api_key=key, base_url="https://api.openai.com/v1", max_retries=0,
             timeout=20, http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False)) as client:
         from .agent_personas import duration
-        live = Conversation(client, avatar, media, speaker=speaker, duration=lambda sid: duration(sid,key=account.key))
+        live = Conversation(client, avatar, media, speaker=speaker,
+                            duration=lambda sid: duration(sid,key=account.key,before_send=duration_current))
         try:
             yield live
         finally:

@@ -10,20 +10,22 @@ import json
 from . import client_live
 
 
-def _read(path, *, key, **params):
+def _read(path, *, key, before_send=None, **params):
     from openai import DefaultHttpxClient
     with DefaultHttpxClient(trust_env=False, follow_redirects=False, timeout=5) as client:
+        if before_send is not None and not before_send():
+            raise ValueError("The original renderer account is no longer approved.")
         reply = client.get("https://api.anam.ai/v1/" + path, params=params,
                            headers={"Authorization":"Bearer " + key})
         reply.raise_for_status()
         return reply.json()
 
 
-def duration(session, *, key):
+def duration(session, *, key, before_send):
     """Cumulative whole seconds for Studio's usage record, never a dollar amount."""
     if not client_live.KEY.fullmatch(session):
         return
-    report = _read("sessions/" + session,key=key)
+    report = _read("sessions/" + session,key=key,before_send=before_send)
     ms = report.get("sessionLengthMs")
     if (report.get("id") == session and report.get("endTime")
             and type(ms) is int and 0 <= ms <= 86400000):

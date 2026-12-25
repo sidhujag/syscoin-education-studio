@@ -35,7 +35,7 @@
 .apps-chooser .apps-result .apps-letter{grid-row:span 2;display:grid;place-items:center;width:34px;height:34px;
  background:#224b3b;color:#92eac0;border-radius:10px;font-size:16px;font-weight:650}
 .apps-chooser .apps-result>*{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.apps-chooser .apps-result strong{font-weight:580}
+.apps-chooser .apps-result strong{font-weight:580;white-space:normal;overflow-wrap:anywhere}
 .apps-chooser .apps-result small{font-size:12px;font-weight:400;white-space:normal;overflow-wrap:anywhere}
 .apps-chooser .apps-browse{border-top:1px solid #345044;border-radius:0;color:#92eac0;margin-top:3px}
 .apps-chooser .apps-shared,.apps-chooser .apps-retry{color:#92eac0}

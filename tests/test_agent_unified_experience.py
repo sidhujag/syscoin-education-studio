@@ -146,6 +146,79 @@ class UnifiedExperience(TestCase):
         self.live.now+=121
         self.assertEqual(self.agent.mailbox.poll(),"observed")
 
+    def test_claimed_mail_sender_is_a_private_source_label_and_search_term(self):
+        from studio import agent_recall,agent_store
+        self.seed_mail()
+        with self.agent.store() as db:
+            items=attention.observations(db,self.agent,["personal_mail"],limit=10)
+            labels={item["body"]["claimed_sender"]:item for item in items}
+            self.assertEqual(set(labels),{mail.CONTACT,"other@different.example"})
+            first=labels[mail.CONTACT]
+            self.assertEqual(first["body"]["direction"],"incoming")
+            self.assertNotIn("reply_allowed",first["body"])
+            self.assertNotIn("origin",first["body"])
+            expected={k:v for k,v in first["body"].items() if k not in ("claimed_sender","direction")}
+            self.assertEqual(first["body_stamp"],agent_store.digest(expected))
+            self.assertEqual(attention.open_observation(db,self.agent,attention.pin_item(first))["body"],first["body"])
+            self.assertEqual([i["id"] for i in attention.observations(db,self.agent,["personal_mail"],query="maintainer")],[first["id"]])
+            selector=dict(query="Spruce",cursor="",open=[])
+            found,pin=agent_recall.capture_page(db,self.agent,selector)
+            self.assertEqual(found["items"][0]["claimed_sender"],mail.CONTACT)
+            # Existing source and view receipts did not include the derived label.
+            old_view=[{k:v for k,v in r.items() if k!="claimed_sender"} for r in found["items"]]
+            self.assertEqual(pin["view"],agent_store.digest([agent_recall._record_stamp(r) for r in old_view]))
+            self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin),found)
+        result=self.agent.history("maintainer")["personal"]["items"]
+        self.assertEqual([(r["id"],r["claimed_sender"]) for r in result],[(first["id"],mail.CONTACT)])
+        self.assertEqual(self.agent.open_observations([first["id"]])["items"][0]["claimed_sender"],mail.CONTACT)
+        self.agent.consume_observations([first["id"]],retain=False)
+        self.assertFalse(self.agent.history("maintainer")["personal"]["items"])
+        with self.agent.store() as db,self.assertRaises(ValueError):
+            agent_recall.restore_page(db,self.agent,selector,pin)
+        self.assertFalse(any(mail.CONTACT in str(p) or "other@different.example" in str(p) for p in self.team.sent))
+
+    def test_unknown_mail_sender_is_not_an_authorized_reply_target(self):
+        self.mail.configure(recipients=[],reply_inbound=True,daily=2)
+        self.live.now+=1
+        self.mail.native=dict(inbox_id=mail.INBOX,message_id="native",thread_id="thread-1",timestamp=self.live.now,
+            labels=["received"],to=[mail.INBOX],subject="Unexpected note",text=EMAIL,**{"from":"Unidentified caller"})
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        item,=self.agent.observations()["items"]
+        self.assertEqual(item["claimed_sender"],"Unknown sender")
+        self.assertEqual(item["direction"],"incoming")
+        self.assertNotIn("reply_allowed",item)
+        self.assertNotIn("origin",item)
+        self.assertFalse(self.mail.sent)
+        self.live.now+=121
+        self.mail.native=dict(self.mail.native,message_id="native-two",thread_id="thread-two",timestamp=self.live.now,
+                              **{"from":"claimed@different.example"})
+        # A syntactically valid From claim without exact provider proof is
+        # useful attribution, never an authorization to send a reply.
+        real=self.mail.provider
+        def provider(host,key,path,**kw):
+            if path.endswith("/messages/native-two"):
+                return self.mail.native
+            return real(host,key,path,**kw)
+        with patch.object(client_agentmail,"_request",side_effect=provider):
+            self.assertEqual(self.agent.mailbox.poll(),"observed")
+        item=next(i for i in self.agent.observations()["items"] if i["claimed_sender"]=="claimed@different.example")
+        self.assertNotIn("reply_allowed",item)
+        self.assertNotIn("origin",item)
+
+    def test_mail_sender_change_invalidates_original_exact_source(self):
+        from studio import agent_recall
+        self.seed_mail(second_message=False)
+        selector=dict(query="maintainer",cursor="",open=[])
+        with self.agent.store() as db:
+            before,pin=agent_recall.capture_page(db,self.agent,selector)
+            ident=before["items"][0]["id"]
+        self.mail.native=dict(self.mail.native,**{"from":"changed@different.example"})
+        self.agent.mailbox.read(purpose=mail.PURPOSE)
+        self.assertFalse(self.agent.open_observations([ident])["items"])
+        self.assertFalse(self.agent.history("maintainer")["personal"]["items"])
+        with self.agent.store() as db,self.assertRaises(ValueError):
+            agent_recall.restore_page(db,self.agent,selector,pin)
+
     def memory_page(self):
         with self.agent.store() as db:
             config=dict(observation_sources=list(attention.SOURCES))

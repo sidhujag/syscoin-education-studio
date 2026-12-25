@@ -265,7 +265,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             if type(at) is not int:
                 continue
             meta=dict(pending=item["pending"],audience=body.get("audience","private"))
-            meta.update({k:body[k] for k in ("speech","timing","direction","delivery") if k in body})
+            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender") if k in body})
             if body.get("superseded"):
                 meta["superseded"]=True
             yield item["id"],item["source"],at,item["source_id"],(line,),meta
@@ -398,7 +398,12 @@ def exact_record(db,ident,agent=None,memo=None):
 def _record_stamp(record):
     # Pending is disposition, direction is a deterministic label of the
     # existing observation source. Neither changes original source evidence.
-    return agent_store.digest({k:v for k,v in record.items() if k not in ("pending","direction")})
+    derived={"pending","direction"}
+    if record.get("source")=="personal_mail":
+        # The current immutable screened source already owns its sender.
+        # Existing exact receipts can retain their earlier view stamp.
+        derived.add("claimed_sender")
+    return agent_store.digest({k:v for k,v in record.items() if k not in derived})
 
 
 def record_pin(db,ident,agent=None,memo=None):
@@ -530,7 +535,7 @@ def _history_binding(db, query, exclude):
     return agent_store.digest([identity,actor,list(seat) if seat else None,mail,query.strip(),exclude])
 
 
-def _cursor(binding,rank,*,version=2):
+def _cursor(binding,rank,*,version=3):
     return f"mem{version}_"+base64.urlsafe_b64encode(agent_store.encode([binding,list(rank)]).encode()).decode().rstrip("=")
 
 
@@ -539,8 +544,8 @@ def _before(binding,cursor,*,legacy=False):
         return None
     try:
         if (type(cursor)is not str or len(cursor)>900
-                or not re.fullmatch(r"mem[12]_[A-Za-z0-9_-]+",cursor)
-                or cursor.startswith("mem1_") and not legacy):
+                or not re.fullmatch(r"mem[123]_[A-Za-z0-9_-]+",cursor)
+                or cursor.startswith(("mem1_","mem2_")) and not legacy):
             raise ValueError
         raw=cursor[5:]
         saved,rank=json.loads(base64.b64decode(raw+"="*(-len(raw)%4),altchars=b"-_",validate=True))
@@ -574,14 +579,15 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
         for key, source, at, order, fields, meta in _sources(db, query, min(128, limit+1), agent,only=only):
             if key == exclude or only is not None and key not in only:
                 continue
-            matched = set().union(*(_terms(field) & terms for field in fields)) if query else set()
+            attribution=_terms(meta.get("claimed_sender","")) & terms if query else set()
+            matched = set().union(attribution,*(_terms(field) & terms for field in fields)) if query else set()
             if query and not matched:
                 continue
             parts = tuple(_snippet(field, terms) for field in fields)
             # Rank only the evidence that actually fits. An indivisible line
             # cannot consume a slot and hide the next readable result.
             if query and parts != fields:
-                matched = set().union(*(_terms(part) & terms for part in parts))
+                matched = set().union(attribution,*(_terms(part) & terms for part in parts))
             if not any(parts) or query and not matched:
                 result["truncated"] = True
                 continue

@@ -91,7 +91,9 @@ The agent may explicitly approve `observation_sources:["personal_mail"]`
 in its existing [standing continuation](agent-decisions.md), optionally
 `observation_wake:true` for new-event attention. Inference is never required
 for a poll or notification. Only approved private attention can inspect
-screened observations. Where the original sender is verified and already
+screened observations. Incoming private history and recall label the screened
+From address as a claimed sender, not a verified identity or permission to
+reply. Unknown senders remain unknown. Where the original sender is verified and already
 within the local contact policy or the approved standing inbound-reply
 policy, a single-source private decision may explicitly
 choose an exact threaded reply or do nothing. The reply sees only that

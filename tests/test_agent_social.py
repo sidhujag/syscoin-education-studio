@@ -699,6 +699,72 @@ class Platform(Checks):
         self.assertEqual(p.measure(key, candidate="222")["state"], "verified")
         self.assertEqual(len(self.requests("/api/v1/statuses")), 1)
 
+    def _prior_and_new_draft(self):
+        p = self.authorize()
+        first = p.draft(TEXT)
+        self.expect(PROFILE, RECEIPT)
+        self.assertEqual(p.submit(first)["state"],"accepted")
+        self.now += 86401
+        p.allow(["post","read"],self.now+100,confirmed=True)
+        second = p.draft("A new synthetic report.")
+        return p,first,second
+
+    def test_duplicate_native_submit_id_keeps_second_receipt_unknown(self):
+        p,first,second = self._prior_and_new_draft()
+        self.expect(PROFILE, RECEIPT)
+        self.assertRaises(ValueError,p.submit,second)
+        self.assertEqual((p.status(first)["state"],p.status(first)["remote"]),("accepted","222"))
+        self.assertEqual((p.status(second)["state"],p.status(second)["remote"]),("unknown",None))
+        self.assertEqual(self.open().submit(second)["state"],"unknown")
+        self.assertEqual(len(self.requests("/api/v1/statuses")),2)
+        with self.agent.store() as db:
+            self.assertEqual(sorted(r[0] for r in db.execute("SELECT state FROM org_cost_usage")),
+                             ["completed","unknown"])
+
+    def test_duplicate_native_id_cannot_reconcile_unknown_draft(self):
+        from datetime import datetime,timezone
+        p,first,second = self._prior_and_new_draft()
+        self.expect(PROFILE, TimeoutError())
+        self.assertRaises(ValueError,p.submit,second)
+        post = dict(PUBLIC,created_at=datetime.fromtimestamp(self.now,timezone.utc).isoformat())
+        source = dict(SOURCE,text=p.status(second)["text"])
+        # Even a contradictory provider read matching the second copy cannot
+        # move an ID already assigned to the first operation.
+        self.expect(PROFILE,post,source)
+        reads = self.client.request.call_count
+        self.assertRaises(ValueError,p.measure,second,candidate="222")
+        self.assertEqual(self.client.request.call_count,reads)
+        self.assertEqual((p.status(first)["state"],p.status(first)["remote"]),("accepted","222"))
+        self.assertEqual((p.status(second)["state"],p.status(second)["remote"]),("unknown",None))
+        self.expect(PROFILE,dict(post,id="223"),dict(source,id="223"))
+        self.assertEqual(self.open().measure(second,candidate="223")["state"],"verified")
+        self.assertEqual(p.status(second)["remote"],"223")
+        self.assertEqual(p.status(first)["remote"],"222")
+        self.assertEqual(len(self.requests("/api/v1/statuses")),2)
+
+    def test_native_readback_conflict_after_read_stays_unknown(self):
+        from datetime import datetime,timezone
+        p = self.authorize()
+        original = p.draft(TEXT)
+        other = p.draft("An earlier separate draft.")
+        self.expect(PROFILE,TimeoutError())
+        self.assertRaises(ValueError,p.submit,original)
+        post = dict(PUBLIC,created_at=datetime.fromtimestamp(self.now,timezone.utc).isoformat())
+        self.expect(PROFILE,post,SOURCE)
+        actual = feeds.Mastodon.read
+        def competing_receipt(driver,key,guard):
+            result=actual(driver,key,guard)
+            # Simulate a delayed native receipt from another local operation
+            # arriving after this read, before its transaction commits.
+            with self.agent.store(write=True) as db:
+                db.execute("UPDATE personal_post SET state='accepted',remote=? WHERE digest=?",(key,other))
+            return result
+        with patch.object(feeds.Mastodon,"read",side_effect=competing_receipt,autospec=True):
+            self.assertRaises(ValueError,p.measure,original,candidate="222")
+        self.assertEqual((p.status(original)["state"],p.status(original)["remote"]),("unknown",None))
+        self.assertEqual((p.status(other)["state"],p.status(other)["remote"]),("accepted","222"))
+        self.assertEqual(len(self.requests("/api/v1/statuses")),1)
+
     def test_no_implicit_media_scope(self):
         p = self.authorize()
         self.assertRaises(ValueError, p.allow, ["media"],self.now+200,confirmed=True)

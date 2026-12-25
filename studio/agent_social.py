@@ -81,6 +81,13 @@ def _job(db, key):
     return dict(row)
 
 
+def _unique_remote(db, key, remote):
+    """Native status identity belongs to one personal operation, not a new draft."""
+    _require(not db.execute("SELECT 1 FROM personal_post WHERE digest!=? AND remote=? LIMIT 1",
+                            (key,remote)).fetchone(),
+             "The native status already belongs to another personal draft.")
+
+
 def _target(agent, profile):
     return [agent.identity, profile.get("host", "folder"), profile["uid"]]
 
@@ -460,8 +467,13 @@ class Personal:
             options = {"description":data["description"]} if data["sha256"] and not p.get("host") else {}
             remote = driver.submit(data["text"], data["parent"], row["media"], key, guard, **options)
             with self.agent.store(write=True) as db:
-                db.execute("""UPDATE personal_post SET state='accepted',remote=?
-                              WHERE digest=? AND state='unknown'""", (remote,key))
+                # A repeated native ID is an uncertain result, not completion
+                # of a second operation. Keep both the prior receipt and this
+                # draft's original unknown dispatch; don't retry its POST.
+                _unique_remote(db,key,remote)
+                _require(db.execute("""UPDATE personal_post SET state='accepted',remote=?
+                              WHERE digest=? AND state='unknown'""", (remote,key)).rowcount,
+                         "Recheck the original submission.")
                 self._cost(db, key, "completed")
 
         self._session(p, guard, send)
@@ -471,12 +483,13 @@ class Personal:
         """Only read. Unknown sends require the exact native status ID, never another POST."""
         with self.agent.store() as db:
             p, row = _profile(db), _job(db, key)
-        if row["state"] == "unknown":
-            remote = feeds._id(candidate or ("" if p.get("host") else feeds.file_id(key)))
-        else:
-            _require(row["state"] in ("accepted", "verified") and candidate is None,
-                     "Obtain a native submission receipt first.")
-            remote = row["remote"]
+            if row["state"] == "unknown":
+                remote = feeds._id(candidate or ("" if p.get("host") else feeds.file_id(key)))
+            else:
+                _require(row["state"] in ("accepted", "verified") and candidate is None,
+                         "Obtain a native submission receipt first.")
+                remote = row["remote"]
+            _unique_remote(db,key,remote)
         guard = lambda: self._guard(p, "read")
         result = self._session(p, guard, lambda driver: driver.read(remote, guard))
         _require(not p.get("host") and remote == feeds.file_id(key) or
@@ -488,6 +501,8 @@ class Personal:
         with self.agent.store(write=True) as db:
             _require(_job(db, key) == row and _person(db) == p["epoch"] and _profile(db) == p,
                      "Recheck the current account and publication.")
+            # Another receipt may settle while this read is in flight.
+            _unique_remote(db,key,remote)
             db.execute("""UPDATE personal_post SET state='verified',observed=?,remote=?,counters=?,closure=?
                           WHERE digest=?""", (self.now(),remote,store.encode(result["counters"]),receipt,key))
             self._cost(db, key, "completed")

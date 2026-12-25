@@ -107,6 +107,32 @@ class Recovery:
         self.assertEqual(s.use(), {"state": "held"})
 
 
+    def _lost_receipt_after_pause_or_cancel(self, kind):
+        s=self.s
+        s.lose=True
+        self.assertEqual(s.use()["state"],"waiting")
+        self.assertFalse(managed.status(self.agent,"sample")["session"])
+
+        def change_then_client(**kw):
+            self._change(kind)
+            return s.client(**kw)
+
+        s.api.side_effect=change_then_client
+        self.assertEqual(s.settle(),"failed")
+        self.assertEqual([(verb,path) for verb,path,_ in s.wire],[("POST",""),("GET","")])
+        self.assertEqual(s.window(),(1,30000,0))
+        self.assertEqual(s.use(),{"state":"held"})
+        self.assertEqual(len(s.records),1)
+        with self.agent.store() as db:
+            row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
+            self.assertEqual(row["text"],"")
+
+    def test_paused_lost_creation_can_list_only_original_receipt(self):
+        self._lost_receipt_after_pause_or_cancel("pause")
+
+    def test_cancelled_lost_creation_can_list_only_original_receipt(self):
+        self._lost_receipt_after_pause_or_cancel("cancel")
+
     def _change(self, kind):
         s = self.s
         if kind=="revoke":

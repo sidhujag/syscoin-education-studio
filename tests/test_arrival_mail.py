@@ -244,7 +244,16 @@ class Mail(TestCase):
         with store.database(self.path) as db:
             self.assertFalse(store.member(db, self.actor, active=False)["active"])
             self.assertIn(self.actor, server.external(db))
+            self.assertEqual(server.external(db,[self.actor,"engineering","unknown"]),{self.actor})
+            self.assertEqual(server.external(db,["engineering"]),set())
+            self.assertTrue(server.any_external(db))
             self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active").fetchone()[0], 42)
+        # An archived-only independent member still determines the historic
+        # shared-work display, even though current roster cards are hosted.
+        from studio import cloud_view
+        snapshot=cloud_view.snapshot(self.swarm,self.now,owner=True)
+        self.assertIn("shared_work",snapshot)
+        self.assertFalse(any(m.get("independent") for m in snapshot["members"]))
 
     def test_withdrawal_after_last_read_and_after_delivery(self):
         event = self.owner()

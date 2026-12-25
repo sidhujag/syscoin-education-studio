@@ -358,6 +358,10 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
              e.type==="touchmove"&&e.touches.length!==1||
              e.type==="keydown"&&(e.target!==prior||!Object.hasOwn(keys,e.key)))return;
           capture(e.target);
+          // Native keyboard default scrolling starts after keydown. Reconcile
+          // any earlier movement before assigning the new key its own intent;
+          // wheel and touch may already have moved in the compositor.
+          if(e.type==="keydown")for(const el of positions.keys())remember(el);
           intent={at:performance.now(),touch:e.type==="touchmove",x:Math.sign(e.deltaX||0),
             y:Math.sign(e.deltaY||0)||keys[e.key]};
           for(const el of positions.keys())remember(el);

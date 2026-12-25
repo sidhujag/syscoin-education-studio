@@ -169,7 +169,7 @@ def approved(db, service, visits, *, exporting=False):
     if not visits:
         return {}
     from . import org_arrival_mail, org_voice_access
-    independent = visits.keys() & org_arrival_mail.external(db)
+    independent = org_arrival_mail.external(db,visits)
     recheck = visits.keys() if exporting else independent
     if not recheck:
         return visits

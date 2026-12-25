@@ -327,6 +327,11 @@
 .ap-inline{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--ap-line);padding-top:12px}
 .ap-inline .ap-form{grid-template-columns:minmax(0,1fr);gap:10px}
 .ap-inline .ap-field{min-width:0}
+/* Keep the local draft warning within the focused Cancel's reading window.
+   This only affects an open inline editor with a nonempty status next to it. */
+.ap-card>.ap-choices+.ap-inline:has(+[role=status]:not(:empty))>.ap-btn.ap-link{
+  scroll-margin-block-end:min(5em,70dvh)
+}
 .ap-card .ap-foot:has([aria-expanded]){flex-wrap:wrap;gap:6px}
 :is(#participant-home,.ap-card) .ap-btn.ap-open{
   flex:none;white-space:nowrap;color:var(--ap-accent);background:#1b382c;border-color:#3c6956;

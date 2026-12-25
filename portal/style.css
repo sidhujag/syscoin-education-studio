@@ -90,6 +90,10 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
  :is(#participant-home,.ap-panel) .ap-btn.ap-segment[aria-pressed=true],
  #knowledge-filters button[aria-pressed=true],
  .shelf-tabs .shelf-tab[aria-selected=true]{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
+ /* The draft fields suppress their own outline; system colors remove the
+    ordinary composer border change. Mark only the focused text field. */
+ #send:has(#draft:focus-visible),
+ #participant-home .ph-box:has(textarea:focus-visible){outline:2px solid Highlight;outline-offset:-2px}
 }
 #directory #filters{margin:8px 0 10px}
 #directory .directory-results{margin:0 0 8px}

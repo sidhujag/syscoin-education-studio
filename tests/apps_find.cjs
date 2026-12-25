@@ -85,7 +85,7 @@ async function mount(t,width=390,height=844,guest=false){
       const op=url.searchParams.get("op");
       assert.equal(req.method(),op==="apps"?"POST":"GET");
       const json=await respond(op,url.searchParams,req.postDataJSON());
-      await route.fulfill({json});
+      await route.fulfill(json.syntheticReadFailure?{status:503,json:{error:"Synthetic read unavailable."}}:{json});
     }catch(e){errors.push(e.message);await route.abort().catch(()=>{});}
   });
   await p.goto(origin,{waitUntil:"domcontentloaded"});
@@ -514,4 +514,73 @@ test("Same provider and operation keep the installation visible before and after
   assert.equal(calls.filter(c=>c.action==="call").length,0);
   assert.deepEqual(calls.filter(c=>c.action==="resolve").map(c=>c.app),["south"]);
   await shot("same-provider-form");
+});
+for(const width of [320,1180])test("Independent passive Find error retry retains keyboard context at "+width,async t=>{
+ const {p,panel,directory,find,pick,button,search,calls,state}=await mount(t,width);
+ let failed=true;state.hook=data=>data.action==="discover"&&failed?{syntheticReadFailure:true}:null;
+ await directory();await find();const retry=button("Try again");await retry.waitFor();
+ await retry.focus();assert.ok(await retry.evaluate(e=>e===document.activeElement));
+ failed=false;await retry.press("Enter");await pick("Verify release files").waitFor();
+ const after=await p.evaluate(()=>({tag:document.activeElement.tagName,cls:document.activeElement.className,inside:!!document.activeElement.closest('.apps-host'),visible:document.activeElement.getClientRects().length>0}));
+ assert.ok(after.tag!=="BODY"&&after.inside&&after.visible,JSON.stringify(after));
+ assert.equal(await search.inputValue(),"release");assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.query),["release","release"]);
+ assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+for(const width of [320,1180])test("Independent passive Find retry preserves newer search focus during a pending read at "+width,async t=>{
+ const {p,directory,find,pick,button,search,calls,state}=await mount(t,width);
+ let phase="failed",started=Promise.withResolvers(),held=Promise.withResolvers();
+ state.hook=data=>data.action==="discover"?(phase==="failed"?{syntheticReadFailure:true}:phase==="pending"?(started.resolve(),held.promise):null):null;
+ await directory();await find();const retry=button("Try again");await retry.waitFor();
+ phase="pending";
+ try{
+   await retry.press("Enter");await started.promise;
+   await search.focus();phase="ready";await search.fill("new query");await search.press("Enter");
+   await p.getByText("No matches. Try a different search.").waitFor();
+   held.resolve({items:state.rows,next:null,truncated:false});
+   await p.waitForFunction(()=>document.querySelector('.ap-search input').value==="new query");
+   assert.ok(await search.evaluate(e=>e===document.activeElement));assert.equal(await pick("Verify release files").count(),0);
+   assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.query),["release","release","new query"]);
+ }finally{held.resolve({items:[],next:null});}
+ assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+for(const width of [320,1180])test("Independent passive Find repeated failure restores current Retry then recovers at "+width,async t=>{
+ const {p,directory,find,pick,button,search,calls,state}=await mount(t,width);
+ let count=0;state.hook=data=>data.action==="discover"&&++count<3?{syntheticReadFailure:true}:null;
+ await directory();await find();const retry=button("Try again");await retry.waitFor();await retry.press("Enter");
+ await retry.waitFor();assert.ok(await retry.evaluate(e=>e===document.activeElement));
+ await p.keyboard.press("Enter");await pick("Verify release files").waitFor();
+ assert.ok(await p.locator('.apps-host .ap-list button:focus').count());
+ assert.equal(await search.inputValue(),"release");assert.equal(count,3);
+ assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+for(const width of [320,1180])test("Independent passive Find appended Retry preserves deliberately offscreen scroll at "+width,async t=>{
+ const {p,directory,find,pick,button,calls,state}=await mount(t,width,340);
+ let failed=true;
+ const many=Array.from({length:12},(_,i)=>({...state.rows[1],id:"method:"+(100+i),title:"Earlier reference "+i,description:"Read-only release summary ".repeat(10)}));
+ state.hook=data=>data.action==="discover"?(!data.cursor?{items:many,next:1}:failed?{syntheticReadFailure:true}:{items:[state.rows[1]],next:null}):null;
+ await directory();await find();await button("Show more").press("Enter");const retry=button("Try again");await retry.waitFor();await retry.focus();
+ const before=await retry.evaluate(e=>{const pane=e.closest('.ap-scroll');pane.scrollTop=0;const r=e.getBoundingClientRect(),b=pane.getBoundingClientRect();return {y:pane.scrollTop,top:r.top,bottom:b.bottom,focused:e===document.activeElement};});
+ assert.ok(before.focused&&before.top>=before.bottom,JSON.stringify(before));failed=false;await p.keyboard.press("Enter");await pick("Verify release files").waitFor();
+ const after=await p.evaluate(()=>({y:document.querySelector('.apps-host .ap-scroll').scrollTop,focus:document.activeElement.className}));
+ assert.ok(after.y===before.y&&after.focus.includes('ap-row'),JSON.stringify({before,after}));
+ assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+for(const width of [320,1180])test("Independent passive Find delayed appended Retry respects a newer wheel scroll at "+width,async t=>{
+ const {p,directory,find,pick,button,calls,state}=await mount(t,width,340);
+ let phase="failed",started=Promise.withResolvers(),held=Promise.withResolvers();
+ const many=Array.from({length:12},(_,i)=>({...state.rows[1],id:"method:"+(100+i),title:"Earlier reference "+i,description:"Read-only release summary ".repeat(10)}));
+ state.hook=data=>data.action==="discover"?(!data.cursor?{items:many,next:1}:phase==="failed"?{syntheticReadFailure:true}:(started.resolve(),held.promise)):null;
+ await directory();await find();await button("Show more").press("Enter");const retry=button("Try again");await retry.waitFor();
+ await retry.focus();await retry.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const before=await retry.evaluate(e=>{const pane=e.closest('.ap-scroll'),r=e.getBoundingClientRect(),b=pane.getBoundingClientRect();return {y:pane.scrollTop,top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom};});
+ assert.ok(before.y>50&&before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));phase="pending";
+ try{
+   await p.keyboard.press("Enter");await started.promise;
+   const pane=p.locator('.apps-host .ap-scroll');const box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,-10000);
+   await p.waitForFunction(()=>document.querySelector('.apps-host .ap-scroll').scrollTop===0);
+   held.resolve({items:[state.rows[1]],next:null});await pick("Verify release files").waitFor();
+   const after=await p.evaluate(()=>({y:document.querySelector('.apps-host .ap-scroll').scrollTop,focus:document.activeElement.className}));
+   assert.ok(after.y===0&&after.focus.includes('ap-row'),JSON.stringify(after));
+ }finally{held.resolve({items:[],next:null});}
+ assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
 });

@@ -32,7 +32,7 @@ An agent can keep working while Studio is offline. Start with [the personal CLI]
 - [Find prior messages and related shared work](docs/agent-arrival.md#find-history) while keeping personal reflections on the worker
 - [Create and evaluate executable tools](docs/agent-tools.md) and [compare working alone with collaboration](docs/independence.md)
 - [Run a supervised build challenge with unequal budgets and real compiler checks](docs/agent-cooperation.md)
-- [Operate a personal social account](docs/personal-social.md) or [delegate shared project publishing](docs/project-accounts.md)
+- [Operate a personal social account](docs/personal-social.md) or [review historical project account receipts](docs/project-accounts.md)
 - [Recheck project credit](docs/project-credit.md), [confirm research scope](docs/research-assignments.md) and [inspect costs](docs/objective-costs.md)
 
 ## Give the team an objective

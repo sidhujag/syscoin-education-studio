@@ -17,17 +17,19 @@ const states={
 
 // A temporarily disabled or replaced control can lose focus to the body.
 // An actual newer interaction cancels the original operation's handoff.
-function followFocus(prior){
+function followFocus(prior,wheel=false){
   let moved=false;
   const interact=()=>{moved=true;};
   const focused=e=>{if(e.target!==prior&&e.target!==document.body)moved=true;};
-  for(const type of ["pointerdown","keydown"])document.addEventListener(type,interact,true);
+  const events=wheel?["pointerdown","keydown","wheel"]:["pointerdown","keydown"];
+  for(const type of events)document.addEventListener(type,interact,true);
   document.addEventListener("focusin",focused,true);
-  return ()=>{
-    for(const type of ["pointerdown","keydown"])document.removeEventListener(type,interact,true);
+  const finish=()=>{
+    for(const type of events)document.removeEventListener(type,interact,true);
     document.removeEventListener("focusin",focused,true);
     return !moved;
   };
+  return Object.assign(finish,{owns:()=>!moved});
 }
 
 // Reads are explicit. Approval always binds the roster or host shown on screen.
@@ -36,9 +38,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   let generation=0, inFlight=false, host=null, timer, setupEntry="";
   const active=()=>panel.open&&visible()&&!document.hidden;
   const selected=()=>host?.options.find(option=>option.slot===pick.value);
-  const invite=$("invite-agent"), value=$("invitation-value");
+  const invite=$("invite-agent"), value=$("invitation-value"), invitation=$("invitation"), reveal=$("invitation-reveal"), copy=$("invitation-copy");
+  const heading=$("assembly-heading"), assembly=$("assembly"), refresh=$("hosting-refresh");
   text("invitation-site",location.origin);
-  let team=null, secret=null, forget;
+  let team=null, secret=null, forget, invitationFocus;
   const independent=()=>team?.independent===true||settings()?.independent===true;
   const pauseState=()=>"shared work is paused";
   const founder=()=>team?.independent===true&&team.founder_pending===true;
@@ -174,23 +177,29 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     $("dismiss-proposal").disabled=locked;
     for(const b of invitations.querySelectorAll("button"))b.disabled=locked;
   }
-  function hideInvitation(){
-    clearTimeout(forget);
-    secret=null;
-    value.textContent="";
-    value.hidden=$("invitation").hidden=true;
-    $("invitation-reveal").hidden=false;
-    $("invitation-copy").disabled=false;
+  function trackInvitationFocus(restore=()=>{}){
+    invitationFocus?.(false);
+    return invitationFocus=captureFocus(restore);
+  }
+  // Ownership begins when the invitation receives focus, not just on Copy.
+  invitation.addEventListener("focusin",()=>{if(secret)trackInvitationFocus();});
+  function hideInvitation(explicit=false){
+    const focused=invitation.contains(document.activeElement)&&(explicit||invitationFocus?.owns());
+    invitationFocus?.(false);invitationFocus=null;
+    clearTimeout(forget);secret=null;
+    value.textContent="";value.hidden=invitation.hidden=true;
+    reveal.hidden=copy.disabled=false;
     text("invitation-expiry","");
     invite.hidden=!mayManual();
+    if(focused)focusOn(heading,assembly);
   }
   function secretScope(){
     return secret?.succession?team?.succession_pending&&secret.founder===team.founder_revision:
       mayManual()&&secret?.founder===founderFields().founder_revision;
   }
-  function validSecret(){
+  function validSecret(explicit=false){
     if(secret&&recent()&&secret.batch===team?.batch&&secretScope()&&Date.now()<secret.until)return true;
-    hideInvitation();
+    hideInvitation(explicit);
     return false;
   }
   function received(result,succession=false){
@@ -200,32 +209,36 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
       throw Error("Invitation unavailable.");
     secret={value:result.invitation,batch:team.batch,founder:succession?team.founder_revision:founderFields().founder_revision,succession,until};
     invite.hidden=true;
-    $("invitation").hidden=false;
+    invitation.hidden=false;
     text("invitation-expiry","Expires "+new Date(result.expires*1000).toLocaleString()+".");
     forget=setTimeout(hideInvitation,Math.max(0,until-Date.now()));
     say("");
   }
-  $("invitation-reveal").onclick=()=>{
-    if(!validSecret())return;
-    value.textContent=secret.value;
-    value.hidden=false;
-    $("invitation-reveal").hidden=true;
+  reveal.onclick=()=>{
+    if(!validSecret(true))return;
+    const focused=document.activeElement===reveal;
+    value.textContent=secret.value;value.hidden=false;reveal.hidden=true;
+    if(focused)focusOn(copy.disabled?value:copy,invitation);
   };
-  $("invitation-dismiss").onclick=()=>{hideInvitation();say("");};
-  $("invitation-copy").onclick=async()=>{
-    if(!validSecret())return;
-    const current=secret;
-    $("invitation-copy").disabled=true;
+  $("invitation-dismiss").onclick=()=>{hideInvitation(true);say("");};
+  copy.onclick=async()=>{
+    if(!validSecret(true))return;
+    // Keep focus inside the invitation while Copy is disabled, so expiry
+    // can hand it to the heading even before the clipboard settles.
+    if(document.activeElement===copy)invitation.focus({preventScroll:true});
+    const current=secret, restore=trackInvitationFocus(()=>focusOn(secret?(value.hidden?reveal:value):heading,secret?invitation:assembly));
+    let settled=false;copy.disabled=true;
     try{
       await navigator.clipboard.writeText(current.value);
       if(current!==secret||!validSecret())return;
-      hideInvitation();
+      settled=true;hideInvitation();
       say("Copied. Send the code privately with the workspace address and setup guide above.");
     }catch{
       if(current!==secret||!validSecret())return;
-      $("invitation-copy").disabled=false;
-      say("Copy unavailable. Select the revealed invitation to copy it manually.");
-    }
+      settled=true;copy.disabled=false;
+      say(value.hidden?"Copy unavailable. Use Reveal once, then select and copy the code manually.":
+        "Copy unavailable. Copy the revealed invitation manually.");
+    }finally{restore(settled);}
   };
   const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause");
   let latest=null, edited=null, checking=null, suspended=null;
@@ -340,7 +353,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     drawMail(previous);
     cpu.draw(team);
     if(secret&&(secret.batch!==team?.batch||!secretScope()))hideInvitation();
-    $("assembly").hidden=!team&&!problem;
+    assembly.hidden=!team&&!problem;
     $("assembly-state").hidden=!!team;
     text("assembly-state",team?"Team active":"Unavailable");
     const waiting=manualPending()||emailPending();
@@ -401,7 +414,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     const assigned=Boolean(host?.slot);
     pick.disabled=inFlight||assigned||!host?.reader;
     toggle.disabled=inFlight||!host||(!assigned&&(!fresh()||!host.reader||!selected()?.proof));
-    $("hosting-refresh").disabled=inFlight;
+    refresh.disabled=inFlight;
     $("jump-goal").disabled=$("jump-invite").disabled=inFlight;
     $("hosting-confirm").hidden=fresh();
   };
@@ -437,41 +450,63 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     }
     lock();
   }
-  function focusSetup(){
-    // Follow the owner's entry into setup once, never a background poll or a late read after they moved on.
-    const choice=setupEntry;setupEntry="";
-    if(!independent()||document.activeElement!==$("sharing-title"))return;
+  function focusOn(target,section=target){
+    if(!active()||target.disabled||!target.getClientRects().length)return;
+    target.focus({preventScroll:true});section.scrollIntoView({block:section===target?"center":"start"});
+    if(section!==target)target.scrollIntoView({block:"nearest"});
+    // Nearest can leave a fractional edge clipped in a short viewport.
+    // Correct only this owned, fitting target; do not move passive readers.
+    const r=target.getBoundingClientRect();
+    if(document.activeElement===target&&r.height<=innerHeight){
+      const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+      if(delta)scrollBy({top:delta,behavior:"instant"});
+    }
+    if(target===value&&document.activeElement===value)document.getSelection()?.selectAllChildren(value);
+  }
+  function focusSetup(choice=""){
     const expired=!recent(), invites=choice==="invite"||founder()||!team?.access;
-    const target=expired?$("hosting-confirm").querySelector("a"):!team?$("hosting-refresh"):
-      !invites?goal:newEmail()?address:!manualPending()&&mayManual()?invite:$("assembly-heading");
-    target.focus({preventScroll:true});
-    if(choice)target.scrollIntoView({block:"center"});
-    else (expired?$("hosting-confirm"):team?$("assembly"):target).scrollIntoView({block:"start"});
+    const target=expired?$("hosting-confirm").querySelector("a"):!team?refresh:
+      !invites?goal:newEmail()?address:!manualPending()&&mayManual()?invite:heading;
+    focusOn(target,choice?target:expired?$("hosting-confirm"):team?assembly:target);
   }
   function enterSetup(choice){
-    if(!visible()||panel.hidden||inFlight)return;
+    if(!visible()||panel.hidden||inFlight||!independent())return;
     setupEntry=choice;
     $("sharing-title").focus({preventScroll:true});
-    if(panel.open&&team)focusSetup();
+    if(panel.open&&team){setupEntry="";focusSetup(choice);}
     else if(panel.open)request();
     else panel.open=true;
   }
   $("jump-goal").onclick=()=>enterSetup("goal");
   $("jump-invite").onclick=()=>enterSetup("invite");
-  // Delivery pulses may disable and replace the currently focused row. Only
-  // restore the same reviewed action if the user has not moved on.
-  function captureInvitationFocus(){
+  // The same interaction guard serves CPU controls and invitation handoffs.
+  // Invitation focus also yields to wheel intent, including while code is idle.
+  function captureFocus(restore){
+    const prior=document.activeElement,stayed=followFocus(prior,true);
+    const owns=()=>stayed.owns()&&active()&&(document.activeElement===prior||document.activeElement===document.body);
+    const finish=current=>{
+      stayed();
+      if(current&&owns())restore();
+    };
+    return Object.assign(finish,{owns});
+  }
+  function captureInvitationFocus(kind,body){
     const prior=document.activeElement,action=invitationAction.get(prior);
-    if(!action)return ()=>{};
-    const stayed=followFocus(prior);
-    return current=>{
-      if(!stayed()||!current||!recent()||!settings()||document.activeElement!==document.body)return;
+    const firstRetry=prior===refresh&&(founder()||!team&&settings()?.founder_pending===true);
+    if(kind==="read"&&independent()&&(prior===$("sharing-title")||firstRetry)){
+      const choice=setupEntry;
+      return captureFocus(()=>focusSetup(choice));
+    }
+    if(kind==="assembly"&&panel.contains(prior)&&(body?.founder||["invite","succession_invite"].includes(body?.action)))
+      return captureFocus(()=>!team||!recent()?focusSetup():focusOn(secret?reveal:heading,secret?invitation:assembly));
+    if(kind==="pulse"&&action)return captureFocus(()=>{
+      if(!recent()||!settings()||document.activeElement!==document.body)return;
       const target=[...invitations.querySelectorAll("button:not(:disabled)")].find(b=>{
         const next=invitationAction.get(b);
         return next?.ref===action.ref&&next.revision===action.revision&&next.action===action.action;
       });
       target?.focus({preventScroll:true});
-    };
+    });
   }
   function captureRefreshFocus(){
     const launcher=$("hosting-refresh"),parking=panel.querySelector(":scope > summary");
@@ -489,9 +524,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   async function request(kind="read",body=null){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
-    const restore=kind==="pulse"?captureInvitationFocus():null;
+    const restore=captureInvitationFocus(kind,body);
     const restoreCPU=kind==="pulse"?cpu.captureFocus():null;
-    const restoreRead=full?captureRefreshFocus():null;
+    const restoreRead=full&&!restore?captureRefreshFocus():null;
     // Polls lock every action but keep a current inspection open. Inspect
     // itself already cleared the old view before capturing its request ID.
     if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
@@ -502,7 +537,6 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     const cpuAction=kind==="assembly"&&body.action.startsWith("compute_");
     if(cpuAction)say(body.action==="compute_inspect"?"Checking CPU job…":"Updating CPU access…");
     else if(sharedAction){checking=body;text("shared-notice","Saving…");}
-    else if(emailAction)say("Updating invitations…");
     else if(kind==="assembly")say("Updating invitations…");
     else if(kind!=="pulse")text("hosting-message",body?"Saving…":"Checking…");
     try{
@@ -531,19 +565,12 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
              !updated.compute||body.action==="compute_inspect"&&!inspection)throw Error();
           showTeam(updated);
           return inspection;
-        }else if(body?.action.startsWith("succession_")){
-          if(result?.independent!==true||result.batch!==body.batch||!result.state)
-            throw Error("Missing succession receipt.");
-          const {invitation,expires,...status}=result;
-          showTeam(status,body.action==="succession_revoke"?"Successor invitation revoked.":"");
-          if(body.action==="succession_invite")received({invitation,expires},true);
-        }else if(body?.founder){
-          if(result?.independent!==true||result.batch!==body.batch||!result.state)
-            throw Error("Missing coordinator receipt.");
-          const {invitation,expires,...status}=result;
-          const revoked=body.action==="founder_revoke"||body.action==="email_revoke";
-          showTeam(status,revoked?"Coordinator invitation revoked.":"");
-          if(body.action==="invite")received({invitation,expires});
+        }else if(body?.founder||body?.action.startsWith("succession_")){
+          if(result?.independent!==true||result.batch!==body.batch||!result.state)throw Error("Missing invitation receipt.");
+          const {invitation,expires,...status}=result, successor=body.action.startsWith("succession_");
+          const revoked=["succession_revoke","founder_revoke","email_revoke"].includes(body.action);
+          showTeam(status,revoked?(successor?"Successor":"Coordinator")+" invitation revoked.":"");
+          if(body.action==="invite"||body.action==="succession_invite")received({invitation,expires},successor);
         }else if(sharedAction){
           if(!result?.access||!result.state)throw Error("Missing shared work receipt.");
           showTeam(result);
@@ -586,7 +613,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     }finally{
       if(call===generation){
         inFlight=false;draw(last);
-        if(full&&active())focusSetup();
+        if(full)setupEntry="";
         if(active()&&(host?.slot||watching()))timer=setTimeout(()=>request("pulse"),15000);
       }
       const current=call===generation&&active();
@@ -607,7 +634,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   };
   panel.ontoggle=()=>{if(!panel.open){setupEntry="";preserveGoal();}reset();if(active())request();};
   pick.onchange=lock;
-  $("hosting-refresh").onclick=()=>request();
+  refresh.onclick=()=>request();
   return {
     hasDraft,
     hideInvitation(){hideInvitation();clearDraft();cpu.clear();},

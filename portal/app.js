@@ -942,6 +942,7 @@ function waitForSettings(){
   text("calendar-health","Meet connector status unavailable.");
   $("heartbeat").textContent="Checking Studio service…";
   $("worker-warning").hidden=true;
+  $("media-usage").hidden=true;text("media-usage","");
 }
 function invitationStatus(check){
   if(!check)return "Invitation checks are not configured.";

@@ -1482,6 +1482,28 @@ test("A failed Settings refresh removes stale service status until a new read",a
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Studio services · failed read clears previous attachment usage at "+width,async t=>{
+  const {p,open,config,handlers,posts}=await portal(t,{width});
+  config.media={bytes:2*1048576,limit:10*1048576};
+  await open("/#settings");
+  await p.waitForSelector("#media-usage:visible");
+  assert.equal(await p.textContent("#media-usage"),"Chat attachments · 2.0 of 10 MiB");
+  await p.focus("#prefs");
+  handlers.settings=()=>({status:503,error:"Unavailable"});
+  await p.clock.fastForward(5100);
+  await p.waitForFunction(()=>!document.querySelector("#settings").dataset.ready);
+  assert.ok(await p.isHidden("#media-usage"),"prior usage is not presented as current after a failed read");
+  config.media={bytes:3*1048576,limit:10*1048576};
+  handlers.settings=()=>config;
+  await p.clock.fastForward(5100);
+  await p.waitForSelector('#settings[data-ready="true"]');
+  assert.equal(await p.textContent("#media-usage"),"Chat attachments · 3.0 of 10 MiB");
+  assert.ok(await p.isVisible("#media-usage"));
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"prefs");
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+
 test("The same account losing the owner role closes private coordination Settings",async t=>{
   const {p,open,user,posts,reads}=await portal(t);
   await open("/#settings");
@@ -1813,6 +1835,48 @@ for(const width of [320,1180])test("Workspace navigation · page title and keybo
   await p.goto(new URL("/#engineering",p.url()).href);await p.waitForSelector("#job-list button");
   assert.equal(await p.title(),"Review · Syscoin Studio");
   assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])test("Pass16 diagnostic · historical archive projection retains row identity at "+width,async t=>{
+ const {p,open,data,job,requests,posts}=await engineering(t,{width});
+ Object.assign(job,{current:false,historical:true,reviewable:false});
+ data.jobs=Array.from({length:25},(_,i)=>({...job,id:12+i,title:"Earlier record "+i}));
+ await open("/#engineering");
+ const rows=p.locator("#job-list button");await rows.first().waitFor();assert.equal(await rows.count(),25);
+ await rows.first().focus();const original=await rows.first().elementHandle();
+ await p.evaluate(()=>{window.archiveRemoved=0;new MutationObserver(records=>{for(const record of records)archiveRemoved+=record.removedNodes.length;}).observe(document.getElementById("job-list"),{childList:true});});
+ const poll=async()=>{const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="engineering");await p.clock.fastForward(5500);await (await response).finished();await p.waitForTimeout(75);};
+ await poll();
+ const first=await p.evaluate(()=>archiveRemoved);assert.equal(first,0);
+ const count=requests.length;
+ // A field only displayed in the read-only detail changes; list labels and identity remain exact.
+ data.jobs[24].detail="Updated historical note";
+ await poll();
+ const after=await p.evaluate(()=>archiveRemoved);
+ const retained=await original.evaluate(el=>el.isConnected&&document.activeElement===el);
+ console.log(JSON.stringify({width,rows:25,unchangedRemoved:first,unrelatedDetailRemoved:after,retained,readDelta:requests.length-count}));
+ assert.deepEqual(posts,[]);assert.equal(requests.length,count+1);
+ assert.equal(after,0);assert.ok(retained);
+});
+
+for(const width of [320,1180])test("Pass16 diagnostic · historical archive visible change and identity refresh at "+width,async t=>{
+ const {p,open,data,job,extra,requests,posts}=await engineering(t,{width});
+ Object.assign(job,{current:false,historical:true,reviewable:false});
+ await open("/#engineering");
+ const row=p.locator("#job-list button");await row.waitFor();
+ const before=await row.elementHandle();
+ const poll=async()=>{const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="engineering");await p.clock.fastForward(5500);await (await response).finished();await p.waitForTimeout(75);};
+ job.title="Updated historical title";await poll();
+ assert.match(await row.textContent(),/Updated historical title/);assert.ok(!await before.evaluate(el=>el.isConnected));
+ const second=await row.elementHandle();job.revision++;await poll();
+ assert.ok(!await second.evaluate(el=>el.isConnected),"identity changes invalidate the old row");
+ const newest=await row.elementHandle();extra.summary="Fresh historical summary";job.detail="Fresh historical detail";await poll();
+ assert.ok(await newest.evaluate(el=>el.isConnected),"detail-only refresh leaves the row attached");
+ const count=requests.length;await row.click();await p.waitForSelector("#job-content details");
+ assert.match(await p.textContent("#job-content"),/Fresh historical summary/);
+ assert.equal(requests.length,count+1);assert.equal(requests.at(-1).id,"12");
+ assert.deepEqual(posts,[]);
 });
 
 test("Review opens with existing work first and never offers hosted assignment on mobile",async t=>{
@@ -6426,6 +6490,135 @@ for(const width of [320,1180]){
     assert.equal(new Set(posts.map(x=>x.body.request_id)).size,3);
   });
 }
+
+
+for(const width of [320,1180])test("Pass16 passive Learning · retain expanded evidence when read-only snapshot refreshes at "+width,async t=>{
+  const {p,inspect,posts,data,handlers,reads}=await learningPage(t,width,"activity");
+  await inspect("Faster first transfer");await inspect("Saved method");
+  const detail=title=>p.locator("#experiments summary").filter({hasText:title}).first().locator("..");
+  assert.equal(await detail("Faster first transfer").evaluate(el=>el.open),true);
+  assert.equal(await detail("Saved method").evaluate(el=>el.open),true);
+  const old=reads.filter(name=>name==="learning").length;
+  data.studies[3].lesson="New verified reading evidence";
+  const refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+  await refresh.click();
+  await p.waitForFunction(()=>[...document.querySelectorAll("#experiments .learn-item")].some(e=>e.textContent.includes("New verified reading evidence")));
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(reads.filter(name=>name==="learning").length,old+1);
+  assert.deepEqual(posts,[]);
+  assert.equal(await detail("Faster first transfer").evaluate(el=>el.open),true,"Unchanged current study should remain expanded");
+  assert.equal(await detail("Saved method").evaluate(el=>el.open),true,"Updated evidence should remain expanded");
+  assert.match(await detail("Saved method").innerText(),/New verified reading evidence/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
+for(const width of [320,1180])test("Pass16 passive Learning · latest reader choice survives delayed reordered snapshot at "+width,async t=>{
+  const {p,inspect,posts,data,handlers,reads}=await learningPage(t,width,"activity");
+  await inspect("Faster first transfer");
+  const summary=title=>p.locator("#experiments summary").filter({hasText:title}).first();
+  const open=title=>summary(title).locator("..").evaluate(el=>el.open);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  const refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+  const old=reads.filter(name=>name==="learning").length;
+  await refresh.click();await started.promise;
+  await summary("Faster first transfer").focus();await p.keyboard.press("Enter"); // deliberately close
+  await summary("Saved method").focus();await p.keyboard.press("Enter"); // deliberately open later
+  assert.equal(await open("Faster first transfer"),false);assert.equal(await open("Saved method"),true);
+  const saved=data.studies[3];
+  late.resolve({...data,studies:[{...saved,id:12,title:"New method",lesson:"New item"},
+    {...saved,lesson:"Fresh reading result"},...data.studies.slice(0,3)]});
+  await p.waitForFunction(()=>[...document.querySelectorAll("#experiments .learn-item")].some(e=>e.textContent.includes("Fresh reading result")));
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(reads.filter(name=>name==="learning").length,old+1);
+  assert.deepEqual(posts,[]);
+  assert.equal(await open("Faster first transfer"),false);
+  assert.equal(await open("Saved method"),true);
+  assert.equal(await open("New method"),false);
+  assert.equal(await summary("Saved method").evaluate(el=>document.activeElement===el),true);
+  assert.match(await summary("Saved method").locator("..").innerText(),/Fresh reading result/);
+});
+
+for(const width of [320,1180])test("Pass16 passive Learning · failed read retains details, removed study has safe focus at "+width,async t=>{
+  const {p,inspect,posts,data,handlers}=await learningPage(t,width,"activity");
+  const summary=title=>p.locator("#experiments summary").filter({hasText:title}).first();
+  const refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+  await inspect("Faster first transfer");await inspect("Saved method");
+  handlers.learning=()=>({status:503,error:"fixture read unavailable"});
+  await refresh.click();
+  await p.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();
+  assert.equal(await summary("Saved method").locator("..").evaluate(el=>el.open),true);
+  assert.equal(await summary("Faster first transfer").locator("..").evaluate(el=>el.open),true);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  await refresh.click();await started.promise;
+  await summary("Saved method").focus();
+  late.resolve({...data,studies:data.studies.slice(0,3).concat({...data.studies[3],id:12,title:"Replacement study"})});
+  await p.getByText("Replacement study",{exact:false}).first().waitFor();
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(await summary("Saved method").count(),0);
+  assert.equal(await summary("Replacement study").locator("..").evaluate(el=>el.open),false);
+  assert.equal(await summary("Faster first transfer").locator("..").evaluate(el=>el.open),true);
+  assert.equal(await p.locator("#experiments>summary").evaluate(el=>document.activeElement===el),true);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Pass16 passive Learning · delayed refresh respects focus outside evidence at "+width,async t=>{
+  const {p,inspect,posts,data,handlers}=await learningPage(t,width,"activity");
+  await inspect("Saved method");
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  await p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  const current=p.locator("#experiments>summary");
+  await current.focus();
+  late.resolve({...data,studies:data.studies.map(s=>s.id===10?{...s,lesson:"Refreshed evidence"}:s)});
+  await p.waitForFunction(()=>[...document.querySelectorAll("#experiments .learn-item")].some(e=>e.textContent.includes("Refreshed evidence")));
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  assert.equal(await current.evaluate(el=>document.activeElement===el),true);
+  assert.equal(await p.locator("#experiments summary").filter({hasText:"Saved method"}).first().locator("..").evaluate(el=>el.open),true);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["reorder","removed","offscreen","clipped","newer"])test("Pass17 passive Learning focus geometry · "+mode+" at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:"Archived study "+i}));
+  });
+  await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),summary=id=>section.locator('[data-study-id="'+id+'"]>summary');
+  const target=summary(110),outer=section.locator(":scope > summary");
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  await target.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+  const geometry=el=>el.evaluate(n=>{const r=n.getBoundingClientRect();return {top:r.top,bottom:r.bottom,y:scrollY,height:innerHeight,focus:document.activeElement===n};});
+  let prior=await geometry(target);
+  assert.ok(prior.focus&&prior.top>=0&&prior.bottom<=340,JSON.stringify(prior));
+  if(mode==="offscreen"){
+    await p.mouse.move(width/2,170);await p.mouse.wheel(0,-10000);
+    await p.waitForFunction(()=>scrollY===0);
+  }
+  if(mode==="clipped")await target.evaluate(el=>scrollBy({top:el.getBoundingClientRect().top-innerHeight+10,behavior:"instant"}));
+  if(mode==="newer")await outer.evaluate(el=>el.focus({preventScroll:true}));
+  prior=await geometry(target);
+  if(mode==="offscreen")assert.ok(prior.focus&&prior.top>=340,JSON.stringify(prior));
+  if(mode==="clipped")assert.ok(prior.focus&&prior.top<340&&prior.bottom>340,JSON.stringify(prior));
+  if(mode==="newer")assert.ok(!prior.focus&&await outer.evaluate(el=>document.activeElement===el));
+  const rows=data.studies.filter(s=>s.id!==110);
+  if(mode!=="removed")rows.push({...data.studies[10],title:"Refreshed archive study"});
+  rows[0]={...rows[0],title:"Fresh snapshot marker"};
+  late.resolve({...data,studies:rows});
+  await summary(100).getByText(/Fresh snapshot marker/).waitFor({state:"attached"});
+  await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);
+  const after=await geometry(mode==="removed"||mode==="newer"?outer:target);
+  assert.ok(after.focus,JSON.stringify({mode,prior,after}));
+  if(mode==="reorder"||mode==="removed")
+    assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify({mode,prior,after}));
+  if(mode==="offscreen"||mode==="clipped"||mode==="newer")
+    assert.equal(after.y,prior.y,JSON.stringify({mode,prior,after}));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
+
 
 test("Learning · viewer never fetches owner data or sees the controls",async t=>{
   const {p,open,reads,posts}=await portal(t,{width:320,role:"viewer"});
@@ -11488,6 +11681,205 @@ for(const width of [320,390,1180]){
     await kept();
   });
 }
+// Independent passive Links index probes: no link activation or external requests.
+async function passiveLinkIndex(t,width,mode,{height=760,long=false}={}){
+  const f=await taskChat(t,width),{p,handlers}=f;
+  await p.setViewportSize({width,height});await pauseAfterSetup(p);const source=handlers.thread_files;
+  const item=(id,url)=>({id,member_id:"eng",created_at:now-id,links:[url]});
+  const page=(thread,items,before=0)=>({thread,category:"links",items,before});
+  const state={mode,first:0,held:null};
+  state.rows=long?Array.from({length:14},(_,i)=>item(81-i,"https://guide.example.invalid/education/lesson-"+(81-i))):[item(81,"https://guide.example.invalid/education/intro")];
+  const current=()=>state.rows;
+  handlers.thread_files=(thread,prior,job,q)=>{
+    if(q.get("category")!=="links")return source(thread,prior,job,q);
+    const before=Number(q.get("before")||0);
+    if(state.held){state.held.started.resolve();return state.held.response.promise;}
+    state.first++;
+    if(state.mode==="failure")return {status:503,error:"Unavailable."};
+    if(state.mode==="empty")return page(thread,[]);
+    return !before?page(thread,current(),state.mode==="pager"?current().at(-1).id:0):
+      page(thread,[item(50,"https://guide.example.invalid/education/archive")]);
+  };
+  await p.click("#open-shared");await p.waitForSelector("#side-shared .shelf-tabs");
+  const tab=p.locator('.shelf-tab[data-category="links"]');await tab.click();
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  return {...f,tab,state,page,item,current};
+}
+async function focusedShelfControl(p){return p.evaluate(()=>{
+  const a=document.activeElement,r=a.getBoundingClientRect();
+  return {tag:a.tagName,cls:a.className,category:a.dataset.category||"",visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight};
+});}
+for(const width of [320,1180])test("Shared Links · keyboard next page preserves a safe focus at "+width,async t=>{
+  const {p,tab,state,page,item,posts,kept}=await passiveLinkIndex(t,width,"pager");
+  const earlier=p.locator(".shelf-older"),newer=p.locator(".shelf-newer");
+  await earlier.waitFor();await earlier.focus();assert.ok(await earlier.evaluate(el=>el===document.activeElement));
+  state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  const read=state.held;await p.keyboard.press("Enter");await read.started.promise;
+  const during=await focusedShelfControl(p);
+  state.held=null;read.response.resolve(page("dm:eng",[item(50,"https://guide.example.invalid/education/archive")]));
+  await p.waitForSelector('.shelf-link[href$="archive"]');await newer.waitFor();
+  const after=await focusedShelfControl(p);
+  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(posts,[]);await kept();
+  assert.ok(during.cls==="shelf-panel"&&after.cls==="shelf-newer"&&after.visible,JSON.stringify({during,after}));
+});
+for(const width of [320,1180])test("Shared Links · failed read Retry remains keyboard accessible at "+width,async t=>{
+  const {p,tab,state,page,current,posts,kept}=await passiveLinkIndex(t,width,"failure");
+  const retry=p.locator(".shelf-retry");await retry.waitFor();assert.match(await p.innerText(".shelf-status"),/Couldn’t load links/);
+  await retry.focus();assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  const read=state.held;await p.keyboard.press("Enter");await read.started.promise;const during=await focusedShelfControl(p);
+  state.held=null;state.mode="ready";read.response.resolve(page("dm:eng",current()));
+  await p.waitForSelector('.shelf-link');await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await focusedShelfControl(p);
+  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(posts,[]);await kept();
+  assert.ok(during.cls==="shelf-panel"&&after.category==="links"&&after.visible,JSON.stringify({during,after}));
+});
+for(const width of [320,1180])for(const removal of ["empty","failure"])test("Shared Links · passive "+removal+" refresh retains safe focus at "+width,async t=>{
+  const {p,tab,state,posts,kept}=await passiveLinkIndex(t,width,"ready");
+  const link=p.locator(".shelf-link");await link.waitFor();await link.focus();assert.ok(await link.evaluate(el=>el===document.activeElement));
+  state.mode=removal;await p.clock.fastForward(16000);
+  await link.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await focusedShelfControl(p);
+  assert.match(await p.innerText(".shelf-status"),removal==="empty"?/No links yet/:/Couldn’t load links/);
+  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(posts,[]);await kept();
+  assert.ok((removal==="empty"?after.category==="links":after.cls==="shelf-retry")&&after.visible,JSON.stringify(after));
+});
+for(const width of [320,1180])test("Shared Links · unchanged passive refresh retains exact source DOM at "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"ready");
+  const link=p.locator(".shelf-link");await link.waitFor();await link.focus();const original=await link.elementHandle(),prior=state.first;
+  const update=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="thread_files");
+  await p.clock.fastForward(16000);await update;
+  assert.ok(state.first>prior);await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));assert.deepEqual(posts,[]);await kept();
+});
+for(const width of [320,1180])test("Shared Links · deliberate focus movement supersedes a delayed page at "+width,async t=>{
+  const {p,state,page,posts,kept}=await passiveLinkIndex(t,width,"pager");
+  await p.locator(".shelf-older").focus();state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  const read=state.held;await p.keyboard.press("Enter");await read.started.promise;
+  const outside=p.locator("#side-close");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  state.held=null;read.response.resolve(page("dm:eng",[]));await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.match(await p.innerText(".shelf-status"),/No links on this page/);
+  assert.deepEqual(posts,[]);await kept();
+});
+
+async function shelfGeometry(p,selector){return p.locator(selector).evaluate(el=>{
+  const box=document.querySelector("#side-shared"),r=el.getBoundingClientRect(),b=box.getBoundingClientRect();
+  return {top:r.top,bottom:r.bottom,paneTop:b.top+box.clientTop,paneBottom:b.top+box.clientTop+box.clientHeight,scroll:box.scrollTop,
+    height:r.height,focused:el===document.activeElement};
+});}
+for(const [width,height] of [[320,340],[1180,280]])test("Shared Links · delayed passive pager preserves a newer wheel scroll at "+width,async t=>{
+  const {p,state,page,current,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
+  const earlier=p.locator(".shelf-older");await earlier.waitFor();await earlier.focus();
+  const start=await shelfGeometry(p,".shelf-older");assert.ok(start.scroll>50&&start.focused&&start.top>=start.paneTop&&start.bottom<=start.paneBottom,JSON.stringify(start));
+  state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};const read=state.held;
+  const tick=p.clock.fastForward(16000);await read.started.promise;
+  const pane=p.locator("#side-shared"),b=await pane.boundingBox();
+  await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-3000);
+  for(let n=0;n<20&&await pane.evaluate(el=>el.scrollTop)>0;n++)await new Promise(r=>setTimeout(r,50));
+  const before=await shelfGeometry(p,".shelf-older");assert.equal(before.scroll,0,JSON.stringify(before));
+  state.held=null;read.response.resolve(page("dm:eng",current(),current().at(-1).id));await tick;
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');const after=await shelfGeometry(p,".shelf-older");
+  assert.ok(after.focused&&after.scroll===before.scroll&&after.top>=after.paneBottom,JSON.stringify({start,before,after}));
+  assert.deepEqual(posts,[]);await kept();
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Shared Links · removed clipped source preserves deliberate pane scroll at "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true});
+  const selector='.shelf-link[href$="lesson-74"]',link=p.locator(selector);await link.waitFor();await link.focus();
+  await link.evaluate(el=>{
+    const box=document.querySelector("#side-shared"),r=el.getBoundingClientRect(),b=box.getBoundingClientRect();
+    box.scrollTop+=r.top-b.top+r.height/2;
+  });
+  const before=await shelfGeometry(p,selector);assert.ok(before.focused&&before.top<before.paneTop&&before.bottom>before.paneTop&&before.scroll>50,JSON.stringify(before));
+  state.rows=state.rows.filter(r=>r.id!==74);
+  await p.clock.fastForward(16000);await link.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await shelfGeometry(p,'.shelf-tab[data-category="links"]');
+  assert.ok(after.focused&&after.scroll===before.scroll&&after.bottom<after.paneTop,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);await kept();
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Shared Links · formerly visible removed source reveals safe Links tab at "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true});
+  const selector='.shelf-link[href$="lesson-74"]',link=p.locator(selector);await link.waitFor();await link.focus();
+  const before=await shelfGeometry(p,selector);assert.ok(before.focused&&before.top>=before.paneTop&&before.bottom<=before.paneBottom&&before.scroll>50,JSON.stringify(before));
+  state.rows=state.rows.filter(r=>r.id!==74);
+  await p.clock.fastForward(16000);await link.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await shelfGeometry(p,'.shelf-tab[data-category="links"]');
+  assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);await kept();
+});
+for(const width of [320,1180])test("Shared Links · stale page cannot move focus after category switch at "+width,async t=>{
+  const {p,state,page,posts,kept}=await passiveLinkIndex(t,width,"pager");
+  await p.locator(".shelf-older").focus();state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  const read=state.held;await p.keyboard.press("Enter");await read.started.promise;
+  const files=p.locator('.shelf-tab[data-category="files"]');await files.focus();await p.keyboard.press("Enter");
+  await p.waitForSelector(".shelf-work summary");state.held=null;read.response.resolve(page("dm:eng",[]));
+  await p.clock.fastForward(1000);assert.ok(await files.evaluate(el=>el===document.activeElement&&el.getAttribute("aria-selected")==="true"));
+  assert.equal(await p.locator('.shelf-link').count(),0);assert.deepEqual(posts,[]);await kept();
+});
+for(const width of [320,1180])test("Shared Links · repeated delayed failure restores the exact Retry control at "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"failure");
+  const retry=p.locator(".shelf-retry");await retry.waitFor();await retry.focus();const prior=await retry.elementHandle();
+  state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};const read=state.held;
+  await p.keyboard.press("Enter");await read.started.promise;
+  const during=await focusedShelfControl(p);
+  state.held=null;read.response.resolve({status:503,error:"Still unavailable."});await retry.waitFor();
+  assert.equal(during.cls,"shelf-panel");
+  assert.ok(await prior.evaluate(el=>el.isConnected&&el===document.activeElement&&!el.hidden));
+  assert.match(await p.innerText(".shelf-status"),/Couldn’t load links/);assert.deepEqual(posts,[]);await kept();
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Shared Links · visible current pager stays focused and visible after read-only prepend at "+width,async t=>{
+  const {p,state,page,item,current,posts,kept}=await passiveLinkIndex(t,width,"pager",{height,long:true});
+  const earlier=p.locator(".shelf-older");await earlier.waitFor();await earlier.focus();const prior=await earlier.elementHandle();
+  const before=await shelfGeometry(p,".shelf-older");assert.ok(before.focused&&before.top>=before.paneTop&&before.bottom<=before.paneBottom,JSON.stringify(before));
+  state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};const read=state.held;
+  const tick=p.clock.fastForward(16000);await read.started.promise;
+  state.rows=[item(82,"https://guide.example.invalid/education/new-lesson"),...current()];
+  state.held=null;read.response.resolve(page("dm:eng",current(),current().at(-1).id));await tick;
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');const after=await shelfGeometry(p,".shelf-older");
+  assert.ok(await prior.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);await kept();
+});
+
+for(const width of [320,1180])for(const removal of ["empty","failure"])test("Shared Links · passive "+removal+" read retains safe focused message jump at "+width,async t=>{
+  const {p,tab,state,posts,kept}=await passiveLinkIndex(t,width,"ready");
+  const jump=p.locator(".shelf-entry .shelf-jump");await jump.focus();assert.ok(await jump.evaluate(el=>el===document.activeElement));
+  state.mode=removal;await p.clock.fastForward(16000);
+  await jump.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await focusedShelfControl(p);
+  assert.match(await p.innerText(".shelf-status"),removal==="empty"?/No links yet/:/Couldn’t load links/);
+  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(posts,[]);await kept();
+  assert.ok((removal==="empty"?after.category==="links":after.cls==="shelf-retry")&&after.visible,JSON.stringify(after));
+});
+for(const [width,height] of [[320,340],[1180,280]])for(const position of ["visible","clipped"])test("Shared Links · removed message jump preserves "+position+" reader intent at "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true});
+  const selector='.shelf-entry[data-event="74"] .shelf-jump',jump=p.locator(selector);await jump.focus();
+  if(position==="clipped")await jump.evaluate(el=>{
+    const box=document.querySelector("#side-shared"),r=el.getBoundingClientRect(),b=box.getBoundingClientRect();
+    box.scrollTop+=r.top-b.top+r.height/2;
+  });
+  const before=await shelfGeometry(p,selector);assert.ok(before.focused&&before.scroll>50&&(position==="clipped"?
+    before.top<before.paneTop&&before.bottom>before.paneTop:before.top>=before.paneTop&&before.bottom<=before.paneBottom),JSON.stringify(before));
+  state.rows=state.rows.filter(r=>r.id!==74);
+  await p.clock.fastForward(16000);await jump.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await shelfGeometry(p,'.shelf-tab[data-category="links"]');
+  assert.ok(after.focused&&(position==="clipped"?after.scroll===before.scroll&&after.bottom<after.paneTop:
+    after.top>=after.paneTop&&after.bottom<=after.paneBottom),JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);await kept();
+});
+for(const width of [320,1180])test("Shared Links · unchanged message jump and deliberate newer focus are retained at "+width,async t=>{
+  const {p,state,page,posts,kept}=await passiveLinkIndex(t,width,"ready");
+  const jump=p.locator(".shelf-entry .shelf-jump");await jump.focus();const original=await jump.elementHandle();
+  const update=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="thread_files");
+  await p.clock.fastForward(16000);await update;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+  const read=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  await p.clock.fastForward(16000);await read.started.promise;
+  const outside=p.locator("#side-close");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  state.held=null;read.response.resolve(page("dm:eng",[]));await jump.waitFor({state:"detached"});
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);await kept();
+});
+
 test("Task sidebar · keep a group post in place beneath a membership notice",async t=>{
   const {p,open,handlers}=await inboxFixture(t,390);
   let oldest=1;
@@ -11745,6 +12137,178 @@ for(const width of [320,1180]){
     assert.deepEqual(posts,[{op:"assembly",body:{action:"invite",batch:team.batch,founder:true,founder_revision:1}}]);
   });
 }
+
+for(const width of [320,1180]){
+  test("First run · keyboard private code keeps focus through reveal, copy and dismiss at "+width,async t=>{
+    const f=await firstRun(t,{width,connected:false}),{p,team,posts}=f;
+    await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+    f.submit=()=>({...Object.assign(team,{founder_revision:team.founder_revision+1,founder_manual_expires:now+600}),
+      invitation:sampleInvite+team.founder_revision,expires:now+600});
+    await p.keyboard.press("Enter");await p.waitForSelector("#invitation");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"invitation-reveal");
+    await setupTarget(p,"#invitation-reveal");
+    assert.equal(await p.textContent("#invitation-value"),"");
+    await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async()=>{throw Error("Denied");}}}));
+    await p.locator("#invitation-copy").press("Enter");
+    await p.locator("#assembly-message").filter({hasText:"Copy unavailable"}).waitFor();
+    assert.match(await p.textContent("#assembly-message"),/Reveal once/);
+    assert.equal(await p.textContent("#invitation-value"),"");
+    await setupTarget(p,"#invitation-reveal");
+    await p.keyboard.press("Enter");await p.waitForSelector("#invitation-value");
+    assert.equal(await p.textContent("#invitation-value"),sampleInvite+2);
+    await setupTarget(p,"#invitation-copy");
+    await p.keyboard.press("Enter");await p.locator("#assembly-message").filter({hasText:"Copy unavailable"}).waitFor();
+    await setupTarget(p,"#invitation-value");
+    assert.equal(await p.evaluate(()=>document.getSelection().toString()),sampleInvite+2);
+    await p.locator("#invitation-dismiss").press("Enter");await setupTarget(p,"#assembly-heading");
+    assert.equal(await p.textContent("#invitation-value"),"");assert.ok(await p.isHidden("#invitation"));
+    assert.ok(!(await p.evaluate(()=>document.getSelection().toString())).includes(sampleInvite));
+    // Replacing a previous invitation remains a separate explicit approval.
+    p.once("dialog",d=>d.accept());await p.locator("#invite-agent").press("Enter");
+    await setupTarget(p,"#invitation-reveal");
+    assert.equal(await p.textContent("#invitation-value"),"");
+    await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>{window.copied=value;}}}));
+    await p.locator("#invitation-copy").press("Enter");await setupTarget(p,"#assembly-heading");
+    assert.equal(await p.textContent("#invitation-value"),"");assert.equal(await p.evaluate(()=>window.copied),sampleInvite+3);
+    assert.deepEqual(posts.map(r=>r.body),[1,2].map(founder_revision=>({action:"invite",batch:team.batch,founder:true,founder_revision})));
+  });
+  test("First run · keyboard read retry returns to the newly available address at "+width,async t=>{
+    const f=await firstRun(t,{width}),{p,handlers,posts}=f;
+    const read=handlers.assembly;
+    handlers.assembly=()=>({status:503,error:"Unavailable."});
+    await p.locator("#setup-coordinator").press("Enter");await p.getByText(/Couldn’t check shared work/).waitFor();
+    await setupTarget(p,"#hosting-refresh");
+    handlers.assembly=read;
+    await p.keyboard.press("Enter");await p.waitForSelector("#email-send:enabled");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"invite-address");
+    await setupTarget(p,"#invite-address");assert.deepEqual(posts,[]);
+  });
+  test("First run · keyboard email receipt lands on waiting status, not Reissue, at "+width,async t=>{
+    const f=await firstRun(t,{width}),{p,team,posts}=f;
+    await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-address");
+    f.submit=()=>{team.founder_revision++;team.email.invites=[{...pendingEmail,delivery:"queued"}];return team;};
+    await p.locator("#invite-address").fill(inviteAddress);await p.locator("#email-send").press("Enter");
+    await p.getByText("Waiting for your agent",{exact:true}).waitFor();
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"assembly-heading");
+    await setupTarget(p,"#assembly-heading");assert.ok(await p.isHidden("#email-invite"));
+    assert.ok(!(await p.innerText("#settings")).includes(inviteAddress));
+    assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress,founder:true,founder_revision:1}]);
+  });
+}
+
+test("First run · a lost keyboard code receipt returns to Refresh without retrying or revealing",async t=>{
+  const f=await firstRun(t,{connected:false}),{p,team,posts}=f;
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  f.submit=()=>{team.founder_revision++;team.founder_manual_expires=now+600;return "drop";};
+  await p.keyboard.press("Enter");await p.locator("#assembly-message").filter({hasText:"Refresh"}).waitFor();
+  await setupTarget(p,"#hosting-refresh");assert.equal(await p.textContent("#invitation-value"),"");
+  await p.keyboard.press("Enter");await p.waitForSelector("#coordinator-revoke:enabled");
+  await setupTarget(p,"#assembly-heading");assert.ok(await p.isHidden("#invitation"));assert.equal(posts.length,1);
+});
+
+test("First run · late invitation and clipboard receipts cannot take newer keyboard focus",async t=>{
+  const f=await firstRun(t,{connected:false}),{p,team,posts}=f;
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  const sent=Promise.withResolvers(),receipt=Promise.withResolvers();
+  f.submit=()=>{sent.resolve();return receipt.promise;};
+  await p.keyboard.press("Enter");await sent.promise;
+  await p.focus("#prefs");receipt.resolve({...Object.assign(team,{founder_revision:2,founder_manual_expires:now+600}),
+    invitation:sampleInvite,expires:now+600});
+  await p.waitForSelector("#invitation");assert.ok(await p.isVisible("#prefs:focus"));
+  assert.equal(await p.textContent("#invitation-value"),"");
+  await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:()=>new Promise(resolve=>window.finishCopy=resolve)}}));
+  await p.locator("#invitation-copy").press("Enter");await p.waitForFunction(()=>typeof window.finishCopy==="function");
+  await p.focus("#prefs");await p.evaluate(()=>window.finishCopy());
+  await p.waitForSelector("#invitation",{state:"hidden"});assert.ok(await p.isVisible("#prefs:focus"));
+  assert.equal(await p.textContent("#invitation-value"),"");assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])for(const moved of [false,true])test("First run · pending keyboard clipboard expires safely at "+width+" moved="+moved,async t=>{
+  const f=await firstRun(t,{width,connected:false}),{p,team,posts}=f;
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  await pauseAfterSetup(p);
+  const expires=await p.evaluate(()=>Math.ceil(Date.now()/1000)+8);
+  f.submit=()=>({...Object.assign(team,{founder_revision:2,founder_manual_expires:expires}),invitation:sampleInvite,expires});
+  await p.keyboard.press("Enter");await setupTarget(p,"#invitation-reveal");
+  await p.evaluate(deny=>{window.copies=[];Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:v=>{copies.push(v);return new Promise((resolve,reject)=>window.finishCopy=()=>deny?reject(Error("Denied")):resolve());}}});},width===1180);
+  await p.locator("#invitation-copy").press("Enter");await p.waitForFunction(()=>typeof window.finishCopy==="function");
+  if(moved)await p.focus("#prefs");
+  const remaining=await p.evaluate(expires=>expires*1000-Date.now(),expires);assert.ok(remaining>0);
+  await p.clock.fastForward(remaining+100);await p.waitForSelector("#invitation",{state:"hidden"});
+  const expired=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  assert.equal(await p.textContent("#invitation-value"),"");
+  await p.evaluate(()=>window.finishCopy());await p.evaluate(()=>Promise.resolve());
+  const late=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  assert.equal(await p.textContent("#invitation-value"),"");assert.ok(!(await p.textContent("#settings")).includes(sampleInvite));
+  assert.doesNotMatch(await p.textContent("#assembly-message"),/Copied|Copy unavailable/);
+  assert.deepEqual(await p.evaluate(()=>copies),[sampleInvite]);assert.equal(posts.length,1);
+  assert.deepEqual([expired,late],Array(2).fill(moved?"prefs":"assembly-heading"),"focus at expiry and after stale clipboard completion");
+});
+for(const [width,height] of [[320,240],[568,300]])test("First run · compact read retry reveals the whole focused address at "+width+"x"+height,async t=>{
+  const f=await firstRun(t,{width}),{p,handlers,posts}=f;await p.setViewportSize({width,height});
+  const original=handlers.assembly;handlers.assembly=()=>({status:503,error:"Unavailable."});
+  await p.locator("#setup-coordinator").press("Enter");await p.getByText(/Couldn’t check shared work/).waitFor();
+  await p.waitForSelector("#hosting-refresh:focus");handlers.assembly=original;
+  await p.keyboard.press("Enter");await p.waitForSelector("#invite-address:focus");
+  const box=await p.locator("#invite-address").evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:innerHeight};});
+  assert.ok(box.top>=0&&box.bottom<=box.height,JSON.stringify(box));assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,240],[390,260]])test("First run · compact Reveal presents the whole focused Copy at "+width+"x"+height,async t=>{
+  const f=await firstRun(t,{width,connected:false}),{p,team,posts}=f;await p.setViewportSize({width,height});
+  await p.locator("#setup-coordinator").press("Enter");await p.waitForSelector("#invite-agent.primary:focus");
+  f.submit=()=>({...Object.assign(team,{founder_revision:2,founder_manual_expires:now+600}),invitation:sampleInvite,expires:now+600});
+  await p.keyboard.press("Enter");await p.waitForSelector("#invitation-reveal:focus");
+  assert.equal(await p.textContent("#invitation-value"),"");
+  await p.keyboard.press("Enter");await p.waitForSelector("#invitation-copy:focus");
+  const box=await p.locator("#invitation-copy").evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:innerHeight};});
+  assert.ok(box.top>=0&&box.bottom<=box.height,JSON.stringify(box));
+  assert.equal(await p.textContent("#invitation-value"),sampleInvite);assert.equal(posts.length,1);
+});
+
+for(const denied of [false,true])test("First run · deliberate wheel preserves reader scroll at expiry, Copy "+(denied?"denied":"pending"),async t=>{
+  const f=await firstRun(t,{width:1180,connected:false}),{p,team,posts}=f;
+  await p.setViewportSize({width:1180,height:340});
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  const expiry=Math.floor(await p.evaluate(()=>Date.now()/1000))+60;
+  f.submit=()=>({...Object.assign(team,{founder_revision:team.founder_revision+1,founder_manual_expires:expiry}),
+    invitation:sampleInvite,expires:expiry});
+  await p.keyboard.press("Enter");await setupTarget(p,"#invitation-reveal");
+  await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:()=>new Promise((resolve,reject)=>{window.settleInvitationCopy=ok=>ok?resolve():reject(Error("Denied"));})}}));
+  await p.locator("#invitation-copy").press("Enter");await p.waitForFunction(()=>typeof window.settleInvitationCopy==="function");
+  const before=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  await p.mouse.move(20,50);await p.mouse.wheel(0,-500);
+  await p.waitForFunction(old=>scrollY<old,before.scroll);
+  if(denied){await p.evaluate(()=>window.settleInvitationCopy(false));await p.getByText(/Copy unavailable/).waitFor();}
+  const deliberate=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  await p.clock.fastForward(expiry*1000-(await p.evaluate(()=>Date.now()))+200);
+  await p.waitForSelector("#invitation",{state:"hidden"});assert.equal(await p.textContent("#invitation-value"),"");
+  const after=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  assert.equal(after.scroll,deliberate.scroll,"expiry must not override actual deliberate reader scrolling");
+  if(!denied)await p.evaluate(async()=>{window.settleInvitationCopy(true);await Promise.resolve();await Promise.resolve();});
+  assert.equal(await p.evaluate(()=>scrollY),deliberate.scroll);
+  assert.ok(!(await p.isVisible("#assembly-heading:focus")));assert.doesNotMatch(await p.textContent("#assembly-message"),/Copied\./);
+  assert.deepEqual(posts.map(r=>r.op),["assembly"]);
+});
+
+for(const wheel of [false,true])test("First run · revealed invitation expiry respects idle reader ownership, wheel="+wheel,async t=>{
+  const f=await firstRun(t,{width:1180,connected:false}),{p,team,posts}=f;
+  await p.setViewportSize({width:1180,height:340});
+  await p.locator("#setup-coordinator").press("Enter");await setupTarget(p,"#invite-agent.primary");
+  const expiry=Math.floor(await p.evaluate(()=>Date.now()/1000))+60;
+  f.submit=()=>({...Object.assign(team,{founder_revision:team.founder_revision+1,founder_manual_expires:expiry}),invitation:sampleInvite,expires:expiry});
+  await p.keyboard.press("Enter");await setupTarget(p,"#invitation-reveal");
+  await p.evaluate(()=>{window.copies=0;Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:()=>{copies++;throw Error('Unexpected copy');}}});});
+  await p.keyboard.press("Enter");await setupTarget(p,"#invitation-copy");assert.equal(await p.textContent("#invitation-value"),sampleInvite);
+  const before=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  if(wheel){await p.mouse.move(20,50);await p.mouse.wheel(0,-500);await p.waitForFunction(old=>scrollY<old,before.scroll);}
+  const deliberate=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));assert.equal(deliberate.focus,"invitation-copy");
+  await p.clock.fastForward(expiry*1000-(await p.evaluate(()=>Date.now()))+200);
+  await p.waitForSelector("#invitation",{state:"hidden"});assert.equal(await p.textContent("#invitation-value"),"");
+  const after=await p.evaluate(()=>({scroll:scrollY,focus:document.activeElement.id}));
+  assert.equal(await p.evaluate(()=>copies),0);assert.equal(posts.length,1);
+  if(wheel){assert.equal(after.scroll,deliberate.scroll,"expiry must not override actual deliberate reader scrolling");assert.notEqual(after.focus,"assembly-heading");}
+  else await setupTarget(p,"#assembly-heading");
+});
 
 test("Coordinator succession · fresh authorization, private code, new immutable role",async t=>{
   const {p,open,config,handlers,user,posts}=await portal(t,{width:1150});
@@ -14638,6 +15202,133 @@ test("Channel threads · a late inbox reply leaves typing in the channel",async 
   await p.keyboard.type("not deploy.");
   assert.equal(await p.inputValue("#draft"),"Do not deploy.");
   assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+});
+
+for(const [width,height] of [[320,240],[568,280],[1180,340]])test("Public guide reading layout · long title and complete example at "+width+"x"+height,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"a".repeat(24),kind:"guide",title:"Guía pública para aprender con ejemplos y etiquetas largas · "+"abcdefghijklmnop".repeat(5),
+    byline:"Starter library",timestamp:now-120,summary:"Guide reading · A short introduction to measurements.",
+    scope:"Public guide",status:"reference",version:"2026-12",checked:"2026-12-24",
+    body:"Read the complete passage before the example.\n\n"+"LongPublicIdentifier".repeat(14)+"\n\n"+"Read and compare the public reference. ".repeat(100),
+    example:"Example output\n"+"0123456789abcdef".repeat(50)+"\nEnd of example",
+    source:"https://example.invalid/public/guide/"+'a'.repeat(180),checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item:guide}:{items:[guide],before:"",total:1,disputed:0};
+  await open("/#activity");
+  await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),card=box.locator('[data-item="'+guide.key+'"]');
+  await card.waitFor();
+  const results=box.locator("#knowledge-results");
+  assert.ok(await results.evaluate(el=>{const r=el.getBoundingClientRect();return r.height>20&&r.top>=0&&r.bottom<=innerHeight+1;}));
+  assert.ok(await results.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await card.press("Enter");
+  const detail=box.locator("#knowledge-detail"),pre=detail.locator(".kb-example"),source=detail.getByRole("link",{name:/Open source/});
+  await pre.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
+  assert.equal(await detail.locator(".kb-text").textContent(),guide.body);
+  assert.equal(await pre.textContent(),guide.example);
+  assert.equal(await source.getAttribute("href"),guide.source);
+  assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight>el.clientHeight));
+  assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await source.focus();
+  const visible=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,clipTop:d.top,clipBottom:d.bottom};
+  });
+  assert.ok(visible.focus&&visible.left>=0&&visible.right<=width&&visible.top>=Math.max(0,visible.clipTop)-1&&visible.bottom<=Math.min(height,visible.clipBottom)+1,JSON.stringify(visible));
+  await p.locator("#knowledge-back").press("Enter");await card.waitFor();
+  await p.locator("#knowledge-close").press("Enter");await box.waitFor({state:"hidden"});
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,2);
+});
+
+for(const type of ["guide","note"])for(const [width,height] of [[568,280],[1180,340]])for(const mode of ["visible","clipped","offscreen","newer"])test("Public "+type+" reading rotation · "+mode+" source narrows at "+width+"x"+height,async t=>{
+  const {p,open,handlers,user,reads,posts}=await portal(t,{width});
+  await p.setViewportSize({width,height});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const guide={key:"starter:"+"a".repeat(24),kind:"guide",title:"Guía pública para aprender con ejemplos y etiquetas largas · "+"abcdefghijklmnop".repeat(5),
+    byline:"Starter library",timestamp:now-120,summary:"Guide reading · A short introduction to measurements.",
+    scope:"Public guide",status:"reference",version:"2026-12",checked:"2026-12-24",
+    body:"Read the complete passage before the example.\n\n"+"LongPublicIdentifier".repeat(14)+"\n\n"+"Read and compare the public reference. ".repeat(100),
+    example:"Example output\n"+"0123456789abcdef".repeat(50)+"\nEnd of example",
+    source:"https://"+"long-education-example.".repeat(4)+"example.invalid/public/guide/"+'a'.repeat(180),checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+  // An ordinary published note has the same source affordance but no
+  // starter-guide example, checked date, or guide-specific identity.
+  if(type==="note")Object.assign(guide,{key:"knowledge:42",kind:"note",title:"Nota pública para comparar referencias y etiquetas largas · "+"abcdefghijklmnop".repeat(5),
+    byline:"Studio",scope:"Studio",version:"",checked:"",example:"",source:guide.source.replace("/guide/","/note/")});
+  handlers.knowledge=(_member,_before,_job,q)=>q.has("item")?{item:guide}:{items:[guide],before:"",total:1,disputed:0};
+  await open("/#activity");
+  await p.locator("#open-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),card=box.locator('[data-item="'+guide.key+'"]');
+  await card.waitFor();
+  const results=box.locator("#knowledge-results");
+  assert.ok(await results.evaluate(el=>{const r=el.getBoundingClientRect();return r.height>20&&r.top>=0&&r.bottom<=innerHeight+1;}));
+  assert.ok(await results.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await card.press("Enter");
+  const detail=box.locator("#knowledge-detail"),pre=detail.locator(".kb-example"),source=detail.getByRole("link",{name:/Open source/});
+  await source.waitFor();assert.equal(await detail.locator("h3").textContent(),guide.title);
+  assert.equal(await detail.locator(".kb-text").textContent(),guide.body);
+  if(type==="guide")assert.equal(await pre.textContent(),guide.example);
+  else assert.equal(await pre.count(),0);
+  assert.equal(await source.getAttribute("href"),guide.source);
+  assert.ok(await box.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.ok(await detail.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight>el.clientHeight));
+  if(type==="guide")assert.ok(await pre.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await source.focus();
+  const visible=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,clipTop:d.top,clipBottom:d.bottom,y:el.closest("#knowledge-detail").scrollTop};
+  });
+  assert.ok(visible.focus&&visible.left>=0&&visible.right<=width&&visible.top>=Math.max(0,visible.clipTop)-1&&visible.bottom<=Math.min(height,visible.clipBottom)+1,JSON.stringify(visible));
+  const frames=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await frames();
+  if(mode==="clipped")await source.evaluate(el=>{
+    const d=el.closest("#knowledge-detail"),r=el.getBoundingClientRect(),b=d.getBoundingClientRect();
+    d.scrollTop+=r.top-b.bottom+8;
+  });
+  else if(mode==="offscreen")await detail.evaluate(el=>el.scrollTo({top:0,behavior:"instant"}));
+  else if(mode==="newer")await p.locator("#knowledge-close").evaluate(el=>el.focus({preventScroll:true}));
+  await frames();
+  const prior=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail"),b=d.getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:b.top,clipBottom:b.bottom,y:d.scrollTop};
+  });
+  if(mode==="clipped")assert.ok(prior.focus&&prior.top<prior.clipBottom&&prior.bottom>prior.clipBottom,JSON.stringify(prior));
+  if(mode==="offscreen")assert.ok(prior.focus&&prior.top>=prior.clipBottom&&prior.y===0,JSON.stringify(prior));
+  if(mode==="newer")assert.ok(!prior.focus&&await p.isVisible("#knowledge-close:focus"));
+  // Native scroll anchoring may move a reading position as text reflows.
+  // Assert that only the formerly wholly visible source gets a JS correction.
+  await detail.evaluate(el=>{
+    const original=Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop"),writes=[];
+    Object.defineProperty(el,"scrollTop",{configurable:true,get(){return original.get.call(this);},set(value){writes.push(value);original.set.call(this,value);}});
+    Object.defineProperty(el,"probeWrites",{configurable:true,value:writes});
+  });
+  await p.setViewportSize({width:320,height:240});await frames();
+  const narrowed=await source.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,left:r.left,right:r.right,clipTop:d.top,clipBottom:d.bottom,y:el.closest("#knowledge-detail").scrollTop};
+  });
+  if(mode==="visible"){
+    assert.ok(narrowed.focus&&narrowed.left>=0&&narrowed.right<=320&&narrowed.top>=Math.max(0,narrowed.clipTop)&&narrowed.bottom<=Math.min(240,narrowed.clipBottom),JSON.stringify({visible,narrowed}));
+    // Widen back without a read or a focus handoff.
+    await p.setViewportSize({width,height});await frames();
+    const restored=await source.evaluate(el=>{const r=el.getBoundingClientRect(),d=el.closest("#knowledge-detail").getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:d.top,clipBottom:d.bottom};});
+    assert.ok(restored.focus&&restored.top>=Math.max(0,restored.clipTop)&&restored.bottom<=Math.min(height,restored.clipBottom),JSON.stringify(restored));
+  }else if(mode==="newer"){
+    assert.ok(!narrowed.focus&&await p.isVisible("#knowledge-close:focus"));
+  }else if(mode==="offscreen"){
+    assert.ok(narrowed.focus&&narrowed.top>=narrowed.clipBottom&&narrowed.y===0,JSON.stringify({prior,narrowed}));
+  }else assert.ok(narrowed.focus&&(narrowed.top<narrowed.clipTop||narrowed.bottom>narrowed.clipBottom),JSON.stringify({prior,narrowed}));
+  const writes=await detail.evaluate(el=>{const values=el.probeWrites.slice();delete el.scrollTop;delete el.probeWrites;return values;});
+  if(mode==="visible")assert.ok(writes.length>0);
+  else assert.deepEqual(writes,[],JSON.stringify({prior,narrowed}));
+  await p.locator("#knowledge-back").press("Enter");await card.waitFor();
+  await p.locator("#knowledge-close").press("Enter");await box.waitFor({state:"hidden"});
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,2);
 });
 
 for(const [width,height] of [[320,340],[390,370]])test("Knowledge · short viewport keeps the focused Close button visible at "+width,async t=>{

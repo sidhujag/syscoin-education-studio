@@ -24502,6 +24502,16 @@ for(const width of [320,1180])for(const mode of ["Control+Home","Control+End","H
  handlers.media=body=>{if(body.part===-1)return {data:data.preview};started.resolve();return hold.promise;};
  const feed=p.locator("#messages"),fromTop=["Control+End","End","boundary Control+Home"].includes(mode);
  await preview.focus();if(fromTop)await feed.evaluate(el=>el.scrollTop=0);
+ // Determine how this browser/platform's modified native key actually
+ // scrolls before any pending read owns the viewer. Do not hardcode OS.
+ let nativeMoves;
+ if(["Control+Home","Control+End","Meta+Home"].includes(mode)){
+  await feed.evaluate((el,top)=>el.scrollTop=top?0:el.scrollHeight,fromTop);
+  const initial=await feed.evaluate(el=>el.scrollTop);
+  await p.keyboard.press(mode);await p.waitForTimeout(350);
+  nativeMoves=Math.abs(await feed.evaluate(el=>el.scrollTop)-initial)>1;
+  await feed.evaluate((el,top)=>el.scrollTop=top?0:el.scrollHeight,fromTop);
+ }
  // Focus may already be intentionally offscreen; this is a deliberate
  // activation before the later navigation or boundary gesture.
  await p.keyboard.press("Enter");await started.promise;
@@ -24523,14 +24533,14 @@ for(const width of [320,1180])for(const mode of ["Control+Home","Control+End","H
  if(mode.includes("Control"))assert.equal(key.ctrl,true);
  if(mode==="Meta+Home")assert.equal(key.meta,true);
  if(mode.endsWith("Home")||mode.endsWith("End"))assert.equal(key.key,mode.endsWith("Home")?"Home":"End");
- const shouldMove=["Control+Home","Control+End","Home","End"].includes(mode);
+ const shouldMove=["Home","End"].includes(mode)||nativeMoves===true;
  if(shouldMove)await p.waitForFunction(({fromTop,maximum})=>fromTop?document.getElementById("messages").scrollTop>=maximum-1:document.getElementById("messages").scrollTop<=1,{fromTop,maximum});
  // The browser may animate native keyboard scrolling; allow it to settle
  // rather than treating its intermediate compositor position as final.
  await p.waitForTimeout(250);
  const after=await feed.evaluate(el=>el.scrollTop),moved=Math.abs(after-before)>1;
  if(shouldMove)assert.ok(moved&&Math.abs(after-before)>100,JSON.stringify({mode,before,after,maximum}));
- if(mode.startsWith("boundary"))assert.ok(!moved,JSON.stringify({mode,before,after,maximum}));
+ if(mode.startsWith("boundary")||nativeMoves===false)assert.ok(!moved,JSON.stringify({mode,before,after,maximum,nativeMoves}));
  assert.ok(await preview.evaluate(el=>el===document.activeElement));
  const read=p.waitForResponse(r=>r.url().includes("op=media")&&r.request().postDataJSON().part===0);
  hold.resolve({data:data.original});await read;await p.waitForFunction(()=>!document.querySelector("#messages .preview").hasAttribute("aria-disabled"));
@@ -24611,4 +24621,32 @@ for(const width of [320,1180])test("Team hierarchy · direct long assignment rem
  assert.ok(!info.overflow&&info.root===info.viewport&&info.hit&&info.focus,JSON.stringify(info));
  if(info.coarse)assert.ok(info.height>=44&&info.width>=44,JSON.stringify(info));
  assert.match(await task.innerText(),/研究方法の検証/);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Photo pending reader · boundary key after unrelated scroll at "+width,async t=>{
+ const {p,preview,photo,handlers,data,posts}=await privatePhotoFixture(t,width,340,true);
+ const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve({data:data.original}));
+ handlers.media=body=>{if(body.part===-1)return {data:data.preview};started.resolve();return hold.promise;};
+ const feed=p.locator("#messages");await preview.focus();await feed.evaluate(el=>el.scrollTop=0);
+ // Register before the pending reader. An unrelated render may position the
+ // scrollport before the browser delivers its scroll event or key default.
+ await p.evaluate(()=>document.addEventListener("keydown",e=>{
+   if(!e.isTrusted||e.key!=="End"||!e.ctrlKey)return;
+   const el=document.getElementById("messages");el.scrollTop=el.scrollHeight;
+   window.boundaryBefore=el.scrollTop;
+ },{capture:true,passive:true}));
+ await p.keyboard.press("Enter");await started.promise;
+ assert.equal(await feed.evaluate(el=>el.scrollTop),0);
+ assert.ok(await preview.evaluate(e=>e===document.activeElement));
+ await p.keyboard.press("Control+End");
+ await p.waitForFunction(()=>window.boundaryBefore>100);
+ await p.waitForTimeout(250);
+ const at=await feed.evaluate(el=>el.scrollTop),maximum=await feed.evaluate(el=>el.scrollHeight-el.clientHeight);
+ assert.equal(at,await p.evaluate(()=>window.boundaryBefore));assert.ok(at>=maximum-1);
+ const read=p.waitForResponse(r=>r.url().includes("op=media")&&r.request().postDataJSON().part===0);
+ hold.resolve({data:data.original});await read;await p.waitForFunction(()=>!document.querySelector("#messages .preview").hasAttribute("aria-disabled"));
+ assert.equal(await p.locator("#photo-view").evaluate(e=>e.open),true,"boundary key did not move this reader");
+ await photo.waitFor();await p.keyboard.press("Escape");await photo.waitFor({state:"hidden"});
+ assert.ok(await preview.evaluate(e=>e===document.activeElement));
+ assert.equal(posts.filter(r=>r.op==="media"&&r.body.part===0).length,1);
 });

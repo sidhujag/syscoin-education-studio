@@ -17567,6 +17567,37 @@ test("Chat resize · compact rail fallback when Maximize is hidden",async t=>{
  const count=reads.length;await p.setViewportSize({width:320,height:760});await grip.waitFor({state:"hidden"});
  assert.ok(await p.isHidden("#expand-chat"));await ownedResizeTarget(p,"#rail-toggle");assert.equal(await p.inputValue("#draft"),"Keep this exact draft through resize.");assert.equal(reads.length,count);assert.deepEqual(posts,[]);
 });
+for(const [from,to,height,modes] of [
+ [1180,320,340,["normal","maximized","newer","blur","native Tab","native Shift+Tab","touch","group normal","group maximized"]],
+ [568,320,340,["normal","maximized","newer","blur","native Tab","native Shift+Tab","touch","group normal","group maximized"]],
+ [406,405,340,["normal","maximized","newer"]]
+])for(const mode of modes)test("Pass56 Maximize header responsive retirement "+from+"→"+to+" "+mode,async t=>{
+ const {p,start,aster,channel,reads,posts}=await chatDesk(t,mode==="touch"?320:from);if(mode==="touch")await p.setViewportSize({width:from,height:760});await start();
+ await p.click(mode.startsWith("group")?channel:aster);await p.waitForSelector("#messages article");
+ const draft=p.locator("#draft"),expand=p.locator("#expand-chat"),fallback=p.locator("#rail-toggle"),maximized=mode.includes("maximized");await expand.waitFor();await draft.fill("Keep this exact unsent draft");await draft.evaluate(e=>e.setSelectionRange(5,12));await pauseAfterSetup(p);
+ await expand.focus();if(maximized)await p.keyboard.press("Enter");assert.ok(await expand.evaluate(e=>e===document.activeElement));assert.equal(await expand.getAttribute("aria-pressed"),String(maximized));
+ if(mode==="touch")assert.ok(await p.evaluate(()=>matchMedia("(pointer:coarse)").matches));
+ if(mode==="newer")await draft.focus();
+ if(mode==="blur")await p.evaluate(()=>document.activeElement.blur());
+ if(mode.startsWith("native")){
+   const trace=[];for(let i=0;i<35;i++){
+     await p.keyboard.press(mode.slice(7));const sample=await p.evaluate(()=>({active:document.activeElement.id||document.activeElement.className||document.activeElement.tagName,hasFocus:document.hasFocus()}));trace.push(sample);if(!sample.hasFocus&&sample.active==="BODY")break;
+   }
+   console.log("MAXIMIZE_NATIVE_DEPARTURE",JSON.stringify({from,to,mode,trace}));assert.ok(trace.some(s=>!s.hasFocus&&s.active==="BODY"));
+ }
+ const measure=()=>p.evaluate(()=>{const a=document.activeElement,e=document.querySelector("#expand-chat"),f=document.querySelector("#rail-toggle"),r=a.getBoundingClientRect(),b=f.getBoundingClientRect();return {focus:a.id||a.tagName,hasFocus:document.hasFocus(),expandVisible:!!e.getClientRects().length,expandPressed:e.getAttribute("aria-pressed"),fallback:[b.left,b.top,b.right,b.bottom],active:[r.left,r.top,r.right,r.bottom],activeHit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await measure(),count=reads.length;await p.setViewportSize({width:to,height});await expand.waitFor({state:"hidden"});await p.clock.runFor(50);await p.waitForTimeout(70);const after=await measure();console.log("MAXIMIZE_RETIRE",JSON.stringify({from,to,mode,before,after}));
+ assert.equal(reads.length,count);assert.deepEqual(posts,[]);assert.equal(await draft.inputValue(),"Keep this exact unsent draft");assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[5,12]);
+ const departed=mode==="blur"||mode.startsWith("native");assert.equal(after.focus,departed?"BODY":mode==="newer"?"draft":"rail-toggle");
+ if(!departed)assert.ok(after.activeHit,JSON.stringify(after));if(mode.startsWith("native"))assert.equal(after.hasFocus,false);assert.equal(after.expandPressed,String(maximized));
+ await p.setViewportSize({width:from,height:760});await expand.waitFor();await p.clock.runFor(50);await p.waitForTimeout(50);const returned=await measure();assert.equal(returned.focus,after.focus);if(mode.startsWith("native"))assert.equal(returned.hasFocus,false);assert.equal(await expand.getAttribute("aria-pressed"),String(maximized));assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+for(const from of [1180,568])test("Pass56 Maximize header remains focused without compact Chats rail "+from,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{width:from});handlers.messages=member=>({member,items:[{id:3,member_id:"eng",body:"Synthetic current conversation",created_at:now-20}]});await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+ const expand=p.locator("#expand-chat"),draft=p.locator("#draft");await expand.waitFor();assert.ok(await p.locator("#rail-toggle").isHidden());await draft.fill("Keep this exact unsent draft");await pauseAfterSetup(p);await expand.focus();const count=reads.length;
+ await p.setViewportSize({width:320,height:340});await p.clock.runFor(50);await p.waitForTimeout(70);assert.ok(await expand.isVisible());assert.ok(await expand.evaluate(e=>e===document.activeElement));assert.ok(await p.locator("#rail-toggle").isHidden());assert.equal(await draft.inputValue(),"Keep this exact unsent draft");assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+
 test("Chat resize · docked Knowledge's same reader remains in the top dialog",async t=>{
  const {p,posts,reads,row}=await libraryDesk(t,1180);await p.fill("#draft","Keep this exact draft in the conversation.");
  await p.click("#top-knowledge");await row.waitFor();const grip=p.locator(".side-size");await grip.waitFor();await grip.focus();await p.keyboard.press("ArrowRight");assert.ok(await grip.evaluate(el=>el===document.activeElement));

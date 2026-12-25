@@ -15505,3 +15505,73 @@ for(const [width,height] of [[320,340],[568,320],[1048,420],[1180,340]])for(cons
   assert.ok(await team.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;}));
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Historical recording receipt · invalid timing remains readable without media reads at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Lesson",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","dev-1"]},
+    items:[{id:9,body:"Recorded lesson metadata.",member_id:"owner",created_at:now,
+      media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
+        {actor:"eng",state:"sampled",duration:"unknown",samples:[{frames:null,count:1,audio_start:"missing"},{frames:[.125,.25],count:2,audio_start:"missing"}],cleanup:"unknown"},
+        {actor:"dev-1",state:"audio_sent"}]}]}]});
+  await open("/#activity");await p.click("#conversations button");
+  const analysis=p.locator(".analysis");await analysis.waitFor();await analysis.locator("summary").click();
+  const copy=await analysis.innerText();assert.match(copy,/Sam.*Samples returned/);assert.match(copy,/Recorded timing details unavailable/);assert.match(copy,/Frames at 0.125s, 0.25s/);
+  assert.match(copy,/Deletion status unknown/);assert.match(copy,/Alex Reed.*Audio sent inline/);
+  assert.doesNotMatch(copy,/NaN|missing s|Deletion unconfirmed · 1-hour file expiry requested/);
+  assert.ok(await p.getByText("Recorded lesson metadata.",{exact:true}).isVisible());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Inbox · capped window explains unread count at "+width,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,width);
+  const latest=Array.from({length:64},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Group "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  let unread=67;
+  handlers.inbox=()=>({unread,latest});
+  await open("/#activity");await p.click("#open-inbox");
+  assert.equal(await p.locator("#inbox-items button").count(),64);
+  const dialog=p.locator("#chat-inbox"),hint=dialog.getByText("3 unread messages in other conversations are not shown in this list.",{exact:true});
+  assert.equal(await p.getAttribute("#open-inbox","aria-label"),"Inbox, 67 unread");
+  await hint.waitFor({timeout:2000});
+  const first=p.locator("#inbox-items button").first();await first.focus();const original=await first.elementHandle();
+  unread=65;await p.clock.fastForward(5500);
+  await dialog.getByText("1 unread message in another conversation is not shown in this list.",{exact:true}).waitFor();
+  assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));
+  unread=64;await p.clock.fastForward(5500);await p.waitForSelector("#inbox-window",{state:"hidden"});
+  assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));
+  // A genuinely empty, fully read projection still says caught up.
+  unread=0;latest.length=0;await p.clock.fastForward(5500);
+  await dialog.getByText("You’re caught up.",{exact:true}).waitFor();
+  assert.equal(await p.locator("#inbox-items button").count(),0);
+  assert.ok(await p.isVisible("#inbox-close:focus"));
+  assert.ok(await dialog.evaluate(e=>e.scrollWidth<=e.clientWidth));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Historical recording receipt · mixed timestamps retain valid evidence and truthful counts at "+width,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width});
+  user.briefing=true;
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Lesson",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","dev-1"]},
+    items:[{id:9,body:"Retained recording metadata.",member_id:"owner",created_at:now,
+      media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
+        {actor:"eng",state:"sampled",duration:1.5,samples:[{frames:[.125,null,.25],count:3,audio_start:.5},
+          {frames:[.75,-1],audio_start:null},{frames:[.9],count:0},{frames:[]},{frames:null,count:2}],cleanup:"unknown"},
+        {actor:"dev-1",state:"sampled",duration:0,has_audio:false,samples:[{frames:[0,.1],count:2},
+          {frames:[],count:0}],cleanup:"removed"}]}]}]});
+  await open("/#activity");await p.click("#conversations button");
+  const analysis=p.locator(".analysis");await analysis.waitFor();await analysis.locator("summary").click();
+  const rows=analysis.locator("p");assert.equal(await rows.count(),2);
+  const mixed=await rows.first().innerText(),valid=await rows.nth(1).innerText();
+  assert.match(mixed,/Sam.*Samples returned/);assert.match(mixed,/1.5s · audio track unknown/);
+  assert.match(mixed,/Frames at 0.125s, 0.25s/);assert.match(mixed,/1 more frame · timestamp not shown/);
+  assert.match(mixed,/Audio starts at 0.5s/);assert.match(mixed,/Frames at 0.75s/);assert.match(mixed,/Frames at 0.9s/);
+  assert.equal((mixed.match(/Frame count unknown\./g)||[]).length,3);assert.match(mixed,/2 frames · timestamps not shown/);
+  assert.match(mixed,/Recorded timing details unavailable/);assert.match(mixed,/Deletion status unknown/);
+  assert.doesNotMatch(mixed,/-1s|NaN|No observed frames|Temporary file deleted|1-hour file expiry requested/);
+  assert.match(valid,/Alex Reed.*Samples returned/);assert.match(valid,/0s · no audio track/);
+  assert.match(valid,/Frames at 0s, 0.1s/);assert.match(valid,/No observed frames/);assert.match(valid,/Temporary file deleted/);
+  assert.doesNotMatch(valid,/Frame count unknown|Recorded timing details unavailable|Audio starts/);
+  assert.ok(await p.getByText("Retained recording metadata.",{exact:true}).isVisible());
+  assert.equal(await p.locator("audio,video").count(),0);assert.ok(!reads.includes("media"));assert.deepEqual(posts,[]);
+});

@@ -1137,7 +1137,6 @@ function waitForSettings(){
   delete $("settings").dataset.ready;
   if($("resources").open)pool.update();
   hosting.hideInvitation();
-  text("mail-health","Mailboxes are managed privately by each agent.");
   text("invitation-health","Invitation status unavailable.");
   text("calendar-health","Meet connector status unavailable.");
   $("heartbeat").textContent="Checking Studio service…";
@@ -1175,7 +1174,6 @@ function meetHealth(status,seen){
   }
 }
 function drawConnections(next){
-  text("mail-health","Mailboxes are managed privately by each agent.");
   text("invitation-health",invitationStatus(next.invitation_check));
   text("calendar-health",meetHealth(next.calendar?.state,next.calendar?.seen));
 }

@@ -382,6 +382,23 @@ def _amend_observation(db, scope, item):
     return item
 
 
+def _own_authored_replay(scope,item):
+    """Only a canonical signed ordinary message by this current placement."""
+    actor=scope[2]
+    if (item.get("sender")!=actor or not isinstance(thread:=item.get("thread"),str)
+            or type(item.get("at")) is not int or item["at"]<=0):
+        return False
+    kind=item.get("kind")
+    if kind=="group":
+        return bool(re.fullmatch(r"group:[1-9][0-9]*",thread))
+    if kind=="progress":
+        return thread=="dm:"+actor
+    if kind=="handoff" and thread.startswith("pair:"):
+        peers=thread[5:].split(":")
+        return len(peers)==2 and all(peers) and peers[0]<peers[1] and actor in peers
+    return False
+
+
 def _store_observations(db,scope,items,*,replay=False):
     if not items:
         return
@@ -402,6 +419,10 @@ def _store_observations(db,scope,items,*,replay=False):
         agent_store._check(item)
         coordination(item)
         item=_amend_observation(db,scope,item)
+        # A signed exact replay is enough to attribute authored experience,
+        # not to invent an operation receipt. The original ACK remains
+        # independently recoverable; do not wake on our own sent text alone.
+        own=replay and _own_authored_replay(scope,item)
         prior=db.execute("""SELECT payload,pending FROM arrival_observations WHERE workspace=? AND reference=?
                             AND member=? AND event=?""",(*scope,key)).fetchone()
         if prior:
@@ -425,13 +446,13 @@ def _store_observations(db,scope,items,*,replay=False):
             # visible. Never let an older cached page disclose its identifier.
             if merged.get("superseded"):
                 merged.pop("superseded_by",None)
-            if merged!=old:
-                db.execute("""UPDATE arrival_observations SET payload=? WHERE workspace=? AND reference=?
-                    AND member=? AND event=?""",(agent_store.encode(merged),*scope,key))
+            if merged!=old or own and prior["pending"]:
+                db.execute("""UPDATE arrival_observations SET payload=?,pending=? WHERE workspace=? AND reference=?
+                    AND member=? AND event=?""",(agent_store.encode(merged),0 if own else prior["pending"],*scope,key))
             continue
         # An already confirmed own reply is evidence of consideration, not
         # another unprocessed input just because the history feed sees it.
-        known=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_receipts'").fetchone()
+        known=own or bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_receipts'").fetchone()
             and db.execute("""SELECT 1 FROM arrival_observation_receipts WHERE workspace=? AND reference=?
                 AND member=? AND event=?""",(*scope,key)).fetchone() and item.get("sender")==scope[2])
         db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",

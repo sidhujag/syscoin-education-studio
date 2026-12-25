@@ -23,65 +23,78 @@ class VoiceWindow(TestCase):
                         to=t+50,**{"from":t}) for t in times[i:i+20]]
             self.assertEqual(org_spoken.write(self.db,call,who,lines,self.now),len(lines))
 
-    def test_hosted_performance_is_optional_ordered_and_member_scoped(self):
-        from studio import org_affect
+    def test_archived_private_performance_does_not_become_current_public_direction(self):
+        # The historic preference is not a Studio-owned current renderer
+        # directive. The actor-local equivalent is covered by
+        # test_agent_memory_mail.test_performance_reflection_commits_only_on_matching_reply_without_sharing_private_context.
+        from studio import cloud_voice, org_appearance
         db,now=self.db,self.now
         actor="coordinator"
-        def turn():
-            return db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
-                    VALUES(?,0,?,?,'local','completed',?)""",(actor,now-5,now+5,now)).lastrowid
-        first,second=turn(),turn()
-        style=dict(speaking=["animated expressions"],listening=["calm","gentle head nods"],expressivity=.9)
+        turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
+                            VALUES(?,0,?,?,'local','completed',?)""",(actor,now-5,now+5,now)).lastrowid
+        db.execute("""CREATE TABLE org_member_performance(
+            member_id TEXT PRIMARY KEY REFERENCES org_members(id),turn_id INTEGER REFERENCES org_turns(id),style TEXT NOT NULL)""")
         saved=dict(speaking="animated expressions",listening="calm, gentle head nods",expressivity=.9)
-        org_affect.save_performance(db,actor,second,style)
-        org_affect.save_performance(db,actor,first,dict(style,expressivity=.1))
-        org_affect.save_performance(db,"protocol",second,style)
-        org_affect.save_performance(db,actor,turn(),dict(style,listening=["like when Chloe’s cancer returned"]))
-        self.assertEqual(org_affect.performance(db,actor),saved)
-        self.assertIsNone(org_affect.performance(db,"protocol"))
-        ctx={}
-        org_affect.attach(db,actor,now,ctx)
-        self.assertEqual(ctx["performance"],saved)
+        db.execute("INSERT INTO org_member_performance VALUES(?,?,?)",(actor,turn,store.compact(saved)))
+        original=tuple(db.execute("SELECT * FROM org_member_performance").fetchone())
+        self.assertIsNone(org_appearance.performance(db,actor))
+        self.assertIsNone(org_appearance.performance(db,"protocol"))
+        for member in (actor,"protocol"):
+            packet=cloud_voice._status(db,store.member(db,member),now)
+            self.assertNotIn("animated expressions",str(packet))
+            self.assertNotIn("recent_mood",str(packet))
+        self.assertEqual(tuple(db.execute("SELECT * FROM org_member_performance").fetchone()),original)
 
-    def test_same_second_mood_changes_follow_note_and_turn_order_across_retries(self):
-        from studio import org_affect
+    def test_same_second_historical_receipts_preserve_order_without_restoring_hosted_mood(self):
+        # Retain old receipt identity and the raw archived chronology, but
+        # current voice status must not import this private historic mood.
+        # Agent-local ordering and replay tests are in test_agent_memory_mail.
+        import json
+        from studio import cloud_voice
         from tests.historical_workspace_fixture import voice_note
         db,now=self.db,self.now
         self.speak("coordinator","mood",now-5,[])
         call=db.execute("SELECT * FROM org_calls WHERE ticket='mood'").fetchone()
         who=store.member(db,"coordinator")
+        db.execute("""CREATE TABLE org_delivery_style(
+            turn_id INTEGER PRIMARY KEY REFERENCES org_turns(id),
+            member_id TEXT NOT NULL REFERENCES org_members(id), at INTEGER NOT NULL,
+            feeling TEXT NOT NULL, through_note INTEGER)""")
+        db.execute("CREATE INDEX org_delivery_member ON org_delivery_style(member_id,turn_id DESC)")
 
-        def typed(feeling,turn=None):
-            if turn is None:
-                turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
-                    VALUES(?,0,?,?,'local','completed',?)""",(who["id"],now-5,now+5,now)).lastrowid
-            org_affect.save(db,who["id"],turn,now,feeling)
+        def typed(feeling):
+            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
+                VALUES(?,0,?,?,'local','completed',?)""",(who["id"],now-5,now+5,now)).lastrowid
+            db.execute("""INSERT INTO org_delivery_style VALUES(?,?,?,?,coalesce((SELECT max(id) FROM org_notes),0))""",
+                       (turn,who["id"],now,feeling))
             return turn
 
-        def spoken(key,feeling):
-            return voice_note(db,call,who,now,key,"Review draft "+key,feeling)
-
-        def current():
-            context={}
-            org_affect.attach(db,who["id"],now,context)
-            return context.get("recent_mood",{}).get("feeling")
-
         first=typed("concerned")
-        answer=spoken("one","warm")
-        typed("concerned",first)
-        self.assertEqual(current(),"warm")
-        typed("reflective")
-        # A historical receipt can be read again without creating a newer note.
-        import json
+        answer=voice_note(db,call,who,now,"one","Review draft one","warm")
+        second=typed("reflective")
+        original=[tuple(row) for row in db.execute("SELECT * FROM org_delivery_style ORDER BY turn_id")]
+        self.assertLess(original[0][-1],answer)
+        self.assertEqual(original[1][-1],answer)
         old=json.loads(db.execute("SELECT result FROM org_voice_tools WHERE call=? AND request='one'",
                                   (call["id"],)).fetchone()[0])
         self.assertEqual(old["note"],answer)
-        self.assertEqual(current(),"reflective")
-        spoken("two","neutral")
-        self.assertIsNone(current())
-        typed("playful")
-        spoken("three","")
-        self.assertEqual(current(),"playful")
+        self.assertEqual(old["feeling"],"warm")
+        neutral=voice_note(db,call,who,now,"two","Review draft two","neutral")
+        third=typed("playful")
+        empty=voice_note(db,call,who,now,"three","Review draft three","")
+        original.append(tuple(db.execute("SELECT * FROM org_delivery_style WHERE turn_id=?",(third,)).fetchone()))
+        self.assertEqual(original[-1][-1],neutral)
+        self.assertGreater(empty,neutral)
+        receipts=[json.loads(row[0]) for row in db.execute(
+            "SELECT result FROM org_voice_tools WHERE call=? ORDER BY json_extract(result,'$.note')",(call["id"],))]
+        self.assertEqual([(r["note"],r.get("feeling")) for r in receipts],
+                         [(answer,"warm"),(neutral,"neutral"),(empty,None)])
+        for member in ("coordinator","protocol"):
+            packet=cloud_voice._status(db,store.member(db,member),now)
+            self.assertNotIn("recent_mood",str(packet))
+            self.assertNotIn("reflective",str(packet))
+        self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_delivery_style ORDER BY turn_id")],original)
+        self.assertEqual([r[0] for r in original],[first,second,third])
 
     def test_order_recheck_and_scope_on_existing_notes(self):
         self.speak("auxpow","first",self.now-400,[400,250,800])

@@ -491,10 +491,13 @@ class Agent:
             return agent_decisions.run(self, goal=goal, route=route, effort=effort, steps=steps)
         return agent_local.run(self, goal=goal, route=route, effort=effort, steps=steps)
 
-    def inspect(self):
+    def inspect(self, *, person_only=False):
+        """Read the local snapshot, or just the person record after init/restore."""
         with self.store() as db:
             person = dict(db.execute("SELECT actor,identity,name,paused,preferences FROM person").fetchone())
             person.update(paused=bool(person["paused"]), preferences=json.loads(person["preferences"]))
+            if person_only:
+                return dict(person=person)
             goals = [dict(r, memories=json.loads(r["memories"])) for r in db.execute(
                 """SELECT id,objective,step,phase,state,reason,result,tool,context,memories,
                    created,deadline,lease FROM goals ORDER BY rowid""")]

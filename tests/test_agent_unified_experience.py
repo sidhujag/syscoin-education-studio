@@ -1039,6 +1039,97 @@ class UnifiedExperience(TestCase):
             model.assert_not_called()
         self.assertFalse(cold.reflections("Pending call lesson"))
 
+    def test_discard_earlier_iteration_source_erases_later_pending_lesson(self):
+        self.earlier_iteration_source_erasure(during_inference=False)
+
+    def test_discard_earlier_iteration_source_during_later_inference_cannot_recreate_lesson(self):
+        self.earlier_iteration_source_erasure(during_inference=True)
+
+    def earlier_iteration_source_erasure(self, *, during_inference):
+        from studio import agent_iterative,agent_local,agent_memory
+        from tests.test_agent_personal_reflections import lesson
+        self.seed_mail(second_message=False)
+        with self.agent.store() as db:
+            item,=attention.observations(db,self.agent,["personal_mail"])
+        source=item["id"]
+        self.agent.consume_observations([source],retain=True)
+        independent=self.agent.remember("An independent notebook work item.")
+        goal=self.agent.goal("Review an earlier source with a separate note.",loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0))
+        def choice(action,body,reflection=None):
+            return json.dumps(dict(action=action,text=body,next="keep",reflection=reflection or lesson("",""))),(30,8)
+        pending="A private newly learned conclusion from the earlier source in this work."
+        summary="Earlier-only private takeaway awaits review."
+        with patch.object(agent_models,"complete") as model:
+            model.return_value=choice("reconsider",dict(query="",cursor="",open=[source]))
+            self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+            def step2(route,prompt,**kw):
+                self.assertIn(source,prompt)
+                self.assertIn(EMAIL,prompt)
+                return choice("reconsider",dict(query="",cursor="",open=[independent]))
+            model.side_effect=step2
+            self.assertEqual(Agent(self.slot).run(goal=goal,steps=1)["state"],"ready")
+            # Real newly received signed conversations occupy the bounded
+            # recent context. The final model sees a different exact page;
+            # only the earlier checkpoint lineage still links the old mail.
+            for i in range(15):
+                self.owner("message",member_id="coordinator",body=f"Independent new current observation {i}.")
+            self.catch()
+            # A genuinely separate completed draft whose earlier source was not
+            # present remains pending and must not inherit this goal's lineage.
+            other=self.agent.goal("Record another independent item.",loop=dict(route=ROUTE,effort="low",steps=1,budget_micros=0))
+            other_request=agent_local.decision_key(self.agent.identity,other,0)
+            def unrelated(route,prompt,**kw):
+                self.assertNotIn(source,prompt)
+                return choice("answer","Another original reply.",lesson("Independent lesson","An unrelated retained conclusion."))
+            with patch.object(agent_models,"complete",side_effect=unrelated) as independent_model,patch.object(
+                    agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic lost checkpoint")):
+                with self.assertRaisesRegex(RuntimeError,"lost checkpoint"):
+                    Agent(self.slot).run(goal=other,steps=1)
+                independent_model.assert_called_once()
+            with self.agent.store() as db:
+                unrelated_raw=db.execute("SELECT data FROM agent_pending_insights WHERE request=?",(other_request,)).fetchone()[0]
+                self.assertEqual(json.loads(unrelated_raw)["draft"]["insight"],"An unrelated retained conclusion.")
+            def step3(route,prompt,**kw):
+                self.assertNotIn(source,prompt)
+                self.assertNotIn(EMAIL,prompt)
+                self.assertIn(independent,prompt)
+                if during_inference:
+                    Agent(self.slot).consume_observations([source],retain=False)
+                return choice("answer","The original completed audit reply stays.",lesson("Mixed work lesson",pending,summary=summary))
+            model.side_effect=step3
+            if during_inference:
+                self.assertEqual(Agent(self.slot).run(goal=goal,steps=1)["state"],"held")
+            else:
+                with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic lost checkpoint")):
+                    with self.assertRaisesRegex(RuntimeError,"lost checkpoint"):
+                        Agent(self.slot).run(goal=goal,steps=1)
+            self.assertEqual(model.call_count,3)
+        request=agent_local.decision_key(self.agent.identity,goal,2)
+        with self.agent.store() as db:
+            before=agent_memory.pending(db,request)
+            if not during_inference:
+                self.assertEqual(before["draft"]["insight"],pending)
+            self.assertNotIn(source,json.dumps(before["draft"]))
+            original=agent_inference.receipt(db,self.agent.actor,request)
+            self.assertEqual(original["state"],"completed")
+            lineage=agent_memory.iteration_context(db,goal,2,active=True,_receipt_links=True)
+            self.assertIn(source,lineage["local_records"])
+        if not during_inference:
+            Agent(self.slot).consume_observations([source],retain=False)
+        with self.agent.store() as db:
+            data=agent_memory.pending(db,request)
+            self.assertEqual(agent_inference.receipt(db,self.agent.actor,request),original)
+            raw=db.serialize()
+            still_present=any(text.encode() in raw for text in (pending,summary,"Mixed work lesson"))
+            self.assertEqual(db.execute("SELECT data FROM agent_pending_insights WHERE request=?",(other_request,)).fetchone()[0],unrelated_raw)
+            draft_fields=set(data["draft"])
+        with patch.object(agent_models,"complete",side_effect=AssertionError("No provider replay.")) as model:
+            self.assertEqual(Agent(self.slot).run(goal=goal)["state"],"held")
+            model.assert_not_called()
+        self.assertFalse(still_present,"Pending learned text must be erased from the original local image.")
+        self.assertEqual(draft_fields,{"parents","origins"})
+        self.assertEqual(data,dict(before,draft={k:before["draft"][k] for k in draft_fields}))
+
     def test_late_group_correction_withdraws_derived_reflection_without_inference(self):
         room=self.owner("create_group",title="Build review room",members=["coordinator"])["group_id"]
         key=self.owner("group_message",group_id=room,revision=1,body=GROUP)["event_id"]

@@ -94,6 +94,24 @@ def _candidates(db, params, names):
     if params["thread"]:
         yield from stream("l.thread=:thread",params)
         return
+    if "ids" in params:
+        # Exact source checks already have their event keys. Retain the
+        # direct, group join watermark and current pair prefilters.
+        actor=params["actor"]
+        source="json_each(:ids) i CROSS JOIN org_events e ON e.id=i.value JOIN org_chat_log l ON l.event_id=e.id"
+        scope="""(l.thread=:direct OR EXISTS(SELECT 1 FROM org_chat_members c
+            WHERE c.group_id=CAST(substr(l.thread,7) AS INTEGER) AND c.member_id=:actor
+            AND l.thread='group:'||c.group_id AND l.event_id>c.joined_after)
+            OR (l.thread LIKE 'pair:%' AND :actor IN (e.member_id,e.peer_id)))"""
+        for row in stream(scope,params,source):
+            thread=row["thread"]
+            if thread==params["direct"] or thread.startswith("group:"):
+                yield row
+            elif actor in (row["member_id"],row["peer_id"]):
+                other=row["peer_id"] if row["member_id"]==actor else row["member_id"]
+                if other!=actor and other in names and thread==org_chat.pair(actor,other):
+                    yield row
+        return
     # The final history projection already requires both current peer names.
     # Seek only those exact pair threads and current group memberships, then
     # merge each existing thread index lazily in event order. No shared

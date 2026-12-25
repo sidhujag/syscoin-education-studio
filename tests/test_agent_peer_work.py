@@ -275,6 +275,105 @@ class Recovery(Workers):
 
 @skipUnless(agent_wasm.engine_path(), "Requires the tools extra.")
 class Collaboration(Workers):
+    def test_current_pinned_receipts_share_one_validated_inventory(self):
+        self._pinned_inventory(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_current_pinned_receipts_share_one_validated_inventory_postgres(self):
+        self._pinned_inventory(postgres=True)
+
+    def _pinned_inventory(self, *, postgres):
+        from studio import agent_peer_tools as methods, agent_store
+        from tests.test_agent_peer_tools import echo
+        from tests.test_agent_tools import module
+        from tests.test_peer_records import need, recipe
+        self.start(postgres=postgres)
+        self.approve(1,"pinned-inventory",[diagnostic("futureCase")],batches=64)
+        agent=self.team.reopen(1)
+        maker=agent_peers.Client(self.team.reopen(0),self.transport)
+        grant=maker.sync()["grant"]
+        root=maker.publish(need(),grant=grant,operation="pinned-opportunity")["id"]
+
+        def study(db):
+            return work.Study(agent,work._row(db,"pinned-inventory"),
+                              db.execute("SELECT epoch FROM person").fetchone()[0],self.transport)
+
+        def cells(label):
+            return [dict(input=f"Review {label} example {j}",output=f"Review {label} example {j}") for j in (1,2)]
+
+        methods_kept, receipts, expected = [], [], {}
+        for i in range(16):
+            method=dict(echo(),name=f"Review helper {i}",source=module(
+                f"(drop (i32.const {i})) (memory.copy (i32.const 32768) (i32.const 0) (local.get 0)) (local.get 0)"))
+            target=maker.publish(dict(recipe(root),format="tool",title=method["name"],artifact=method),
+                                 grant=grant,operation=f"pinned-method-{i}")["id"]
+            with agent.store(write=True) as db:
+                s=study(db)
+                check=methods.evaluate(db,agent.actor,method,cells(str(i)),objective=s.goal,
+                                       request_id=f"current-eval-{i}",now=self.team.now,pin=i%2==0)
+                self.assertTrue(check["ok"])
+                if i%2:
+                    methods.pin(db,agent.actor,method,objective=s.goal,request_id=f"current-pin-{i}",now=self.team.now)
+                ref=check["receipt_id"]
+                db.execute("INSERT INTO peer_validations VALUES(?,?,?)",(agent_store.digest(s.binding),target,ref))
+                expected[target]=s.commitment(target,ref)
+                methods_kept.append(method); receipts.append((target,ref))
+
+        with agent.store() as db, patch.object(agent_wasm,"run",side_effect=AssertionError("Read only")):
+            s=study(db)
+            self.assertEqual(methods.pinned(db,agent.actor,objective=s.goal),methods_kept)
+            trace=[]; changes=db.total_changes
+            db.set_trace_callback(trace.append)
+            try:
+                self.assertEqual(s._pins(db),expected)
+            finally:
+                db.set_trace_callback(None)
+            self.assertEqual(db.total_changes,changes)
+            # Every retained row already represents its own current exact
+            # fingerprint. Do not reselect it twice to return a commitment.
+            self.assertFalse(any("SELECT * FROM agent_peer_tool_receipts" in q and
+                "kind IN ('evaluate','suspend','pin')" in q for q in trace))
+
+        with agent.store(write=True) as db:
+            s=study(db); binding=agent_store.digest(s.binding)
+            target,old=receipts[0]
+            # A check of the same program under a different objective cannot
+            # revive a suspended study's original public proof.
+            other=methods.evaluate(db,agent.actor,methods_kept[0],cells("other objective"),
+                objective="Different private objective",request_id="other-check",now=self.team.now,pin=True)
+            self.assertTrue(other["ok"])
+            db.execute("INSERT INTO peer_validations VALUES(?,?,?)",(binding,target,other["receipt_id"]))
+            methods.suspend(db,agent.actor,methods_kept[0],objective=s.goal,
+                            reason="Check the cases again",request_id="suspend",now=self.team.now)
+            del expected[target]
+            target,old=receipts[1]
+            renamed=dict(methods_kept[1],name="Revised caption")
+            new=methods.evaluate(db,agent.actor,renamed,cells("renamed"),objective=s.goal,
+                                 request_id="new-caption",now=self.team.now,pin=True)
+            self.assertTrue(new["ok"])
+            self.assertIsNone(methods.validation(db,agent.actor,methods_kept[1],objective=s.goal))
+            del expected[target]
+            self.assertEqual(s._pins(db),expected)
+            db.execute("INSERT INTO peer_validations VALUES(?,?,?)",(binding,target,new["receipt_id"]))
+            expected[target]=s.commitment(target,new["receipt_id"])
+            bad_cells=cells("failed check"); bad_cells[1]["output"]="Wrong"
+            failed=methods.evaluate(db,agent.actor,methods_kept[2],bad_cells,objective=s.goal,
+                                    request_id="failed-check",now=self.team.now,pin=True)
+            self.assertFalse(failed["ok"]); del expected[receipts[2][0]]
+            self.assertEqual(s._pins(db),expected)
+            # Independently verify the selected pin and its earlier validation
+            # receipt; damaged retained proofs cannot turn into public evidence.
+            linked=receipts[3][1]
+            current=db.execute("SELECT ref FROM agent_peer_tool_receipts WHERE fingerprint=? AND goal=? ORDER BY seq DESC LIMIT 1",
+                               (methods.fingerprint(methods_kept[3]),s.goal)).fetchone()[0]
+            for ref in (linked,current):
+                proof=db.execute("SELECT proof FROM agent_peer_tool_receipts WHERE ref=?",(ref,)).fetchone()[0]
+                db.execute("UPDATE agent_peer_tool_receipts SET proof='' WHERE ref=?",(ref,))
+                with self.assertRaisesRegex(ValueError,"Missing or damaged"):
+                    s._pins(db)
+                db.execute("UPDATE agent_peer_tool_receipts SET proof=? WHERE ref=?",(proof,ref))
+            self.assertEqual(s._pins(db),expected)
+
     def _tested_own_method(self, *, postgres, cases=None):
         self.start(postgres=postgres)
         cases=cases or [diagnostic("offlineCase")]

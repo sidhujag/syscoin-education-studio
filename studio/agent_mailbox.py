@@ -310,13 +310,25 @@ def configure(agent,label,*,inbox,key_id=None,address,value,purpose,recipients=(
     _require(len(approved)==len(recipients) and bool(approved or reply_inbound)==bool(daily)
              and address not in approved and all(value not in a for a in approved)
              and (not (approved or reply_inbound) or history_reviewed is True))
+    def setup(db):
+        # Trusted setup still belongs to the permission it started from.
+        # A stop or replacement during provider verification must win.
+        row=(db.execute("SELECT policy FROM personal_mailbox").fetchone() if db.execute(
+             "SELECT 1 FROM sqlite_master WHERE name='personal_mailbox'").fetchone() else None)
+        raw=row[0] if row else None
+        labels={label} | ({json.loads(raw)["label"]} if raw else set())
+        return ((_seat(db,agent) if placement_bound else None),_epoch(db),raw,
+                {name:agent_cloud.connection_generation(db,name,_PROVIDER) for name in labels})
     with agent.store() as db:
-        seat,epoch=(_seat(db,agent) if placement_bound else None),_epoch(db)
+        original=setup(db)
     p=dict(label=label,inbox=inbox,key_id=key_id,address=address,purpose=purpose,
-           recipients=approved,daily=daily,seat=seat,self_owned=self_owned,reply_inbound=reply_inbound)
-    _verify(p,value)
+           recipients=approved,daily=daily,seat=original[0],self_owned=self_owned,reply_inbound=reply_inbound)
+    def current():
+        with agent.store() as db:
+            _require(setup(db)==original)
+    _verify(p,value,check=current)
     with agent.store(write=True) as db:
-        _require((seat is None or _seat(db,agent)==seat) and _epoch(db)==epoch)
+        _require(setup(db)==original)
         _install(db)
         old=db.execute("SELECT policy FROM personal_mailbox").fetchone()
         _require(not old or replace)

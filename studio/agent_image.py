@@ -433,34 +433,43 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
                 and (not source or _source_current(tx,agent.actor,source)))
     state,reason,asset,counts,estimate="unknown","No confirmed image receipt.",None,None,None
     called=monotonic_ns()
-    still_current=True
     # Owned public scopes can impose a stronger signed remote boundary, even
-    # when the selected source is a local derivative. Check outside the store
-    # after reserving, but before any paid dispatch. The private SDK's ordinary
-    # canonical pin remains unchanged when no stronger guard is installed.
-    if canonical:
-        try:
-            still_current=appearance_source(agent,transport)==source
-        except (ValueError,OSError,KeyError,TypeError):
-            still_current=False
-    if _before_dispatch:
-        try:
-            scoped=bool(_before_dispatch())
-            still_current=still_current and scoped
-        except (ValueError,OSError,KeyError,TypeError):
-            still_current=False
+    # when the selected source is a local derivative. Reopen that exact
+    # boundary outside the store, never while holding the local writer.
+    def remote_current():
+        still_current=True
+        if canonical:
+            try:
+                still_current=appearance_source(agent,transport)==source
+            except (ValueError,OSError,KeyError,TypeError):
+                still_current=False
+        if _before_dispatch:
+            try:
+                scoped=bool(_before_dispatch())
+                still_current=still_current and scoped
+            except (ValueError,OSError,KeyError,TypeError):
+                still_current=False
+        return still_current
     def before_provider():
         with agent.store() as db:
             return bool(current(db) and _decoder() is not None and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
                 AND digest=? AND state='unknown' AND ended IS NULL""",(agent.actor,operation,stamp)).fetchone())
-    valid=still_current and before_provider()
+    def dispatch_current():
+        # DNS/TLS can outlast the original canonical or public scope read.
+        # Recheck only remote-bound sources here and then the local consent,
+        # never repeat the paid operation or reopen a settled receipt.
+        if not before_provider():
+            return False
+        return (not (canonical or _before_dispatch)
+                or remote_current() and before_provider())
+    valid=remote_current() and before_provider()
     if not valid:
         state,reason,counts="failed","Image authority changed before dispatch.",(0,0)
     else:
         try:
             from . import agent_activity
             with agent_activity.working(agent.actor):
-                raw,counts=_provider(capability,prompt,key,source=original,before_send=before_provider)
+                raw,counts=_provider(capability,prompt,key,source=original,before_send=dispatch_current)
             if (not isinstance(counts,tuple) or len(counts)!=(3 if source else 2)
                     or any(type(v) is not int or not 0<=v<=client_expenses.MAX for v in counts)):
                 counts=None

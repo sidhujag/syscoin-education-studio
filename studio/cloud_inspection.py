@@ -107,21 +107,32 @@ def _tools(db, actor, now):
 def _permissions(db, actor, now, *, deployment=""):
     """Show grant IDs from Learning. Never echo grant prose or account targets."""
     if not org_grants.installed(db):
-        return
+        return []
     rows = db.execute("""SELECT g.id,g.action,g.target FROM org_grant_members a
         JOIN org_grants g ON g.id=a.grant_id
         WHERE a.member=? AND g.status='active' AND g.created_at<=? AND g.expires_at>?
         ORDER BY g.id DESC""", (actor, now, now)).fetchall()
     if not rows:
-        return
+        return []
     targets = {(t["action"], t["target"]): t for t, _ in cloud_learning._targets(db, now)}
     managed = org_grants.managed(db)
     from . import org_peer_services
     stale = org_peer_services.stale_approvals(db,now,deployment,[r["id"] for r in rows],actor=actor)
+    # Complete the projection inside this caller's transaction. Reuse only
+    # its verified reporting path; every grant still has its own exact check.
+    permissions, path = [], None
+    reuse = db.in_transaction and type(now) is int
     for key, action, target in rows:
-        # Recheck the saved reporting path and the live operator. Team access
-        # cannot confer use of another member's dedicated connection.
-        grant = org_grants.find(db, now, actor, action, target)
+        if reuse and action in org_grants.ACTIONS and isinstance(target, str):
+            if path is None:
+                try:
+                    path = org_grants._path(db, actor)
+                except ValueError:
+                    return []
+            grant = org_grants._find_on_path(db, now, actor, action, target, path)
+        else:
+            grant = org_grants.find(db, now, actor, action, target)
+        # Team access cannot confer another member's dedicated connection.
         offer = targets.get((action, target))
         if not grant or grant["id"] != key or (offer and offer.get("operator", actor) != actor):
             continue
@@ -145,9 +156,10 @@ def _permissions(db, actor, now, *, deployment=""):
             status = "budget_limit"
         else:
             status = "active"
-        yield dict(id=key, action=action, team=bool(grant["team"]), managed=key in managed,
-                   expires_at=grant["expires_at"], status=status, calls_left=left,
-                   remaining_micros=remaining, max_micros=grant["max_micros"])
+        permissions.append(dict(id=key, action=action, team=bool(grant["team"]), managed=key in managed,
+            expires_at=grant["expires_at"], status=status, calls_left=left,
+            remaining_micros=remaining, max_micros=grant["max_micros"]))
+    return permissions
 
 
 def _usage(db, actor, now):
@@ -204,8 +216,8 @@ def view(db, swarm, member, now):
         raise org_store.Conflict("Choose a current member.")
     result = dict(member=member, as_of=now, mode="independent", model=_inference(db,member),
                   settings=dict(voice=prefs.speaker, recall=prefs.recall), decisions=_decisions(db, member),
-                  tools=_tools(db, member, now), permissions=list(_permissions(db, member, now,
-                      deployment=getattr(swarm,"org_deployment",""))),
+                  tools=_tools(db, member, now), permissions=_permissions(db, member, now,
+                      deployment=getattr(swarm,"org_deployment","")),
                   usage=list(_usage(db, member, now)))
     result["attention"] = list(_attention(db, member, now, result))
     return result

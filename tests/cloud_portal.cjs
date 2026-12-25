@@ -29521,3 +29521,65 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+
+for(const width of [320,1180])for(const mode of ["sound enabled","manual failure","relay paused","newer draft","newer paused draft","stale recovery","closed call"])test("Live call keyboard · sound button retirement "+mode+" at "+width,async t=>{
+ const f=await portal(t,{width});await f.p.setViewportSize({width,height:340});
+ const {p,posts}=await liveCall(t,width,false,false,{},f);await p.waitForSelector("#mute");
+ const hear=p.locator("#hear"),mute=p.locator("#mute");
+ await p.fill("#draft","Keep this synthetic draft.");
+ await p.evaluate(()=>{
+   audioTrace.plays=[];
+   HTMLMediaElement.prototype.play=function(){return new Promise((resolve,reject)=>audioTrace.plays.push({resolve,reject}));};
+   // No real media, track capture or playback. Use an empty stream and a
+   // controlled local play promise on the existing fake peer connection.
+   audioTrace.peer.ontrack({track:{kind:"audio"},streams:[new MediaStream()]});
+ });
+ await p.waitForFunction(()=>audioTrace.plays.length===1);await p.evaluate(()=>audioTrace.plays[0].reject(Error("Autoplay blocked")));
+ await hear.waitFor();
+ if(mode==="manual failure"||mode==="stale recovery")await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
+ await p.focus("#hangup");await p.keyboard.press("Shift+Tab");await p.keyboard.press("Shift+Tab");
+ const usable=target=>target.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&el.matches(":focus-visible")&&!el.hidden&&!el.disabled&&r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+ assert.ok(await usable(hear));
+ const prior=posts.length;
+ await p.keyboard.press("Enter");await p.waitForFunction(()=>audioTrace.plays.length===2);
+ if(["newer draft","newer paused draft"].includes(mode))await p.locator("#draft").focus();
+ if(mode==="manual failure"){
+   await p.evaluate(()=>audioTrace.plays[1].reject(Error("Autoplay blocked again")));
+   await p.waitForFunction(()=>document.getElementById("call-status").textContent==="Enable sound in this browser.");
+   assert.ok(await usable(hear));assert.equal(posts.length,prior);
+   await p.keyboard.press("Enter");await p.waitForFunction(()=>audioTrace.plays.length===3);
+   await p.evaluate(()=>audioTrace.plays[2].resolve());
+ }else if(["relay paused","newer paused draft","stale recovery"].includes(mode)){
+   await p.evaluate(()=>{const peer=audioTrace.peer;peer.connectionState=peer.iceConnectionState="disconnected";peer.onconnectionstatechange();});
+   await hear.waitFor({state:"hidden"});
+   assert.match(await p.textContent("#call-status"),/Reconnecting/);assert.equal(await p.evaluate(()=>audioTrace.track.enabled),false);
+   if(mode==="stale recovery"){
+     assert.ok(await usable(mute));
+     await p.evaluate(()=>{const peer=audioTrace.peer;peer.connectionState=peer.iceConnectionState="connected";peer.onconnectionstatechange();});
+     await p.waitForFunction(()=>audioTrace.plays.length===3);
+     await p.evaluate(()=>audioTrace.plays[2].reject(Error("Recovered autoplay still blocked")));await hear.waitFor();
+     await p.evaluate(()=>audioTrace.plays[1].resolve());await p.evaluate(()=>new Promise(requestAnimationFrame));
+     assert.ok(await hear.isVisible());assert.ok(await usable(mute));
+     assert.equal(await p.evaluate(()=>audioTrace.track.enabled),true);
+     await p.keyboard.press("Shift+Tab");assert.ok(await usable(hear));await p.keyboard.press("Enter");
+     await p.waitForFunction(()=>audioTrace.plays.length===4);await p.evaluate(()=>audioTrace.plays[3].resolve());
+   }else await p.evaluate(()=>audioTrace.plays[1].reject(Error("Stale autoplay")));
+ }else if(mode==="closed call"){
+   await p.focus("#hangup");await p.keyboard.press("Enter");await p.waitForSelector("#call-status:focus");
+   await p.evaluate(()=>emitLive({type:"session.closed",reason:"close_requested",usage:{seconds:2}}));await p.waitForSelector("#call:enabled");
+   await p.evaluate(()=>audioTrace.plays[1].resolve());await p.evaluate(()=>new Promise(requestAnimationFrame));
+ }else await p.evaluate(()=>audioTrace.plays[1].resolve());
+ await hear.waitFor({state:"hidden"});
+ if(mode==="manual failure")assert.equal(await p.textContent("#call-status"),"On the call · Aster");
+ if(mode==="closed call"){
+   assert.ok(await usable(p.locator("#call")));assert.ok(await p.isHidden("#hangup"));
+   assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start","end"]);
+ }else{
+   assert.ok(await p.isVisible("#hangup"));
+   if(["newer draft","newer paused draft"].includes(mode))assert.ok(await p.isVisible("#draft:focus"));else assert.ok(await usable(mute));
+   assert.equal(posts.length,prior);assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start"]);
+   assert.equal(await p.evaluate(()=>audioTrace.track.enabled),!["relay paused","newer paused draft"].includes(mode));
+ }
+ assert.equal(await p.inputValue("#draft"),"Keep this synthetic draft.");assert.equal(await p.evaluate(()=>audioTrace.requests),1);
+});

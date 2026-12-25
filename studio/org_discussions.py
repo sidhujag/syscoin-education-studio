@@ -31,6 +31,8 @@ def upgrade(db):
     # an answer to its question (the primary key) or in the other direction.
     db.execute("CREATE INDEX IF NOT EXISTS org_chat_returned ON org_events(member_id) WHERE kind='returned'")
     db.execute("CREATE INDEX IF NOT EXISTS org_chat_question ON org_chat_answers(message)")
+    from . import org_replies
+    org_replies.pending_index(db)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone():
         dirty = db.execute("SELECT thread FROM org_discussion_rooms WHERE dirty=1").fetchall()
         for thread, in dirty:

@@ -21,6 +21,15 @@ def _installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_routes'").fetchone()
 
 
+def pending_index(db):
+    """Index the actual open reply queue, not settled ordinary acknowledgements."""
+    if _installed(db):
+        # Leave the legacy index alone during a rolling upgrade: older
+        # writers still create it on their first routed post.
+        db.execute("""CREATE INDEX IF NOT EXISTS org_chat_open_routes ON org_chat_routes(member,event)
+            WHERE answer IS NULL OR ((question IS NOT NULL OR voice IS NOT NULL) AND report IS NULL)""")
+
+
 def _save(db, event, member, group, question):
     db.execute("""CREATE TABLE IF NOT EXISTS org_chat_routes(
         event INTEGER NOT NULL REFERENCES org_events(id), member TEXT NOT NULL REFERENCES org_members(id),
@@ -28,8 +37,7 @@ def _save(db, event, member, group, question):
         voice INTEGER REFERENCES org_notes(id),
         answer INTEGER REFERENCES org_events(id), report INTEGER REFERENCES org_events(id),
         PRIMARY KEY(event,member)) WITHOUT ROWID""")
-    db.execute("""CREATE INDEX IF NOT EXISTS org_chat_pending ON org_chat_routes(member,event)
-                  WHERE answer IS NULL OR report IS NULL""")
+    pending_index(db)
     db.execute("""CREATE INDEX IF NOT EXISTS org_chat_children ON org_chat_routes(question)
                   WHERE report IS NULL""")
     db.execute("""INSERT INTO org_chat_routes(event,member,room,question,voice)

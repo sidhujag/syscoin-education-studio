@@ -440,30 +440,37 @@ def bind_question(db, agent, row, operation, route):
         (row["id"], operation, route, _stamp(db, agent, row, question, route)))
 
 
+def _local_recovery_plan(db, goal):
+    from . import agent_store
+    return (agent_store.local_only(db, goal) and _present(db, "goal_collaboration")
+            and db.execute("SELECT 1 FROM goal_collaboration WHERE goal=? AND shared=0", (goal,)).fetchone())
+
+
+def _current_tool_receipt(db, agent, row):
+    # Local execution records its usage before the next reply check. A
+    # dropped checkpoint must recover this exact receipt, not another run.
+    # Earlier observations on a replanned goal do not consume the new step.
+    from . import agent_local, agent_tools, client_expenses
+    step = agent_local._step(agent.identity, row)
+    ref = agent_tools._request(agent.actor, client_expenses.objective_id(row["objective"]),
+                               step.key, "run", None)[0]
+    return bool((_present(db, "agent_tool_runs") and db.execute(
+        "SELECT 1 FROM agent_tool_runs WHERE actor=? AND ref=?", (agent.actor, ref)).fetchone())
+        or (_present(db, "agent_model_steps") and db.execute(
+            "SELECT 1 FROM agent_model_steps WHERE actor=? AND goal=? AND usage_ref=? AND task='tool'",
+            (agent.actor, row["id"], ref)).fetchone()))
+
+
 def _cancelable_hold(db, agent, row):
     if row["phase"] == "plan":
         return True
-    # A disconnected poll can stop at either later checkpoint. Only allow
-    # retiring a local continuation, never a possibly dispatched Studio tool.
-    from . import agent_inference, agent_local, agent_store
-    goal = row["id"]
-    if (not agent_store.local_only(db, goal) or not _present(db, "goal_collaboration")
-            or not db.execute("SELECT 1 FROM goal_collaboration WHERE goal=? AND shared=0", (goal,)).fetchone()):
+    # Only a local continuation can be retired offline, never a possibly
+    # dispatched Studio tool.
+    from . import agent_inference, agent_local
+    if not _local_recovery_plan(db,row["id"]):
         return False
     if row["phase"] == "tool":
-        # Local execution records its usage before the next reply check. A
-        # dropped check must recover this exact receipt, not start a second
-        # run. Earlier tool observations on a replanned goal do not consume
-        # the new step.
-        from . import agent_tools, client_expenses
-        step = agent_local._step(agent.identity, row)
-        ref = agent_tools._request(agent.actor, client_expenses.objective_id(row["objective"]),
-                                   step.key, "run", None)[0]
-        return not ((_present(db, "agent_tool_runs") and db.execute(
-            "SELECT 1 FROM agent_tool_runs WHERE actor=? AND ref=?", (agent.actor, ref)).fetchone())
-            or (_present(db, "agent_model_steps") and db.execute(
-                "SELECT 1 FROM agent_model_steps WHERE actor=? AND goal=? AND usage_ref=? AND task='tool'",
-                (agent.actor, goal, ref)).fetchone()))
+        return not _current_tool_receipt(db,agent,row)
     return row["phase"] == "summarize" and not agent_inference.receipt(
         db, agent.actor, agent_local._step(agent.identity, row).key)
 
@@ -481,8 +488,12 @@ def reply_policy(db, agent, goal, *, recover):
         # A repeated command cannot rearm a consumed answer. The owner can
         # stop a pending continuation, including after its tool was selected.
         if not recover:
-            if row["state"] not in ("ready", "help") and not (
-                    row["state"] == "held" and _cancelable_hold(db, agent, row)):
+            # Process loss after tool execution but before checkpoint can
+            # leave the same outstanding receipt in an apparently ready row.
+            ready_receipt = (row["state"]=="ready" and row["phase"]=="tool"
+                             and _local_recovery_plan(db,goal) and _current_tool_receipt(db,agent,row))
+            if ready_receipt or (row["state"] not in ("ready", "help") and not (
+                    row["state"] == "held" and _cancelable_hold(db, agent, row))):
                 raise ValueError("Review the current attempt before changing the plan.")
             db.execute("UPDATE goals SET state='help',reason=? WHERE id=?", (_MANUAL, goal))
             db.execute("UPDATE goal_reply_policy SET policy='manual' WHERE goal=?", (goal,))

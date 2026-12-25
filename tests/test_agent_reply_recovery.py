@@ -505,6 +505,31 @@ class CurrentReplyCancellation(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
         f.t.h.llama.request.assert_called_once()
 
+    def test_local_tool_checkpoint_loss_preserves_current_receipt_even_while_ready(self):
+        f,goal,prior,current=self.prepare()
+        worker=self.cold(f.agent)
+        worker.connect(f.t.reader,reconcile=False)
+        before=self.accounting(worker,prior)
+        # Execute the actual local tool and commit usage, then lose the
+        # process before its next checkpoint. The ordinary lease is released.
+        with patch.object(agent_local.Personal,"_save",side_effect=RuntimeError("Lost post-tool checkpoint")):
+            self.assertRaises(RuntimeError,worker.run,goal=goal)
+        local=self.cold(f.agent)
+        with local.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,phase,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("ready","tool","",0))
+            exact=tuple(db.execute("SELECT * FROM agent_tool_runs WHERE ref=?",(current,)).fetchone())
+        self.assertRaises(ValueError,local.reply_policy,goal,recover=False)
+        after=self.accounting(local,prior)
+        self.assertEqual((after[0],after[1],after[2]),(before[0],before[1],before[2]+1))
+        local.connect(f.t.reader,reconcile=False)
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("Recover exact current receipt")):
+            self.assertEqual(local.run(goal=goal,steps=2)["text"],"driver")
+        with local.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT * FROM agent_tool_runs WHERE ref=?",(current,)).fetchone()),exact)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
+        f.t.h.llama.request.assert_called_once()
+
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
 class PostgresCurrentReplyCancellation(CurrentReplyCancellation):

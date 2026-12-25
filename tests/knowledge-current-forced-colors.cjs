@@ -20,10 +20,51 @@ ${card("current","Synthetic guide A · reading context",true)}${card("alternate"
 const measure=loc=>loc.evaluate(e=>{
   const r=e.getBoundingClientRect(),range=new Range(),s=getComputedStyle(e);range.selectNodeContents(e);
   const glyphs=[...range.getClientRects()].filter(x=>x.width&&x.height).map(x=>x.toJSON());
-  return {rect:r.toJSON(),glyphs,text:e.textContent,weight:s.fontWeight,marker:s.textDecorationLine.includes("underline"),
-    hit:glyphs.length>0&&glyphs.every(x=>x.left>=0&&x.right<=innerWidth&&x.top>=0&&x.bottom<=innerHeight&&e.contains(document.elementFromPoint(x.left+x.width/2,x.top+x.height/2)))};
+  // Range rectangles alone are not intersected with nested scrollports.
+  // An interior center hit can coexist with a clipped glyph edge.
+  const v=window.visualViewport,clip={left:v?.offsetLeft??0,top:v?.offsetTop??0,
+    right:(v?.offsetLeft??0)+(v?.width??innerWidth),bottom:(v?.offsetTop??0)+(v?.height??innerHeight)};
+  for(let a=e.parentElement;a;a=a.parentElement){
+    if(!a.getClientRects().length)continue;
+    const cs=getComputedStyle(a),b=a.getBoundingClientRect();
+    // These inert fixture clipping ancestors are untransformed boxes.
+    if(cs.overflowX!=="visible"){
+      clip.left=Math.max(clip.left,b.left+a.clientLeft);
+      clip.right=Math.min(clip.right,b.left+a.clientLeft+a.clientWidth);
+    }
+    if(cs.overflowY!=="visible"){
+      clip.top=Math.max(clip.top,b.top+a.clientTop);
+      clip.bottom=Math.min(clip.bottom,b.top+a.clientTop+a.clientHeight);
+    }
+  }
+  const centerHit=glyphs.length>0&&glyphs.every(x=>x.left>=0&&x.right<=innerWidth&&x.top>=0&&x.bottom<=innerHeight&&e.contains(document.elementFromPoint(x.left+x.width/2,x.top+x.height/2)));
+  const fullyInClip=glyphs.every(x=>x.left>=clip.left-.5&&x.right<=clip.right+.5&&x.top>=clip.top-.5&&x.bottom<=clip.bottom+.5);
+  return {rect:r.toJSON(),glyphs,clip,centerHit,text:e.textContent,weight:s.fontWeight,marker:s.textDecorationLine.includes("underline"),
+    hit:centerHit&&fullyInClip};
 });
 const geometry=x=>({rect:x.rect,glyphs:x.glyphs,text:x.text,weight:x.weight});
+// Isolated negative control: a nested clipping ancestor crops the top
+// quarter of a fictional title although the old center-only test passes.
+test("Knowledge title measurement rejects nested partial glyph clipping",async t=>{
+  const p=await browser.newPage({viewport:{width:320,height:300},offline:true,serviceWorkers:"block"});t.after(()=>p.close());
+  const requests=[];await p.route("**/*",route=>{requests.push(route.request().url());return route.abort();});
+  await p.setContent('<!doctype html><style>#outer{position:absolute;left:30px;top:40px;width:200px;height:100px;overflow:hidden}#clip{position:relative;margin-top:12px;width:180px;height:72px;overflow:hidden}#text{display:block;font:24px/1.4 sans-serif}</style><div id="outer"><div id="clip"><span id="text">Static title</span></div></div>');
+  const title=p.locator("#text"),initial=await measure(title);
+  assert.ok(initial.hit&&initial.centerHit,"unclipped positive control");
+  await title.evaluate(e=>{
+    const range=new Range();range.selectNodeContents(e);
+    const glyph=range.getBoundingClientRect(),clip=e.parentElement.getBoundingClientRect();
+    e.style.transform="translateY("+(clip.top-glyph.top-glyph.height/4)+"px)";
+  });
+  const cropped=await measure(title);
+  assert.ok(cropped.glyphs.length===1&&cropped.glyphs[0].top<cropped.clip.top-1);
+  assert.ok(cropped.glyphs[0].top+cropped.glyphs[0].height/2>cropped.clip.top);
+  assert.ok(cropped.centerHit,"legacy viewport / center checks would pass");
+  assert.equal(cropped.hit,false,"partially clipped title is not fully visible");
+  await title.evaluate(e=>e.style.removeProperty("transform"));
+  assert.ok((await measure(title)).hit,"restoring title restores full visibility");
+  assert.deepEqual(requests,[]);
+});
 const reveal=loc=>loc.evaluate(e=>{
   const pane=e.closest("#knowledge-results,#knowledge-detail");if(!pane)return;
   const r=e.getBoundingClientRect(),b=pane.getBoundingClientRect(),s=getComputedStyle(pane);

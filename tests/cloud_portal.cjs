@@ -8117,16 +8117,20 @@ for(const [width,height,scale,compact] of [
       }
     };
     if(compact&&detail.work.story.subtitles){
-      // Genuine Tab from an inert citation, then the native selector's own
-      // arrow-key behavior. Neither citation nor action is activated.
+      // Genuine Tab from an inert citation, then native typeahead. Some
+      // platforms handle the arrow menu outside the headless browser.
       await panel.locator("a").last().focus();await p.keyboard.press("Tab");
       await assertLegible(detail.work.media.languages[0],"Original caption");
+      const chooseTag=async tag=>{
+        await p.waitForTimeout(1100); // native typeahead's previous prefix must expire
+        await p.keyboard.type(tag==="und"?"unspecified":tag);
+      };
       for(const tag of detail.work.media.languages.slice(1)){
-        await p.keyboard.press("ArrowDown");await assertLegible(tag,"Translated caption");
+        await chooseTag(tag);await assertLegible(tag,"Translated caption");
         assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.subtitles[tag]);
         assert.deepEqual(await panel.locator("ol li small").allTextContents(),metadata);
       }
-      await p.keyboard.press("Home");await assertLegible(detail.work.media.languages[0],"Original caption");
+      await chooseTag(detail.work.media.languages[0]);await assertLegible(detail.work.media.languages[0],"Original caption");
     }
     assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.frames.map(f=>f.caption));
     if(detail.work.story.subtitles?.es){

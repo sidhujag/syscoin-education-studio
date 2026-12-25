@@ -29583,3 +29583,46 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+for(const width of [320,1180])for(const mode of ["unrelated thread","roster rename","retired lead","withdrawn result","unrelated decision wait"])test("Independent Work reading projection "+mode+" at "+width,async t=>{
+ const {p,open,user,handlers,reads,posts}=await portal(t,{width});
+ user.briefing=true;
+ const initialSnapshot=handlers.snapshot();handlers.snapshot=()=>initialSnapshot;
+ const items=Array.from({length:50},(_,i)=>({id:1+i,category:"Task",lead_id:"dev-1",title:"Historical review "+i,
+   answer:"Synthetic verified reading passage retained for work review. Exact result follows.",status:"completed",updated_at:now-i}));
+ const thread={thread:"dm:eng",preview:"Initial message",created_at:now};
+ let owner_wait,retired=[];
+ handlers.briefing=()=>({items,threads:[thread],retired,owner_wait});
+ await open("/#activity");await p.waitForSelector("#initiatives article");
+ for(let i=0;i<5&&await p.isVisible("#show-more");i++)await p.click("#show-more");
+ assert.equal(await p.locator("#initiatives article").count(),50);
+ const card=p.locator("#initiatives article").first();
+ await card.locator("summary").press("Enter");
+ const answer=card.locator(".answer");
+ await answer.waitFor();
+ const handle=await answer.elementHandle();
+ const before=await answer.evaluate(el=>{
+   el.scrollIntoView({block:"center",behavior:"instant"});
+   const range=document.createRange();range.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(range);
+   window.workProbe={removed:0,added:0};
+   new MutationObserver(records=>{for(const r of records){workProbe.removed+=r.removedNodes.length;workProbe.added+=r.addedNodes.length;}}).observe(document.querySelector("#initiatives"),{childList:true});
+   return {text:getSelection().toString(),y:scrollY};
+ });
+ const count=reads.filter(x=>x==="briefing").length;
+ if(mode==="unrelated thread"){thread.preview="New unrelated chat";thread.created_at=now+1;}
+ else if(mode==="roster rename")initialSnapshot.members.find(m=>m.id==="dev-1").name="Updated Member Label";
+ else if(mode==="retired lead"){retired=[{id:"dev-1",name:"Former lead"}];initialSnapshot.members=initialSnapshot.members.filter(m=>m.id!=="dev-1");}
+ else if(mode==="withdrawn result"){items[0]={...items[0],answer:"",held_fields:["answer"]};}
+ else owner_wait={open:1,oldest_at:now-20,answered_30d:0,history:[]};
+ await p.clock.fastForward(18000);await p.waitForTimeout(80);
+ const after=await p.evaluate(()=>({text:getSelection().toString(),y:scrollY,removed:workProbe.removed,added:workProbe.added,byline:document.querySelector("#initiatives article > small:nth-of-type(2)").textContent}));
+ const same=await handle.evaluate(el=>el.isConnected);
+ console.log("WORK_PROJECTION_PROBE",JSON.stringify({width,mode,before,after,same,reads:reads.filter(x=>x==="briefing").length-count}));
+ assert.ok(reads.filter(x=>x==="briefing").length>count);assert.deepEqual(posts,[]);
+ if(mode==="unrelated thread"||mode==="unrelated decision wait")assert.ok(same&&after.text===before.text&&after.removed===0&&after.added===0,JSON.stringify({before,after,same}));
+ else if(mode==="roster rename"){assert.match(after.byline,/Updated Member Label/);assert.ok(!same);}
+ else if(mode==="retired lead"){assert.match(after.byline,/Former lead/);assert.equal(await card.getByRole("button",{name:"Ask lead"}).count(),0);assert.ok(!same);}
+ else{assert.equal(await card.locator(".answer").count(),0);assert.match(await card.innerText(),/Some details are hidden/);assert.ok(!same);}
+ if(mode==="unrelated thread")assert.ok(Math.abs(after.y-before.y)<=1,JSON.stringify({before,after}));
+ if(mode==="unrelated decision wait")assert.ok(await p.isVisible("#work-attention"));
+});

@@ -70,6 +70,17 @@ class Progress(TestCase):
         self.a.memory(enabled=True)
         self.assertIsNone(self.ask())
 
+    def test_progress_without_optional_loop_table_is_read_only(self):
+        finish(self,self.a)
+        with self.a.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone())
+            version=db.execute("PRAGMA schema_version").fetchone()[0]
+            db.execute("PRAGMA query_only=ON")
+            view=agent_memory.progress(db,agent_memory.owner(db))
+            self.assertEqual(view["counts"],{"completed":1})
+            self.assertEqual(set(view["latest"]),{"state","phase","step","created","last_checkpoint"})
+            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],version)
+
     def test_opt_out_suppresses_an_already_bound_goal(self):
         finish(self, self.a)
         self.a.memory(enabled=False)

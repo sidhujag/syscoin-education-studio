@@ -72,7 +72,11 @@ def progress(db, scope):
         return {}
     # The same exclusions as personal recall still apply after a goal changes
     # hands. Keep assignment text, tool inputs, reasons and results out entirely.
-    rows = db.execute(f"""SELECT g.id,g.state,g.phase,g.step,g.created,
+    loops = db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone()
+    # Check indexed loop membership with the scoped goal read, not a separate
+    # schema and receipt-kind query for every completed ordinary goal.
+    iterative = "g.state='completed' AND EXISTS(SELECT 1 FROM agent_goal_loops WHERE goal=g.id)" if loops else "0"
+    rows = db.execute(f"""SELECT g.id,g.state,g.phase,g.step,g.created,{iterative} AS iterative,
                (SELECT recorded FROM checkpoints WHERE goal=g.id ORDER BY step DESC LIMIT 1) AS last_checkpoint
         FROM goals g WHERE g.id IN ({agent_recall._local_goals(db,within="SELECT goal FROM agent_goal_scope WHERE scope=?")})
         ORDER BY coalesce(last_checkpoint,g.created) DESC,g.rowid DESC""", (scope,))
@@ -85,14 +89,12 @@ def progress(db, scope):
                 or not all(type(row[k]) is int for k in ("step","created"))
                 or row["last_checkpoint"] is not None and type(row["last_checkpoint"]) is not int):
             continue
-        if (state=="completed" and db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone()
-                and db.execute("SELECT 1 FROM agent_goal_loops WHERE goal=?", (row["id"],)).fetchone()
-                and not agent_recall.iteration_receipt(db,row["id"])):
+        if row["iterative"] and not agent_recall.iteration_receipt(db,row["id"]):
             continue
         counts[state] = counts.get(state, 0) + 1
         if latest is None:
             latest = dict(row,state=state)
-            del latest["id"]
+            del latest["id"],latest["iterative"]
     return dict(counts=counts,latest=latest) if latest else {}
 
 

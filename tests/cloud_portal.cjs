@@ -15173,3 +15173,33 @@ for(const activation of ["tap","keyboard"])test("Chat launcher · mobile "+activ
   await p.waitForSelector("#show-chats:focus");
   assert.deepEqual(posts,[]);
 });
+
+for(const [width,height] of [[320,240],[568,280],[1180,340]])for(const [imageWidth,imageHeight] of [[8,8],[120,12],[12,120],[160,90]])test("Photo viewer layout · natural image keeps close reachable at "+width+"x"+height+" image "+imageWidth+"x"+imageHeight,async t=>{
+  const {p,page,handlers,posts}=await previewDM(t,width);
+  await p.setViewportSize({width,height});
+  const data=await p.evaluate(([w,h])=>{
+    const canvas=document.createElement("canvas");canvas.width=w;canvas.height=h;
+    const ctx=canvas.getContext("2d");ctx.fillStyle="#45a981";ctx.fillRect(0,0,w,h);
+    return {original:canvas.toDataURL("image/png").split(",")[1],preview:canvas.toDataURL("image/jpeg").split(",")[1]};
+  },[imageWidth,imageHeight]);
+  handlers.media=body=>({data:body.part===-1?data.preview:data.original});
+  page.items.push({id:81,member_id:"owner",body:"Previously shared fixture image",created_at:now,
+    media:[{id:"fixture-photo",mime:"image/png",size:Buffer.from(data.original,"base64").length}]});
+  await p.clock.fastForward(4100);await p.waitForSelector("#messages .preview img[src]");
+  await p.click("#messages .preview");
+  await p.waitForFunction(([w,h])=>{const image=document.querySelector("#photo-full");return image.naturalWidth===w&&image.naturalHeight===h;},[imageWidth,imageHeight]);
+  const dialog=p.locator("#photo-view"),close=p.locator("#photo-close");await dialog.waitFor();
+  const bounds=await close.evaluate(el=>{
+    const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();
+    return {width:r.width,height:r.height,left:r.left,right:r.right,top:r.top,bottom:r.bottom,dialogLeft:d.left,dialogRight:d.right,dialogTop:d.top,dialogBottom:d.bottom,
+      hits:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))};
+  });
+  assert.ok(bounds.width>=44&&bounds.height>=44&&bounds.hits&&bounds.left>=Math.max(0,bounds.dialogLeft)&&bounds.right<=Math.min(width,bounds.dialogRight)&&bounds.top>=Math.max(0,bounds.dialogTop)&&bounds.bottom<=Math.min(height,bounds.dialogBottom),JSON.stringify(bounds));
+  const image=await p.locator("#photo-full").boundingBox();
+  assert.ok(image.width<=imageWidth+1&&image.height<=imageHeight+1&&Math.abs(image.width/image.height-imageWidth/imageHeight)<.02,JSON.stringify(image));
+  assert.ok(image.x>=bounds.dialogLeft&&image.y>=bounds.dialogTop&&image.x+image.width<=bounds.dialogRight+1&&image.y+image.height<=bounds.dialogBottom+1,JSON.stringify(image));
+  await close.focus();assert.ok(await close.evaluate(el=>el===document.activeElement));
+  if(width===320)await close.tap();else await close.click();
+  await dialog.waitFor({state:"hidden"});
+  assert.ok(posts.length>=1&&posts.every(row=>row.op==="media"));assert.equal(posts.filter(row=>row.body.part===0).length,1);
+});

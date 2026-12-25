@@ -113,7 +113,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     }
     b.append(node("span","rail-name",row.title));
     const unread=counts.get(row.thread);
-    if(unread)b.append(node("span","count",unread>99?"99+":unread));
+    if(unread){
+      const count=unread>99?"99+":unread;
+      b.append(node("span","count",count));
+      b.ariaLabel=row.title+", "+count+" unread";
+    }
     b.onclick=event=>{
       if(!current()||!b.isConnected)return;
       if(thread()===row.thread){blocked(null);if(phone.matches)toggleList(false);return;}

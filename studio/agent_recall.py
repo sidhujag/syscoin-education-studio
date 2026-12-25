@@ -279,7 +279,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
 
 
 def _terms(text):
-    return set(client_terms._terms(text, index=True, subphrases=True))
+    return set(client_terms._terms(text))
 
 
 def _snippet(text, terms):
@@ -426,14 +426,16 @@ def capture_page(db,agent,selector):
     found=model_page(db,agent,selector)
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
         [record["id"],_page_source_stamp(db,agent,record["id"])] for record in found["items"]],
-        truncated=found["truncated"],cursor=found.get("cursor",""))
+        truncated=found["truncated"],cursor=found.get("cursor",""),
+        view=agent_store.digest([_record_stamp(row) for row in found["items"]]))
     return found,pin
 
 
 def restore_page(db,agent,selector,pin):
     """Read exactly the selected IDs, not the current top page of a changing query."""
     selection(selector)
-    if (not isinstance(pin,dict) or set(pin)!={"binding","rows","truncated","cursor"}
+    if (not isinstance(pin,dict) or set(pin) not in ({"binding","rows","truncated","cursor"},
+                                                        {"binding","rows","truncated","cursor","view"})
             or pin["binding"]!=_history_binding(db,selector["query"],"")
             or type(pin["truncated"])is not bool or type(pin["cursor"])is not str
             or not isinstance(pin["rows"],list) or len(pin["rows"])>6):
@@ -446,14 +448,34 @@ def restore_page(db,agent,selector,pin):
         ids.append(item[0])
     if selector["open"]:
         current=model_page(db,agent,dict(query="",cursor="",open=ids)) if ids else dict(items=[])
+        by_id={item["id"]:item for item in current["items"]}
     else:
-        current=page(db,selector["query"],limit=max(1,len(ids)),agent=agent,only=set(ids))
-    if [item["id"] for item in current["items"]]!=ids:
+        # This is receipt recovery, not a new ranked search. An unchanged
+        # full source needs no current query match, and its original order
+        # was already selected. A newly saved page binds the exact excerpt.
+        terms=set(client_terms._terms(selector["query"]))
+        by_id={}
+        for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
+            parts=tuple(_snippet(field,terms) for field in fields)
+            if not any(parts):
+                raise ValueError("A selected local memory changed.")
+            record=_record(key,source,at,parts,meta)
+            if parts!=fields:
+                if "view" not in pin and selector["query"]:
+                    # An old query-dependent excerpt cannot be proven
+                    # without the original projection digest.
+                    raise ValueError("Reopen the selected local excerpt.")
+                record["excerpt"]=True
+            by_id[key]=record
+    if set(by_id)!=set(ids):
         raise ValueError("A selected local memory changed.")
-    result=dict(items=current["items"],truncated=pin["truncated"])
+    result=dict(items=[by_id[key] for key in ids],truncated=pin["truncated"])
     if pin["cursor"]:
-        _before(pin["binding"],pin["cursor"])
+        _before(pin["binding"],pin["cursor"],legacy=True)
         result["cursor"]=pin["cursor"]
+    if len(agent_store.encode(result).encode())>_BUDGET or ("view" in pin and
+            agent_store.digest([_record_stamp(row) for row in result["items"]])!=pin["view"]):
+        raise ValueError("A selected local memory changed.")
     return result
 
 
@@ -485,16 +507,17 @@ def _history_binding(db, query, exclude):
     return agent_store.digest([identity,actor,list(seat) if seat else None,mail,query.strip(),exclude])
 
 
-def _cursor(binding,rank):
-    return "mem1_"+base64.urlsafe_b64encode(agent_store.encode([binding,list(rank)]).encode()).decode().rstrip("=")
+def _cursor(binding,rank,*,version=2):
+    return f"mem{version}_"+base64.urlsafe_b64encode(agent_store.encode([binding,list(rank)]).encode()).decode().rstrip("=")
 
 
-def _before(binding,cursor):
+def _before(binding,cursor,*,legacy=False):
     if not cursor:
         return None
     try:
-        if (type(cursor)is not str or not cursor.startswith("mem1_") or len(cursor)>900
-                or not re.fullmatch(r"mem1_[A-Za-z0-9_-]+",cursor)):
+        if (type(cursor)is not str or len(cursor)>900
+                or not re.fullmatch(r"mem[12]_[A-Za-z0-9_-]+",cursor)
+                or cursor.startswith("mem1_") and not legacy):
             raise ValueError
         raw=cursor[5:]
         saved,rank=json.loads(base64.b64decode(raw+"="*(-len(raw)%4),altchars=b"-_",validate=True))
@@ -502,7 +525,7 @@ def _before(binding,cursor):
                 or any(type(rank[i]) is not int or rank[i]<0 for i in (0,3))
                 or type(rank[1]) is not int or type(rank[2]) is not bool
                 or not all(type(rank[i]) is str and 0<len(rank[i])<=128 for i in (4,5))
-                or _cursor(binding,rank)!=cursor):
+                or _cursor(binding,rank,version=int(cursor[3]))!=cursor):
             raise ValueError
         return tuple(rank)
     except (ValueError,TypeError,KeyError,binascii.Error,UnicodeError):

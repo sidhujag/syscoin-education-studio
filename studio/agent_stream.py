@@ -386,21 +386,18 @@ class Connections:
                 task.add_done_callback(self._tasks.discard)
 
     async def _listen_mailbox(self,slot,settings):
-        delay=1
         current=(settings,asyncio.current_task())
-        while self._mailboxes.get(slot)==current:
-            started=self._loop.time()
-            try:
-                async with _connect_mailbox(settings.key) as socket:
-                    await _mailbox_read(socket,settings.inbox,lambda:self.wake(slot,"personal-mail"))
-            except Exception:
-                pass  # No provider errors, mail bodies, or keys go to logs.
-            if self._mailboxes.get(slot)!=current:
-                return
-            if self._loop.time()-started>=60:
-                delay=1
-            await asyncio.sleep(delay*random.uniform(1,1.2))
-            delay=min(60,delay*2)
+        try:
+            async with _connect_mailbox(settings.key) as socket:
+                await _mailbox_read(socket,settings.inbox,lambda:self.wake(slot,"personal-mail"))
+        except Exception:
+            pass  # No provider errors, mail bodies, or keys go to logs.
+        finally:
+            # A new provider handshake needs a fresh local mailbox snapshot.
+            # The next ordinary sweep reopens eligible sockets and polls mail.
+            # A cancelled old task must not retire its replacement.
+            if self._mailboxes.get(slot)==current:
+                del self._mailboxes[slot]
 
     def activate(self, links):
         """Replace the set of signed placements without keeping a database open."""

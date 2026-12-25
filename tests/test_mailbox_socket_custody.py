@@ -1,0 +1,117 @@
+"""Reconnect only from a fresh actor-local mailbox grant, not a cached bearer."""
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import os
+from threading import Event
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import agent_mailbox, agent_stream
+from tests import test_agent_mailbox as fixtures
+from tests.test_agent_hiring import PARENT
+
+
+class SocketCustody(TestCase):
+    def exercise(self, change, postgres=False):
+        f = fixtures.PostgresSent() if postgres else fixtures.Mailbox()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.configure()
+        original = agent_mailbox.socket_settings(f.agent)
+        opened, next_open, cut, first_closed = Event(), Event(), Event(), Event()
+        attempts, wakes = [], []
+
+        class Socket:
+            def __init__(self, n):
+                self.n, self.received = n, 0
+
+            async def send(self, packet):
+                self_packet = json.loads(packet)
+                self_test.assertEqual(self_packet, dict(type="subscribe", inbox_ids=[fixtures.INBOX],
+                                                        event_types=["message.received"]))
+
+            async def recv(self):
+                self.received += 1
+                if self.received == 1:
+                    return json.dumps(dict(type="subscribed", inbox_ids=[fixtures.INBOX],
+                                           event_types=["message.received"]))
+                if self.n == 1:
+                    while not cut.is_set():
+                        await asyncio.sleep(.01)
+                    raise OSError("Synthetic disconnect.")
+                await asyncio.Future()
+
+        self_test = self
+
+        @asynccontextmanager
+        async def connect(key):
+            attempts.append(key == original.key)
+            n = len(attempts)
+            try:
+                yield Socket(n)
+            finally:
+                if n == 1:
+                    first_closed.set()
+
+        def wake(slot, area):
+            wakes.append((slot, area))
+            if len(wakes) == 1:
+                opened.set()
+            else:
+                next_open.set()
+
+        with (patch.object(agent_stream, "_connect_mailbox", side_effect=connect),
+              patch.object(agent_stream.random, "uniform", return_value=.01),
+              agent_stream.Connections(wake) as conn):
+            conn.mailboxes(f.f.f.fleet, [PARENT])
+            self.assertTrue(opened.wait(3))
+            if change in ("stop", "reissue", "active_reissue"):
+                f.agent.mailbox.stop()
+                with self.assertRaises(ValueError):
+                    agent_mailbox.socket_settings(f.agent)
+            if change in ("reissue", "active_reissue"):
+                f.configure()
+                replacement = agent_mailbox.socket_settings(f.agent)
+                self.assertEqual(replacement.key, original.key)
+                self.assertNotEqual(replacement.permission, original.permission)
+            if change == "active_reissue":
+                # Replacing an active listener must not let its eventual
+                # cancelled cleanup delete the newly approved listener.
+                conn.mailboxes(f.f.f.fleet, [PARENT])
+                self.assertTrue(first_closed.wait(3))
+            else:
+                cut.set()
+                self.assertTrue(first_closed.wait(3))
+                self.assertFalse(next_open.wait(.3), "A fresh provider handshake needs a fresh local grant.")
+                self.assertEqual(attempts, [True])
+                conn.mailboxes(f.f.f.fleet, [PARENT])
+            if change == "stop":
+                self.assertFalse(next_open.wait(.3))
+                self.assertEqual(attempts, [True])
+            else:
+                self.assertTrue(next_open.wait(3))
+                self.assertEqual(attempts, [True,True])
+                # The second credential came from the new validated sweep,
+                # and can provide ordinary hint-only wake acceleration.
+                self.assertEqual(wakes, [(PARENT,"personal-mail"),(PARENT,"personal-mail")])
+                self.assertEqual(conn._mailboxes[PARENT][0], agent_mailbox.socket_settings(f.agent))
+        self.assertTrue(all(area=="personal-mail" for _,area in wakes))
+        self.assertFalse(f.sent)
+
+    def test_stopped_mailbox_does_not_reconnect(self): self.exercise("stop")
+    def test_reissued_same_key_requires_new_snapshot(self): self.exercise("reissue")
+    def test_current_mailbox_reconnects_on_fresh_sync(self): self.exercise(None)
+    def test_old_active_socket_cannot_retire_replacement(self): self.exercise("active_reissue")
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_stopped_mailbox_does_not_reconnect_postgres(self): self.exercise("stop",True)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_reissued_same_key_requires_new_snapshot_postgres(self): self.exercise("reissue",True)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_current_mailbox_reconnects_on_fresh_sync_postgres(self): self.exercise(None,True)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_old_active_socket_cannot_retire_replacement_postgres(self): self.exercise("active_reissue",True)

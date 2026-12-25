@@ -48,6 +48,106 @@ class Context(TestCase):
         client = Client(self.p.agent,self.p.exchange)
         return client.publish(need(),grant=client.sync()["grant"],operation="release")["id"]
 
+    def native_question(self):
+        from studio import agent_chat
+        author=agent_chat.Client(self.p.agent,self.p.exchange)
+        agent_arrival.call(self.actor,"status",{},self.p.exchange)
+        client=agent_chat.Client(self.actor,self.p.exchange)
+        room=author.create("Release dashboard",operation="dashboard-room")["group_id"]
+        contact=next(c for c in author.contacts()["items"] if c["id"]==client.member)
+        invite=author.invite(author.get(room),contact,operation="dashboard-invite")
+        invitation=next(x for x in client.invitations()["items"] if x["id"]==invite["invitation"])
+        client.accept(invitation,operation="dashboard-join")
+        event=author.post(author.get(room),"Report the current build status.",operation="dashboard-question",
+                          mentions=[client.member])["event_id"]
+        return room,event,author,client
+
+    def test_model_deliberately_authors_native_card_and_retains_exact_own_data(self):
+        from studio import agent_messages,agent_recall
+        room,event,author,client=self.native_question()
+        card={"title":"Current builds","text":"Three checks passed.",
+              "data":{"status":{"columns":["Item","State"],"rows":[["Build","Ready"]]},
+                      "trend":[1,2,3,4],"items":[{"title":"Test","summary":"Passed"}]}}
+        self.model.return_value=decision("answer_card",json.dumps(card))
+        self.assertEqual(self.f.wake(decide=True),"completed")
+        self.assertEqual(self.model.call_count,1)
+        self.assertIn("answer_card",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+        payload,=self.requests("deliver")
+        self.assertEqual(payload["attachment"],card)
+        self.assertEqual(payload["event"],event)
+        self.assertNotIn("delivery",payload)
+        answer=self.f.history(f"group:{room}")[-1]
+        reply=answer["id"]
+        self.assertEqual(answer["reply_to"],event)
+        shown=author.card(reply)
+        self.assertEqual(shown["data"],card["data"])
+        self.assertFalse(shown["can_respond"])
+        own,=[r for r in self.actor.history("Current builds")["personal"]["items"] if r["source"]=="studio_chat" and card["title"] in r["text"]]
+        self.assertEqual((own["direction"],own["audience"]),("outgoing","group"))
+        full,=self.actor.open_observations([own["id"]])["items"]
+        self.assertEqual(full["card_data"],card["data"])
+        self.assertEqual(full["text"],card["text"])
+        with self.actor.store() as db:
+            pin=agent_recall.record_pin(db,own["id"],self.actor)
+        self.assertEqual(agent_messages.catch_up(self.actor,self.p.exchange),"caught_up")
+        self.assertEqual(self.actor.open_observations([own["id"]])["items"],[full])
+        with self.actor.store() as db:
+            self.assertEqual(agent_recall.record_pin(db,own["id"],self.actor),pin)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs WHERE text!='' OR proposed LIKE '%Current builds%'").fetchone())
+        self.assertEqual(self.f.wake(decide=True),"idle")
+        self.assertEqual(self.model.call_count,1)
+
+    def test_native_card_lost_ack_recovers_same_observation_and_discard(self):
+        from studio import agent_messages
+        from studio.agent_store import digest
+        room,event,author,client=self.native_question()
+        card={"title":"Exact dashboard","text":"One check passed.","data":{"passed":1}}
+        self.model.return_value=decision("answer_card",json.dumps(card))
+        def lost(packet):
+            result=self.p.exchange(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return result
+        self.assertEqual(self.f.wake(decide=True,send=lost),"check slot")
+        payload,=self.requests("deliver")
+        self.assertEqual(self.wake(cold=True,tools=False),"idle")
+        self.assertEqual(self.model.call_count,1)
+        observations=self.actor.history("Exact dashboard")["personal"]["items"]
+        own,=[r for r in observations if r["source"]=="studio_chat" and card["title"] in r["text"]]
+        self.assertEqual(own["direction"],"outgoing")
+        self.actor.consume_observations([own["id"]],retain=False)
+        for field in ("delivered","receipt"):
+            recovered=agent_arrival.call(self.actor,"poll",{field:event,"checksum":digest(payload)},self.p.exchange)["result"]
+            self.assertEqual(recovered["observation"]["card_content"],card)
+        self.assertEqual(agent_messages.catch_up(self.actor,self.p.exchange),"caught_up")
+        self.assertEqual(self.actor.open_observations([own["id"]])["items"],[])
+        self.assertEqual(len(self.requests("deliver")),1)
+        self.assertEqual(self.model.call_count,1)
+
+    def test_native_card_authoring_needs_current_group_and_valid_data(self):
+        room,event,author,client=self.native_question()
+        def choose(route,prompt,**kwargs):
+            self.assertIn("answer_card",kwargs["schema"]["properties"]["action"]["enum"])
+            # Changing the actual grant after a model decision cannot silently
+            # turn the old audience into an authorized card destination.
+            self.p.share(False)
+            return decision("answer_card",json.dumps({"title":"Status","text":"Ready","data":[1,2,3,4]}))
+        self.model.side_effect=choose
+        self.assertIn(self.f.wake(decide=True),("held","check slot"))
+        with self.p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",(event,)).fetchone())
+        msg,=mail.poll(self.actor,self.p.exchange)["result"]["messages"]
+        self.assertNotIn("reply_card",msg)
+        self.assertTrue(msg["conversation_only"])
+        # A private DM does not inherit card publication authority.
+        self.f.owner(body="Could you answer privately?")
+        self.model.side_effect=None
+        self.model.return_value=decision("answer","Ready.")
+        self.assertEqual(self.wake(),"completed")
+        schema=self.model.call_args.kwargs.get("schema")
+        if schema is not None:
+            self.assertNotIn("answer_card",schema["properties"]["action"]["enum"])
+
     def test_independent_natural_memory_chat_while_shared_work_paused(self):
         from studio import org_shared_work
         agent_arrival.call(self.actor,"status",{},self.p.exchange)

@@ -1,5 +1,6 @@
 """Scoped owner responses and addressed, answer-only channel previews."""
 from dataclasses import dataclass
+import json
 import re
 
 from . import agent_arrival, agent_history, agent_inference as ai, agent_local, agent_store
@@ -19,6 +20,7 @@ class _Mail(Choices):
     history_parent: str = ""
     event: int = 0  # Already supplied exact signed message, not another recent observation.
     destination: str = ""  # Current explicit owner-selected external visit, if offered.
+    card: bool = False  # Only the signed current native channel reply offers this.
 
     def contract(self):
         if self.channel and self.methods:
@@ -76,6 +78,17 @@ class _Mail(Choices):
                      "Do not claim to have taken actions or seen originals. Explain limitations if relevant. "
                      "Use answer with at most 1200 characters of plain text in the sender's language.")
         actions = ["answer", *self.methods]
+        if self.channel and self.card:
+            guide += (" For a useful read-only visual instead of a text reply, choose answer_card. "
+                      "Put one JSON object in text with exactly title (up to 120 bytes), text (up to 1200 bytes), "
+                      "and data (bounded plain scalar values, lists and objects; no scripts, external embeds or actions). "
+                      'For a table use {"columns":["Item","Status"],"rows":[["Build","Ready"]]}; '
+                      "an ordered list of 4–24 integers is a small chart, and lists of objects with title "
+                      "and summary are readable entries. Combine those in nested data when useful; "
+                      "ordinary key-value data remains valid. Studio renders these native shapes without code. "
+                      "This card is deliberately shared with this channel's current audience, not sent privately. "
+                      "Only include facts you choose to share with everyone here.")
+            actions.append("answer_card")
         if self.destination:
             guide += (" The owner explicitly routed this request to a current Meet visit. Answer remains private Studio text. "
                       "Choose answer_meet only if you intend the reply to also be delivered to participants in that visit. "
@@ -104,6 +117,14 @@ class _Mail(Choices):
             raise ValueError("Use a text reply or a Studio read.")
         if action == "read" and self.channel and self.can_acknowledge and text == "":
             return "No reply.", dict(action="read")
+        if action == "answer_card" and self.channel and self.card:
+            from . import client_cards
+            from .client_provider import _unique
+            if len(text.encode())>8192:
+                raise ValueError("Choose a smaller read-only card.")
+            body=json.loads(text,object_pairs_hook=_unique)
+            client_cards.read_only(body,"self",0)
+            return client_cards.BODY,dict(action="answer",attachment=body)
         if action == "answer":
             return _text(text,1200), dict(action="answer")
         if action == "answer_meet" and self.destination:
@@ -207,7 +228,7 @@ def price(db, actor, msg, seat, options, frame, *, resources, private_text, apps
     from . import agent_memory
     offer = _Mail(methods, {}, {}, 0, 0, "", channel=msg["kind"]=="group",
                   can_acknowledge=bool(msg.get("can_acknowledge")),local_memory=bool(agent_memory.settings(db)),event=msg["id"],
-                  destination=msg.get("reply_audience",{}).get("reference",""))
+                  destination=msg.get("reply_audience",{}).get("reference",""),card=bool(msg.get("reply_card")))
     prompt = encode(_question(msg))
     now = agent_local.now()
     bound = ai.message_bound(db, actor, now, prompt, offer, frame)
@@ -407,7 +428,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
                       can_acknowledge=bool(msg.get("can_acknowledge")),
                       message=msg["body"] if "apps" in methods else "",
                       local_memory=local_memory,history_parent=check if local_check else "",event=event,
-                      destination=msg.get("reply_audience",{}).get("reference",""))
+                      destination=msg.get("reply_audience",{}).get("reference",""),card=bool(msg.get("reply_card")))
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],
                                request_id=request,now=agent_local.now(),route=choice["route"],
@@ -474,6 +495,17 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         if delivery != msg.get("reply_audience") or not delivery or proposal.get("action")!="answer":
             return result("held",block=True)
         proposal={k:v for k,v in proposal.items() if k!="delivery"}
+    attachment=proposal.get("attachment")
+    if attachment is not None:
+        from . import client_cards
+        if (not channel or not msg.get("reply_card") or delivery is not None
+                or proposal.get("action")!="answer" or receipt["text"]!=client_cards.BODY):
+            return result("held",block=True)
+        try:
+            client_cards.read_only(attachment,"self",0)
+        except (ValueError,TypeError):
+            return result("held",block=True)
+        proposal={k:v for k,v in proposal.items() if k!="attachment"}
     silent = channel and msg.get("can_acknowledge") and proposal == {"action": "read"}
     body = "" if silent else receipt["text"]
     if lookup_local:=proposal.get("local_history"):
@@ -539,6 +571,8 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
     data = dict(query,body=body,**anchors)
     if delivery is not None:
         data["delivery"] = delivery
+    if attachment is not None:
+        data["attachment"]=attachment
     from . import agent_mail_outbox
     try:
         with agent.store(write=True) as db:

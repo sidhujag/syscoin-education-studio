@@ -175,6 +175,10 @@ def observation_text(item):
     line="\n".join(str(v) for v in (label,body.get("title"),body.get("text")) if v)
     if values:=body.get("coordination",{}).get("facts",{}).get("values"):
         line+="\n"+agent_store.encode(values)
+    if "card_data" in body:
+        line+="\n"+agent_store.encode(body["card_data"])
+    elif body.get("attachment"):
+        line+="\n"+agent_store.encode(body["attachment"])
     return line if line and _safe("observation",line) else ""
 
 

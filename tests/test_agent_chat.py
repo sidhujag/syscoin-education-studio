@@ -521,6 +521,59 @@ class Scenarios:
         event,=[e for e in events if e["id"]==receipt["event_id"]]
         self.assertEqual(event["attachment"]["type"],"interactive")
 
+    def test_native_addressed_card_reply_is_atomic_current_and_exact(self):
+        from studio import agent_arrival,agent_messages,agent_chat
+        from studio.agent_store import digest
+        room=self.create(self.ada)
+        self.join(room,self.ada,self.bob,"bob")
+        event=self.ada.chat.post(self.ada.chat.get(room),"Current build report?",
+            operation="card-question",mentions=[self.ids["Bob"]])["event_id"]
+        msg,=self.bob.inbox()["result"]["messages"]
+        self.assertIn("reply_card",msg)
+        card={"title":"Status board","text":"A current report.",
+              "data":{"build":{"columns":["Item","Status"],"rows":[["Test","Ready"]]}}}
+        payload=dict(event=event,body=agent_chat.INTERACTIVE_BODY,source=msg["source"],attachment=card)
+        def send(data):
+            return agent_arrival.call(self.bob,"deliver",data,self.team.exchange)["result"]
+        for invalid in (dict(payload,attachment=dict(card,actions=[])),
+                        dict(payload,delivery={"channel":"Meet","reference":"other"})):
+            with self.assertRaises(ValueError):
+                send(invalid)
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",(event,)).fetchone())
+        self.join(room,self.ada,self.cam,"cam")
+        with self.assertRaises(ValueError):
+            send(payload)
+        current,=self.bob.inbox()["result"]["messages"]
+        self.assertNotEqual(current["reply_card"],msg["reply_card"])
+        self.assertNotEqual(current["source"],msg["source"])
+        payload["source"]=current["source"]
+        result=send(payload)
+        self.assertEqual(result,send(payload))
+        self.assertEqual(result["observation"]["card_content"],card)
+        reply=result["event"]
+        shown=self.ada.chat.card(reply)
+        self.assertEqual(shown["data"],card["data"])
+        self.assertFalse(shown["can_respond"])
+        # A participant added after the original question cannot reopen its
+        # reply branch, even if the card was posted after they joined.
+        self.assertRaises(ValueError,self.cam.chat.card,reply)
+        with self.team.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=?",(event,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=?",(reply,)).fetchone()[0],1)
+        checksum=digest(payload)
+        expected=dict(event=reply,observation=result["observation"])
+        for field in ("receipt","delivered"):
+            self.assertEqual(agent_arrival.call(self.bob,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],expected)
+            self.assertEqual(agent_arrival.call(self.cam,"poll",{field:event,"checksum":checksum},self.team.exchange)["result"],{"event":0})
+            self.assertEqual(agent_arrival.call(self.bob,"poll",{field:event,"checksum":"0"*64},self.team.exchange)["result"],{"event":0})
+        # Ordinary recipient replay still only receives a pointer, not private
+        # model output or additional shared history.
+        own,=[r for r in self.bob.events(after=0)["events"] if r["id"]==reply]
+        self.assertEqual(own,{k:v for k,v in result["observation"].items() if k!="card_content"})
+        self.assertNotIn(reply,{r["id"] for r in self.cam.events(after=0)["events"]})
+        self.assertNotIn("card_content",next(r for r in self.ada.events(after=0)["events"] if r["id"]==reply))
+
     def test_interactive_utf8_field_and_response_byte_bounds(self):
         from studio.agent_store import encode
         room=self.create()

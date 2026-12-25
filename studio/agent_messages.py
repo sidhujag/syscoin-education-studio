@@ -418,20 +418,39 @@ def _reply_receipt(db,scope,reply):
             AND member=? AND event=? AND json_extract(payload,'$.sender')=?""",(*scope,reply,scope[2]))
 
 
-def observe_reply(db,reference,event,reply,item,*,body=None):
+def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None):
     """The signed current receipt itself supplies the author's exact local event."""
     scope=_scope(db)
     fields={"id","at","kind","thread","sender","name","title","text","reply_to"}
     optional={"subject","supersedes","superseded_by","superseded"}
+    is_card=isinstance(item,dict) and item.get("kind")=="group"
+    if is_card:
+        optional|={"attachment","card_content","superseded_sources"}
     if (not scope or scope[1]!=reference or not isinstance(item,dict)
             or not fields<=item.keys() or set(item)-fields-optional
             or type(item.get("id")) is not int or item["id"]!=reply
             or type(item.get("reply_to")) is not int or item["reply_to"]!=event
-            or item.get("kind")!="progress" or item.get("sender")!=scope[2]
-            or item.get("thread")!="dm:"+scope[2] or type(item.get("at")) is not int
+            or item.get("kind") not in ("progress","group") or item.get("sender")!=scope[2]
+            or (not is_card and item.get("thread")!="dm:"+scope[2])
+            or type(item.get("at")) is not int
             or item["at"]<=0 or any(type(item.get(k)) is not str for k in ("name","title","text"))
-            or item["title"]!=item["name"] or "subject" in item and type(item["subject"]) is not str
+            or not is_card and item["title"]!=item["name"]
+            or "subject" in item and type(item["subject"]) is not str
             or "superseded" in item and item["superseded"] is not True):
+        raise ValueError("Check the original authored reply receipt.")
+    if is_card:
+        from . import client_cards
+        ref=item.get("attachment")
+        card=item.get("card_content")
+        if (not isinstance(item.get("thread"),str) or not item["thread"].startswith("group:")
+                or not item["thread"][6:].isdecimal() or item["text"]!=client_cards.BODY
+                or not isinstance(ref,dict) or set(ref)!={"type","event","revision"}
+                or ref["type"]!="interactive" or ref["event"]!=reply
+                or not agent_arrival._hex(ref["revision"],64)
+                or body is not None and (body!=client_cards.BODY or attachment!=card)):
+            raise ValueError("Check the original authored card receipt.")
+        client_cards.read_only(card,scope[2],0)
+    elif attachment is not None:
         raise ValueError("Check the original authored reply receipt.")
     from .client_dialogue import mail_text
     if (mail_text(item["text"],1200)!=item["text"]

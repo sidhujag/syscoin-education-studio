@@ -1,7 +1,19 @@
 import { $, node, button, localTimestamp as date } from "./ui.js";
 
 const steps={guide:"Encontrar la guía",network:"Identificar la red de prueba",explorer:"Consultar el explorador",other:"Otro paso"};
-const stats={onboarding_completion:"Task completed",return_7d:"Community follow-ups",question_resolution:"Confirmed resolutions",repeat_questions:"Asked again"};
+// Each existing measure has its own sample unit. Withdrawals are people
+// even on question-level measures, not omitted or withdrawn questions.
+const feedbackUnit=["question with requester feedback","questions with requester feedback"];
+const missingFeedback=["question awaiting requester feedback","questions awaiting requester feedback"];
+const stats={
+  onboarding_completion:["Reported task completions",["reported outcome","reported outcomes"],
+    ["participant without a reported outcome","participants without a reported outcome"]],
+  return_7d:["Community follow-ups",["initial participant","initial participants"],
+    ["initial participant pending observation","initial participants pending observation"]],
+  question_resolution:["Confirmed resolutions",feedbackUnit,missingFeedback],
+  repeat_questions:["Asked again",feedbackUnit,missingFeedback]
+};
+const withUnit=(n,[one,many])=>n+" "+(n===1?one:many);
 const labels={invited:"Invited",active:"Participating",withdrawn:"Withdrawn",declined:"Declined",revoked:"Removed",cancelled:"Cancelled"};
 function field(form,title,name,limit=0,choices=null,required=true){
   const label=node("label","",title);
@@ -375,11 +387,14 @@ export function communityPanel(api){
             if(r.reason)box.append(node("small","",r.reason));
             continue;
           }
+          const [label,sample,missing]=Object.hasOwn(stats,r.metric)?stats[r.metric]:
+            [r.metric,["observation","observations"],["missing observation","missing observations"]];
           const pending=r.metric==="return_7d"&&now<p.end;
-          const count=pending?r.recorded+" recorded from "+r.initial+" so far":r.numerator+"/"+r.denominator;
-          const status=now<r.ended_at?" · Period open":r.value==null?" · Inconclusive":"";
-          box.append(node("small","",stats[r.metric]+" · "+count+" · "+
-            (pending?"":r.missing+" missing · ")+r.withdrawn+" withdrawn"+status));
+          const count=pending?r.recorded+" recorded from "+withUnit(r.initial,sample)+" so far":
+            r.numerator+" of "+withUnit(r.denominator,sample);
+          const status=now<r.ended_at?"Period open":r.value==null?"Inconclusive":"";
+          box.append(node("small","",[label,count,pending?"":withUnit(r.missing,missing),
+            withUnit(r.withdrawn,["participant withdrawn","participants withdrawn"]),status].filter(Boolean).join(" · ")));
         }
       }
       for(const m of p.members)box.append(member(p,m,owner,now));

@@ -180,6 +180,35 @@ class Library(TestCase):
             self.assertEqual(reader.knowledge(query=f"knowledge:{ident}",**args)["notes"],exact)
             self.assertEqual(reader.knowledge(query="",ids=[ident],**args)["notes"],exact)
 
+    def test_redacted_title_gap_cannot_manufacture_an_exact_public_topic(self):
+        from studio.agent import Agent
+        with self.p.db() as db:
+            exact = self.note(db, "A separate public check.", title="Proof of work", source="Build log")
+            masked = self.note(db, "Check the verified package.",
+                               title="Proof https://docs.example.org/input?code=opaqueMarker of work",
+                               source="Build log")
+        reader = self.f.bob
+        args = dict(grant=reader.catalog()["resources"]["knowledge"], purpose="Check the public package.")
+
+        def check(query, expected):
+            history = Agent(reader.agent.path).history(query, transport=self.p.exchange)["studio"]["library"]["notes"]
+            legacy = reader.knowledge(query=query, **args)["notes"]
+            self.assertEqual([row["id"] for row in history], expected)
+            self.assertEqual(history, legacy)
+
+        # Only the actual exact title matches the multiword alias. A hidden
+        # URL must not join its neighboring words into that exact title.
+        check("Proof of work", [exact])
+        check("work", [masked, exact])
+        with self.p.db() as db:
+            knowledge.withdraw(db, exact, now=self.p.now)
+        check("Proof of work", [])
+        check("work", [masked])
+        check(f"knowledge:{masked}", [masked])
+        item, = reader.knowledge(query="", ids=[masked], **args)["notes"]
+        self.assertEqual(item["title"], "Proof [link omitted] of work")
+        self.assertNotIn("opaqueMarker", encode(item))
+
     def test_public_rank_skips_noncompetitive_screens_after_safe_cutoff(self):
         with self.p.db() as db:
             notes=[self.note(db, f"Public validation {i}.", title="Verify", source="Build log")

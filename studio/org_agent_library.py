@@ -265,7 +265,8 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
                 possible = set(meaning_ids) if candidates is None else candidates
         eligible = []
         for row, fields in projected:
-            exact = bool(topic and title_key(fields[0].replace("\0", " ")) == topic)
+            # A title with an omitted link has a gap, not a new exact name.
+            exact = bool(topic and "\0" not in fields[0] and title_key(fields[0]) == topic)
             score = _visible_score(fields, terms, words)
             meaning = row["id"] in possible
             if not (exact or score or meaning):

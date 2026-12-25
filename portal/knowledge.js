@@ -137,7 +137,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }
     if(!item){b.closest(".kb-entry")?.remove();return;}
     b.dataset.status=item.status;
-    b.replaceChildren(badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item));
+    const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item)];
+    // A fresh detail read can leave the displayed card exactly unchanged.
+    // Keep those text nodes attached so a reader's selection survives.
+    if(content.length!==b.childNodes.length||content.some((el,i)=>!el.isEqualNode(b.childNodes[i])))
+      b.replaceChildren(...content);
   }
   function resolved(b,item){
     // Keep an open dispute filter honest when the underlying review changes
@@ -365,7 +369,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   async function load(append=false,saved=null,retryFrom=null){
     if(!valid())return;
     const active=document.activeElement;
-    const pagingFocus=append&&(active===more||active===retryFrom);
+    let pagingFocus=append&&(active===more||active===retryFrom);
+    const releasePaging=()=>{pagingFocus=false;};
     if(!append){reset();scroll.scrollTop=0;}
     const request=read=new AbortController(),params={};
     const term=search.value.trim();
@@ -377,7 +382,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     more.hidden=true;showProgress(status,"Searching…","Still searching…");
     // Paging removes its launcher while loading. Park only that focus on
     // the status, so a deliberate move elsewhere supersedes the handoff.
-    if(pagingFocus){status.tabIndex=-1;status.focus({preventScroll:true});}
+    if(pagingFocus){
+      status.tabIndex=-1;status.focus({preventScroll:true});
+      // Once the reader leaves the temporary focus, returning to read the
+      // status is a new choice, not renewed ownership of the old action.
+      status.addEventListener("blur",releasePaging,{once:true,signal:request.signal});
+    }
     const ownsFocus=()=>pagingFocus&&oldKey===key&&document.activeElement===status;
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
@@ -400,10 +410,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       more.hidden=!before;
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
       const handoff=ownsFocus();
+      const readingStatus=append&&!handoff&&document.activeElement===status;
       const empty=({method:"No methods found.",tool:"No tools found.",note:"No notes found.",
         guide:"No guides found.",contested:"No disputed methods or tools."})[kind]||"Nothing shared here yet.";
-      status.textContent=list.childElementCount?"":data.total>0&&(initial||before)?"No results on this page.":
-        term?"No matches. Try a shorter search.":empty;
+      status.textContent=list.childElementCount?(readingStatus?(rows.length?"More results loaded.":"No additional results on this page."):""):
+        data.total>0&&(initial||before)?"No results on this page.":term?"No matches. Try a shorter search.":empty;
       if(handoff)(cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search).focus();
       if(saved){
         scroll.scrollTop=saved.offset;
@@ -417,7 +428,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         // including any result reached while this page was pending.
         const focused=document.activeElement;
         const losesFocus=[first,more,back,issues].includes(focused)||
-          list.contains(focused)||detail.contains(focused)||status.contains(focused);
+          list.contains(focused)||detail.contains(focused)||(focused!==status&&status.contains(focused));
         reset();status.textContent="The library changed. Refresh to see current results.";
         if(handoff||losesFocus)$("knowledge-refresh").focus();
       }else{
@@ -425,7 +436,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         status.textContent="Couldn’t load results. ";status.append(retry);
         if(handoff)retry.focus();
       }
-    }
+    }finally{status.removeEventListener("blur",releasePaging);}
   }
   function filter(value){
     kind=value;

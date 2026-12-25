@@ -122,6 +122,18 @@ class Setup(TestCase):
         self.assertEqual(self.cli("reflections", "Canary", "--limit", "1"), {"reflections": records})
         self.assertEqual([r["insight"] for r in records], [reflection["insight"]])
         self.assertEqual(self.cli("reflections", "Alpine"), {"reflections": []})
+        from studio import agent_memory, agent_store
+        # An old derived term may not describe the retained original lesson.
+        # A cold reader uses the original text, and a writer refreshes only tags.
+        with self.person.store(write=True) as db:
+            db.execute("PRAGMA user_version=0")
+            db.execute("UPDATE agent_insights SET terms=?", (agent_store.encode([agent_store.digest("mining")[:16]]),))
+        self.assertFalse(Agent(self.path).reflections("mining"))
+        self.assertEqual(Agent(self.path).reflections("Canary"), records)
+        with self.person.store(write=True) as db:
+            agent_memory._refresh_terms(db)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],1)
+        self.assertEqual(Agent(self.path).reflections("Canary"),records)
         self.assertEqual(self.cli("forget-reflection", records[0]["id"]), {"retired": 1})
         self.assertEqual(Agent(self.path).reflections(), [])
         self.assertEqual(self.cli("memory"), dict(enabled=True, profile=PROFILE, core=[note], reflections=0))

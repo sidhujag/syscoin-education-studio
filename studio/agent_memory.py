@@ -112,7 +112,7 @@ def orientation(db, reply):
     data = view.get("orientation") if isinstance(view, dict) else None
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_guidance'").fetchone():
         db.execute("DELETE FROM arrival_guidance")
-    if not scope or not isinstance(data, dict) or set(data) != {"direction","note"}:
+    if not scope or not isinstance(data, dict) or set(data) not in ({"note"}, {"note", "direction"}):
         return
     try:
         from .client_invites import orientation_note
@@ -1440,11 +1440,28 @@ def commit(db, request, now, *, accepted=True, iteration=None):
         row=db.execute("SELECT state,step FROM goals WHERE id=?",(iteration,)).fetchone()
         item=db.execute("SELECT value FROM checkpoints WHERE goal=? AND phase='iterate' AND step=0",
                         (iteration,)).fetchone()
-        if not (saved and row and row["state"]=="completed" and row["step"]==1 and item
-                and json.loads(saved["config"]).get("local_attention")
+        config=json.loads(saved["config"]) if saved else {}
+        if not (row and row["state"]=="completed" and row["step"] in (1,2) and item
+                and config.get("local_attention")
                 and request==agent_local.decision_key(db.execute("SELECT identity FROM person").fetchone()[0],iteration,0)):
             accepted=False
-        else:
+        elif row["step"]==1 and json.loads(item[0]).get("tool_plan"):
+            accepted=False
+        elif row["step"]==2:
+            # A terminal signed own preference is the only allowed second
+            # attention step. Its durable result must match the first
+            # model's exact selection; an unknown action has no lesson.
+            from . import agent_studio_turn
+            effect=db.execute("SELECT value,receipt FROM checkpoints WHERE goal=? AND phase='iterate_tool' AND step=1",
+                              (iteration,)).fetchone()
+            try:
+                proof=json.loads(effect["receipt"])
+                actual,expected,record=agent_studio_turn.expected(db,iteration,proof["studio"],config)
+                accepted=(proof==expected and json.loads(effect["value"])==actual and record["kind"]=="preference"
+                    and json.loads(item[0]).get("tool_plan")==dict(studio="preference",pin=digest(record["plan"])))
+            except (ValueError,KeyError,TypeError):
+                accepted=False
+        if accepted:
             considered={v["id"] for v in json.loads(item[0]).get("consider",[]) if v["retain"]}
             pages=data["observation_source"]
             accepted=(all(i["id"] in considered for page in pages.values() for i in page["items"])

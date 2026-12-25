@@ -1,9 +1,8 @@
-import { $, node, text, citation, showProgress, evidenceLabels, button, line, pathIcon } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabels, button, line, pathIcon, calendarDate } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
-const date=(t,guide)=>t?new Date(t*1000).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric",timeZone:guide?"UTC":undefined}):"";
 
 const icons={
   check:"m5 12 4 4 10-10",question:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4 2.8c-.9.4-1 1-1 2.2m0 3h.01",
@@ -44,7 +43,7 @@ function badge(item){
 }
 function facts(item){
   const official=item.scope==="Public guide";
-  const box=node("span","kb-meta",line(item.byline,date(item.timestamp,official)));
+  const box=node("span","kb-meta",line(item.byline,calendarDate(item.timestamp,official)));
   if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
   return box;
 }
@@ -52,13 +51,13 @@ function evidence(item){
   const panel=node("section","kb-evidence");
   panel.append(node("h4","","Evidence"));
   if(item.published)panel.append(node("p","kb-meta","Release tests passed. The coordinator approved this revision."));
-  const tally=(name,a,b)=>{
+  const tally=(name,summary)=>{
     const row=node("div","kb-tally");
-    row.append(node("span","",name),node("strong","",a+" check"+(a===1?"":"s")+" · "+b+" reuse"+(b===1?"":"s")));
+    row.append(node("span","",name),node("strong","",summary));
     panel.append(row);
   };
-  tally("Other operators",item.checks,item.uses);
-  if(item.local_checks||item.local_uses)tally("Same or unverified operator",item.local_checks,item.local_uses);
+  tally("Other operator groups",item.checks+" checked · "+item.uses+" used");
+  if(item.local_checks||item.local_uses)tally("Same or unverified operator (members)",item.local_checks+" check"+(item.local_checks===1?"":"s")+" · "+item.local_uses+" reuse"+(item.local_uses===1?"":"s"));
   if(!item.evidence.length){
     panel.append(node("p","kb-meta","No public reports for this revision."));
   }
@@ -88,6 +87,37 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor;
+  let sourceFocus;
+  function sourcePosition(){
+    const link=document.activeElement;
+    if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
+    const r=link.getBoundingClientRect(),bounds=detail.getBoundingClientRect();
+    return {link,width:innerWidth,height:innerHeight,top:Math.max(bounds.top,0),bottom:Math.min(bounds.bottom,innerHeight),
+      start:r.top,end:r.bottom};
+  }
+  function rememberSourceFocus(){sourceFocus=sourcePosition();}
+  detail.addEventListener("focusin",rememberSourceFocus);
+  detail.addEventListener("focusout",()=>{sourceFocus=null;});
+  detail.addEventListener("scroll",()=>{
+    // A resize can fire a scroll through browser anchoring. Do not replace
+    // the previous viewport's visibility with that intermediate geometry.
+    if(!sourceFocus||sourceFocus.width===innerWidth&&sourceFocus.height===innerHeight)rememberSourceFocus();
+  },{passive:true});
+  window.addEventListener("resize",()=>{
+    const previous=sourceFocus,current=sourcePosition();
+    if(previous&&current&&previous.link===current.link&&
+       (previous.width!==current.width||previous.height!==current.height)&&
+       previous.start>=previous.top&&previous.end<=previous.bottom){
+      // Reveal the same, formerly wholly visible source within this reader,
+      // never the page/draft behind the modal or a deliberately clipped link.
+      const {start,end,top,bottom}=current;
+      if(end-start<=bottom-top){
+        const delta=start<top?Math.floor(start-top):end>bottom?Math.ceil(end-bottom):0;
+        if(delta)detail.scrollTop+=delta;
+      }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
+    }
+    rememberSourceFocus();
+  });
   function summary(size,flagged){
     total=Math.max(0,size);
     disputes=Math.min(total,Math.max(0,flagged));
@@ -112,12 +142,28 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // Keep an open dispute filter honest when the underlying review changes
     // between the list and the fresh read for an action.
     if(kind!=="contested"||item.status==="contested")return false;
+    // The result and its details may disappear, but an intentional move to
+    // a surviving control (such as Close) must still belong to the reader.
+    const focused=document.activeElement;
+    const losesFocus=b?.closest(".kb-entry")?.contains(focused)||
+      activeRow?.inline.contains(focused)||(key&&(focused===back||detail.contains(focused)))||
+      (!b&&(list.contains(focused)||[first,more,issues].includes(focused)));
     resetInline();
     if(key)resetDetail();
     present(b,null);target=null;
     status.textContent=total?"This entry is no longer disputed.":"No disputed methods or tools.";
-    if(!b)load();
-    else issues.focus({preventScroll:true});
+    if(!b){
+      // Returning from a task may re-read the reference after it has left
+      // the filtered list. Reload hides the dispute control, so use the
+      // stable Refresh launcher if that reload removed the reader's focus.
+      load();
+      if(losesFocus){
+        const refresh=$("knowledge-refresh");
+        refresh.focus({preventScroll:true});refresh.scrollIntoView({block:"nearest"});
+      }
+    }else if(losesFocus){
+      issues.focus({preventScroll:true});issues.scrollIntoView({block:"nearest"});
+    }
     return true;
   }
   function resetInline(){
@@ -127,6 +173,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     activeRow=null;
   }
   function resetDetail(){
+    sourceFocus=null;
     resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
@@ -185,7 +232,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const reference=item=>item.citation||line(item.key,item.title,revision(item)).replaceAll("@","＠");
   function source(item){
     const box=node("div","kb-source");
-    if(item.source)box.append(citation(item.source,"Open source")||node("span","","Source · "+item.source));
+    if(item.source)box.append(item.scope==="Field report"?node("span","","Topic · "+item.source):
+      citation(item.source,"Open source")||node("span","","Source · "+item.source));
     if(item.checked)box.append(node("span","kb-meta","Checked "+item.checked));
     return box;
   }
@@ -290,9 +338,14 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         }catch(e){
           if(!valid()||peek!==request||request.signal.aborted||!entry.isConnected)return;
           if([403,404,409].includes(e.status)){
+            const restoreFocus=entry.contains(document.activeElement);
             const notice=node("span","kb-info","This reference is no longer available.");
             notice.setAttribute("role","status");
             entry.after(notice);present(b,null);
+            if(restoreFocus){
+              const refresh=$("knowledge-refresh");
+              refresh.focus({preventScroll:true});refresh.scrollIntoView({block:"nearest"});
+            }
           }else inline.textContent="Couldn’t load this reference. Try again.";
           control.removeAttribute("aria-expanded");
         }
@@ -300,12 +353,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       control.prepend(icon(symbol));row.append(control);
     }
     if(item.status!=="reference")action("Evidence","down","evidence");
-    action(item.task_key||item.source?"Source":"Details","source","source");
+    action(item.scope==="Field report"?(item.source?"Topic":"Details"):
+      item.task_key||item.source?"Source":"Details","source","source");
     action(session?"Cite":"Copy","cite",session?"cite":"copy");
     return entry;
   }
-  async function load(append=false,saved=null){
+  async function load(append=false,saved=null,retryFrom=null){
     if(!valid())return;
+    const active=document.activeElement;
+    const pagingFocus=append&&(active===more||active===retryFrom);
     if(!append){reset();scroll.scrollTop=0;}
     const request=read=new AbortController(),params={};
     const term=search.value.trim();
@@ -313,8 +369,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(kind)params.kind=kind;
     const initial=append?before:saved?.path?.[0];
     if(initial)params.before=initial;
-    const oldKey=key,active=document.activeElement;
+    const oldKey=key;
     more.hidden=true;showProgress(status,"Searching…","Still searching…");
+    // Paging removes its launcher while loading. Park only that focus on
+    // the status, so a deliberate move elsewhere supersedes the handoff.
+    if(pagingFocus){status.tabIndex=-1;status.focus({preventScroll:true});}
+    const ownsFocus=()=>pagingFocus&&oldKey===key&&document.activeElement===status;
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
       let data;
@@ -335,17 +395,29 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const cards=rows.map(row=>row.querySelector("[data-item]"));
       more.hidden=!before;
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
+      const handoff=ownsFocus();
       status.textContent=list.childElementCount?"":term?"No matches. Try a shorter search.":kind==="contested"?"No disputed methods or tools.":"Nothing shared here yet.";
-      if(append&&rows.length&&oldKey===key&&active===more&&
-         (document.activeElement===more||document.activeElement===document.body))cards[0].focus();
+      if(handoff)(cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search).focus();
       if(saved){
         scroll.scrollTop=saved.offset;
         if(saved.key)inspect(saved.key,cards.find(b=>b.dataset.item===saved.key),saved.anchor);
       }
     }catch(e){
       if(!valid()||request!==read||request.signal.aborted)return;
-      if([403,409].includes(e.status)){reset();status.textContent="The library changed. Refresh to see current results.";}
-      else{status.textContent="Couldn’t load results. ";status.append(button("Try again",()=>load(append,saved)));}
+      const handoff=ownsFocus();
+      if([403,409].includes(e.status)){
+        // A changed library removes the results, details and their controls,
+        // including any result reached while this page was pending.
+        const focused=document.activeElement;
+        const losesFocus=[first,more,back,issues].includes(focused)||
+          list.contains(focused)||detail.contains(focused)||status.contains(focused);
+        reset();status.textContent="The library changed. Refresh to see current results.";
+        if(handoff||losesFocus)$("knowledge-refresh").focus();
+      }else{
+        const retry=button("Try again",()=>load(append,saved,retry));
+        status.textContent="Couldn’t load results. ";status.append(retry);
+        if(handoff)retry.focus();
+      }
     }
   }
   function filter(value){

@@ -14,6 +14,7 @@ _CALL_CHANNELS={"studio_calls":"Studio call","meet_calls":"Meet"}
 OBJECTIVE="Consider your own pending local observations and decide what to retain. Leave others pending."
 _MAX_ITEMS=20
 _MAX_BYTES=8000
+BUDGET_REASON="The exact local observation page exceeds its original spend allowance; smaller pages may still fit."
 
 
 def sources(spec):
@@ -106,6 +107,18 @@ def _source_scope(db,agent,source):
             return None
     placement=agent_messages._scope(db)
     return placement if placement and agent_messages._active(db,agent,placement) else None
+
+
+def _retired(db,agent,item):
+    """Only an exact, positively retired source may release a settled hold."""
+    source=item["source"]
+    previous=tuple(item["scope"])
+    if binding:=_source_scope(db,agent,source):
+        return previous!=binding
+    if source=="personal_mail" and len(previous)==3 and previous[:2]==("local-mail",agent.identity):
+        from . import agent_mailbox
+        return agent_mailbox.permission_retired(db,previous[2])
+    return False
 
 
 def _active(db,agent,scope_key,source):
@@ -319,10 +332,96 @@ def _pages(db,agent,config,*,byte_limit=_MAX_BYTES):
         yield page()
 
 
+def _failed_receipt(db,agent,goal):
+    """The exact original attention decision, not an unrelated model failure."""
+    from . import agent_local
+    return db.execute("""SELECT coalesce(cost,reserve) AS spent,reconciled FROM agent_model_runs
+        WHERE actor=? AND request_id=? AND state='failed'""",
+        (agent.actor,agent_local.decision_key(agent.identity,goal,0))).fetchone()
+
+
+def _affordable_pages(db,agent,config,*,byte_limit=_MAX_BYTES):
+    """Split an exact page only after a confirmed, zero-dispatch size hold.
+
+    The original approval, scope and receipt-bound item pins do not change.
+    Reopening the same page uses the same partition, and a single item which
+    cannot fit remains pending rather than hiding later independent items.
+    """
+    from . import agent_iterative as loop
+    saved=loop._standing(db)
+    placement=scope(db)
+    oversized=set()
+    failed=set()
+    considered=False
+    scope_key=""
+    if saved and placement:
+        scope_key=agent_store.encode(list(placement))
+        considered=bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_attention_considered'").fetchone())
+        oversized={row[0] for row in db.execute("""SELECT json_extract(l.config,'$.attention_page')
+            FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
+            WHERE json_extract(l.config,'$.local_attention')=1
+              AND json_extract(l.config,'$.standing')=?
+              AND json_extract(l.config,'$.attention_scope')=?
+              AND g.state='help' AND g.step=0 AND g.reason=?""",
+            (saved["generation"],scope_key,BUDGET_REASON))}
+        # A paid failure is a known original exposure, not a successful
+        # disposition. Keep its exact input pins from the durable offer; a
+        # new composition must not quietly pay for those same items again.
+        for goal,state,offer in db.execute("""SELECT g.id,g.state,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
+            WHERE json_extract(l.config,'$.local_attention')=1
+              AND json_extract(l.config,'$.standing')=?
+              AND json_extract(l.config,'$.attention_scope')=?
+              AND g.state IN ('failed','unknown') AND g.step=0 AND l.offer!=''""",
+            (saved["generation"],scope_key)):
+            # A trusted failed receipt may have settled before the operator
+            # explicitly ran its old goal to recover the displayed state.
+            # Keep the same conservative paid-input fence in either case.
+            receipt=_failed_receipt(db,agent,goal)
+            if receipt and receipt["spent"]>0 and (state=="failed" or receipt["reconciled"]):
+                page=json.loads(offer).get("local_observations")
+                if page:
+                    failed.update(agent_store.digest(item) for item in page["items"])
+    def split(page):
+        items=page["items"]
+        if len(items)>1 and agent_store.digest(pin(page)) in oversized:
+            middle=len(items)//2
+            yield from split(dict(page,items=items[:middle]))
+            yield from split(dict(page,items=items[middle:]))
+        else:
+            yield page
+    for page in _pages(db,agent,config,byte_limit=byte_limit):
+        # Preserve the regular chronological page boundaries before ignoring
+        # considered items. Otherwise an unrelated earlier deletion can
+        # silently change the membership of a selected later page.
+        stamps={agent_store.digest(pin_item(item)):item for item in page["items"]}
+        previous=failed.intersection(stamps)
+        if considered:
+            previous.update(r[0] for r in db.execute("""SELECT stamp FROM agent_attention_considered
+                WHERE generation=? AND scope=? AND stamp IN (SELECT value FROM json_each(?))""",
+                (saved["generation"],scope_key,agent_store.encode(list(stamps)))))
+        items=[item for stamp,item in stamps.items() if stamp not in previous]
+        if items:
+            yield from split(dict(page,items=items))
+
+
+def considered(db,config,page):
+    """Record only exact input fingerprints after a settled decision.
+
+    Deferred items stay pending and source-readable. A new item pin or a
+    new reviewed standing generation can be considered independently. The
+    receipt and the local disposition commit in this same transaction.
+    """
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_attention_considered(
+        generation TEXT NOT NULL, scope TEXT NOT NULL, stamp TEXT NOT NULL,
+        PRIMARY KEY(generation,scope,stamp)) WITHOUT ROWID""")
+    db.executemany("INSERT OR IGNORE INTO agent_attention_considered VALUES(?,?,?)",
+        ((config["standing"],agent_store.encode(page["scope"]),agent_store.digest(item)) for item in page["items"]))
+
+
 def offer(db,agent,config,*,byte_limit=_MAX_BYTES):
     """Resolve only the exact page chosen for this private attention goal."""
     wanted=config.get("attention_page")
-    return next((page for page in _pages(db,agent,config,byte_limit=byte_limit)
+    return next((page for page in _affordable_pages(db,agent,config,byte_limit=byte_limit)
                  if wanted==agent_store.digest(pin(page))),None)
 
 
@@ -550,15 +649,25 @@ def plan(db,agent,route,generation):
     # An unresolved allocation for this exact current standing placement
     # must settle first. Old retired seats do not block.
     scope_key=agent_store.encode(list(placement))
-    prior="""SELECT g.id,g.step,g.state,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
+    prior="""SELECT g.id,g.step,g.state,g.lease,g.deadline,l.offer FROM agent_goal_loops l JOIN goals g ON g.id=l.goal
        WHERE json_extract(l.config,'$.local_attention')=1 AND json_extract(l.config,'$.standing')=?
        AND json_extract(l.config,'$.attention_scope')=? AND """
     keys=(saved["generation"],scope_key)
     for goal in db.execute(prior+"g.state NOT IN ('completed','help','failed')",keys):
+        # A known failed original attention receipt no longer represents
+        # an unresolved allocation. Leave its goal for explicit recovery;
+        # only the later independent page may be chosen by this standing
+        # scheduler. _affordable_pages retains the paid exact input pins.
+        if goal["state"]=="unknown" and goal["step"]==0 and goal["offer"]:
+            from . import agent_local
+            if not goal["lease"] or goal["deadline"]<=agent_local.now():
+                failed=_failed_receipt(db,agent,goal["id"])
+                if failed and failed["reconciled"]:
+                    continue
         # A held mixed page can contain a source whose independent grant has
         # since been replaced. A settled old result cannot apply to that page,
         # but should not strand unrelated current observations. Require positive
-        # evidence of a different binding and the exact known model receipt;
+        # evidence of local retirement and the exact known model receipt;
         # unknown receipts and current/unavailable sources still block. Keep the
         # original held goal, receipt and fingerprint for exact recovery/audit.
         if goal["state"]!="held" or not goal["offer"]:
@@ -566,9 +675,7 @@ def plan(db,agent,route,generation):
         from . import agent_inference, agent_local
         try:
             page=json.loads(goal["offer"]).get("local_observations")
-            retired=bool(page and any(
-                (binding:=_source_scope(db,agent,item["source"])) and tuple(item["scope"])!=binding
-                for item in page["items"]))
+            retired=bool(page and any(_retired(db,agent,item) for item in page["items"]))
             receipt=agent_inference.receipt(db,agent.actor,
                 agent_local.decision_key(agent.identity,goal["id"],goal["step"]))
         except (KeyError,TypeError,ValueError):
@@ -576,7 +683,7 @@ def plan(db,agent,route,generation):
         if not retired or not receipt or receipt["state"] not in ("completed","failed"):
             return None
     # Unconsidered exact pages remain available, across the durable mixed inbox.
-    for page in _pages(db,agent,base):
+    for page in _affordable_pages(db,agent,base):
         fingerprint=agent_store.digest(pin(page))
         if db.execute(prior+"json_extract(l.config,'$.attention_page')=?",(*keys,fingerprint)).fetchone():
             continue
@@ -594,10 +701,15 @@ def queue(db,agent,run,key):
     if old.get("source",fresh["source"])!=fresh["source"]:
         return None
     base=json.loads(loop._standing(db)["config"])
-    # Reuse the exact current route in the standing payer; attention needs one
-    # model decision only, no other tools/public scope or new spending grant.
+    # One model decision, and at most one signed own-delivery change
+    # within the same current local allowance. No other tool/public scope.
     spec=dict(route=run["route"],effort=run["effort"],steps=1,budget_micros=base["budget_micros"],
               observation_sources=base["observation_sources"])
+    from . import agent_studio_turn
+    if ("changes" in agent_studio_turn.capabilities(base) and base["steps"]>=2
+            and base.get("studio_scope")==agent_studio_turn.scope(db)
+            and "studio_chat" in sources(base)):
+        spec.update(steps=2,studio_actions=["channels","changes"])
     try:
         config=loop.resolve(db,agent.actor,client_expenses.objective_id(OBJECTIVE),spec)
     except ValueError:
@@ -641,7 +753,7 @@ def wake(agent):
         # money available. The exact final input and reservation are checked
         # again at dispatch; no speculative provider call is made here.
         option=ai.choose(db,agent.actor,route=route,effort=base["effort"],context="private",
-                         now=agent_local.now(),for_decision=True,input_bound=1,output_limit=1)
+                         now=agent_local.now(),for_decision=True,input_bound=1)
         if not option["available"] or option["reserve_micros"]>base["budget_micros"]:
             return "idle"
         if not (pending:=plan(db,agent,route,generation)):

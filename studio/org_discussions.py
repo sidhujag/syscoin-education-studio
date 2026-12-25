@@ -15,6 +15,9 @@ def indexed(db, thread=None):
 def upgrade(db):
     """Backfill once, in message order, under the same transaction as the next write."""
     # Both desktop open and the hosted workspace's first write pass here.
+    from . import org_arrivals, org_spoken
+    org_arrivals.index_placements(db)
+    org_spoken.index_presence(db)
     # SQLite adds the rowid (event id) to each index, including for reverse
     # scans. Match the narrow candidates in cloud_view._SHARED_EVENT. The
     # overview still checks chat links and private sources on each candidate.
@@ -31,6 +34,13 @@ def upgrade(db):
     # an answer to its question (the primary key) or in the other direction.
     db.execute("CREATE INDEX IF NOT EXISTS org_chat_returned ON org_events(member_id) WHERE kind='returned'")
     db.execute("CREATE INDEX IF NOT EXISTS org_chat_question ON org_chat_answers(message)")
+    # Worklog detail resolves a direct reply in either direction. The route
+    # table is optional and can first appear after this workspace upgrade.
+    db.execute("""CREATE INDEX IF NOT EXISTS org_event_reply ON org_events(reply_to)
+                  WHERE reply_to IS NOT NULL""")
+    from . import org_replies
+    org_replies.lookup_indexes(db)
+    org_replies.pending_index(db)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone():
         dirty = db.execute("SELECT thread FROM org_discussion_rooms WHERE dirty=1").fetchall()
         for thread, in dirty:

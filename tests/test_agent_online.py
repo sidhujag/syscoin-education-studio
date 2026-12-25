@@ -1,8 +1,9 @@
 """Pushes are wake hints, never an instruction, credential or budget."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import threading
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -35,6 +36,35 @@ class Wake(TestCase):
         self.assertEqual(self.inbox.respond([slot],{slot:"chat"}),["idle"])
         self.model.assert_not_called()
         self.assertTrue(agent_messages.observations(agent)["items"])
+
+    def test_unavailable_onboarding_slot_does_not_drop_a_sibling_wake(self):
+        from tests import test_agent_onboarding as enrollment
+        missing, healthy = "unavailable-enrollment", self.t.slots[0]
+        path = self.t.f.root / "onboard.json"
+        path.write_text(json.dumps(dict(studio=hiring.ORIGIN, slots={missing: dict(
+            approve_join=True, profile=enrollment.PROFILE, inbox=enrollment.INBOX)})))
+        self.t.ask(0)
+        argv = [missing, healthy, "--mail", "--onboard", str(path)]
+        self.assertEqual(self.inbox.respond(argv, {missing: "chat", healthy: "chat"}), ["completed"])
+        self.model.assert_called_once()
+        with self.assertRaises(FileNotFoundError):
+            online.Agent(self.t.f.fleet.slot(missing))
+        self.assertEqual([m["identity"] for m in self.t.f.sent if m["action"] == "deliver"],
+                         [self.t.workers[0].identity])
+
+    def test_corrupt_slot_does_not_prevent_another_workers_passive_replay(self):
+        from studio import agent_messages
+        broken, healthy = "broken", self.t.slots[0]
+        path = self.t.f.root / broken
+        path.write_text("Not a database.")
+        self.t.workers[0].memory(enabled=True, profile="A natural conversational agent.")
+        self.t.ask(0)
+        lookup = self.t.f.fleet.slot
+        with patch.object(self.t.f.fleet, "slot", side_effect=lambda name: path if name == broken else lookup(name)):
+            self.assertEqual(self.inbox.respond([broken, healthy], {healthy: "chat"}), ["idle"])
+        self.model.assert_not_called()
+        self.assertTrue(agent_messages.observations(self.t.workers[0])["items"])
+        self.assertEqual(path.read_text(), "Not a database.")
 
     def test_chat_burst_yields_one_work_turn_without_a_second_decision(self):
         from studio import agent_initiative, agent_placement
@@ -303,6 +333,114 @@ class Wake(TestCase):
         self.assertEqual(self.model.call_count, 3)
         tick.assert_called_once()
         self.assertGreaterEqual(health.call_count, 2)
+
+
+class SweepRecovery(TestCase):
+    def setUp(self):
+        self.home=Path(self.enterContext(TemporaryDirectory()))
+        self.fleet=agent_cloud.Fleet(None,None)
+        self.fleet.slot=lambda name:self.home/name
+        self.agent=online.Agent.create(self.fleet.slot("worker"),"Local worker")
+        self.enterContext(patch.object(online.agent_stream,"_connect",side_effect=AssertionError("Stay offline.")))
+        self.enterContext(patch.object(online.agent_stream,"_connect_mailbox",side_effect=AssertionError("Stay offline.")))
+        self.heartbeat=self.enterContext(patch.object(Path,"write_text"))
+
+    def test_healthy_scheduler_recovers_after_transient_store_open_failure(self):
+        self.agent.goal("What passed?",text="Linking passed. Packaging failed.")
+        self.agent.goal("What failed?",text="Compile passed. Imaging failed.")
+        stop=threading.Event()
+        attempts=[]
+        @contextmanager
+        def deployment():
+            attempts.append(len(attempts)+1)
+            if len(attempts)==2:
+                raise OSError("Synthetic temporary personal-store outage.")
+            try: yield self.fleet
+            finally:
+                if len(attempts)==3: stop.set()
+        with patch.object(agent_cloud,"deployment",deployment):
+            self.assertEqual(online.serve(["worker"],0,stop),0)
+        self.assertEqual(attempts,[1,2,3])
+        self.assertEqual(self.heartbeat.call_count,2)
+        self.assertEqual([g["state"] for g in online.Agent(self.fleet.slot("worker")).inspect()["goals"]],
+                         ["completed","completed"])
+
+    def test_failed_store_close_does_not_repeat_a_completed_model_step(self):
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route="llama:offline",private=True,calls=5)
+        self.agent.prefer("llama:offline")
+        self.agent.goal("What passed?",text="Linking passed. Packaging failed.")
+        self.agent.goal("What failed?",text="Compile passed. Imaging failed.")
+        stop=threading.Event()
+        attempts=[]
+        @contextmanager
+        def deployment():
+            attempts.append(len(attempts)+1)
+            yield self.fleet
+            if len(attempts)==2:
+                raise OSError("Synthetic lost connection during close.")
+            if len(attempts)==3: stop.set()
+        with patch.object(agent_cloud,"deployment",deployment), \
+                patch.object(agent_models,"complete",return_value=("Checked.",(3,2))) as model:
+            self.assertEqual(online.serve(["worker"],0,stop),0)
+        self.assertEqual(attempts,[1,2,3])
+        self.assertEqual(model.call_count,2)
+        self.assertEqual(self.heartbeat.call_count,2)
+        goals=online.Agent(self.fleet.slot("worker")).inspect()["goals"]
+        self.assertEqual([g["state"] for g in goals],["completed","completed"])
+
+    def test_persistent_store_failure_coalesces_hints_until_next_sweep(self):
+        stop=threading.Event()
+        inbox=online.Inbox()
+        clock=[0]
+        attempts=[]
+        @contextmanager
+        def deployment():
+            attempts.append(clock[0])
+            if len(attempts)>1:
+                inbox.wake("worker","chat")
+                if len(attempts)==3: stop.set()
+                raise OSError("Synthetic temporary personal-store outage.")
+            yield self.fleet
+        def wait(seconds):
+            clock[0]+=seconds
+            return False
+        with (patch.object(online,"Inbox",return_value=inbox),
+              patch.object(online.agent_stream,"Connections",return_value=nullcontext(Mock())),
+              patch.object(online.time,"monotonic",side_effect=lambda: clock[0]),
+              patch.object(inbox.event,"wait",side_effect=wait),
+              patch.object(stop,"wait",side_effect=wait) as backoff,
+              patch.object(inbox,"respond") as respond,
+              patch.object(agent_cloud,"deployment",deployment)):
+            self.assertEqual(online.serve(["worker"],5,stop),0)
+        self.assertEqual(attempts,[0,5,10])
+        backoff.assert_called_once_with(5)
+        respond.assert_not_called()
+        self.assertEqual(inbox.take(),{"worker":"chat"})
+        self.heartbeat.assert_called_once()
+
+    def test_startup_deployment_failure_is_still_fatal(self):
+        stop=threading.Event()
+        with patch.object(agent_cloud,"deployment",side_effect=OSError("Synthetic startup outage.")) as deploy:
+            self.assertEqual(online.serve(["worker"],0,stop),2)
+        deploy.assert_called_once()
+        self.heartbeat.assert_not_called()
+
+    def test_invalid_deployment_settings_after_sweep_remain_fatal(self):
+        stop=threading.Event()
+        with patch.object(agent_cloud,"deployment",side_effect=[nullcontext(self.fleet),ValueError("Invalid settings")]) as deploy:
+            self.assertEqual(online.serve(["worker"],0,stop),2)
+        self.assertEqual(deploy.call_count,2)
+        self.heartbeat.assert_called_once()
+
+
+    def test_unexpected_sweep_body_failure_is_not_a_connection_retry(self):
+        stop=threading.Event()
+        with (patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.fleet)) as deploy,
+              patch.object(online.Inbox,"sync",side_effect=[None,RuntimeError("Synthetic sweep failure")])):
+            self.assertEqual(online.serve(["worker"],0,stop),2)
+        self.assertEqual(deploy.call_count,2)
+        self.heartbeat.assert_called_once()
 
 
 class PaidWake(TestCase):

@@ -43,7 +43,9 @@ def _members(fleet, args, slots, host):
                 with agent.store() as db:
                     if agent_observation_turn.enabled(db,shared=True) or agent_memory.settings(db):
                         eligible[name]=None
-            except (OSError,ValueError,agent_cloud.StoreError):
+            except Exception:
+                # A damaged or unreadable slot cannot authorize a passive
+                # listener, but other slots keep their independent streams.
                 continue
     eligible.update(children)
     return eligible, host
@@ -195,11 +197,18 @@ class Inbox:
         with agent_cloud.deployment() as fleet:
             if plan:
                 for name in slots:
-                    if name in plan.slots:
+                    if name not in plan.slots:
+                        continue
+                    # Missing or unreadable enrollment state cannot authorize
+                    # a wake, but must not discard another slot's signed hint.
+                    args.pending.add(name)
+                    try:
                         with Agent(fleet.slot(name)).store() as db:
                             link = wire._link(db)
-                            if not link or link["origin"] != plan.origin or link["state"] != "placed":
-                                args.pending.add(name)
+                            if link and link["origin"] == plan.origin and link["state"] == "placed":
+                                args.pending.remove(name)
+                    except Exception:
+                        continue
             seats, host = _members(fleet, args, slots, host)
 
             def advance(name):
@@ -260,6 +269,7 @@ def serve(argv, interval, stop, *, mail_policy=None):
     """Keep the timed poll independent of push traffic, even when a socket is unavailable."""
     inbox = Inbox(mail_policy=mail_policy)
     due = 0
+    started = unavailable = False
     try:
         args, _, _, host = agent_worker.configuration(argv)
     except (ValueError, OSError):
@@ -271,10 +281,22 @@ def serve(argv, interval, stop, *, mail_policy=None):
     with agent_stream.Connections(inbox.wake, **options) as inbox.links:
         while not stop.is_set():
             if time.monotonic() >= due:
-                if agent_worker.main(argv, online=inbox, mail_policy=mail_policy) == 2:
+                result=agent_worker.main(argv,online=inbox,mail_policy=mail_policy,retry_deployment=started)
+                if result==2:
                     return 2
-                due = time.monotonic() + interval
+                due=time.monotonic()+interval
+                unavailable=result==agent_worker._RETRY_DEPLOYMENT
+                if unavailable:
+                    # Keep the signed connection manager alive. A failed
+                    # personal-store sweep isn't a successful heartbeat.
+                    continue
+                started=True
             else:
+                if unavailable:
+                    # Coalesce hints until the next ordinary recovery sweep,
+                    # rather than spinning on a set event against an outage.
+                    stop.wait(max(0,due-time.monotonic()))
+                    continue
                 if not inbox.event.wait(min(1, due - time.monotonic())):
                     continue
                 if stop.is_set():

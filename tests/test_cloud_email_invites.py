@@ -184,6 +184,18 @@ class Email(TestCase):
         self.assertEqual(self.board()["invites"],[])
         self.smtp.assert_not_called()
 
+    def test_lost_fresh_owner_after_staging_invitation_rolls_back_mail_and_receipt(self):
+        data=action(email=ADDRESS)
+        self.service.identity.validate.side_effect=[self.user,self.user,self.user,None]
+        self.api(data,428)
+        self.service.identity.validate.side_effect=None
+        self.assertEqual(self.board()["invites"],[])
+        with self.db() as db:
+            self.assertFalse(mail.due(db,self.service,self.now))
+        # The same request is still available to a freshly verified owner.
+        self.assertEqual(len(self.api(data)["email"]["invites"]),1)
+        self.smtp.assert_not_called()
+
     def test_manual_invite_without_mail_and_incomplete_configuration(self):
         for key in ENV:
             with patch.dict(os.environ,{key:""}):

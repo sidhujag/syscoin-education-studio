@@ -99,16 +99,54 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       else work().catch(()=>{});
     }catch{/* The durable inbox remains usable when site storage is disabled. */}
   }
+  // The list scrolls inside the dialog. A focused row may deliberately be
+  // clipped or outside its scrollport while the operator reads another row.
+  function scrollBounds(box){
+    const r=box.getBoundingClientRect();
+    return {top:Math.max(0,r.top+box.clientTop),bottom:Math.min(innerHeight,r.bottom-box.clientTop)};
+  }
+  function fullyVisible(target){
+    const r=target.getBoundingClientRect();
+    return [list,dialog].filter(box=>box.contains(target)).every(box=>{
+      const {top,bottom}=scrollBounds(box);
+      return r.top>=top&&r.bottom<=bottom;
+    });
+  }
+  function reveal(target){
+    if(fullyVisible(target))return;
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    // Nearest scrolling can leave a fractional edge clipped in either
+    // scrollport, even when the row or Close button fits.
+    for(const box of [list,dialog]){
+      if(!box.contains(target))continue;
+      const r=target.getBoundingClientRect(),{top,bottom}=scrollBounds(box);
+      if(r.height>bottom-top)continue;
+      const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+      if(delta&&Math.abs(delta)<=1)box.scrollTop+=delta;
+    }
+  }
   function render(total){
+    const prior=list.contains(document.activeElement)?document.activeElement:null;
+    const focused=prior?.dataset.thread,wasVisible=prior&&fullyVisible(prior);
+    const scroll=dialog.open?list.scrollTop:0,outer=dialog.open?dialog.scrollTop:0;
     unread?.(total,current);
     for(const id of ["work-count","team-count","inbox-count"]){
       $(id).hidden=!total;text(id,total>99?"99+":total||"");
     }
     $("open-inbox").setAttribute("aria-label",total?"Inbox, "+total+" unread":"Inbox");
-    const key=JSON.stringify(current.map(r=>[r.id,r.count,name(r.sender),r.title]));
-    if(key===rendered)return;
+    // The server returns only the newest conversation heads, not every
+    // unread message. Explain the remainder without replacing focused rows.
+    const windowStatus=$("inbox-window"),remainder=offpage===1?
+      "1 unread message in another conversation is not shown in this list.":
+      offpage>1?offpage+" unread messages in other conversations are not shown in this list.":"";
+    if(windowStatus.textContent!==remainder)windowStatus.textContent=remainder;
+    windowStatus.hidden=!remainder;
+    const key=JSON.stringify([current.map(r=>[r.id,r.count,name(r.sender),r.title]),!current.length&&!!offpage]);
+    if(key===rendered){
+      if(wasVisible&&document.activeElement===prior)reveal(prior);
+      return;
+    }
     rendered=key;
-    const focused=list.contains(document.activeElement)?document.activeElement.dataset.thread:null;
     const rows=current.map(row=>{
       const button=node("button","lineitem"),copy=node("span","copy");
       button.dataset.thread=row.thread;
@@ -120,8 +158,16 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       button.onclick=()=>jump(row);
       return button;
     });
-    list.replaceChildren(...(rows.length?rows:[node("p","empty","You’re caught up.")]));
-    if(focused)(rows.find(b=>b.dataset.thread===focused)||$("inbox-close")).focus();
+    const owned=focused&&document.activeElement===prior;
+    list.replaceChildren(...(rows.length?rows:[node("p","empty",offpage?"No unread conversations in this list.":"You’re caught up.")]));
+    if(dialog.open){
+      list.scrollTop=scroll;dialog.scrollTop=outer;
+    }
+    if(owned&&document.activeElement===document.body){
+      const target=rows.find(b=>b.dataset.thread===focused)||$("inbox-close");
+      target.focus({preventScroll:true});
+      if(wasVisible)reveal(target);
+    }
   }
   function seen(){
     presence();
@@ -363,7 +409,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   $("organize").ontoggle=()=>review();
   return {update,seen,visibility,release,clear(){
     release();
-    serial++;clearTimeout(hiddenTimer);current=[];ready=false;reads.clear();sent.clear();closeAlerts();
+    serial++;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
+    $("inbox-window").hidden=true;text("inbox-window","");
     dialog.close();list.replaceChildren();$("open-inbox").hidden=true;
   }};
 }

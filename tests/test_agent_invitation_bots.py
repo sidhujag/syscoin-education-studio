@@ -254,6 +254,33 @@ class Worker(_Offline):
         self.assertEqual(self.flow.count(),1)
         self.assertEqual(self.actions.count("join"),1)
 
+    def test_delayed_old_proof_cannot_block_new_proof_in_same_second(self):
+        self.launch("awaiting proof",self.first)
+        old = self.deliver("old-proof","proof")
+        self.flow.now += 1
+        new = self.reissue("second")
+        late = dict(old,id="late-old-proof",received_at=self.flow.now)
+        self.launch("awaiting proof",new,late,self.first)
+        fresh = self.deliver("new-proof","proof")
+        self.assertEqual(fresh["received_at"],late["received_at"])
+        self.launch("submitted",fresh,new,late,self.first)
+        self.assertEqual(self.flow.count(),1)
+        self.assertEqual(self.actions.count("join"),1)
+
+    def test_other_applicant_proof_cannot_block_first_own_proof_in_same_second(self):
+        # Someone else received the first code and asked Studio to send a
+        # proof. The owner-approved worker has not started its own challenge.
+        from studio import agent_email_invite
+        token = self.first["text_body"].split("join1_")[1].split()[0]
+        agent_email_invite.request(self.flow.agent,"join1_"+token,self.flow.send)
+        other = self.deliver("other-proof","proof")
+        self.launch("awaiting proof",self.first,other)
+        own = self.deliver("own-proof","proof")
+        self.assertEqual(own["received_at"],other["received_at"])
+        self.launch("submitted",own,other,self.first)
+        self.assertEqual(self.flow.count(),1)
+        self.assertEqual(self.actions.count("join"),1)
+
     def test_same_second_reissue_requires_unambiguous_new_invitation(self):
         another = self.reissue("second")
         self.launch("check onboarding",another,self.first)

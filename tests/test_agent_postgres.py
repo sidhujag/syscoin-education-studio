@@ -24,7 +24,7 @@ class PersonalStore(TestCase):
         from studio.pg_store import Pool
         with self.pool.connection() as pg:
             schema = pg.execute("SELECT current_schema()").fetchone()[0]
-        pool = Pool(environ["STUDIO_TEST_PG_URL"], schema=schema)
+        pool = Pool(self.pool.fixture_dsn, schema=schema)
         self.addCleanup(pool.close)
         return Postgres(pool, slot, self.key if key is None else key)
 
@@ -107,7 +107,7 @@ class PersonalStore(TestCase):
             tables={s[0] for s in pg.execute("SELECT tablename FROM pg_tables WHERE schemaname=%s",(schema,))}
             self.assertEqual(tables,{"agent_snapshots","agent_snapshot_blocks"})
         from studio.pg_store import Pool
-        other=Pool(environ["STUDIO_TEST_PG_URL"],schema=schema)
+        other=Pool(self.pool.fixture_dsn,schema=schema)
         self.addCleanup(other.close)
         for i,s in enumerate(slots):
             self.assertEqual(self.read(Postgres(other,s,self.key)),(f"private record for {s}",i+1))

@@ -313,16 +313,36 @@ class Recall(TestCase):
             db.execute("UPDATE org_chat_log SET thread='trash:old' WHERE event_id=?", (sent,))
         self.assertEqual(self.receipt(reply), 0)
 
-    def test_receipt_never_confirms_a_peer_or_group_delivery(self):
+    def test_receipt_confirms_only_the_exact_current_authored_group_reply_not_peer_mail(self):
         f = self.f
         peer = mail.post(f.ada.agent, f.b, "Check this.", self.p.exchange,
                          operation="question", needs_reply=True)["result"]["event"]
+        reply = dict(f.request(self.bob, peer), body="Looking into that.")
+        self.assertGreater(self.deliver(reply), peer)
+        self.assertEqual(self.receipt(reply), 0)
+
         room = f.owner("create_group", title="Build", members=[f.b, f.d])["group_id"]
         group = f.owner("group_message", group_id=room, revision=1, body="@Bob Please check.")["event_id"]
-        for event in (peer, group):
-            reply = dict(f.request(self.bob, event), body="Looking into that.")
-            self.assertGreater(self.deliver(reply), event)
-            self.assertEqual(self.receipt(reply), 0)
+        reply = dict(f.request(self.bob, group), body="Looking into that.")
+        delivered = f.call(self.bob, "deliver", reply)
+        answer = delivered["event"]
+        self.assertGreater(answer, group)
+        data = dict(receipt=group, checksum=digest(reply))
+        result = f.call(self.bob, "poll", data)
+        self.assertEqual(set(result), {"event", "observation"})
+        self.assertEqual(result["event"], answer)
+        observation = result["observation"]
+        self.assertEqual((observation["id"], observation["reply_to"], observation["thread"],
+                          observation["sender"], observation["kind"], observation["text"]),
+                         (answer, group, f"group:{room}", f.b, "group", reply["body"]))
+        self.assertEqual(delivered["observation"], observation)
+        self.assertEqual(f.call(self.bob, "poll", data), result)
+        self.assertEqual(f.call(self.bob, "poll", dict(data, checksum="0"*64)), {"event":0})
+        self.assertEqual(f.call(f.dan, "poll", data), {"event":0})
+        f.owner("remove_group", group_id=room, revision=1, members=[f.b])
+        self.assertEqual(f.call(self.bob, "poll", data), {"event":0})
+        f.owner("add_group", group_id=room, revision=2, members=[f.b])
+        self.assertEqual(f.call(self.bob, "poll", data), {"event":0})
 
     def test_receipt_respects_busy_paused_and_superseded_mail(self):
         source = self.ask("The Cypress budget is 0.250 SYS.")

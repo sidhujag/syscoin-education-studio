@@ -1,13 +1,14 @@
-"""Independent Git artifacts and bounded local verification, without hosted jobs."""
+"""Exact Git artifact recovery; execute only the trusted in-tree synthetic regression."""
 from hashlib import sha256
 from pathlib import Path
 from shutil import rmtree
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_ci, org_engineering as eng, org_patch
-from tests.test_cloud_ci import SimulatedSandbox
+from studio import org_engineering as eng, org_patch
 
 
 REGRESSION = """import unittest
@@ -22,8 +23,11 @@ class Regression(unittest.TestCase):
 class GitEvidence(TestCase):
     def test_exact_recovered_bundle_bytes_and_verification(self):
         root=Path(self.enterContext(TemporaryDirectory())).resolve()
-        sdk=SimulatedSandbox()
-        self.enterContext(patch.object(cloud_ci,"_sdk",return_value=sdk))
+        def verify(repo):
+            # This executes only the two fixture files created below, never
+            # source obtained from a provider or an arbitrary user repository.
+            return subprocess.run([sys.executable,"-B","-m","unittest","test_normalize"],
+                                  cwd=repo,env={},capture_output=True,text=True,timeout=10)
         for endpoint in ("socket.socket.connect","socket.getaddrinfo"):
             self.enterContext(patch(endpoint,side_effect=AssertionError("No network")))
         source=root/"source"
@@ -38,7 +42,13 @@ class GitEvidence(TestCase):
         head=org_patch.commit(work,base,[
             dict(path="example.py",before="return value",content="return value.strip().lower()"),
             dict(path="test_normalize.py",content=REGRESSION)],subject="Normalize text")
-        evidence=cloud_ci.run(work,base,head,["test_normalize.py"],[],root/"logs",lambda:None)
+        base_work=root/"baseline"
+        org_patch.checkout(source,base,base_work)
+        (base_work/"test_normalize.py").write_text(REGRESSION)
+        original=verify(base_work)
+        self.assertEqual(original.returncode,1)
+        self.assertIn("AssertionError: ' A ' != 'a'",original.stderr)
+        self.assertEqual(verify(work).returncode,0)
         expected=eng._diff(work,base,head)
         sample=org_patch._git(work,"show",head+":example.py")
         bundle=root/"verified.bundle"
@@ -58,12 +68,7 @@ class GitEvidence(TestCase):
         self.assertEqual(sha256(org_patch._git(restored,"show",head+":example.py")).hexdigest(),
                          sha256(sample).hexdigest())
         self.assertEqual(sha256(bundle.read_bytes()).hexdigest(),bundle_digest)
-        again=cloud_ci.run(restored,base,head,["test_normalize.py"],[],root/"recheck",lambda:None)
-        self.assertEqual(set(evidence),set(eng._LOCAL))
-        self.assertEqual(set(again),set(eng._LOCAL))
-        for result in (evidence,again):
-            for phase,row in result.items():
-                self.assertEqual(row["status"],"passed")
-                self.assertEqual(row["exit"],int(phase=="reproduction"))
-                self.assertEqual(row["commit"],base if phase=="reproduction" else head)
-        self.assertEqual(sdk.destroyed,[str(i) for i in range(1,11)])
+        exact=root/"recovered"
+        org_patch.checkout(restored,head,exact)
+        self.assertEqual((exact/"test_normalize.py").read_text(),REGRESSION)
+        self.assertEqual(verify(exact).returncode,0)

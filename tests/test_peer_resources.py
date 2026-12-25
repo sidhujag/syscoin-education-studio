@@ -139,6 +139,56 @@ class Resources(TestCase):
         with self.assertRaises(ValueError):
             self.manager.overview()
 
+    def test_older_use_pages_seek_before_newer_receipts(self):
+        from studio.app_resources import owner_uses
+
+        for _ in range(18):
+            self.read()
+        old = 17
+
+        def read():
+            with self.f.db() as db:
+                db.execute("PRAGMA query_only=ON")
+                ticks = []
+                db.set_progress_handler(lambda: ticks.append(1), 100)
+                try:
+                    rows = (owner_uses(db, self.f.now, before=old),
+                            org_peer_resources.overview(db, "coordinator", self.f.now, before=old),
+                            owner_uses(db, self.f.now, before=1),
+                            org_peer_resources.overview(db, "coordinator", self.f.now, before=1))
+                finally:
+                    db.set_progress_handler(None, 0)
+                return rows, len(ticks)
+
+        initial, small = read()
+        self.assertEqual([r["id"] for r in initial[0]["events"]], list(range(16, 0, -1)))
+        self.assertEqual(initial[0]["events"], initial[1]["events"])
+        self.assertEqual(initial[2]["events"], [])
+        self.assertEqual(initial[3], {"events": [], "before": 0})
+        with self.f.db(True) as db:
+            # Keep the exact signed old page. Model a much newer settled
+            # ledger without making thousands of network or model requests.
+            db.execute("""WITH RECURSIVE copies(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM copies WHERE n<12000)
+                INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,reference,binding,supervisors,
+                    request,result_digest,operation)
+                SELECT u.at,u.actor,u.name,u.resource,u.purpose,u.summary,u.reference,u.binding,
+                    CASE WHEN n%2=0 THEN '{}' ELSE u.supervisors END, u.request,u.result_digest,'fixture-later-'||n
+                    FROM copies CROSS JOIN org_peer_use u ON u.id=18 ORDER BY n""")
+        after, large = read()
+        self.assertEqual(after, initial)
+        self.assertLess(large, small+100)
+        self.assertEqual(self.board(old), initial[0])
+        self.assertEqual(self.manager.overview(before=old), initial[1])
+        self.assertEqual([r["id"] for r in self.board()["events"]], list(range(12018, 12002, -1)))
+        latest = self.manager.overview(before=0)
+        self.assertEqual([r["id"] for r in latest["events"]], list(range(12017, 11985, -2)))
+        with self.f.db() as db:
+            for cursor in (-1, True, "17", None, 2**53):
+                with self.assertRaises(ValueError):
+                    org_peer_resources.overview(db, None, self.f.now, before=cursor)
+        with self.assertRaises(ValueError):
+            self.reader.overview(before=old)
+
     def test_owner_approves_and_checks_one_cpu_request(self):
         f=self.f
         with f.db(True) as db:

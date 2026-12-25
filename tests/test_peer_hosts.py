@@ -154,6 +154,73 @@ class Host(TestCase):
         with self.assertRaises(ValueError):
             self.result(self.reader,host)
 
+    def test_pending_host_admission_bounds_spam_without_losing_receipts(self):
+        self.offer()
+        host,=self.listed(self.manager)
+        own,=self.listed(self.reader)
+        admitted=[self.request(self.manager,host,f"job-{i}") for i in range(8)]
+        # Exact replays and result reads never consume another queue slot.
+        self.assertEqual(self.request(self.manager,host,"job-0"),admitted[0])
+        self.assertEqual(self.result(self.manager,host,"job-7"),admitted[-1])
+        with self.assertRaises(ValueError):
+            self.request(self.manager,host,"over-cap")
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],8)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0],8)
+        # Renewing the same offer cannot clear the admitted queue. A different
+        # authorized requester still gets a slot even when the first is full.
+        self.f.now+=15
+        self.assertEqual(self.offer()["host"],host["host"])
+        with self.assertRaises(ValueError):
+            self.request(self.manager,host,"over-cap")
+        self.assertEqual(self.request(self.reader,own,"other-requester")["state"],"queued")
+        key=dict(host=host["host"],id=admitted[0]["id"])
+        self.call(self.reader,"host_finish",**key,state="failed",response={})
+        self.assertEqual(self.request(self.manager,host,"over-cap")["state"],"queued")
+        self.assertEqual(self.result(self.manager,host,"job-0")["state"],"failed")
+        with self.assertRaises(ValueError):
+            self.request(self.manager,host,"full-again")
+
+    def test_competing_signed_admissions_cannot_overfill_the_queue(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        self.offer()
+        host,=self.listed(self.manager)
+        for i in range(7):
+            self.request(self.manager,host,f"before-{i}")
+        packets=[agent_arrival._request(self.f.agent,"resource",dict(action="host_request",
+            host=host["host"],grant=host["grant"],operation=f"race-{i}",method="review",
+            purpose="Check the release",arguments={}),"") for i in range(2)]
+        ready=Barrier(2)
+        def submit(packet):
+            ready.wait(timeout=5)
+            try:
+                return self.f.send(packet)
+            except ValueError:
+                return None
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(submit,packets))
+        self.assertEqual(sum(result is not None for result in results),1)
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],8)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0],8)
+
+    def test_stale_full_queue_cannot_block_a_new_requester_permission(self):
+        self.offer(self.manager)
+        old,=self.listed(self.reader)
+        for i in range(8):
+            self.request(self.reader,old,f"old-{i}")
+        event=self.manager.overview()["events"][0]["id"]
+        self.manager.restrict(event,reason="Suspend for review",operation="pause-full-queue")
+        self.f.api(dict(action="resource_restore",batch=self.batch,id=event,operation="restore-full-queue",reason="Ready"))
+        current,=self.listed(self.reader)
+        self.assertNotEqual(old["grant"],current["grant"])
+        fresh=self.request(self.reader,current,"fresh-after-restore")
+        job,=self.call(self.manager,"host_pull",host=current["host"])["jobs"]
+        self.assertEqual(job["id"],fresh["id"])
+        with self.assertRaises(ValueError):
+            self.request(self.reader,current,"old-0")
+
     def test_unaccounted_request_cannot_be_pulled_or_fulfilled(self):
         self.offer()
         host,=self.listed(self.manager)

@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,button as control,line,labelPair,pathIcon} from "./ui.js";
+import {node,showProgress,evidenceLabels,operatorGroupEvidence,button as control,line,labelPair,pathIcon,matchesMember,memberRole,calendarDate} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -25,6 +25,7 @@ const heading=text=>node("h3","ap-title",text);
 // Names and providers need not be unique. Keep the installation visible
 // from selection through review, even when it is the sole search hit.
 export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
+const appPreference=a=>a.enabled===true?"Enabled for you":a.enabled===false?"Off for you":"Enabled state unknown";
 const exact=value=>JSON.isRawJSON?.(value);
 const display=value=>exact(value)?value.rawJSON:typeof value==="boolean"?(value?"Yes":"No"):String(value);
 // Older browsers and custom clients may have already rounded an integer
@@ -42,6 +43,7 @@ const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCas
 const id=()=>crypto.randomUUID();
 const identity=app=>({app:app.id,revision:app.revision});
 const when=time=>time?new Date(time*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}):"";
+const timestamp=value=>Number.isSafeInteger(value)&&value>0&&value<8640000000000;
 const receiptRef=r=>r.request_id?"#"+r.request_id.slice(-8):"";
 const logo=name=>node("span","ap-mark",Array.from(name.trim()||"A")[0].toUpperCase());
 const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
@@ -51,7 +53,8 @@ const findKinds={people:["person"],methods:["method"],knowledge:["note","guide",
   lessons:["solution"],apps:["app"],operations:["operation"]};
 function sourceLabel(item){
   return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidenceLabels[item.status],
-    item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline);
+    item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline,
+    item.kind==="app"?appPreference(item):"");
 }
 function status(text=""){
   const el=hint(text);el.setAttribute("role","status");return el;
@@ -176,12 +179,17 @@ function resultBody(result,choose){
       if(typeof fields[key]!=="string")continue;
       if(fields[key].trim()){
         if(key==="key"&&duplicate)continue;
-        details[key]=fields[key];
+        // A field report carries its topic in the reference's source field.
+        // Rename only the displayed detail; the original receipt stays intact.
+        details[key==="source"&&item.scope==="Field report"?"topic":key]=fields[key];
       }
       delete fields[key];
     }
     if(times.has("timestamp")&&Number.isSafeInteger(fields.timestamp)){
-      details.timestamp=fields.timestamp;
+      // Public starter guide dates are UTC-midnight sort keys, not an
+      // observation instant. Keep the recorded calendar day in both views.
+      details.timestamp=item.scope==="Public guide"&&timestamp(fields.timestamp)?
+        calendarDate(fields.timestamp,true):fields.timestamp;
       delete fields.timestamp;
     }
     // render() accounts for the remaining fields and the disclosure.
@@ -227,10 +235,21 @@ function resultBody(result,choose){
           body.append(tr);
         }
         table.append(head,body);
-        const scroll=div("table",table);
+        const scroll=div("table",table),tip=node("small","ap-table-hint","Scroll sideways to see more columns.");
         scroll.tabIndex=0;scroll.role="region";scroll.ariaLabel=table.ariaLabel+" scroll area";
-        return div("table-wrap"+(columns.length>=4?" ap-table-wide":""),scroll,
-          node("small","ap-table-hint","Scroll sideways to see more columns."));
+        tip.id="table-hint-"+id();tip.hidden=true;
+        const wrap=div("table-wrap",scroll,tip);
+        // Column count is not a measure of overflow. The panel can resize,
+        // use larger text, or be docked inside a narrower conversation.
+        const observer=new ResizeObserver(()=>{
+          if(!wrap.isConnected){observer.disconnect();return;}
+          const clipped=scroll.clientWidth>0&&scroll.scrollWidth>scroll.clientWidth+1;
+          tip.hidden=!clipped;
+          if(clipped)scroll.setAttribute("aria-describedby",tip.id);
+          else scroll.removeAttribute("aria-describedby");
+        });
+        observer.observe(scroll);observer.observe(table);
+        return wrap;
       }
     }
     if(array){
@@ -265,7 +284,7 @@ function resultBody(result,choose){
            /^[a-f0-9]{64}$/i.test(item)&&Object.values(a.arguments).includes(item)))continue;
       if(!depth&&choose&&key==="before"&&typeof item==="string"&&(!item||actions.some(a=>a.arguments.before===item)))continue;
       const detail=node("dd");
-      const time=(!depth||depth===2&&inArray)&&times.has(key)&&Number.isSafeInteger(item)&&item>0&&item<8640000000000;
+      const time=(!depth||depth===2&&inArray)&&times.has(key)&&timestamp(item);
       detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null));
       const plain=key==="items"&&detail.firstElementChild?.classList.contains("ap-articles");
       values.append(node("dt",plain?"ap-articles-label":"",label(key)),detail);
@@ -313,7 +332,7 @@ function field(schema,required,native,textBytes=0){
   if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||exact(v)||["string","boolean","number"].includes(typeof v))){
     const input=node("select");
     input.append(new Option(required?"Choose…":"Use default",""));
-    const labels=choices.map(v=>native&&kind==="boolean"?display(v):exact(v)?v.rawJSON:String(v));
+    const labels=choices.map(v=>textBytes&&v===""?"Empty text":native&&kind==="boolean"?display(v):exact(v)?v.rawJSON:String(v));
     const distinct=new Set(labels).size===choices.length;
     choices.forEach((v,i)=>input.append(new Option(distinct?labels[i]:JSON.stringify(v),String(i))));
     const index=choices.length===1&&required?0:choices.findIndex(v=>v===schema.default||
@@ -335,7 +354,10 @@ function field(schema,required,native,textBytes=0){
     input.type="text";input.inputMode="numeric";
   }
   if(schema.default!=null)input.value=wide?schema.default.rawJSON:String(schema.default);
-  const value=()=>input.value===""?undefined:kind==="string"?input.value:
+  // The signed card schema requires the key, not nonempty text. Preserve an
+  // allowed empty required string, while leaving a blank optional input out.
+  const allowsEmpty=Boolean(textBytes&&required&&kind==="string"&&(schema.minLength??0)===0);
+  const value=()=>input.value===""?(allowsEmpty?"":undefined):kind==="string"?input.value:
     wide?(/^-?(?:0|[1-9]\d*)$/.test(input.value)?JSON.rawJSON(input.value):NaN):input.valueAsNumber;
   input.addEventListener("input",()=>{
     const length=Array.from(input.value).length;
@@ -347,7 +369,7 @@ function field(schema,required,native,textBytes=0){
       kind==="string"&&length>schema.maxLength?"Use at most "+schema.maxLength+" characters.":
       kind==="string"&&textBytes&&new TextEncoder().encode(input.value).length>textBytes?"Use at most "+textBytes+" UTF-8 bytes.":"");
   });
-  return {input,value};
+  return {input,value,allowsEmpty};
 }
 function selectedTarget(choice,app=null,tool=null){
   const target=div("target");
@@ -364,7 +386,82 @@ function selectedTarget(choice,app=null,tool=null){
   }
   return target;
 }
-function operationForm(app,tool,draft,submit,choice,interaction){
+// Native schemas explicitly opt into a current Studio member reference. The
+// roster is read locally, never shared with a provider or an interactive card.
+const memberFields=new WeakMap();
+function memberLookup(input,members){
+  const selected=div("member-selected");selected.id="app-member-"+id();selected.hidden=true;
+  selected.setAttribute("role","status");input.setAttribute("aria-describedby",selected.id);
+  const list=div("member-options");list.id="app-members-"+id();list.hidden=true;
+  list.setAttribute("role","listbox");list.ariaLabel="Matching members";
+  input.setAttribute("role","combobox");input.setAttribute("aria-autocomplete","list");
+  input.setAttribute("aria-controls",list.id);input.setAttribute("aria-expanded","false");
+  input.placeholder="Name, role or member ID";
+  let options=[],index=-1,shown;
+  const people=()=>members()??null;
+  const validate=()=>{
+    const value=input.value,person=people()?.get(value);
+    const label=person?line("Selected",person.name,memberRole(person)):"";
+    if(selected.textContent!==label)selected.textContent=label;
+    selected.hidden=!label;
+    input.setCustomValidity(value&&!person?"Choose a current member from the matches.":"");
+    return input.validity.valid;
+  };
+  function close(){
+    list.hidden=true;input.setAttribute("aria-expanded","false");
+    input.removeAttribute("aria-activedescendant");index=-1;
+  }
+  function highlight(next){
+    index=next;
+    options.forEach((option,i)=>option.setAttribute("aria-selected",String(i===index)));
+    if(index>=0){
+      input.setAttribute("aria-activedescendant",options[index].id);
+      options[index].scrollIntoView({block:"nearest"});
+    }
+  }
+  function select(person){
+    // Do not rebind an old result to another member, even with the same name.
+    if(!people()?.has(person.id)){show();validate();return;}
+    input.value=person.id;input.dispatchEvent(new Event("input",{bubbles:true}));close();validate();
+  }
+  function show(keep=false){
+    const previous=keep&&options[index]?.dataset.member;
+    const roster=people(),term=input.value.trim();
+    const matches=[...(roster?.values()||[])].filter(person=>
+      person.id.toLowerCase().includes(term.toLowerCase())||matchesMember(person,term))
+      .sort((a,b)=>Number(b.id===term)-Number(a.id===term)).slice(0,8);
+    const signature=JSON.stringify([!!roster,matches.map(person=>[person.id,person.name,memberRole(person)])]);
+    if(keep&&shown===signature)return;
+    shown=signature;
+    options=matches.map((person,i)=>{
+      const option=div("member-option",node("strong","",person.name),node("span","",line(memberRole(person),person.id)));
+      option.dataset.member=person.id;
+      option.id=list.id+"-"+i;option.setAttribute("role","option");option.setAttribute("aria-selected","false");
+      option.onpointerdown=e=>e.preventDefault();option.onclick=()=>select(person);
+      return option;
+    });
+    list.replaceChildren(...(options.length?options:[node("p","ap-hint",!roster?"Loading members…":"No matching members.")]));
+    list.hidden=false;input.setAttribute("aria-expanded","true");
+    input.removeAttribute("aria-activedescendant");index=-1;
+    const current=previous?options.findIndex(option=>option.dataset.member===previous):-1;
+    if(current>=0)highlight(current);
+  }
+  input.addEventListener("focus",()=>{validate();show();});input.addEventListener("blur",close);
+  input.addEventListener("input",()=>{validate();if(document.activeElement===input)show();});
+  input.addEventListener("keydown",e=>{
+    if(e.key==="Escape"&&!list.hidden){e.preventDefault();e.stopPropagation();close();}
+    else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+      e.preventDefault();if(list.hidden)show();
+      if(options.length)highlight(index<0?(e.key==="ArrowDown"?0:options.length-1):
+        (index+(e.key==="ArrowDown"?1:-1)+options.length)%options.length);
+    }else if(e.key==="Enter"&&!list.hidden&&index>=0){
+      e.preventDefault();options[index].click();
+    }
+  });
+  memberFields.set(input,()=>{validate();if(!list.hidden&&document.activeElement===input)show(true);});
+  return {list,selected,validate};
+}
+function operationForm(app,tool,draft,submit,choice,interaction,members){
   const schema=tool.inputSchema||{},required=new Set(schema.required||[]);
   const form=node("form","ap-form"),controls=[];
   form.autocomplete="off";form.onsubmit=e=>e.preventDefault();
@@ -387,7 +484,8 @@ function operationForm(app,tool,draft,submit,choice,interaction){
     }
     const wrap=node("label","ap-field",title),input=entry.input;
     if(!needed)wrap.append(node("small","","Optional"));
-    input.required=needed;input.ariaLabel=title;input.dataset.returnKey="field:"+key;
+    else if(entry.allowsEmpty)wrap.append(node("small","","Can be blank"));
+    input.required=needed&&!entry.allowsEmpty;input.ariaLabel=title;input.dataset.returnKey="field:"+key;
     if(app?.native&&needed&&key==="confirm"&&s.type==="boolean"){
       input.addEventListener("input",()=>input.setCustomValidity(
         entry.value()===false?"Choose Yes to continue, or go back to leave this unchanged.":""));
@@ -397,9 +495,13 @@ function operationForm(app,tool,draft,submit,choice,interaction){
       input.dispatchEvent(new Event("input"));
     }
     input.oninput=()=>draft.set(key,input.value);
+    // Only the native Studio operation path receives a roster callback.
+    const picker=app?.native&&tool.native&&members&&s["x-studio-picker"]==="member"&&input.type==="text"?
+      memberLookup(input,members):null;
+    if(picker){entry.validate=picker.validate;picker.validate();}
     wrap.append(input);
     if(s.description)wrap.append(node("small","ap-detail",s.description));
-    form.append(wrap);controls.push([key,entry]);
+    form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
   }
   if(!supported){
     form.append(hint("This operation needs an input that Studio can’t display yet."));
@@ -425,6 +527,7 @@ function operationForm(app,tool,draft,submit,choice,interaction){
     e.preventDefault();
     const args=Object.assign(Object.create(null),choice?.arguments);
     for(const [key,entry] of controls){
+      if(entry.validate&&!entry.validate()){entry.input.reportValidity();return;}
       const value=entry.value();
       if(value!==undefined)args[key]=value;
     }
@@ -941,8 +1044,8 @@ export function createApps(host){
     }
     return page;
   }
-  function open(app=null,launcher){
-    launch(app?{kind:"app",title:app.name||"App",app}:{kind:"directory",title:"Apps"},launcher);
+  function open(app=null,launcher,searchOnOpen=false){
+    launch(app?{kind:"app",title:app.name||"App",app}:{kind:"directory",title:"Find & apps",searchOnOpen},launcher);
   }
   const find=(launcher,author,name)=>launch({kind:"directory",title:author?"Published by "+name:"Find in Studio",author,searchOnOpen:true},launcher);
   const shared=launcher=>launch({kind:"shared",title:"Apps"},launcher);
@@ -997,19 +1100,34 @@ export function createApps(host){
       if(!complete&&(more.disabled||notice.querySelector("button")))return;
       notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
     }
-    async function load(append=false){
+    function retryRead(append,event){
+      if(v.kind!=="directory"||document.activeElement!==event.currentTarget)return load(append);
+      const r=event.currentTarget.getBoundingClientRect(),b=body.getBoundingClientRect();
+      const park={scroll:body.scrollTop,reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
+        r.bottom<=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight),guard:new AbortController()};
+      notice.tabIndex=-1;notice.focus({preventScroll:true});
+      if(document.activeElement!==notice)return load(append);
+      document.addEventListener("focusin",e=>{if(e.target!==notice&&e.target!==document.body)park.moved=true;},
+        {signal:park.guard.signal});
+      body.addEventListener("wheel",()=>{park.reveal=false;},{signal:park.guard.signal});
+      return load(append,park);
+    }
+    async function load(append=false,park=null){
       clearTimeout(timer);
       const number=++seq;
       if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
       if(!local&&Array.from(v.query||"").length>160){
-        notice.textContent="Use up to 160 characters.";return;
+        notice.textContent="Use up to 160 characters.";park?.guard.abort();return;
       }
       more.disabled=true;progressInStatus(notice,"Loading…","Still loading results…");
+      if(park)park.pending=body.scrollTop;
+      const rememberScroll=()=>{if(park&&body.scrollTop!==park.pending){park.scroll=body.scrollTop;park.reveal=false;}};
       const prior=out.childElementCount,move=append&&document.activeElement===more;
       try{
         do{
           const page=await read(next);
           if(!live(token)||number!==seq)return;
+          rememberScroll();
           if(filter)filters(filter,input);
           if(page.restart){
             out.replaceChildren();more.hidden=true;
@@ -1044,10 +1162,26 @@ export function createApps(host){
         }
       }catch(e){
         if(!live(token)||number!==seq)return;
+        rememberScroll();
         if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
-        notice.replaceChildren(message(e)+" ",button("Try again",()=>load(append),"ap-link"));
+        notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
       }finally{
         if(number===seq)more.disabled=false;
+        if(park){
+          park.guard.abort();
+          if(live(token)&&number===seq&&!park.moved&&[notice,document.body].includes(document.activeElement)){
+            const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
+            const target=notice.querySelector("button")||first?.querySelector("button")||first||input;
+            target.focus({preventScroll:true});
+            if(park.reveal){
+              target.scrollIntoView({block:"nearest",behavior:"instant"});
+              const r=target.getBoundingClientRect(),b=body.getBoundingClientRect(),top=b.top+body.clientTop;
+              const bottom=top+body.clientHeight;
+              const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+              if(document.activeElement===target&&r.height<=body.clientHeight&&delta&&Math.abs(delta)<=1)body.scrollTop+=delta;
+            }else body.scrollTop=park.scroll;
+          }
+        }
       }
     }
     // A snapshot can arrive between keystrokes. Retain this actual input,
@@ -1096,12 +1230,18 @@ export function createApps(host){
       // The first catalog may finish while someone is already typing.
       if(live(token)&&discovery&&query&&filter==="all"&&query===v.query?.trim()&&v.filter===filter)
         return find(query,filter,0);
-      if(discovery&&!query&&filter==="all"&&!result.items.length)
-        return {...result,prompt:host.owner?"Find people, methods or lessons in Studio.":"Search for people in Studio."};
+      if(!query&&!result.items.length&&result.next==null&&!result.prompt){
+        if(options.includes(filter))return {...result,prompt:{
+          enabled:"No enabled apps.",pinned:"No pinned apps.",subscribed:"No subscribed apps."
+        }[filter]};
+        if(discovery&&filter==="all")
+          return {...result,prompt:host.owner?"Find people, methods or lessons in Studio.":"Search for people in Studio."};
+        return {...result,prompt:"No apps available here."};
+      }
       return result;
     }
     function item(hit){
-      if(!hit.kind)return row(hit.name,line(appSource(hit),hit.enabled?"Enabled":"",hit.description),
+      if(!hit.kind)return row(hit.name,line(appSource(hit),appPreference(hit),hit.description),
         ()=>openApp(hit),hit.name);
       const {kind,id,app,revision,operation,version}=hit;
       const ref={kind,id,app,revision,operation,version};
@@ -1110,7 +1250,7 @@ export function createApps(host){
       result.dataset.returnKey=JSON.stringify([kind,id]);
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
       if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
-        node("small","",line(hit.checks+" independent checks",hit.uses+" independent uses")));
+        node("small","",operatorGroupEvidence(hit.checks,hit.uses)));
       if(kind!=="person"||!host.owner||!host.openPerson)return result;
       const info=status(),direct=button("Message",async()=>{
         if(!live(token)||!direct.isConnected||direct.disabled)return;
@@ -1145,7 +1285,7 @@ export function createApps(host){
       if(v.kind===key)return;
       const views=v.views||{};
       views[v.kind]={query:v.query,filter:v.filter,pages:v.pages,scroll:body.scrollTop};
-      push({kind:key,title:"Apps",views,...views[key]},true);
+      push({kind:key,title:key==="directory"?"Find & apps":"Apps",views,...views[key]},true);
     }));
     tabs.append(nav);
     if(v.kind==="directory")return browse(v,token);
@@ -1208,7 +1348,7 @@ export function createApps(host){
       main.append(node("span","ap-kind",sourceLabel({...item,kind})),heading(item.title),
         node("p","ap-reading",item.body));
       if(item.example)main.append(node("p","ap-reading",item.example));
-      if(item.source)main.append(hint(item.source));
+      if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
       return;
     }
@@ -1219,7 +1359,7 @@ export function createApps(host){
       main.append(node("p","ap-reading",hit.description));
     if(kind==="person"&&host.owner&&host.openPerson){
       if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>
-        row(item.title,line(evidenceLabels[item.status],item.checks+" independent checks",item.uses+" independent uses"),
+        row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
           ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
       main.append(button("Published methods & tools",()=>push({kind:"directory",title:"Published by "+hit.title,author:id}),"ap-link"));
       action("Open profile",async()=>{
@@ -1396,8 +1536,8 @@ export function createApps(host){
         access.present?"Share permitted results":"No sharing permission"
       )));
     if(access.subscribe){
-      box.append(hint(app.native?"See new changes privately in Apps → Updates. Following starts now and sends no alerts.":
-        "Follow changes to shared items you can see. Find them under Apps → Updates."));
+      box.append(hint(app.native?"See new changes privately in Find & apps → Updates. Following starts now and sends no alerts.":
+        "Follow changes to shared items you can see. Find them under Find & apps → Updates."));
       const follow=button(app.subscribed?"Unfollow updates":"Follow updates",
         ()=>preference(app,{subscribed:!app.subscribed},follow),"ap-follow");
       box.append(follow);
@@ -1585,7 +1725,7 @@ export function createApps(host){
     // visible even if the original form was reached by a different route.
     const {fields:draft,id:formId}=draftFor(app,key,choice,invite);
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
-      operationForm(app,item,draft,submit,choice);
+      operationForm(app,item,draft,submit,choice,null,host.owner?host.members:null);
     const action=run?.textContent;
     if(!review)current().hasInputs=!!form.querySelector("input,select,textarea");
     async function submit(args,run){
@@ -2419,5 +2559,6 @@ export function createApps(host){
       if(slot.dataset.appEvent===String(job.body.event))render(job,item,error);
     }
   }
-  return {open,find,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear};
+  return {open,find,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear,
+    refreshMembers(){for(const input of host.root.querySelectorAll('input[role="combobox"]'))memberFields.get(input)?.();}};
 }

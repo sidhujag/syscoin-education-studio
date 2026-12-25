@@ -175,6 +175,13 @@
 :is(.ap-panel,.ap-card) .ap-field :is(input,select){margin-top:6px;scroll-margin-block:12px}
 .ap-field small{margin-left:8px}
 .ap-field .ap-detail{display:block;margin:5px 0 0}
+.ap-member-selected{font-size:13px;color:var(--mint);margin-top:-4px;overflow-wrap:anywhere}
+.ap-member-options{display:grid;gap:2px;max-height:200px;overflow:auto;margin-top:-4px;
+  border:1px solid var(--line);border-radius:8px;padding:4px;min-width:0}
+.ap-member-option{display:grid;gap:2px;min-height:44px;padding:7px 9px;cursor:pointer;overflow-wrap:anywhere;border-radius:5px}
+.ap-member-option span{font-size:12px;color:var(--muted)}
+.ap-member-option:hover,.ap-member-option[aria-selected="true"]{background:#21382f;color:var(--mint)}
+
 .ap-private,.ap-live{font-size:13px;font-weight:550;color:var(--ap-accent)}
 .ap-private svg,.ap-consent svg{width:16px;height:16px}
 .ap-consent{color:var(--ap-note);align-items:flex-start}
@@ -210,10 +217,9 @@
 .ap-values dd,.ap-items li{margin:0;white-space:pre-wrap;font-variant-numeric:tabular-nums}
 .ap-values dd:has(>.ap-values,>.ap-records,>.ap-series,>.ap-table-wrap){grid-column:1/-1;margin-bottom:5px}
 .ap-values dt:has(+dd>.ap-values,+dd>.ap-records,+dd>.ap-series,+dd>.ap-table-wrap){grid-column:1/-1;font-weight:600;color:var(--ap-ink)}
-.ap-table-wrap{min-width:0;container-type:inline-size}
+.ap-table-wrap{min-width:0}
 .ap-table{min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:thin;scrollbar-color:#406757 transparent;border:1px solid var(--ap-line);border-radius:10px}
-.ap-table-hint{display:none;color:var(--ap-note);font-size:12px;padding-top:4px}
-@container (max-width:350px){.ap-table-wide .ap-table-hint{display:block}}
+.ap-table-hint{display:block;color:var(--ap-note);font-size:12px;padding-top:4px}
 .ap-table table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.4}
 .ap-table :is(th,td){text-align:start;vertical-align:top;padding:9px clamp(7px,1.2vw,12px);min-width:4.7rem;max-width:16rem;overflow-wrap:anywhere;white-space:pre-wrap}
 .ap-table th{color:var(--ap-note);font-weight:600;background:#1b3329}

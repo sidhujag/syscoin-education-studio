@@ -8,8 +8,8 @@ let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
 
-async function mount(t,width=390,height=844,guest=false){
-  const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
+async function mount(t,width=390,height=844,guest=false,timezoneId){
+  const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block",timezoneId});
   p.setDefaultTimeout(3000);
   const errors=[];
   p.on("pageerror",e=>errors.push(e.message));
@@ -69,7 +69,12 @@ async function mount(t,width=390,height=844,guest=false){
       }
       throw Error("Unexpected "+action);
     };
+    fx.people=[
+      {id:"aster-001",name:"Aster Venn",role:"Coordinator",sector:"studio"},
+      {id:"member-002",name:"Sam Rivera",role:"Engineer",sector:"engineering"},
+      {id:"member-003",name:"Sam Rivera",role:"Researcher",sector:"developers"}];
     fx.panel=createApps({root,owner:!!document.getElementById("detail"),
+      members:()=>fx.people?new Map(fx.people.map(person=>[person.id,person])):null,
       origin:()=>structuredClone(ctx),current:o=>o.epoch===ctx.epoch,
       show:()=>{root.hidden=false;},hide:()=>{root.hidden=true;},
       api:async d=>{
@@ -1459,6 +1464,55 @@ for(const width of [320,390,880,1320])test("Titled results lead with readable co
   await text(p,"Private detail").waitFor();
   assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{}, {ref:items[1].key}]);
 });
+for(const width of [320,1180])test("Public guide review dates stay on the recorded UTC day in native lists and details at "+width,async t=>{
+  const p=await mount(t,width,width===320?568:844,false,"America/Los_Angeles");
+  await p.evaluate(()=>{
+    const {app,read}=fx,stamp=1797465600; // 2026-12-17 UTC midnight (a date, not an observation time).
+    read.inputSchema.properties.ref={type:"string"};
+    const starter={key:"starter:"+"a".repeat(24),kind:"guide",title:"Starter instructions",
+      summary:"Read the original instructions.",byline:"Starter library",scope:"Public guide",timestamp:stamp,
+      source:"https://manual.example.invalid/starter",task_key:"",status:"reference",published:false};
+    const member={...starter,key:"guide:42:1",title:"Member instructions",byline:"Lab",scope:"Studio"};
+    fx.items=[starter,member];
+    fx.detail={...starter,body:starter.summary,checked:"2026-12-17",version:"Example",revision:0,example:"",
+      evidence:[],checks:0,uses:0,local_checks:0,local_uses:0};
+    fx.hook=d=>{
+      if(d.action!=="call"||d.tool!==read.name)return;
+      const record={app:app.id,revision:app.revision,request_id:d.request_id,native:true,present:false,
+        effect:read.effect,version:read.version,tool:d.tool,updated:1800000000,state:"succeeded",timestamps:["timestamp"]};
+      if(d.arguments.ref===starter.key)return {item:{...record,data:fx.detail,summary:starter.title+" · reference"}};
+      const actions=fx.items.map(({key,title},i)=>({tool:{name:read.name,title:read.title,version:read.version,
+        effect:read.effect,fresh:false},label:"Read article",target:title+" · "+key,arguments:{ref:key},row:i,group:"items"}));
+      return {item:{...record,data:{items:fx.items},summary:"Two guides",actions}};
+    };
+    fx.open();
+  });
+  const expected=await p.evaluate(()=>{
+    const date=new Date(fx.items[0].timestamp*1000),format={month:"short",day:"numeric",year:"numeric"};
+    return {utc:date.toLocaleDateString(undefined,{...format,timeZone:"UTC"}),
+      localDate:date.toLocaleDateString(undefined,format),timed:date.toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})};
+  });
+  assert.notEqual(expected.utc,expected.localDate);
+  await text(p,"Check availability").click();await click(p,"View privately");
+  const rows=p.locator(".ap-records>li"),timestamp=row=>row.locator("dt").filter({hasText:/^Timestamp$/}).locator("xpath=following-sibling::dd[1]");
+  await rows.nth(1).waitFor();
+  for(const row of [rows.first(),rows.nth(1)]){
+    await row.locator("summary").focus();await p.keyboard.press("Enter");
+  }
+  const first=await timestamp(rows.first()).innerText(),second=await timestamp(rows.nth(1)).innerText();
+  assert.equal(first,expected.utc,JSON.stringify({first,second,expected}));
+  assert.equal(second,expected.timed);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),{items:await p.evaluate(()=>fx.items)});
+  await rows.first().getByRole("button",{name:/^Read article/}).click();
+  const article=p.locator(".ap-article");await article.waitFor();
+  await article.locator("summary").focus();await p.keyboard.press("Enter");
+  assert.equal(await timestamp(article).innerText(),expected.utc);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),await p.evaluate(()=>fx.detail));
+  assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{}, {ref:"starter:"+"a".repeat(24)}]);
+  await check(p,"guide-review-date-"+width);
+});
 test("Titled results distinguish two entries with the same name before choosing",async t=>{
   const p=await publications(t,390,true);
   const rows=p.locator(".ap-records>li");
@@ -1525,6 +1579,35 @@ test("Duplicate titles have distinct Details names and unrelated results stay co
   await check(p,"distinct-keys");
 });
 
+for(const width of [320,1180])for(const full of [false,true])test("Native reference "+(full?"article":"list")+" · field report topic is inert at "+width,async t=>{
+  const p=await mount(t,width,844);
+  const url="https://example.invalid/lesson-topic";
+  const report={title:"Field observation",summary:"A local observation.",key:"report:7",
+    kind:"note",scope:"Field report",source:url,status:"reference",byline:"Studio"};
+  const note={...report,title:"Shared note",scope:"Studio",key:"knowledge:2"};
+  const data=full?{...report,body:report.summary}:{items:[report,note]};
+  await readReply(p,data);
+  const rows=full?p.locator(".ap-article"):p.locator(".ap-articles>li");
+  const row=rows.nth(0),toggle=row.getByLabel("Details · "+report.title,{exact:true});
+  await toggle.focus();await toggle.press("Enter");
+  const topic=row.locator("dt").filter({hasText:/^Topic$/});
+  await topic.waitFor();
+  assert.equal(await topic.evaluate(el=>el.nextElementSibling.innerText),url);
+  assert.equal(await row.locator("dt").filter({hasText:/^Source$/}).count(),0);
+  assert.equal(await row.locator("a").count(),0);
+  if(!full){
+    const other=rows.nth(1);
+    await other.getByLabel("Details · "+note.title,{exact:true}).click();
+    const source=other.locator("dt").filter({hasText:/^Source$/});
+    await source.waitFor();
+    assert.equal(await source.evaluate(el=>el.nextElementSibling.innerText),url);
+    assert.equal(await other.locator("dt").filter({hasText:/^Topic$/}).count(),0);
+    assert.equal(await other.locator("a").count(),0);
+  }
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
+  assert.equal((await calls(p,"call")).length,1);
+});
 for(const status of ["reference","untested","contested"])test("Article evidence stays visible for "+status,async t=>{
   const p=await mount(t,390,690);
   const data={title:"Orchard schedule",summary:"Plant the west field.",body:"Plant the west field.",
@@ -1596,4 +1679,111 @@ test("Choices past the preview limit still identify their targets on touch",asyn
   }
   assert.equal((await calls(p,"call")).length,1);
   await check(p,"limited-choices");
+});
+
+for(const width of [320,1320])test("Native member references autocomplete to exact current IDs at "+width,async t=>{
+  const p=await mount(t,width);
+  await p.evaluate(()=>{
+    fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Member name or ID","x-studio-picker":"member"}}};
+    fx.open();
+  });
+  await text(p,"Check availability").click();
+  const input=p.getByRole("combobox",{name:"Member name or ID"});
+  await input.fill("Sam");
+  assert.equal(await p.getByRole("option").count(),2);
+  assert.match(await p.getByRole("option").first().innerText(),/Engineer.*member-002/s);
+  await input.press("ArrowDown");await input.press("ArrowDown");await input.press("Enter");
+  assert.equal(await input.inputValue(),"member-003");
+  assert.match(await p.locator(".ap-member-selected").innerText(),/Sam Rivera.*Researcher/);
+  assert.equal(await p.getByRole("listbox").count(),0);
+  await p.evaluate(()=>{fx.people.find(x=>x.id==="member-003").name="Samuel Rivera";fx.panel.refreshMembers();});
+  assert.match(await p.locator(".ap-member-selected").innerText(),/Samuel Rivera.*Researcher/);
+  assert.equal(await input.inputValue(),"member-003");
+  assert.deepEqual(await calls(p,"call"),[]);
+  // A removed selection must not be replaced by another person of the same name.
+  await p.evaluate(()=>{fx.people=fx.people.filter(x=>x.id!=="member-003");fx.panel.refreshMembers();});
+  assert.equal(await p.locator(".ap-member-selected").isVisible(),false);
+  assert.equal(await p.locator(".ap-member-selected").textContent(),"");
+  await click(p,"View privately");assert.deepEqual(await calls(p,"call"),[]);
+  await input.fill("missing");assert.equal(await p.getByText("No matching members.").count(),1);
+  await input.fill("astro");assert.equal(await p.getByRole("option").count(),0);
+  await input.fill("coordinator");await p.getByRole("option").click();
+  assert.equal(await input.inputValue(),"aster-001");
+  assert.match(await p.locator(".ap-member-selected").innerText(),/Aster Venn.*Coordinator/);
+  await click(p,"View privately");await text(p,"Private detail").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{recipient:"aster-001"}]);
+});
+
+test("Member annotation is not a participant roster discovery permission",async t=>{
+  const p=await mount(t,390,844,true);
+  await p.evaluate(()=>{
+    fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Member name or ID","x-studio-picker":"member"}}};fx.open();
+  });
+  await text(p,"Check availability").click();
+  const input=p.getByLabel("Member name or ID",{exact:true});
+  await input.fill("Sam");
+  assert.equal(await p.getByRole("listbox").count(),0);
+  assert.equal(await p.getByRole("combobox").count(),0);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
+test("A native member write still requires explicit review and confirmation",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(()=>{
+    fx.change.native=true;fx.change.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Recipient","x-studio-picker":"member"}}};fx.open();
+  });
+  await text(p,"Reserve equipment").click();
+  const input=p.getByRole("combobox",{name:"Recipient"});
+  await p.evaluate(()=>{fx.savedPeople=fx.people;fx.people=null;});
+  await input.fill("Sam");assert.equal(await text(p,"Loading members…").count(),1);
+  await p.evaluate(()=>fx.people=fx.savedPeople);
+  await input.fill("member-002");await input.press("Escape");
+  await click(p,"Review change");await text(p,"member-002").waitFor();
+  assert.deepEqual(await calls(p,"call"),[]);
+  await click(p,"Confirm change");await text(p,"Request received").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{recipient:"member-002"}]);
+});
+
+test("An ordinary untrusted annotation never receives the member directory",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(()=>{
+    fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Member name or ID","x-studio-picker":"member"}}};fx.open();
+  });
+  await text(p,"Check availability").click();await p.getByLabel("Member name or ID",{exact:true}).fill("Sam");
+  assert.equal(await p.getByRole("combobox").count(),0);
+  assert.equal(await p.getByRole("listbox").count(),0);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const width of [320,1180])test("Open native member matches track current roster without retargeting at "+width,async t=>{
+  const p=await mount(t,width);
+  await p.evaluate(()=>{
+    fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Recipient","x-studio-picker":"member"}}};
+    fx.savedPeople=fx.people;fx.people=null;fx.open();
+  });
+  await text(p,"Check availability").click();
+  const input=p.getByRole("combobox",{name:"Recipient"});
+  await input.fill("Sam");await text(p,"Loading members…").waitFor();
+  await p.evaluate(()=>{fx.people=fx.savedPeople;fx.panel.refreshMembers();});
+  await p.getByRole("option").first().waitFor();
+  assert.equal(await p.getByRole("option").count(),2);
+  await input.press("ArrowDown");await input.press("ArrowDown");
+  await p.evaluate(()=>{
+    fx.people.find(x=>x.id==="member-003").name="Samuel";
+    fx.people.reverse();fx.panel.refreshMembers();
+  });
+  assert.match(await p.getByRole("option",{selected:true}).innerText(),/Samuel.*member-003/s);
+  await p.evaluate(()=>{fx.people=fx.people.filter(x=>x.id!=="member-003");fx.panel.refreshMembers();});
+  assert.equal(await p.getByRole("option",{selected:true}).count(),0);
+  assert.equal(await input.getAttribute("aria-activedescendant"),null);
+  assert.equal(await input.inputValue(),"Sam");
+  assert.equal(await p.getByRole("option").count(),1);
+  await input.press("ArrowDown");await input.press("Enter");
+  assert.equal(await input.inputValue(),"member-002");
+  assert.deepEqual(await calls(p,"call"),[]);
 });

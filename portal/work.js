@@ -180,11 +180,10 @@ function brief(item,load,memberName,storyboard,ask,available){
 function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard,coordinator}){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
-  const updated=node("small"),clock=node("span","",elapsed(item.updated_at));
-  updated.append(memberName(item.lead_id)+" · ",clock);
+  const clock=node("span","",elapsed(item.updated_at)),byline=node("small");
   if(item.category!=="Decision")clock.dataset.initiativeUpdated=String(item.updated_at||0);
-  card.append(node("small",item.review?"needed":"",workStatus(item)),
-    node("strong","",item.title),updated);
+  byline.append(memberName(item.lead_id)+" · ",clock);
+  card.append(node("small",item.review?"needed":"",workStatus(item)),node("strong","",item.title),byline);
   if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
   if(item.category==="Task")card.append(receipt(item,memberName,measurements));
   if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available));
@@ -194,7 +193,6 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,d
     since.dataset.wait=String(item.updated_at);
     card.lastChild.replaceChildren(memberName(item.lead_id)+" · ",since);
     const answer=node("button","primary","Answer");
-    answer.dataset.workAction="answer:"+item.revision;
     answer.onclick=()=>decide(item);
     buttons.append(answer);
     card.append(buttons);
@@ -202,14 +200,12 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,d
   }
   if(item.review){
     const open=node("button","primary","Review patch");
-    open.dataset.workAction="review:"+item.revision;
     open.onclick=()=>review(item.id);
     buttons.append(open);
   }
   for(const actor of new Set([coordinator,item.lead_id])){
     if(!available(actor))continue;
     const btn=node("button","",actor===coordinator?"Ask "+memberName(actor):"Ask lead");
-    btn.dataset.workAction="ask:"+actor;
     btn.onclick=()=>ask(actor,(item.case_id?"case #"+item.case_id:item.category.toLowerCase()+" #"+item.id),item.title);
     buttons.append(btn);
   }
@@ -217,26 +213,32 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,d
   return card;
 }
 
-// The brief can stay identical while the verified overview clock moves.
+export function expandedWork(){
+  return new Map(Array.from($("initiatives").querySelectorAll("details[open]"),
+    detail=>[detail.closest("article").dataset.key,detail]));
+}
+// A stable briefing can age without replacing its cards or open details.
 export function refreshWorkTimes(elapsed){
   for(const clock of $("initiatives").querySelectorAll("[data-initiative-updated]")){
     const label=elapsed(Number(clock.dataset.initiativeUpdated));
     if(clock.textContent!==label)clock.textContent=label;
   }
 }
-
-export function expandedWork(){
-  return new Map(Array.from($("initiatives").querySelectorAll("details[open]"),
-    detail=>[detail.closest("article").dataset.key,detail]));
+export function visibleWorkRead(control){
+  const r=control.getBoundingClientRect();
+  return r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;
+}
+export function focusWorkRead(control,reveal){
+  control.focus({preventScroll:true});
+  if(!reveal||document.activeElement!==control||visibleWorkRead(control))return;
+  control.scrollIntoView({block:"nearest",behavior:"instant"});
+  const r=control.getBoundingClientRect(),delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+  if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
 }
 export function drawWork(items,actions,previous=expandedWork()){
-  const active=document.activeElement,root=$("initiatives");
-  const prior=active.closest("article.initiative");
-  const owned=prior?.parentElement===root;
-  const bounds=owned&&active.getBoundingClientRect();
-  const wasVisible=owned&&bounds.bottom>0&&bounds.top<innerHeight;
-  const wasFullyVisible=wasVisible&&bounds.top>=0&&bounds.bottom<=innerHeight;
-  const summary=owned&&active===prior.querySelector(":scope > details > summary");
+  const root=$("initiatives"),active=document.activeElement;
+  const prior=root.contains(active)&&active.matches(".initiative > details > summary")&&active.closest("article.initiative");
+  const reveal=prior&&visibleWorkRead(active);
   const cards=items.map(item=>{
     const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
     if(detail){
@@ -248,30 +250,13 @@ export function drawWork(items,actions,previous=expandedWork()){
     return card;
   });
   root.replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
-  if(!owned||document.activeElement!==document.body)return;
-  const current=cards.find(card=>card.dataset.key===prior.dataset.key);
-  // A refreshed card may change its revision or no longer expose an action.
-  // Return to the same control only when it still represents that action;
-  // otherwise leave the reader on the card's title, not a different action.
-  let same=current?.contains(active)?active:null;
-  if(!same&&active.dataset.workAction)same=[...(current?.querySelectorAll(":scope > .buttons > [data-work-action]")||[])]
-    .find(control=>control.dataset.workAction===active.dataset.workAction);
-  if(!same&&summary){
-    const next=current?.querySelector(":scope > details > summary");
-    if(next?.textContent===active.textContent)same=next;
-  }
-  if(same&&(!same.getClientRects().length||same.matches(":disabled")))same=null;
-  const target=same||current?.querySelector(":scope > strong")||$("initiatives-title");
-  if(!same)target.tabIndex=-1;
-  target.focus({preventScroll:true});
-  if(wasVisible){
-    if(same&&scrollY)scrollBy(0,target.getBoundingClientRect().top-bounds.top);
-    // Keep a deliberately clipped control where the reader left it. Reveal
-    // a safe replacement, or a previously fully visible control displaced
-    // beyond the viewport, rather than resetting every partial scroll.
-    const next=target.getBoundingClientRect();
-    if(!same||wasFullyVisible&&(next.top<0||next.bottom>innerHeight))
-      target.scrollIntoView({block:"nearest",behavior:"instant"});
+  if(prior&&(document.activeElement===document.body||document.activeElement===active)){
+    const card=cards.find(item=>item.dataset.key===prior.dataset.key);
+    const summary=card?.querySelector(":scope > details > summary");
+    const target=summary||$("initiatives-title");
+    if(!summary)target.tabIndex=-1;
+    if(document.activeElement!==target)focusWorkRead(target,reveal);
+    else if(reveal&&!visibleWorkRead(target))focusWorkRead(target,true);
   }
 }
 
@@ -304,24 +289,15 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   async function open(source,inbox,cards){
     if(!ready()||current)return;
     const {id,revision}=source,who=memberName(source.lead_id);
-    const opener=document.activeElement,cardKey="Decision-"+id,action="answer:"+revision;
-    const workOpener=opener.dataset.workAction===action&&opener.closest("#initiatives > article")?.dataset.key===cardKey;
     let data,request,unconfirmed=false;
     const dialog=node("dialog","site-request"),content=node("div"),status=showProgress(node("p"),"Loading…","Still loading the decision…");
     const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
     const send=node("button","primary","Send decision"),input=node("textarea");
-    const focusVisible=target=>{
-      target.focus({preventScroll:true});target.scrollIntoView({block:"nearest",behavior:"instant"});
-    };
     const item=current={source,dialog,stale(){
-      const focused=document.activeElement,lost=content.contains(focused);
       item.changed=true;
       content.replaceChildren();
       input.value="";input.disabled=true;
-      if(item.sending){
-        if(lost){status.tabIndex=-1;focusVisible(status);}
-        return;
-      }
+      if(item.sending)return;
       // A successful write also removes its source. Only replay the exact
       // original request, on demand, to retrieve its idempotent receipt.
       send.disabled=!unconfirmed;
@@ -329,27 +305,12 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       later.textContent=unconfirmed?"Close":"Later";
       status.textContent=unconfirmed?"Answer unconfirmed. Check "+who+"’s private chat or retry the original answer.":
         "This request is no longer current. Check Work before answering.";
-      if(lost||focused===send&&send.disabled||focused===status)focusVisible(later);
     }};
     const live=()=>item===current;
     const pinned=version();
     function dismiss(){
       if(item.sending)return;
-      const follow=workOpener&&dialog.contains(document.activeElement);
       close();
-      // Polling can replace the original Work launcher while the modal is
-      // open. Native close can no longer restore it. Follow the exact current
-      // Answer only when it is still the same question; otherwise use safe text.
-      const root=$("initiatives");
-      if(follow&&ready()&&!root.closest("[hidden],[inert]")&&root.getClientRects().length&&
-         (document.activeElement===document.body||document.activeElement===opener)){
-        const card=[...root.children].find(entry=>entry.dataset.key===cardKey);
-        const same=!item.changed&&[...(card?.querySelectorAll(":scope > .buttons > [data-work-action]")||[])]
-          .find(button=>button.dataset.workAction===action&&!button.disabled&&button.getClientRects().length);
-        const target=same||card?.querySelector(":scope > strong")||$("initiatives-title");
-        if(!same)target.tabIndex=-1;
-        if(document.activeElement!==target)focusVisible(target);
-      }
       if(unconfirmed)notice("Answer unconfirmed. Check "+who+"’s private chat.");
     }
     dialog.setAttribute("aria-label","Owner decision");
@@ -371,12 +332,6 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     const linked=data.work?validId(data.work_id)&&validId(data.work_version):data.work_id===0&&data.work_version===0;
     if(!linked)return item.stale();
     item.source=data;
-    // The details arrive above Later and may push the focused button beyond
-    // a short dialog's viewport. Preserve visibility only when it was owned
-    // and visible already, not if the reader intentionally scrolled away.
-    const buttonBounds=later.getBoundingClientRect(),dialogBounds=dialog.getBoundingClientRect();
-    const keepLater=document.activeElement===later&&buttonBounds.top>=dialogBounds.top&&
-      buttonBounds.bottom<=Math.min(dialogBounds.bottom,innerHeight);
     content.append(node("small","",who+" · Decision #"+id),node("h2","",data.title),
        node("p","",data.question));
     if(!direct)content.append(node("strong","","Coordinator’s recommendation"),node("p","",data.recommendation));
@@ -390,7 +345,6 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     label.append(input);
     content.append(label,node("small","","Private direction only. Permissions and external systems stay unchanged."));
     status.textContent="";
-    if(keepLater&&document.activeElement===later)later.scrollIntoView({block:"nearest",behavior:"instant"});
     form.onsubmit=async e=>{
       e.preventDefault();
       if(!live()||!ready()||item.sending||(item.changed&&!unconfirmed))return;

@@ -39,6 +39,46 @@ class ImagePool(TestCase):
                 with a.store() as db:
                     self.assertEqual(tuple(ai._window(db,"own",agent_local.now())),(1,0,0))
 
+    def test_decoder_loss_prevents_new_dispatch_but_not_valid_asset_settlement(self):
+        from PIL import Image, features
+        from studio import agent_cloud
+        with pg_pool() as pg:
+            fleet = Fleet(pg, os.urandom(32))
+            a = Agent.create(fleet.slot("codec"), "Test")
+            with patch.dict(os.environ, {"AGENT_IMAGE_GENERATION": json.dumps([PROFILE])}):
+                agent_cloud.grant_model(a, "picture-key", ROUTE, value="synthetic-local-image-key", private=True,
+                    calls=4, budget_micros=100000, input_rate=1000, output_rate=1000,
+                    payer="own", tools=("image_generation",))
+                cap, = a.images.discover()
+                def invoke(op, agent=a):
+                    return agent.images.generate("Fictional portrait.", operation=op,
+                        objective="picture", capability=cap)
+                with patch.object(Image.core, "zip_decoder", None), patch.object(agent_image, "_provider") as provider:
+                    self.assertTrue(features.check_codec("zlib"))
+                    self.assertEqual(a.images.discover(), [])
+                    self.assertEqual(invoke("missing")["state"], "held")
+                    provider.assert_not_called()
+                with a.store() as db:
+                    self.assertIsNone(ai.receipt(db, a.actor, "missing"))
+                    self.assertEqual(tuple(ai._window(db, "own", agent_local.now())), (0,0,0))
+                normalize = agent_image._normalize
+                with patch.object(agent_image, "_decoder", wraps=agent_image._decoder) as decoder:
+                    def lose_after_decode(raw, size):
+                        result = normalize(raw, size)
+                        decoder.return_value = None
+                        return result
+                    with patch.object(agent_image, "_normalize", side_effect=lose_after_decode), patch.object(
+                            agent_image, "_provider", return_value=(png((8,9,10)), (15,100))) as provider:
+                        receipt = invoke("decoded")
+                        self.assertEqual(receipt["state"], "completed")
+                        b = Agent(fleet.slot("codec"))
+                        self.assertEqual(invoke("decoded", b), receipt)
+                        self.assertEqual(a.images.read(receipt), b.images.read(receipt))
+                        self.assertEqual(b.images.discover(), [])
+                        provider.assert_called_once()
+                with b.store() as db:
+                    self.assertEqual(tuple(ai._window(db, "own", agent_local.now())), (1,50000,0))
+
     def test_four_keys_one_payer_and_no_unknown_retry(self):
         with pg_pool() as pg:
             fleet=Fleet(pg,os.urandom(32))

@@ -7,6 +7,8 @@ from .agent_store import _check, digest, encode, identifier
 
 
 _CHANGED = "Refresh the server offer, service permissions and original operation."
+_PULL = 4
+_PENDING_PER_REQUESTER = 2 * _PULL
 _FIELDS = {
     "host_offer":"label audience methods version", "hosts":"",
     "host_request":"host grant operation method purpose arguments", "host_result":"host grant operation",
@@ -27,6 +29,8 @@ def _install(db):
         payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', checked INTEGER NOT NULL DEFAULT 0,
         updated INTEGER NOT NULL, response TEXT, outcome TEXT, UNIQUE(actor,operation))""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_peer_host_pending ON org_peer_host_jobs(host,state,id)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_peer_host_admission
+        ON org_peer_host_jobs(host,actor,permission) WHERE state='queued'""")
 
 
 def _text(value, limit):
@@ -197,6 +201,13 @@ def _request(db, now, row, scope, data, signed, offer):
         raise store.Conflict(_CHANGED)
     purpose=uses._purpose(data["purpose"])
     arguments=_object(data["arguments"],22000)
+    # Bound a requester's live backlog to two provider pulls. A stale seat or
+    # offer cannot block a fresh permission. Exact retries already returned
+    # above, and this check and admission share the signed write transaction.
+    if db.execute("""SELECT 1 FROM org_peer_host_jobs WHERE host=? AND actor=?
+            AND permission=? AND state='queued' LIMIT 1 OFFSET ?""",
+            (offer["host"],scope.actor,data["grant"],_PENDING_PER_REQUESTER-1)).fetchone():
+        raise store.Conflict("Eight requests are already waiting with this host. Check their results before requesting more.")
     key=db.execute("""INSERT INTO org_peer_host_jobs(provider,host,applicant,actor,permission,operation,method,
         purpose,arguments,payload,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
         (offer["provider"],offer["host"],row["id"],scope.actor,data["grant"],operation,data["method"],
@@ -295,7 +306,7 @@ def exchange(db, now, row, data, signed):
     if action=="host_pull":
         if not offer or offer["provider"]!=row["id"]:
             raise store.Conflict(_CHANGED)
-        return dict(jobs=list(islice(_jobs(db, now, offer),4)))
+        return dict(jobs=list(islice(_jobs(db, now, offer),_PULL)))
     if not data["grant"] or _grant(offer,row,binding)!=data["grant"]:
         raise store.Conflict(_CHANGED)
     return _request(db,now,row,scope,data,signed,offer)

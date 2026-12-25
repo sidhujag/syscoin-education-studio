@@ -1,6 +1,7 @@
 """No live providers: paid binary result, payer limits and recovery boundaries."""
 import json
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -36,6 +37,81 @@ class ImageTool(TestCase):
     def generate(self,operation, *, capability=None,prompt="Illustrate a fictional owl."):
         return self.agent.images.generate(prompt,operation=operation,objective="picture",
                                            capability=capability or self.options()[0])
+
+    def test_missing_png_decoder_cannot_advertise_or_charge(self):
+        with self.agent.store() as db:
+            capability = agent_image.approved(db, self.agent.actor, ROUTE)
+        self.assertIsNotNone(capability)
+        with patch.dict(sys.modules, {"PIL": None}), patch.object(
+                agent_image, "_provider", return_value=(png((10,20,30)), (120,700))) as provider:
+            # Even a caller holding an earlier valid capability may not buy
+            # an asset this worker can no longer decode.
+            receipt = self.generate("no-decoder", capability=capability)
+            self.assertEqual(receipt["state"], "held")
+            self.assertEqual(self.options(), [])
+            provider.assert_not_called()
+        with self.agent.store() as db:
+            self.assertIsNone(ai.receipt(db, self.agent.actor, "no-decoder"))
+            self.assertEqual(tuple(ai._window(db, "personal", agent_local.now())), (0,0,0))
+
+    def test_native_png_decoder_missing_while_encoder_is_present_never_dispatches(self):
+        from PIL import Image, features
+        capability, = self.options()
+        # Pillow's zlib feature checks the encoder, not the decoder.
+        with patch.object(Image.core, "zip_decoder", None):
+            self.assertTrue(features.check_codec("zlib"))
+            with patch.object(agent_image, "_provider", return_value=(png((10,20,30)), (120,700))) as provider:
+                receipt = self.generate("missing-native-decoder", capability=capability)
+                self.assertEqual(receipt["state"], "held")
+                self.assertEqual(self.options(), [])
+                provider.assert_not_called()
+        with self.agent.store() as db:
+            self.assertIsNone(ai.receipt(db, self.agent.actor, "missing-native-decoder"))
+            self.assertEqual(tuple(ai._window(db, "personal", agent_local.now())), (0,0,0))
+
+    def test_cached_png_proof_rechecks_a_replaced_broken_native_decoder(self):
+        from PIL import Image
+        capability, = self.options()
+        with patch.object(Image.core, "zip_decoder", side_effect=OSError("broken decoder")) as broken:
+            self.assertEqual(self.options(), [])
+            self.assertGreater(broken.call_count, 0)
+            with patch.object(agent_image, "_provider") as provider:
+                self.assertEqual(self.generate("broken-native-decoder", capability=capability)["state"], "held")
+                provider.assert_not_called()
+        self.assertEqual(self.options(), [capability])
+        with self.agent.store() as db:
+            self.assertIsNone(ai.receipt(db, self.agent.actor, "broken-native-decoder"))
+
+    def test_already_normalized_asset_survives_local_decoder_loss_during_settlement(self):
+        capability, = self.options()
+        normalize = agent_image._normalize
+        with patch.object(agent_image, "_decoder", wraps=agent_image._decoder) as decoder:
+            def lose_after_decode(raw, size):
+                asset = normalize(raw, size)
+                decoder.return_value = None
+                return asset
+            with patch.object(agent_image, "_normalize", side_effect=lose_after_decode), patch.object(
+                    agent_image, "_provider", return_value=(png((10,20,30)), (120,700))) as provider:
+                receipt = self.generate("decoded", capability=capability)
+                self.assertEqual(receipt["state"], "completed")
+                self.assertEqual(__import__("hashlib").sha256(self.agent.images.read(receipt)).hexdigest(),
+                                 receipt["text"])
+                self.assertEqual(self.options(), [])
+                self.assertEqual(self.generate("decoded", capability=capability), receipt)
+                provider.assert_called_once()
+
+    def test_decoder_loss_after_connect_stops_post_and_settles_zero_dispatch(self):
+        capability, = self.options()
+        conn = MagicMock()
+        with patch.object(agent_image, "_decoder", return_value=agent_image._decoder()) as decoder:
+            conn.connect.side_effect = lambda: setattr(decoder, "return_value", None)
+            with patch("http.client.HTTPSConnection", return_value=conn):
+                receipt = self.generate("late-decoder-loss", capability=capability)
+                self.assertEqual((receipt["state"], receipt["cost_micros"]), ("failed", 0))
+                self.assertEqual(self.generate("late-decoder-loss", capability=capability), receipt)
+        conn.connect.assert_called_once()
+        conn.request.assert_not_called()
+        conn.close.assert_called_once()
 
     def test_private_asset_exact_receipt_and_shared_payer_window(self):
         capability,=self.options()
@@ -191,6 +267,21 @@ class ImageEdit(TestCase):
         with patch.object(agent_image,"_provider",return_value=(png((10,20,30)),(12,100))):
             receipt=self.generate("source",capability=self.generation_capability())
         return receipt,self.agent.images.asset_source(receipt)
+
+    def test_missing_decoder_with_existing_asset_cannot_dispatch_an_edit(self):
+        original, source = self.original()
+        capability = self.edit_capability()
+        generation = self.generation_capability()
+        with patch.dict(sys.modules, {"PIL": None}), patch.object(agent_image, "_provider") as provider:
+            result = self.agent.images.edit("Change the attire only.", operation="no-decoder",
+                                            objective="picture", capability=capability, source=source)
+            self.assertEqual(result["state"], "held")
+            self.assertEqual(self.options(), [])
+            self.assertEqual(self.generate("source", capability=generation), original)
+            provider.assert_not_called()
+        with self.agent.store() as db:
+            self.assertIsNone(ai.receipt(db, self.agent.actor, "no-decoder"))
+            self.assertEqual(tuple(ai._window(db, "personal", agent_local.now())), (1, 50000, 0))
 
     def test_owned_asset_edit_uses_exact_bytes_and_same_payer(self):
         first,source=self.original()

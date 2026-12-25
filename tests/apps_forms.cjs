@@ -111,7 +111,7 @@ async function mount(t,role="owner",width=390,access="on"){
     }catch(e){errors.push(e.message);await route.abort().catch(()=>{});}
   });
   await p.goto(site,{waitUntil:"domcontentloaded"});
-  if(owner)await p.locator('#people [data-member="eng"]').click();
+  if(owner)await p.locator('#branches [data-member="eng"]').click();
   const row=p.locator((owner?"#messages":".ph-main .ph-feed")+' [data-message="39"] .ap-card');
   await row.waitFor();
   const poll=async()=>{

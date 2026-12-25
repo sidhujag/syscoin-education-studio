@@ -96,6 +96,48 @@ class Apps(TestCase):
         self.assertEqual(self.api(dict(action="results", **owner))["items"], [result])
         self.assertEqual(self.api(dict(action="catalog",filter="pinned"))["items"], [])
 
+    def test_private_results_search_folds_unicode_before_paging(self):
+        owner = self.open()
+        app, = self.client.catalog()["items"]
+        self.client.preferences(app, enabled=True)
+        tool, = self.client.tools(app)["items"]
+        # Mix matching and unrelated receipts across the page boundary.
+        summaries = ["CAFÉ:  Straße / 42_%!", "Café", "Plain cafe", "CAFÉ", "Cafe\u0301",
+                     "Unrelated", "café", "CAFÉ", "Café", "CAFÉ", "α\u0345\u0300"]
+        expected = []
+        for i, summary in enumerate(summaries):
+            key = f"request_unicode_{i:02d}"
+            with patch.dict(ANSWER, summary=summary):
+                self.assertEqual(self.api(dict(CALL, **owner, request_id=key))["item"]["summary"], summary)
+                self.assertEqual(self.client.call(app, tool, CALL["arguments"], request_id=key)["summary"], summary)
+            if i not in (2, 5, 10):
+                expected.insert(0, key)
+        with patch.dict(ANSWER, summary="CAFÉ Owner only"):
+            owner_only = "request_unicode_owner"
+            self.api(dict(CALL, **owner, request_id=owner_only))
+        calls = len(self.calls)
+        def owner_results(_, query, *, cursor=0):
+            return self.api(dict(action="results", **owner, query=query, cursor=cursor))
+
+        for search, keys in ((self.client.results, expected), (owner_results, [owner_only, *expected])):
+            for query in ("café", "CAFE\u0301"):
+                with self.subTest(search=search.__name__, query=query):
+                    first = search(app, query)
+                    self.assertEqual([r["request_id"] for r in first["items"]], keys[:6])
+                    self.assertIsNotNone(first["next"])
+                    second = search(app, query, cursor=first["next"])
+                    self.assertEqual([r["request_id"] for r in second["items"]], keys[6:])
+                    self.assertIsNone(second["next"])
+            with self.subTest(search=search.__name__, query="STRASSE"):
+                self.assertEqual([r["request_id"] for r in search(app, "STRASSE")["items"]], [expected[-1]])
+            self.assertEqual(search(app, "AvAiLaBiLiTy"), search(app, ""))
+            self.assertEqual([r["request_id"] for r in search(app, "42_%!")["items"]], [expected[-1]])
+            self.assertEqual([r["request_id"] for r in search(app, ":  ")["items"]], [expected[-1]])
+            self.assertFalse(search(app, ": S")["items"])
+            self.assertEqual([r["request_id"] for r in search(app, "α\u0300\u0345")["items"]],
+                             ["request_unicode_10"])
+        self.assertEqual(len(self.calls), calls)
+
     def test_grants_do_not_start_a_listener_or_provider(self):
         del self.entry["access"][self.key]
         self.entry["access"]["owner"] = {}

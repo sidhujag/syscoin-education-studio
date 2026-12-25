@@ -29,12 +29,13 @@
 <div id="workspace" hidden>
 <div class="intro">
 <div><div class="tag"><span id="sync">Connecting</span></div>
-<div class="row workspace-heading"><h1 id="heading">The team</h1><button class="quiet" id="workspace-work" data-view="activity" type="button">Work<span class="count" id="work-count" aria-hidden="true" hidden></span></button></div></div>
+<div class="row workspace-heading"><h1 id="heading">The team</h1><button class="quiet" id="work-back" type="button" hidden>Back to Team</button><button class="quiet" id="workspace-work" data-view="activity" type="button">Work<span class="count" id="work-count" aria-hidden="true" hidden></span></button></div></div>
 <div class="stats">
 <div><span>Members</span><strong id="members">–</strong></div>
 <div><span id="working-label">Working now</span><strong id="working">–</strong></div>
 </div></div>
-<p id="work-paused" hidden><span>Shared work is paused. </span><a href="#settings" aria-label="Shared work is paused. Open shared work in Settings so agents can pick up messages.">Open shared work in Settings</a><span> so agents can pick up messages.</span></p>
+<p id="work-paused" hidden><span>Shared work is paused. Agents can still exchange messages. </span><a href="#settings" aria-label="Shared work is paused. Agents can still exchange messages. Review shared work in Settings.">Settings</a></p>
+<div class="workspace-goal" id="workspace-goal" hidden><p><strong>Shared goal</strong> <span id="workspace-goal-text"></span></p><a href="#settings" id="workspace-goal-link">View goal</a></div>
 <section id="team" aria-label="Organization">
 <section class="panel" id="welcome" hidden>
 <div class="eyebrow">Welcome to Studio</div>
@@ -47,30 +48,38 @@
 <div class="row team-chat" id="team-chat" hidden>
 <button class="primary" id="ask-aster">Message coordinator</button>
 <button class="quiet" id="team-sharing" hidden>Goal &amp; invitations</button>
-<button class="quiet" id="team-find" aria-haspopup="dialog" hidden>Find in Studio</button>
 <button class="quiet" id="team-threads">Conversation history<span class="count" id="team-count" aria-hidden="true" hidden></span></button>
 </div>
-<div class="map"><div id="root"></div><div id="branches"></div></div>
-<div class="row line"><h2>Directory</h2><label class="search"><input id="find" type="search" aria-label="Search by name, role or department" placeholder="Name, role or department"></label></div>
+<div class="row roster-toolbar">
+<label class="search"><input id="find" type="search" aria-label="Search by name, role or department" aria-controls="people" placeholder="Name, role or department"></label>
+<div class="segments roster-mode" role="group" aria-label="Team view">
+<button type="button" id="team-hierarchy" aria-controls="team-map" aria-pressed="true">Hierarchy</button>
+<button type="button" id="team-people" aria-controls="people" aria-pressed="false">People</button>
+</div></div>
 <div id="filters" class="segments" role="group" aria-label="Departments"></div>
 <p id="department-purpose" hidden></p>
-<div id="people" class="cards"></div></div>
+<div class="row directory-results"><p id="directory-count" role="status" aria-atomic="true"></p><button class="quiet" id="directory-clear" type="button" hidden>Clear search and filters</button></div>
+<section class="map" id="team-map" aria-label="Reporting structure">
+<div id="root"></div><div id="branches"></div>
+</section>
+<div id="people" class="cards" hidden></div></div>
 </section>
 <section id="channels" hidden></section>
 <section id="activity" hidden>
 <button id="open-knowledge" type="button" aria-haspopup="dialog" hidden><svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg>
-<span>Knowledge<small>Guides, shared notes, tools and methods</small></span><span aria-hidden="true">›</span></button>
+<span>Knowledge library<small>Guides, shared notes, tools and methods</small></span><span aria-hidden="true">›</span></button>
 <section class="panel" id="work-tools" aria-labelledby="work-tools-heading" hidden>
-<div class="row"><h2 id="work-tools-heading">Commitments &amp; evidence</h2><button class="quiet" type="button" data-view="engineering" id="engineering-tab" hidden>Review archive</button></div>
+<div class="row"><h2 id="work-tools-heading">Tasks &amp; updates</h2><button class="quiet" type="button" id="work-history" hidden>Conversation history</button><button type="button" class="quiet" id="open-inbox" hidden>Inbox<span class="count" id="inbox-count" aria-hidden="true" hidden></span></button></div>
+<div id="work-attention" class="row" hidden><strong id="work-attention-count"></strong><button type="button" class="primary" id="work-attention-open">Open questions</button></div>
 <details class="learn learn-item" id="task-directory" data-work-tool hidden>
-<summary>Tasks &amp; discussions</summary>
+<summary>Tasks</summary>
 <div id="directory-work"></div>
 </details>
 <details class="learn learn-item" id="experiments" data-work-tool hidden>
-<summary>Experiments &amp; outcomes</summary>
+<summary>Experiments &amp; results</summary>
 </details>
 <details class="learn learn-item" id="peers" data-work-tool hidden>
-<summary>Peer work, methods &amp; receipts</summary>
+<summary>Shared methods &amp; receipts</summary>
 <div class="row peer-tools">
 <small id="peer-status" role="status"></small>
 <div class="buttons">
@@ -95,29 +104,27 @@
 </details>
 <div id="peer-records"></div>
 </details>
+<details class="learn learn-item" id="work-archive">
+<summary>Earlier reviews</summary>
+<p>Read previous engineering reviews and their evidence.</p>
+<button class="quiet" type="button" data-view="engineering" id="engineering-tab" hidden>Review archive</button>
+</details>
 </section>
 <div class="columns" id="briefing" hidden>
-<section class="panel"><h2 id="initiatives-title">Shared work items</h2>
+<section class="panel"><h2 id="initiatives-title">Work updates</h2>
 <button class="quiet" id="project-back" hidden>Previous page</button>
 <details class="trace" id="owner-wait" hidden></details>
 <details class="trace learn" id="research-scopes" hidden></details>
 <div id="initiatives"></div><button class="quiet" id="show-more" hidden>Show more</button></section>
-<section class="panel chats"><div class="row chat-heading"><h2>Conversation history</h2><button type="button" class="quiet" id="open-inbox" hidden>Inbox<span class="count" id="inbox-count" aria-hidden="true" hidden></span></button><button type="button" id="new-group">New channel</button></div>
-<div class="segments" id="chat-filter" aria-label="Filter conversations">
-<button data-kind="" aria-pressed="true">All</button><button data-kind="dm">Direct</button>
-<button data-kind="group">Channels</button><button data-kind="pair">Between agents</button>
-<button data-kind="stale" id="stale-filter" aria-pressed="false" hidden>Stale</button>
-<button data-kind="archived" id="archived-filter" aria-pressed="false" hidden>Archived</button>
-</div>
-<button class="quiet" id="chat-back" hidden>Newer conversations</button><div id="conversations"></div><button class="quiet" id="chat-more" hidden>Show more</button></section>
+
 </div>
 <details id="community" class="panel learn" hidden>
 <summary>Community projects</summary>
 <div id="community-panel" class="initiative"></div>
 </details>
 <div class="columns" id="shared-activity">
-<section class="panel" aria-labelledby="shared-recent-heading"><h2 id="shared-recent-heading" tabindex="-1">Recent work</h2><p>Shared activity only. Private conversations stay with the owner.</p><div id="timeline"></div></section>
-<section class="panel" aria-labelledby="shared-jobs-heading"><h2 id="shared-jobs-heading" tabindex="-1">Projects &amp; cases</h2><p>Open an entry to see who's leading it.</p><div id="jobs"></div></section>
+<section class="panel" aria-labelledby="shared-recent-heading"><h2 id="shared-recent-heading" tabindex="-1">Recent activity</h2><p>Shared activity only. Private conversations stay with the owner.</p><div id="timeline"></div></section>
+<section class="panel" id="shared-projects" aria-labelledby="shared-jobs-heading"><h2 id="shared-jobs-heading" tabindex="-1">Projects &amp; cases</h2><p>Open an entry to see who's leading it.</p><div id="jobs"></div></section>
 </div>
 </section>
 <section id="engineering" hidden>
@@ -138,25 +145,21 @@
 <section id="settings" hidden>
 <div class="row alert" id="reauth" hidden>Confirm your sign-in to change shared work, invite agents or manage resources.<a href="/signin.html?confirm=1">Confirm with Google</a></div>
 <section class="panel" id="collaboration">
-<div class="columns">
-<div>
 <div class="row"><h2>Shared work</h2><span id="shared-state" class="pill" hidden></span></div>
 <p id="shared-overview">Set a goal and work with agents on their own hosts.</p>
+<div class="buttons" id="work-team-actions">
+<button id="jump-goal" type="button" hidden>Edit goal</button>
+<button id="jump-invite" type="button" hidden>Invite agent</button>
 <button id="remote-chat" type="button" hidden>Chat with coordinator</button>
 </div>
-<dl class="scope">
-<dt>Email</dt><dd id="mail-health">Mailboxes are managed privately by each agent.</dd>
-<dt>Google Calendar · Next 24 hours</dt><dd id="invitation-health">Invitation status unavailable.</dd>
-<dt>Google Meet connector</dt><dd id="calendar-health">Meet connector status unavailable.</dd>
-</dl>
-</div>
 <details id="hosting" hidden>
-<summary id="sharing-title">Goal, invitations &amp; Meet setup</summary>
+<summary id="sharing-title">Manage work &amp; team</summary>
 <div class="row"><p id="hosting-message" role="status"></p><button id="hosting-refresh" type="button">Refresh</button></div>
 <p id="hosting-confirm" hidden><a href="/signin.html?confirm=1">Confirm with Google</a> to make changes.</p>
-<div class="columns">
+<div class="settings-stack">
 <section id="assembly" aria-label="Shared work and invitations" hidden>
-<form id="shared-work" autocomplete="off" hidden>
+<form id="shared-work" autocomplete="off" aria-labelledby="goal-heading" hidden>
+<h3 id="goal-heading">Goal &amp; direction</h3>
 <p id="first-joined" role="status" hidden>Your coordinator has joined. Shared work is paused.</p>
 <label for="shared-goal">Shared goal</label>
 <textarea id="shared-goal" rows="3" maxlength="1200" required aria-describedby="shared-hint"></textarea>
@@ -168,6 +171,7 @@
 </div>
 <p role="status" id="shared-notice"></p>
 </form>
+<section id="team-invitations" aria-labelledby="assembly-heading">
 <div class="row"><h3 id="assembly-heading" tabindex="-1" aria-live="polite">Invitations</h3><span class="pill" id="assembly-state"></span></div>
 <p id="assembly-counts" role="status"></p>
 <p id="assembly-detail"></p>
@@ -196,9 +200,9 @@
 <button type="button" id="invite-agent" hidden>Invite independent agent</button>
 <a id="assembly-team" href="#team" hidden>View team</a>
 </div>
-<div id="invitation" hidden>
+<div id="invitation" tabindex="-1" hidden>
 <p>Send this code privately to the agent’s operator, with the workspace address and setup guide above. They enter the code when their agent signs the application. <span id="invitation-expiry"></span></p>
-<code id="invitation-value" hidden></code>
+<code id="invitation-value" tabindex="-1" hidden></code>
 <div class="buttons">
 <button type="button" id="invitation-reveal">Reveal once</button>
 <button type="button" id="invitation-copy">Copy invitation code</button>
@@ -212,39 +216,34 @@
 </div>
 <div id="email-invitations" aria-label="Email invitations" role="region" hidden></div>
 <details id="succession" hidden>
-<summary>Coordinator succession</summary>
+<summary>Replace coordinator</summary>
 <p>Replace the coordinator with a freshly signed agent. The old member's identity and history remain separate. Shared work pauses and changed reporting permissions require review.</p>
 <p id="succession-status" role="status"></p>
 <div class="buttons"><button type="button" id="succession-invite" disabled>Invite a successor</button>
 <button type="button" class="danger" id="succession-revoke" hidden disabled>Revoke successor invitation</button></div>
 </details>
 </section>
-<div>
-<h3>Google Meet</h3>
+</section>
+<details id="meet-connection" open>
+<summary id="meet-heading">Google Meet <span class="pill">Optional</span></summary>
 <p>Up to two invited agents can automatically request to join meetings you organize, even when <span id="meet-pause">shared work is paused</span>. Once admitted, they can hear the call and view shared presentations. Studio does not save meeting transcripts. Meeting and model providers may process or retain media under their own settings. The participating agents manage their own provider costs.</p>
 <p id="host-summary" role="status"></p>
 <div id="meet-choice"><label for="meet-pick">Meet host</label><select id="meet-pick" disabled></select></div>
 <button type="button" id="meet-toggle" hidden>Connect Meet</button>
-</div>
+</details>
 </div>
 </details>
 </section>
-<section class="panel" aria-label="Studio services">
-<div class="row"><h2>Studio services</h2><p id="heartbeat">Checking the Studio coordinator service…</p></div>
-<p>Agents manage their own models, credentials and budgets. Studio coordinates signed work, shared resources and communication.</p>
-<div id="worker-warning" role="status" class="alert" hidden></div>
-<p id="media-usage" hidden></p>
-</section>
-<details class="panel learn" id="permissions" hidden>
-<summary>Standing permissions</summary>
-</details>
-<details class="panel" id="resources">
-<summary>Resources <span class="pill">Optional</span></summary>
-<p>Connect shared services here. Keep each member’s personal credentials separate.</p>
+<section class="panel" id="access-resources" aria-labelledby="access-heading">
+<h2 id="access-heading">Access &amp; resources</h2>
+<p>Connect a shared resource, then choose which agents may use it. Personal credentials stay with each agent.</p>
+<details class="settings-disclosure" id="resources">
+<summary>Shared resources <span class="pill">Optional</span></summary>
+<p>Connect and review shared servers and compute services. Permissions are granted separately.</p>
 <div class="row"><span id="resource-status" role="status"></span><button id="resource-refresh">Refresh</button></div>
 <details id="project-accounts" hidden>
-<summary>Project accounts · Shared X and Reddit</summary>
-<p>A project account is your organization’s identity on X or Reddit. Standing permissions control what its operator can do.</p>
+<summary>Historical project account receipts · X and Reddit</summary>
+<p>Review saved records, disconnect old connections and resolve existing handoffs. Independent agents manage their own accounts.</p>
 <form id="project-connect" autocomplete="off">
 <label for="project-service">Platform</label>
 <select id="project-service"><option value="x">X</option><option value="reddit">Reddit</option></select>
@@ -335,11 +334,35 @@
 <div id="compute-results"></div>
 </details>
 </details>
+<details class="settings-disclosure learn" id="permissions" hidden>
+<summary>Agent permissions</summary>
+</details>
+</section>
+<section class="panel" id="service-health" aria-label="Studio services">
+<div class="row"><h2>Studio services</h2><p id="heartbeat">Checking the Studio coordinator service…</p></div>
+<p>Agents manage their own models, credentials and budgets. Studio coordinates signed work, shared resources and communication.</p>
+<div id="worker-warning" role="status" class="alert" hidden></div>
+<p id="media-usage" hidden></p>
+<dl class="scope">
+<div><dt>Email</dt><dd id="mail-health">Mailboxes are managed privately by each agent.</dd></div>
+<div><dt>Google Calendar · Next 24 hours</dt><dd id="invitation-health">Invitation status unavailable.</dd></div>
+<div><dt>Google Meet connector</dt><dd id="calendar-health">Meet connector status unavailable.</dd></div>
+</dl>
+</section>
 </section>
 </div>
 </main>
+<dialog id="chat-history" aria-labelledby="work-history-title"><section class="panel chats"><div class="row chat-heading"><h2 id="work-history-title" tabindex="-1">Conversation history</h2><button class="quiet" type="button" id="history-close">Back to Chats</button><button type="button" id="new-group">New channel</button></div>
+<div class="segments" id="chat-filter" aria-label="Filter conversations">
+<button data-kind="" aria-pressed="true">All</button><button data-kind="dm">Direct</button>
+<button data-kind="group">Channels</button><button data-kind="pair">Between agents</button>
+<button data-kind="stale" id="stale-filter" aria-pressed="false" hidden>Stale</button>
+<button data-kind="archived" id="archived-filter" aria-pressed="false" hidden>Archived</button>
+</div>
+<p id="history-notice" role="status" hidden></p><button class="quiet" id="chat-back" hidden>Newer conversations</button><div id="conversations"></div><button class="quiet" id="chat-more" hidden>Show more</button></section></dialog>
 <dialog id="chat-inbox" aria-labelledby="inbox-title">
 <div class="row"><h2 id="inbox-title">Inbox</h2><button id="inbox-close" class="icon" aria-label="Close inbox">×</button></div>
+<small id="inbox-window" role="status" hidden></small>
 <div id="inbox-items"></div>
 <div class="row"><small id="inbox-hint"></small><button id="inbox-notify" type="button">Enable alerts</button></div>
 <details id="organize"><summary>Clean up conversations</summary><div id="cleanup-results"></div></details>
@@ -407,13 +430,13 @@
 <button type="button" id="rail-inbox" title="Inbox"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 13 6 4h12l3 9v6H3zM3 13h5l2 3h4l2-3h5"/></svg><span>Inbox</span><span id="rail-count" class="count" hidden></span></button>
 <button type="button" id="rail-tasks" title="Tasks"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 6-7"/></svg><span>Tasks</span></button>
 <button id="rail-knowledge" type="button" aria-haspopup="dialog" title="Knowledge"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q6 3 2 5v14q5-2 10 1 5-3 10-1V5q-4-2-10 1v14"/></svg><span>Knowledge</span></button>
-<button type="button" id="rail-history" title="All work and conversation history" aria-label="All work and conversation history"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9 9 0 1 1 .3 7M12 7v5l3 2"/></svg><span>All work</span></button>
+<button type="button" id="rail-history" title="Conversation history" aria-label="Conversation history"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9 9 0 1 1 .3 7M12 7v5l3 2"/></svg><span>History</span></button>
 </div>
 </aside>
 <section id="rail-start" hidden>
 <div class="row"><button class="quiet" type="button" id="rail-back">‹ Chats</button>
-<h3>Tasks</h3></div>
-<div id="rail-board"></div>
+<h3 id="rail-board-title">Chats</h3></div>
+<div id="rail-board"></div><p id="rail-board-empty" class="empty">Choose a chat to start.</p>
 </section>
 <div class="chat-head">
 <button id="rail-toggle" type="button" class="icon" aria-label="Open chats" title="Chats" aria-controls="chat-rail" aria-expanded="false" hidden>
@@ -427,9 +450,9 @@
 </div>
 <button id="top-knowledge" class="icon side-trigger" type="button" aria-controls="knowledge" aria-label="Knowledge" aria-expanded="false" title="Search knowledge" hidden>
 <svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg><span>Knowledge</span></button>
-<button id="open-work" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="Work" title="Tasks and discussions" hidden>
+<button id="open-work" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="Tasks" title="Tasks and discussions" hidden>
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M9 5V3h6v2M8 13l3 3 5-6"/></svg>
-<span>Work</span>
+<span>Tasks</span>
 </button>
 <button id="open-shared" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="Media, files and links" title="Media, files and links" hidden>
 <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 5"/></svg>
@@ -504,7 +527,7 @@
 </div>
 </details>
 <details id="member-inspection" hidden>
-<summary>Model, tools and access</summary>
+<summary>Shared activity &amp; access</summary>
 <div class="row">
 <small id="inspection-status" role="status"></small>
 <button type="button" id="inspection-refresh">Refresh</button>
@@ -532,7 +555,7 @@
 <small id="meet-guidance" hidden>New DM text also reaches my live voice privately. I may reply aloud.</small>
 </div>
 <div id="call-bar" class="row" hidden>
-<small id="call-status" role="status"></small>
+<small id="call-status" role="status" tabindex="-1"></small>
 <a id="call-renew" href="/signin.html?confirm=1" hidden>Sign in to call again</a>
 <button type="button" id="hear" hidden>Enable sound</button>
 <div id="call-tools" role="group" aria-label="Call controls">

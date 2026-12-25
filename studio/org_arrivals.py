@@ -19,6 +19,13 @@ _FIELDS = {"action", "data", "identity", "public_key", "workspace", "reference",
 profile = wire.profile
 
 
+def index_placements(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_arrivals'").fetchone():
+        db.execute("""CREATE INDEX IF NOT EXISTS org_arrival_placed_member
+            ON org_arrivals(member,batch) WHERE state='placed' AND sponsor=''""")
+        db.execute("CREATE INDEX IF NOT EXISTS org_arrival_member_latest ON org_arrivals(member,id)")
+
+
 def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_arrivals(
         id INTEGER PRIMARY KEY, batch TEXT NOT NULL DEFAULT '', sponsor TEXT NOT NULL DEFAULT '',
@@ -31,6 +38,7 @@ def install(db):
         serial INTEGER NOT NULL DEFAULT 0)""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS org_arrival_active
         ON org_arrivals(identity) WHERE identity!='' AND state IN ('submitted','placed')""")
+    index_placements(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_signer(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), signer BLOB NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_receipts(
@@ -300,7 +308,13 @@ def exchange(db, now, request, *, handler=None, deployment="", vector=None, orie
         # Keep onboarding independent of the delivery channel and provider.
         # The status is a signed pointer. It conveys no additional authority.
         from .agent_template import STARTER
-        result = dict(result or {}, starter=STARTER)
+        from .org_peer_access import Scope
+        result = dict(result or {}, starter=STARTER, **Scope.applicant_context(db, now, row))
+    if action == "status" and orientation and result and "orientation" in result:
+        # Retain the two-field signed envelope for already-exported workers.
+        # The nested direction is just a compatibility copy, never stored or
+        # separately authorized; the new worker only reads the optional note.
+        result["orientation"]["direction"] = result.get("direction", "")
     return reply(row, state, request_id, signer, result)
 
 

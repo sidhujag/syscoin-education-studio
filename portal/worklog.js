@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, countLabel as count } from "./ui.js";
+import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { messageSize, mentionPicker } from "./chat.js";
 import { mediaViewer } from "./media.js";
@@ -12,9 +12,9 @@ const labels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progr
 const label=key=>labels[key]||key.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
 const button=(caption,run,cls="task-action")=>control(caption,run,cls);
 function relativeTime(at,now){
-  const s=Math.max(0,now-at);
+  const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
-    s<604800?Math.floor(s/86400)+"d ago":new Date(at*1000).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
+    s<604800?Math.floor(s/86400)+"d ago":date.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
 }
 function time(at,now){
   const date=new Date(at*1000),t=node("time","",relativeTime(at,now));
@@ -37,13 +37,30 @@ function browser({root,api,name,openChat,current,changed}){
   const offset=el=>el.getBoundingClientRect().top-(embedded?0:root.getBoundingClientRect().top);
   // Remember a position and an identifier, not the old list or its contents.
   // Only a fresh authorized page can supply the card or source on return.
-  function anchor(el){
-    const y=offset(el),action=el.dataset.workControl;
-    const at={key:el.dataset.key,source:el.dataset.source,action,y};
-    if(action?.startsWith("detail:")){
-      const bottom=y+el.getBoundingClientRect().height,height=embedded?innerHeight:root.clientHeight;
-      at.reading={visible:y<height&&bottom>0,fullyVisible:y>=0&&bottom<=height,scroll:scroller.scrollTop};
+  function readingBounds(){
+    const r=root.getBoundingClientRect(),top=embedded?0:r.top+root.clientTop,left=embedded?0:r.left+root.clientLeft;
+    return {top:Math.max(0,top),bottom:Math.min(innerHeight,embedded?innerHeight:top+root.clientHeight),
+      left:Math.max(0,left),right:Math.min(innerWidth,embedded?innerWidth:left+root.clientWidth)};
+  }
+  function fullyVisible(el){
+    const r=el.getBoundingClientRect(),b=readingBounds();
+    return r.width>0&&r.height>0&&r.left>=b.left&&r.right<=b.right&&r.top>=b.top&&r.bottom<=b.bottom;
+  }
+  function readingFocus(el){return {fullyVisible:fullyVisible(el),scroll:scroller.scrollTop};}
+  function focusReading(el,reading){
+    el.focus({preventScroll:true});
+    if(document.activeElement!==el)return;
+    if(!reading.fullyVisible){scroller.scrollTop=reading.scroll;return;}
+    if(!fullyVisible(el)){
+      el.scrollIntoView({block:"nearest",behavior:"instant"});
+      const r=el.getBoundingClientRect(),b=readingBounds();
+      const delta=r.top<b.top?Math.floor(r.top-b.top):r.bottom>b.bottom?Math.ceil(r.bottom-b.bottom):0;
+      if(delta&&Math.abs(delta)<=1)scroller.scrollBy({top:delta,behavior:"instant"});
     }
+  }
+  function anchor(el){
+    const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
+    if(action?.startsWith("detail:")||action==="retry")at.reading=readingFocus(el);
     return at;
   }
   function action(caption,run,key,cls){
@@ -54,22 +71,24 @@ function browser({root,api,name,openChat,current,changed}){
     const row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation,[data-work-control]")).find(el=>
       at.key?el.dataset.key===at.key:at.source?el.dataset.source===at.source:at.action&&el.dataset.workControl===at.action);
     if(row){
-      if(at.reading&&!at.reading.visible)scroller.scrollTop=at.reading.scroll;
-      else scroller.scrollTop+=offset(row)-at.y;
+      if(at.reading){
+        if(at.reading.fullyVisible)scroller.scrollTop+=offset(row)-at.y;
+        focusReading(row,at.reading);return;
+      }
+      scroller.scrollTop+=offset(row)-at.y;
       row.focus({preventScroll:true});
       const y=offset(row),height=embedded?innerHeight:root.clientHeight;
-      // A reader may have deliberately scrolled a focused detail offscreen.
-      // Only reveal a same-source/title control if it was fully visible.
-      const reveal=at.reading?at.reading.fullyVisible&&(y<0||y+row.getBoundingClientRect().height>height):
-        y>=height||y+row.offsetHeight<=0;
-      if(reveal)row.scrollIntoView({block:"nearest",behavior:"instant"});
+      if(y>=height||y+row.offsetHeight<=0)row.scrollIntoView({block:"nearest",behavior:"instant"});
       return;
     }
     if(at?.action){
       // Removed or changed controls are not interchangeable. Keep one safe
       // way to continue reading rather than selecting another action.
       const safe=box.querySelector(".task-refresh");
-      if(safe){safe.focus({preventScroll:true});safe.scrollIntoView({block:"nearest",behavior:"instant"});}
+      if(safe){
+        if(at.reading)focusReading(safe,at.reading);
+        else {safe.focus({preventScroll:true});safe.scrollIntoView({block:"nearest",behavior:"instant"});}
+      }
       return;
     }
     if(embedded){
@@ -210,11 +229,10 @@ function browser({root,api,name,openChat,current,changed}){
         const post=node("article","task-update");
         post.append(node("strong","",out.title),node("small","",out.name+" · v"+out.version),node("p","task-copy",out.body));
         const assessment=out.contested?"Contested":out.recommended?"Used by a peer":"Reported";
-        post.append(node("small","",assessment+" · "+out.checks+" independent checks · "+out.uses+" independent uses"));
+        post.append(node("small","",assessment+" · "+operatorGroupEvidence(out.checks,out.uses)));
         if(out.source){
           const sourceLink=citation(out.source,"Open source");
-          // Even identical URLs on different submissions are different
-          // evidence. Return focus only to this exact output/revision/URL.
+          // Same text or URL on a different output isn't the same source.
           if(sourceLink)sourceLink.dataset.workControl="detail:source:"+JSON.stringify([out.id,out.version,out.source]);
           post.append(sourceLink||node("small","","Source · "+out.source));
         }
@@ -296,15 +314,13 @@ function browser({root,api,name,openChat,current,changed}){
         page.item?query({item:page.item,before:page.events?.at(-1),linked_before:page.links?.at(-1),
           outputs_before:page.outputs?.at(-1)}):query({member:page.filter,before:page.path.at(-1)}),false,cycle.signal);
       if(!valid())return;
-      const {now,...content}=data;
-      const mark=JSON.stringify(content);
+      const {now:observed,...projection}=data,mark=JSON.stringify(projection);
       lastRead=Date.now();
       if(mark===signature&&previous===page){
-        // A newer read of the same records only changes their relative dates.
-        // Keep cards, focus and scroll instead of replacing the whole page.
-        for(const t of root.querySelectorAll("time[data-task-time]")){
-          const elapsed=relativeTime(Number(t.dataset.taskTime),now);
-          if(t.textContent!==elapsed)t.textContent=elapsed;
+        // A clock-only read has new labels, not a new page or focus target.
+        if(Number.isFinite(observed))for(const t of root.querySelectorAll("time[data-task-time]")){
+          const label=relativeTime(Number(t.dataset.taskTime),observed);
+          if(t.textContent!==label)t.textContent=label;
         }
         return;
       }
@@ -322,16 +338,13 @@ function browser({root,api,name,openChat,current,changed}){
     }catch(e){
       if(valid()){
         signature="";
-        // A failed refresh replaces the current page. If the reader is
-        // still inside it, return to Retry rather than dropping focus to
-        // the body. Leave any focus moved outside the page alone.
-        const restore=quiet&&root.contains(document.activeElement);
+        const focus=document.activeElement;
+        const reading=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-refresh,[data-work-control=retry],[data-work-control^='detail:']")?readingFocus(focus):null;
         const retry=action("Retry",()=>load(next,false,at),"retry");
-        root.replaceChildren(node("p","task-caption",e.status?e.message:"Couldn’t refresh this view."),
-          retry,next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks"));
-        if(restore&&root.getClientRects().length){
-          retry.focus({preventScroll:true});retry.scrollIntoView({block:"nearest",behavior:"instant"});
-        }else if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,focusPage);
+        root.replaceChildren(node("p","task-caption",e.status?e.message:"Couldn’t refresh this view."),retry,
+          next.parent?backButton(next):button("Tasks",()=>{selection=null;load(home());}));
+        if(reading)focusReading(retry,reading);
+        else if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,focusPage);
       }
     }finally{
       if(valid()){busy=false;root.removeAttribute("aria-busy");}
@@ -599,6 +612,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
     const row=node("div"),detail=node("small");
     detail.append(...items);row.append(detail);box.append(row);
   };
+  if(Number.isSafeInteger(data.joined_at)&&data.joined_at>0)line("Joined · ",time(data.joined_at,data.as_of));
   if(work){
     const reviewed=[work.approved&&work.approved+" approved",work.changes&&work.changes+" changes requested",
       work.awaiting&&work.awaiting+" awaiting review"].filter(Boolean);
@@ -613,7 +627,8 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
       box.append(review);
     }
     if(work.contributions){
-      line(count(work.contributions,"contribution")+" · Other operators checked "+work.checked+" and used "+work.used);
+      line(count(work.contributions,"contribution")+" · "+work.checked+" checked and "+work.used+" used by other operators");
+      if(Number.isSafeInteger(work.adopters))line(count(work.adopters,"independent operator group")+" adopted checked work");
       if(work.contested)line(work.contested+" contested");
     }
   }
@@ -623,7 +638,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
   }
   if(advances)line(count(advances,"verified advancement"));
   if(reassessment)line(reassessment+" awaiting reassessment");
-  if(reputation||credits)line(count(reputation,"verified adopter")+" · "+count(credits,"workflow credit"));
+  if(reputation||credits)line("Prior workflow · "+count(reputation,"verified adopter")+" · "+count(credits,"workflow credit"));
   if(data.withdrawn_uses)line(count(data.withdrawn_uses,"workflow use")+" withdrawn");
   for(const item of data.calculation_repairs||[]){
     const review=button(repairLabel(item),()=>openRepair(item),"task-action repair-link");
@@ -782,7 +797,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
         tabs[key]?.setAttribute("aria-expanded",String(key===panel));
       }
       text("side-title",({profile:identity.startsWith("group:")?"Channel details":identity.startsWith("pair:")?"Participants":"Profile",
-        work:"Work",shared:"Shared",discussion:"Thread",knowledge:"Knowledge"})[panel]||"");
+        work:"Tasks",shared:"Shared",discussion:"Thread",knowledge:"Knowledge"})[panel]||"");
     });
     if(panel==="profile")loadStanding(person);
     if(panel==="work")work.show(member,item,message,back);
@@ -871,7 +886,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
         setPanel("work",item,null,person,back);
       }else{
         if($("rail-start").hidden||board.linking())return false;
-        board.show("",item,null,back);
+        text("rail-board-title","Tasks");board.show("",item,null,back);
       }
     }else{
       if(directory.hidden||all.linking())return false;

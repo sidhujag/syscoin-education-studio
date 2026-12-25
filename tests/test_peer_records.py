@@ -81,6 +81,76 @@ class SignedRecords(TestCase):
     def offer(self, **options):
         return self.a.publish(need(**options), grant=self.grant_a, operation="offer")["id"]
 
+    def test_current_direction_is_available_on_signed_placement_status(self):
+        self._placement_context(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_current_direction_on_signed_placement_status_postgres(self):
+        self._placement_context(postgres=True)
+
+    def _placement_context(self, *, postgres):
+        from studio import cloud_assembly, cloud_updates, sdk
+        from tests.independent_fixtures import place
+        self.start(postgres=postgres)
+        w=self.w
+        signer=sdk.Client.create(w.root/"new-signer",w.transport)
+        profile=dict(name="New signer",role="Developer",region="Global",
+                     qualifications="Build checks",introduction="I can help the team.")
+        def invite():
+            return cloud_assembly.change(w.service,dict(action="invite",batch=w.batch),
+                                         authorize=lambda:True)["invitation"]
+        def submit_and_place(operation):
+            joined=signer.join(invite(),profile)
+            self.assertEqual(joined["state"],"submitted")
+            self.assertNotIn("direction",signer.status()["result"] or {})
+            chart=w.founder.work.placements()
+            candidate=next(p for p in chart["packet"]["applications"] if not p["current"])
+            lead=next(p["application"] for p in chart["packet"]["applications"] if p["name"]=="Engineering lead")
+            w.founder.work.place(chart,dict(partial=True,placements=[place(candidate["application"],lead,
+                "engineering",role="Release tester")]),operation=operation)
+            return signer.status()
+        def context(status, direction):
+            self.assertEqual(status["state"],"placed")
+            result=status["result"]
+            board=signer.work.sync()
+            self.assertEqual(result["direction"],direction)
+            self.assertEqual({k:result[k] for k in ("direction","organization","rank","role")},
+                             {k:board[k] for k in ("direction","organization","rank","role")})
+            self.assertEqual(result["role"],"Release tester")
+            self.assertEqual(result["rank"],"staff")
+            self.assertEqual(result["organization"]["supervisor"],"Engineering lead")
+            self.assertNotIn("grant",result)
+            self.assertNotIn("orientation",result)
+        status=submit_and_place("first-stay")
+        old=status["member"]
+        context(status,w.goal)
+        # The owner can provide an ordinary multiline, UTF-8 direction. It
+        # remains text, not a new grant, score, or hardcoded set of rules.
+        goal="Ship well.\n"+ "\n".join(f"{i}. Review the evidence — item {i}." for i in range(1,12))
+        with patch.object(cloud_updates,"publish") as publish:
+            w.share(True,goal)
+            publish.assert_called_once()
+            self.assertEqual(publish.call_args.args[-1][old],"all")
+        context(signer.status(),goal)
+        with patch.object(cloud_updates,"publish") as publish:
+            w.share(False,goal)
+            publish.assert_called_once()
+            self.assertNotIn(old,publish.call_args.args[-1])
+        self.assertNotIn("direction",signer.status()["result"])
+        self.assertNotIn("organization",signer.status()["result"])
+        w.share(True,goal)
+        context(signer.status(),goal)
+        signer.leave()
+        self.assertEqual(signer.status()["state"],"left")
+        self.assertIsNone(signer.status()["result"])
+        w.now+=1
+        returned=submit_and_place("new-stay")
+        self.assertNotEqual(old,returned["member"])
+        context(returned,goal)
+        with w.db(write=True) as db:
+            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(returned["member"],))
+        self.assertNotIn("direction",signer.status()["result"])
+
     def test_competing_methods_independent_validation_and_use(self):
         self.start()
         root = self.offer(budget_micros=91)
@@ -223,6 +293,57 @@ class SignedRecords(TestCase):
         self.a.publish(recipe(root, lease=next_lease), grant=self.grant_a, operation="finish")
         self.assertEqual(records(cold.sync())[root]["state"], "open")
 
+    def test_locally_acknowledged_claim_cannot_recover_an_obsolete_lease(self):
+        self.acknowledged_claim_recovery(postgres=False)
+
+    @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL.")
+    def test_acknowledged_claim_recovery_postgres(self):
+        self.acknowledged_claim_recovery(postgres=True)
+
+    def acknowledged_claim_recovery(self, *, postgres):
+        self.start(postgres=postgres)
+        root = self.offer(exclusive=True)
+        live = self.b.claim(root, grant=self.grant_b, operation="reserve", seconds=10)
+        cold = Client(self.w.reopen(1), self.w.transport)
+        self.assertEqual(cold.reconcile("reserve"), live)
+        # The historical acknowledgement survives an outage, but it is not
+        # a current reservation when the server cannot confirm it.
+        historical = {k:v for k,v in live.items() if k!="lease"}
+        self.assertEqual(Client(self.w.reopen(1), offline).reconcile("reserve"), historical)
+        self.assertEqual(cold.reconcile("reserve"), live)
+        self.w.now += 10
+        self.assertEqual(cold.reconcile("reserve"), historical)
+        replacement = self.a.claim(root, grant=self.grant_a, operation="takeover")
+        with patch.object(cold, "_send", wraps=cold._send) as sent:
+            self.assertEqual(cold.reconcile("reserve"), historical)
+            self.assertEqual(cold.resume("reserve"), historical)
+            self.assertEqual(cold.claim(root, grant=self.grant_b, operation="reserve", seconds=10), historical)
+            self.assertEqual([call.args[0]["action"] for call in sent.call_args_list], ["receipt"]*3)
+        with self.w.db() as db:
+            self.assertEqual(db.execute("SELECT lease FROM org_peer_claims WHERE entry=?", (root,)).fetchone()[0],
+                             replacement["lease"])
+
+    def test_exact_signed_claim_replay_checks_current_lease_after_release(self):
+        self.exact_claim_replay(postgres=False)
+
+    @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL.")
+    def test_exact_claim_replay_postgres(self):
+        self.exact_claim_replay(postgres=True)
+
+    def exact_claim_replay(self, *, postgres):
+        self.start(postgres=postgres)
+        root = self.offer(exclusive=True)
+        request = dict(action="claim", target=root, grant=self.grant_b, operation="reserve", seconds=10)
+        live = self.b.claim(root, grant=self.grant_b, operation="reserve", seconds=10)
+        # A caller using the ordinary signed transport can repeat the same
+        # operation without the public client's durable outbox.
+        self.assertEqual(self.b._send(request), live)
+        self.b.release(root, grant=self.grant_b, operation="free", lease=live["lease"])
+        historical = {k:v for k,v in live.items() if k!="lease"}
+        self.assertEqual(self.b._send(request), historical)
+        self.assertEqual(Client(self.w.reopen(1), self.w.transport).reconcile("reserve"), historical)
+        self.assertEqual(records(self.a.sync())[root]["state"], "open")
+
     def test_departed_author_leaves_a_receipt_without_a_live_lease(self):
         self.start()
         root = self.offer(exclusive=True)
@@ -274,6 +395,8 @@ class SignedRecords(TestCase):
         self.reject(Client(self.b.agent, reassign).publish, item, grant=self.grant_b, operation="in-flight")
         cold = Client(self.w.reopen(1), self.w.transport)
         self.reject(cold.resume, "in-flight")
+        historical = {k:v for k,v in claim.items() if k!="lease"}
+        self.assertEqual(cold.reconcile("take"), historical)
         page = cold.sync()
         self.assertNotEqual(page["grant"], self.grant_b)
         self.assertEqual(set(records(page)), {shared})
@@ -288,6 +411,7 @@ class SignedRecords(TestCase):
         self.move_reader("engineering")
         # Even a move back to identical reporting lines cannot restore the old team grant.
         self.assertNotIn(private, records(cold.sync()))
+        self.assertEqual(cold.reconcile("take"), historical)
         self.reject(cold.publish, reply, grant=self.grant_b, operation="stale")
         self.assertEqual(records(self.a.sync())[cross]["state"], "held")
 

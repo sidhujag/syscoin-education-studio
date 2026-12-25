@@ -85,6 +85,11 @@ def add(db, now, applicant, scope, room, post, event, body):
 
 def _author_source(db,now,row):
     source=_source(row)
+    # Earlier releases could save an invitation in an attachment. Keep the
+    # original record intact, but withhold its display and response authority
+    # on every current or replayed read, not only when creating a new card.
+    if "join1_" in encode(source["body"]):
+        return
     scope=seats.Scope(db,now,None,owner=True)
     actor=row["actor"]
     room=None if row["thread"]=="owner:"+actor else int(row["thread"][6:])
@@ -229,6 +234,12 @@ def event_visible(db,now,applicant,payload,pin):
         if not row:
             return False
         source=_source(row)
+        # A response submitted before validation was tightened may contain
+        # an invitation. Do not return that historic fact or a callback from
+        # an unsafe source. Later ordinary responses remain independently
+        # visible; no cursor, grant or receipt is rewritten.
+        if "join1_" in encode(source["body"]) or "join1_" in encode(payload["facts"]):
+            return False
         room=int(row["thread"][6:])
         actor=applicant["member"]
         scope=seats.Scope(db,now,None,owner=True)

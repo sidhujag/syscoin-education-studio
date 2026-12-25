@@ -220,13 +220,22 @@ class Board:
                 uses.add(user)
         return checks, uses, objections
 
+    def _operator_groups(self, record, users):
+        # Distinct other operators, never the number of messages or agents
+        # hosted by the same operator.
+        return {self.scope.seat(u).operator for u in users
+                if self.scope.independent(record["actor"],u)}
+
+    def independent_adopters(self, record):
+        """Private aggregate input, not a result or an additional authority."""
+        if record["state"]!="active" or record["contested"] or not record["uses"]:
+            return set()
+        _,uses,_=self._validators(record)
+        return self._operator_groups(record,uses)
+
     def _signals(self, record):
         checks, uses, objections = self._validators(record)
-        # Number of distinct other operators, never the number of messages.
-        def groups(users):
-            return {self.scope.seat(u).operator for u in users
-                    if self.scope.independent(record["actor"],u)}
-        record.update(checks=len(groups(checks)), uses=len(groups(uses)),
+        record.update(checks=len(self._operator_groups(record,checks)), uses=len(self._operator_groups(record,uses)),
                       local_checks=len(checks), local_uses=len(uses), contested=bool(objections))
         if record["state"]!="active":
             return
@@ -238,7 +247,7 @@ class Board:
         elif record["uses"]:
             record["reason"] = "Checked and used by a different operator."
         elif uses:
-            record["reason"] = "Checked and used within one operator group."
+            record["reason"] = "Checked and used; independent operator evidence is unconfirmed."
         elif checks:
             record["reason"] = "Checked. No fresh use reported yet."
 
@@ -261,16 +270,7 @@ class Board:
                     records=page,counts=counts,before=page[-1]["id"] if len(eligible)>limit else 0)
         if not scope.owner:
             data["grant"] = scope.grant
-            if scope.direction:
-                # Placement already binds the active chain. Names are context,
-                # never addresses, task recipients or new contact permissions.
-                seat = scope.seat(scope.actor)
-                chart = dict(purpose=scope.direction,
-                             coordinator=scope._members[org_roster.coordinator(scope.db)]["name"])
-                if seat.parent and (lead := scope.seat(seat.parent)):
-                    chart["supervisor"] = lead.name
-                data.update(direction=scope.direction, role=scope._members[scope.actor]["role"],
-                            rank=seat.rank, organization=chart)
+            data.update(scope.organization_context())
             # Saving this appointment's brief is a distinct owner decision.
             # It never opts a worker into a shared goal or a check-in.
             from . import org_role_briefs
@@ -507,6 +507,13 @@ def _receipt(db, principal, operation, checksum):
         return json.loads(prior["result"])
 
 
+def _live_receipt(scope, prior):
+    """Keep the original acknowledgement but return only its current lease."""
+    if prior and "lease" in prior and (not scope or Board(scope).claims.get(prior["id"])!=prior["lease"]):
+        prior.pop("lease")
+    return prior
+
+
 def _write(scope, principal, data, *, signed=False):
     if data.get("grant")!=scope.grant:
         raise store.Conflict("Refresh the current goal and role before contributing.")
@@ -514,7 +521,7 @@ def _write(scope, principal, data, *, signed=False):
     operation = identifier(data.get("operation"))
     prior = _receipt(scope.db,principal,operation,checksum)
     if prior:
-        return prior
+        return _live_receipt(scope,prior)
     reference = None
     if signed and "reference" in data and data.get("action") in ("publish","task"):
         from . import org_shared_guides
@@ -581,11 +588,13 @@ def exchange(db, now, row, request, state, *, signed=None):
         # Recover a dropped reservation only for its actual current holder.
         _only(data,("action","operation","checksum"))
         prior = _receipt(db,principal,data["operation"],_hash(data["checksum"]))
-        if prior and "lease" in prior:
-            live = grant(db,row["member"],now) if state=="placed" else None
-            if not live or Board(_current(db,row["member"],now)).claims.get(prior["id"])!=prior["lease"]:
-                prior.pop("lease")
-        return dict(committed=bool(prior), result=prior or {})
+        scope = None
+        if prior and "lease" in prior and state=="placed":
+            try:
+                scope = _current(db,row["member"],now)
+            except store.Conflict:
+                pass
+        return dict(committed=bool(prior), result=_live_receipt(scope,prior) or {})
     if state!="placed":
         raise store.Conflict("Check your current Studio placement.")
     install(db)

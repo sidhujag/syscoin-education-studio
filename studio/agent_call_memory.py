@@ -317,6 +317,61 @@ def natural_authority(db,agent,route):
     return (mind["revision"],row["generation"]),allowed
 
 
+def _own_replies(db,items):
+    """Exact local committed authored receipts, not ambient read grants."""
+    from . import agent_messages
+    scope=agent_messages._scope(db)
+    own={i["source_id"]:i["id"] for i in items if i["source"]=="studio_chat"
+         and tuple(i["scope"])==scope and i["body"].get("sender")==scope[2]
+         and i["body"].get("kind") in ("progress","group")}
+    if not own:
+        return {}
+    columns={r[1] for r in db.execute("PRAGMA table_info(arrival_observation_receipts)")}
+    receipts={}
+    if {"parent","checksum"}<=columns:
+        receipts.update({r[0]:tuple(r)[1:] for r in db.execute("""SELECT event,parent,checksum
+            FROM arrival_observation_receipts WHERE workspace=? AND reference=? AND member=?
+            AND parent IS NOT NULL AND checksum IS NOT NULL
+            AND event IN (SELECT value FROM json_each(?))""",(*scope,encode(list(own))))})
+    # Previously confirmed automatic replies already have the exact digest.
+    missing=own.keys()-receipts.keys()
+    if missing and db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_outgoing'").fetchone():
+        receipts.update({r[0]:tuple(r)[1:] for r in db.execute("""SELECT reply,event,checksum
+            FROM arrival_outgoing WHERE reference=? AND reply IN (SELECT value FROM json_each(?))
+            GROUP BY reply HAVING count(*)=1""",(scope[1],encode(sorted(missing))))})
+    return {own[key]:receipt for key,receipt in receipts.items()}
+
+
+def _own_reply_visible(agent,transport,item,receipt):
+    """Reopen only the original authored receipt when ambient replay lacks it.
+
+    A signed refusal or different body is false; a lost check is unknown.
+    Neither permits exposure. The existing receipt cannot dispatch a reply.
+    """
+    from . import agent_arrival as wire,agent_observation_turn as attention
+    event,checksum=receipt
+    workspace,reference,member=item["scope"]
+    def current():
+        with agent.store() as db:
+            fresh=attention.open_ids(db,agent,[item["id"]])
+            if (not fresh or fresh[0]["body_stamp"]!=item["body_stamp"]
+                    or _own_replies(db,fresh).get(item["id"])!=receipt):
+                raise ValueError("The original authored source changed.")
+    try:
+        result=wire.call(agent,"poll",dict(receipt=event,checksum=checksum),
+                         wire._bound(transport,dict(workspace=workspace,reference=reference),
+                                     before_send=current))["result"]
+        original=result.get("observation")
+        if (result.get("event")!=item["source_id"] or not isinstance(original,dict)
+                or original.get("id")!=item["source_id"] or original.get("reply_to")!=event
+                or original.get("sender")!=member):
+            return False
+        fresh=attention._item(item["source"],item["scope"],item["source_id"],original,item["observed"])
+        return fresh["body_stamp"]==item["body_stamp"]
+    except (OSError,ValueError,KeyError,TypeError,wire.Superseded):
+        return None
+
+
 def shared_context_current(grant,pins):
     """Reopen each exact shared source via its existing signed audience page."""
     shared={key:stamp for key,stamp in pins.items()
@@ -334,16 +389,19 @@ def shared_context_visible(grant,pins):
     try:
         with agent.store() as db:
             items=attention.open_ids(db,agent,list(pins))
+            own=_own_replies(db,items)
         transport=wire.https(grant._cfg.origin)
         pending={item["source_id"]:item for item in items if pins.get(item["id"])==item["body_stamp"]}
         while pending:
             first=min(pending)
             page=agent_messages.events(agent,transport,after=first-1,limit=20)
             events={event["id"]:event for event in page["events"]}
-            for key in pending.keys() & events.keys():
+            for key in {first} | (pending.keys() & events.keys()):
                 item=pending[key]
-                fresh=attention._item(item["source"],item["scope"],key,events[key],item["observed"])
-                if fresh["body_stamp"]==item["body_stamp"]:
+                fresh=(attention._item(item["source"],item["scope"],key,events[key],item["observed"])
+                       if key in events else None)
+                if (fresh and fresh["body_stamp"]==item["body_stamp"] or item["id"] in own and
+                        _own_reply_visible(agent,transport,item,own[item["id"]])):
                     visible[item["id"]]=item["body_stamp"]
             # The exact first ID was either checked or absent. Other sparse
             # IDs can still be validated on their own bounded signed page.
@@ -398,6 +456,7 @@ def live_context(grant,query="",seen=None):
             # exact local compartment is itself a withdrawal, not an omission.
             withdrawn=[key for key in prior if seen[key]!="withdrawn" and key not in prior_current]
             rows.update({key:item for key,item in prior_current.items() if key not in rows and seen[key]!="withdrawn"})
+            own=_own_replies(db,rows.values())
         selected=[]
         # One bounded signed page reopens current recent source candidates.
         # Older sparse candidates outside the page are simply not included.
@@ -443,33 +502,48 @@ def live_context(grant,query="",seen=None):
                 if already and isinstance(seen,dict) and seen[item["id"]]!="withdrawn":
                     withdrawn.append(item["id"])
                 continue
+            # Do not spend receipt roundtrips on unseen candidates that
+            # cannot fit this context update. Previously exposed sources keep
+            # their bounded rotating recheck independent of the output budget.
+            payload={k:v for k,v in body.items() if k not in ("reply_allowed","reply_purpose")}
+            size=len(encode(payload).encode())
+            if not already and (len(selected)>=8 or size>budget):
+                continue
             if item["source"] in ("studio_chat","studio_callbacks"):
                 # Reopen the exact signed event under current audience rules.
                 # A later correction, departure or withdrawal must not leak a
                 # stale local copy into a different inference sub-context.
                 event=fresh_by_id.get(item["source_id"])
-                if event is None:
-                    # A short signed page proves an exact missing source; a
-                    # full page may merely put it beyond this refresh window.
-                    if already and isinstance(seen,dict) and seen[item["id"]]!="withdrawn" and verified_absent(item["source_id"]):
-                        withdrawn.append(item["id"])
-                    continue
-                fresh=attention._item(item["source"],item["scope"],item["source_id"],event,item["observed"])
-                if fresh["body_stamp"]!=item["body_stamp"]:
-                    if already and isinstance(seen,dict) and seen[item["id"]]!="withdrawn":
-                        withdrawn.append(item["id"])
-                    continue
+                fresh=(attention._item(item["source"],item["scope"],item["source_id"],event,item["observed"])
+                       if event is not None else None)
+                if not fresh or fresh["body_stamp"]!=item["body_stamp"]:
+                    key=item["id"]
+                    if key in own:
+                        if already and key not in prior and (not isinstance(seen,dict) or seen[key]==item["body_stamp"]):
+                            continue
+                        # A checked/private reply can be absent, and an own
+                        # card can replay as a pointer only. Its exact signed
+                        # receipt, not those ambient omissions, is decisive.
+                        valid=_own_reply_visible(agent,transport,item,own[key])
+                        if valid is None:
+                            checked.discard(key)
+                        elif key in prior:
+                            checked.add(key)
+                    else:
+                        valid=False if event is not None or verified_absent(item["source_id"]) else None
+                    if valid is not True:
+                        if valid is False and already and isinstance(seen,dict) and seen[key]!="withdrawn":
+                            withdrawn.append(key)
+                        continue
             if already and (not isinstance(seen,dict) or seen[item["id"]]==item["body_stamp"]):
                 continue
             # A full fresh-input page cannot postpone known-source withdrawal
             # checks. Continue through the already bounded candidate rows only.
             if len(selected)>=8:
                 continue
-            body={k:v for k,v in body.items() if k not in ("reply_allowed","reply_purpose")}
-            size=len(encode(body).encode())
             if size>budget:
                 continue
-            selected.append((item,body))
+            selected.append((item,payload))
             budget-=size+1
         withdrawn=list(dict.fromkeys(withdrawn))
         if isinstance(seen,dict):

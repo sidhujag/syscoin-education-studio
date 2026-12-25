@@ -1,7 +1,7 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
 export const evidenceLabels = {contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
-  local:"Team reports only",untested:"No reported checks"};
+  local:"Operator independence unconfirmed",untested:"No reported checks"};
 // Tie feedback to this particular placeholder. A newer read, a view switch
 // or an error can replace it without an old timer changing the new status.
 export function showProgress(target,initial,slow,{announce=true}={}){
@@ -57,6 +57,7 @@ export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).joi
 // without rewriting an independent member's displayed name or a channel query.
 const memberSearchText=value=>value.normalize("NFKD").replace(/[‘’‛ʼʻ]/gu,"'").replace(/\p{M}/gu,"").toLowerCase();
 export function matchesMember(p,term){
+  if(term.trim()===p.id)return true;
   const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
   return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
 }
@@ -80,7 +81,10 @@ export function pathIcon(d){
 }
 export const line=(...items)=>items.filter(Boolean).join(" · ");
 export const countLabel=(n,noun)=>n+" "+noun+(n===1?"":"s");
+export const operatorGroupEvidence=(checks,uses)=>"Other operator groups: "+checks+" checked · "+uses+" used";
 export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
+export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).toLocaleDateString(undefined,{
+  month:"short",day:"numeric",year:"numeric",timeZone:utc?"UTC":undefined}):"";
 export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];
 export function facts(rows,cls="learn-facts"){
   const list=node("dl",cls);

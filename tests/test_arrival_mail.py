@@ -101,6 +101,29 @@ class Mail(TestCase):
         for value in ("local:extractive", "personal annotation", "cost_micros", "usage_ref", "api_key"):
             self.assertNotIn(value, str(self.requests))
 
+    def test_historical_partial_delivery_never_reaches_signed_acknowledgement(self):
+        prior=self.owner("Partially read by a historical hosted worker.")
+        current=self.owner("A separate current owner question.")
+        offered={m["id"]:m["source"] for m in self.messages()}
+        self.assertIn(prior,offered)
+        with store.database(self.path,write=True) as db:
+            db.execute("INSERT INTO org_delivery VALUES(?,?,?)",(prior,1,"Retained old cursor"))
+        self.reopen()
+        self.assertEqual([m["id"] for m in self.messages()],[current])
+        # Even an older worker retaining the original offered source cannot
+        # complete that partial historical packet or advance its old cursor.
+        self.assertRaises(ValueError,mail.deliver,self.agent,prior,"Stale answer.",self.exchange,
+                          source=offered[prior])
+        result=mail.deliver(self.agent,current,"Current answer.",self.exchange,source=offered[current])
+        self.reopen()
+        self.assertEqual(mail.deliver(self.agent,current,"Current answer.",self.exchange,
+                                     source=offered[current])["result"],result["result"])
+        self.assertEqual(self.messages(),[])
+        with store.database(self.path) as db:
+            self.assertEqual(tuple(db.execute("SELECT position,takeaway FROM org_delivery WHERE event_id=?",(prior,)).fetchone()),(1,"Retained old cursor"))
+            self.assertEqual([tuple(r) for r in db.execute("SELECT id,unread FROM org_events WHERE id IN (?,?) ORDER BY id",(prior,current))],[(prior,1),(current,0)])
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail WHERE operation LIKE 'reply:%'").fetchone()[0],1)
+
     def test_cold_model_answer_before_delivery_and_no_unknown_retry(self):
         self.owner()
         def lose(request):

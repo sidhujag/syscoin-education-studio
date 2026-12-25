@@ -83,8 +83,10 @@ const fits=p=>p.evaluate(()=>[document.documentElement,...document.querySelector
 
 for(const width of [320,390,1320])test("Portraits · choose an agent, keep draft and refresh every face at "+width,async t=>{
   const {p,writes,shot}=await fixture(t,{width});
+  await p.click("#team-people");
   await p.waitForSelector("#people .avatar[data-portrait=p16]");
   await shot("roster");
+  await p.click("#team-hierarchy");
   await openProfile(p);
   assert.ok(await radio(p,"p01").evaluate(el=>el===document.activeElement));
   assert.ok(await commit(p).isDisabled());

@@ -1,4 +1,5 @@
 """Prior stored receipt attribution never transfers to an unrelated new actor."""
+from tests import historical_session_fixture as historical_sessions
 from unittest import TestCase
 from tests import historical_brain_fixture as org_brain
 from studio import org_chat, org_growth, org_sessions, org_store as store
@@ -18,7 +19,7 @@ class Retirement(TestCase):
             old=store.member(db,"rpc")
             store.remember(db,f.now,"rpc","personal",old,"lesson","Experiment",private,"Self review")
             org_growth._record(db,f.now,"rpc","accepted","fixture","Verified result","Observed.")
-            org_sessions.install(db)
+            historical_sessions.install(db)
             db.execute("INSERT INTO org_member_stores(actor,memory,history) VALUES('rpc','prior-memory','prior-history')")
             store.event(db,f.now,"rpc","owner","Earlier task",answer)
             successor=store.retire(db,f.now,old,"Reorganize earlier chart.",True,owner=True)

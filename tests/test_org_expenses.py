@@ -1,4 +1,5 @@
 """Offline, disposable stores. No network or provider credentials are used."""
+from tests import historical_session_fixture as historical_sessions
 from contextlib import closing
 import json
 from pathlib import Path
@@ -186,7 +187,7 @@ class HistoricalExpenses(TestCase):
             self.assertEqual(receipt["per_outcome_micros"],70_020)
             current=db.execute("SELECT id,nonce,session FROM org_sessions WHERE id=?",(job,)).fetchone()
             for _ in range(2):
-                org_sessions.record_peak(db,NOW+3,current,current["session"],12)
+                historical_sessions.record_peak(db,NOW+3,current,current["session"],12)
             row,=self.check_views(db,NOW+3)
             self.assertEqual((row["reported_micros"],row["charges"],row["unknown"]),(120_020,2,1))
             self.assertIsNone(row["per_outcome_micros"])

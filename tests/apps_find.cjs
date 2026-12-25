@@ -725,3 +725,60 @@ for(const width of [320,1180])test("Find · passive roster withdrawal removes on
   assert.ok(!await p.isVisible("#detail"));
   assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
 });
+
+for(const [width,height] of [[320,340],[568,300],[320,240]])test("Find · enlarged short author contact keeps owned pending and error readable at "+width+"x"+height,async t=>{
+  const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,height);
+  await p.addStyleTag({content:".ap-panel .ap-hint{font-size:26px!important}.ap-panel .ap-reading{font-size:30px!important}.ap-panel .ap-btn{font-size:28px!important}"});
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+  await contact.focus();await contact.evaluate(e=>{const b=e.closest(".ap-scroll");b.scrollTop+=e.getBoundingClientRect().bottom-b.getBoundingClientRect().bottom+2;});
+  const placement=el=>el.evaluate(async e=>(await import("/ui.js")).elementPlacement(e));
+  assert.ok((await placement(contact)).full);
+  let begin,resolve;
+  const held=new Promise(r=>begin=r);
+  state.hook=d=>d.action==="discover"&&d.query==="sam"?new Promise(r=>{resolve=r;begin();}):null;
+  try{
+    await contact.press("Enter");await held;
+    const info=panel.getByRole("status").filter({hasText:"Opening…"});
+    await info.waitFor();
+    assert.ok((await placement(info)).full,JSON.stringify(await placement(info)));
+    resolve({syntheticReadFailure:true});
+    const error=panel.getByText("Couldn’t load this right now. Check your connection and try again.",{exact:true});
+    await error.waitFor();
+    const geo=await error.evaluate(e=>{const b=e.closest(".ap-scroll").getBoundingClientRect(),r=e.getBoundingClientRect();return {height:r.height,available:b.height,visible:Math.min(b.bottom,r.bottom)-Math.max(b.top,r.top)};});
+    assert.ok(geo.visible>=Math.min(geo.height,geo.available)-1,JSON.stringify(geo));
+  }finally{resolve?.({syntheticReadFailure:true});}
+  assert.equal(calls.filter(d=>d.action==="discover"&&d.query==="sam").length,1);
+  assert.ok(await contact.isEnabled());
+  assert.ok(!await p.isVisible("#detail"));
+});
+
+for(const width of [320,1180])for(const move of ["scroll","focus"])test("Find · late author contact error honors deliberate "+move+" at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,state,calls}=await mount(t,width,340);
+  await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important;min-height:400px}"});
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+  await contact.focus();await contact.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  let begin,resolve;
+  const held=new Promise(r=>begin=r);
+  state.hook=d=>d.action==="discover"&&d.query==="sam"?new Promise(r=>{resolve=r;begin();}):null;
+  try{
+    await contact.press("Enter");await held;
+    if(move==="scroll"){
+      const b=await pane.boundingBox();
+      await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-10000);
+      await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop===0);
+    }else await button("Back").focus();
+    const before=await pane.evaluate(e=>e.scrollTop);
+    resolve({syntheticReadFailure:true});
+    const error=panel.getByText("Couldn’t load this right now. Check your connection and try again.",{exact:true});
+    await error.waitFor();
+    assert.equal(await pane.evaluate(e=>e.scrollTop),before);
+    if(move==="focus")assert.ok(await button("Back").evaluate(e=>e===document.activeElement));
+    else assert.ok(await error.evaluate(e=>e===document.activeElement));
+  }finally{resolve?.({syntheticReadFailure:true});}
+  assert.equal(calls.filter(d=>d.action==="discover"&&d.query==="sam").length,1);
+  assert.ok(!await p.isVisible("#detail"));
+});

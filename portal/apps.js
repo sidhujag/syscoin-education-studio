@@ -1336,8 +1336,20 @@ export function createApps(host){
       if(!eligible()){check();return;}
       const current=()=>live(token)&&direct.isConnected&&!direct.hidden;
       const focused=document.activeElement===direct;
+      const reveal=focused&&elementPlacement(direct)?.full;
+      const pane=direct.closest(".ap-scroll,.ap-bar");
+      // The new status may fall below a short pane even when the triggering
+      // control was completely visible. Move only its own scrollport.
+      function revealStatus(){
+        if(!pane||!info.getClientRects().length)return;
+        const rect=info.getBoundingClientRect(),box=pane.getBoundingClientRect();
+        const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
+        if(rect.top<top||rect.height>pane.clientHeight)pane.scrollTop+=Math.floor(rect.top-top);
+        else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
+      }
       progressInStatus(info,"Opening…","Still opening…");
-      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});}
+      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});if(reveal)revealStatus();}
+      const scroll=pane?.scrollTop;
       let owned=focused&&document.activeElement===info;
       const abandon=()=>{owned=false;};
       if(owned)info.addEventListener("blur",abandon,{once:true});
@@ -1357,11 +1369,21 @@ export function createApps(host){
           if(!now||now.name!==member.name||hit.title!==member.name)throw changedMatch();
           info.textContent=follows()?host.openPerson(id,profile)||"":"";
         }
-      }catch(e){if(current())info.textContent=message(e);}
+      }catch(e){
+        if(current()){
+          const show=owned&&document.activeElement===info&&reveal&&pane?.scrollTop===scroll;
+          info.textContent=message(e);
+          if(show)revealStatus();
+        }
+      }
       finally{
         info.removeEventListener("blur",abandon);
         direct.disabled=false;
-        if(current()&&owned&&document.activeElement===info)direct.focus({preventScroll:true});
+        if(current()&&owned&&document.activeElement===info){
+          // Keep a readable status focused when returning to the button would
+          // put the keyboard focus outside the pane.
+          if(!info.textContent||elementPlacement(direct)?.full)direct.focus({preventScroll:true});
+        }
         else if(current()&&!focused)recoverFocus(direct);
       }
     },cls);

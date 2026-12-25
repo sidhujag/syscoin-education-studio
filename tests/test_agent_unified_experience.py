@@ -190,6 +190,131 @@ class UnifiedExperience(TestCase):
             agent_recall.restore_page(db,self.agent,selector,pin)
         self.assertFalse(any(mail.CONTACT in str(p) or "other@different.example" in str(p) for p in self.team.sent))
 
+    def test_saved_mail_page_restores_original_presentation_before_byte_bound(self):
+        from studio import agent_recall as recall,agent_store
+        self.seed_mail(second_message=False)
+        with self.agent.store() as db:
+            item,=attention.observations(db,self.agent,["personal_mail"])
+        ident=item["id"]
+        key=self.agent.remember("A"*100)
+        selected=dict(query="",cursor="",open=[ident,key])
+        old_record=recall.exact_record
+        def old_exact(*args,**kwargs):
+            record=old_record(*args,**kwargs)
+            return {k:v for k,v in record.items() if k!="claimed_sender"} if record else record
+        # Recreate the exact prior bounded projection and persisted pin. Adding
+        # optional presentation metadata must never displace a selected source
+        # on receipt restore, even when a fresh page legitimately truncates.
+        with self.agent.store() as db,patch.object(recall,"exact_record",old_exact):
+            base=len(agent_store.encode(recall.model_page(db,self.agent,selected)).encode())
+        target=100+recall._BUDGET-5-base
+        self.assertGreater(target,100)
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE memories SET text=? WHERE id=?",("A"*target,key))
+        with self.agent.store() as db,patch.object(recall,"exact_record",old_exact):
+            old,pin=recall.capture_page(db,self.agent,selected)
+            pin.pop("labels")
+        self.assertEqual(len(old["items"]),2)
+        self.assertEqual(len(agent_store.encode(old).encode()),recall._BUDGET-5)
+        with self.agent.store() as db:
+            fresh,fresh_pin=recall.capture_page(db,self.agent,selected)
+            self.assertTrue(fresh["truncated"])
+            self.assertEqual(len(fresh["items"]),1)
+            self.assertEqual(fresh["items"][0]["claimed_sender"],mail.CONTACT)
+            self.assertEqual(recall.restore_page(db,self.agent,selected,fresh_pin),fresh)
+            with patch.object(recall,"model_page",side_effect=AssertionError("Do not select a new receipt page.")):
+                restored=recall.restore_page(db,self.agent,selected,pin)
+            self.assertEqual(restored,old)
+            self.assertEqual(agent_store.digest(restored),agent_store.digest(old))
+        # A real source change, unlike derived presentation, invalidates both.
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE memories SET text=? WHERE id=?",("B"*target,key))
+        with self.agent.store() as db,self.assertRaises(ValueError):
+            recall.restore_page(db,self.agent,selected,pin)
+        self.agent.consume_observations([ident],retain=False)
+        with self.agent.store() as db,self.assertRaises(ValueError):
+            recall.restore_page(db,self.agent,selected,fresh_pin)
+
+    def test_saved_ranked_mail_receipt_keeps_exact_prior_view_and_new_labels(self):
+        from studio import agent_recall as recall,agent_store
+        self.seed_mail(second_message=False)
+        for i in range(7):
+            self.agent.remember(f"Spruce reference {i}.")
+        selector=dict(query="Spruce screened",cursor="",open=[])
+        sources=recall._sources
+        def old_sources(*args,**kwargs):
+            for key,source,at,order,fields,meta in sources(*args,**kwargs):
+                yield key,source,at,order,fields,{k:v for k,v in meta.items() if k!="claimed_sender"}
+        with self.agent.store() as db,patch.object(recall,"_sources",old_sources):
+            old,pin=recall.capture_page(db,self.agent,selector)
+            # Make the pre-presentation cursor exact, not a new ranked cursor.
+            if old.get("cursor"):
+                old["cursor"]="mem2_"+old["cursor"][5:]
+                pin["cursor"]=old["cursor"]
+            pin.pop("labels")
+        self.assertTrue(any(r["source"]=="personal_mail" for r in old["items"]))
+        self.assertTrue(old.get("cursor"))
+        with self.agent.store() as db:
+            fresh,fresh_pin=recall.capture_page(db,self.agent,selector)
+            self.assertTrue(any(r.get("claimed_sender")==mail.CONTACT for r in fresh["items"]))
+            self.assertEqual(recall.restore_page(db,self.agent,selector,fresh_pin),fresh)
+            restored=recall.restore_page(db,self.agent,selector,pin)
+            self.assertEqual(restored,old)
+            self.assertEqual(agent_store.digest(restored),agent_store.digest(old))
+            with self.assertRaises(ValueError):
+                recall.restore_page(db,self.agent,selector,dict(fresh_pin,labels=["unapproved"]))
+        ident=next(r["id"] for r in old["items"] if r["source"]=="personal_mail")
+        self.agent.consume_observations([ident],retain=False)
+        with self.agent.store() as db:
+            for saved in (pin,fresh_pin):
+                with self.assertRaises(ValueError):
+                    recall.restore_page(db,self.agent,selector,saved)
+
+    def test_completed_private_history_receipt_recovers_old_and_new_mail_presentations(self):
+        from contextlib import ExitStack
+        from studio import agent_recall as recall,agent_iterative,agent_local
+        self.seed_mail(second_message=False)
+        with self.agent.store() as db:
+            item,=attention.observations(db,self.agent,["personal_mail"])
+        selector=dict(query="",cursor="",open=[item["id"]])
+        capture=recall.capture_page
+        item_projection=attention._item
+        def old_projection(*args,**kwargs):
+            item=item_projection(*args,**kwargs)
+            item["body"].pop("claimed_sender",None)
+            return item
+        def old_capture(*args,**kwargs):
+            page,pin=capture(*args,**kwargs)
+            pin.pop("labels")
+            return page,pin
+        for prior in (True,False):
+            with self.subTest(prior=prior),ExitStack() as stack:
+                if prior:
+                    stack.enter_context(patch.object(attention,"_item",side_effect=old_projection))
+                    stack.enter_context(patch.object(recall,"capture_page",side_effect=old_capture))
+                model=stack.enter_context(patch.object(agent_models,"complete"))
+                goal=self.agent.goal("Recall the selected local mail source.",
+                    loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0))
+                model.return_value=(json.dumps(dict(action="reconsider",text=selector,next="keep")),(30,8))
+                self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+                model.return_value=(json.dumps(dict(action="answer",text="I found the source.",next="keep")),(30,8))
+                with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost checkpoint")),self.assertRaisesRegex(RuntimeError,"Lost checkpoint"):
+                    self.agent.run(goal=goal)
+                with self.agent.store() as db:
+                    request=agent_local.decision_key(self.agent.identity,goal,1)
+                    receipt=agent_inference.receipt(db,self.agent.actor,request)
+                    offer=json.loads(agent_iterative.policy(db,goal)["offer"])
+                self.assertEqual(receipt["state"],"completed")
+                self.assertEqual("labels" in offer["history_page"],not prior)
+                self.assertEqual(model.call_count,2)
+            with patch.object(agent_models,"complete",side_effect=AssertionError("No repeated model call.")) as model:
+                cold=Agent(self.slot)
+                result=cold.run(goal=goal)
+                self.assertEqual((result["state"],result["text"]),("completed",receipt["text"]))
+                model.assert_not_called()
+            with cold.store() as db:
+                self.assertEqual(agent_inference.receipt(db,cold.actor,request),receipt)
+
     def test_unknown_mail_sender_is_not_an_authorized_reply_target(self):
         self.mail.configure(recipients=[],reply_inbound=True,daily=2)
         self.live.now+=1

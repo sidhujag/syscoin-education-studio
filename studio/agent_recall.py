@@ -395,14 +395,17 @@ def exact_record(db,ident,agent=None,memo=None):
     return {k:v for k,v in raw.items() if k not in ("reply_allowed","reply_purpose")}
 
 
+# Additive derived labels are not source evidence. A page records which
+# presentation fields it originally used, independently of its source stamps.
+_PRESENTATION_LABELS=("direction","claimed_sender")
+
+
+def _presentation_fields(record):
+    return _PRESENTATION_LABELS if record.get("source")=="personal_mail" else _PRESENTATION_LABELS[:1]
+
+
 def _record_stamp(record):
-    # Pending is disposition, direction is a deterministic label of the
-    # existing observation source. Neither changes original source evidence.
-    derived={"pending","direction"}
-    if record.get("source")=="personal_mail":
-        # The current immutable screened source already owns its sender.
-        # Existing exact receipts can retain their earlier view stamp.
-        derived.add("claimed_sender")
+    derived={"pending",*_presentation_fields(record)}
     return agent_store.digest({k:v for k,v in record.items() if k not in derived})
 
 
@@ -455,28 +458,43 @@ def capture_page(db,agent,selector):
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
         [record["id"],_page_source_stamp(db,agent,record["id"])] for record in found["items"]],
         truncated=found["truncated"],cursor=found.get("cursor",""),
-        view=agent_store.digest([_record_stamp(row) for row in found["items"]]))
+        view=agent_store.digest([_record_stamp(row) for row in found["items"]]),
+        labels=sorted({key for row in found["items"] for key in _presentation_fields(row) if key in row}))
     return found,pin
 
 
 def restore_page(db,agent,selector,pin,*,legacy_offer=False):
     """Read the exact selected IDs. A legacy excerpt requires the caller's whole-offer proof."""
     selection(selector)
-    if (not isinstance(pin,dict) or set(pin) not in ({"binding","rows","truncated","cursor"},
-                                                        {"binding","rows","truncated","cursor","view"})
+    required={"binding","rows","truncated","cursor"}
+    if (not isinstance(pin,dict) or not required<=pin.keys() or pin.keys()-required-{"view","labels"}
             or pin["binding"]!=_history_binding(db,selector["query"],"")
             or type(pin["truncated"])is not bool or type(pin["cursor"])is not str
             or not isinstance(pin["rows"],list) or len(pin["rows"])>6):
         raise ValueError("Check the original local history selection.")
-    ids=[]
+    # Receipts before the presentation set had only the direction label.
+    # Do not add later derived metadata to an already chosen projection,
+    # even if all original sources still authorize it on a fresh page.
+    labels=pin.get("labels",["direction"])
+    if (not isinstance(labels,list) or any(type(k) is not str or k not in _PRESENTATION_LABELS for k in labels)
+            or labels!=sorted(set(labels))):
+        raise ValueError("Check the original local history presentation.")
+    records={}
     for item in pin["rows"]:
         if (not isinstance(item,list) or len(item)!=2 or not isinstance(item[0],str)
-                or item[0] in ids or _page_source_stamp(db,agent,item[0])!=item[1]):
+                or item[0] in records):
             raise ValueError("A selected local memory changed.")
-        ids.append(item[0])
+        record=exact_record(db,item[0],agent)
+        if not record or _record_stamp(record)!=item[1]:
+            raise ValueError("A selected local memory changed.")
+        records[item[0]]=record
+    ids=list(records)
     if selector["open"]:
-        current=model_page(db,agent,dict(query="",cursor="",open=ids)) if ids else dict(items=[])
-        by_id={item["id"]:item for item in current["items"]}
+        if [key for key in selector["open"] if key in records]!=ids:
+            raise ValueError("Check the original local history selection.")
+        # Exact receipt restoration does not perform a new bounded selection.
+        # Apply the original presentation fields before the final byte bound.
+        by_id=records
     else:
         # This is receipt recovery, not a new ranked search. An unchanged
         # full source needs no current query match, and its original order
@@ -497,7 +515,11 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
             by_id[key]=record
     if set(by_id)!=set(ids):
         raise ValueError("A selected local memory changed.")
-    result=dict(items=[by_id[key] for key in ids],truncated=pin["truncated"])
+    def presented(record):
+        return {k:v for k,v in record.items() if k not in _presentation_fields(record) or k in labels}
+    result=dict(items=[presented(by_id[key]) for key in ids],truncated=pin["truncated"])
+    if "labels" in pin and sorted({k for row in result["items"] for k in _presentation_fields(row) if k in row})!=labels:
+        raise ValueError("A selected local history presentation changed.")
     if pin["cursor"]:
         _before(pin["binding"],pin["cursor"],legacy=True)
         result["cursor"]=pin["cursor"]

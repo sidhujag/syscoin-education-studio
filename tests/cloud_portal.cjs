@@ -15487,7 +15487,8 @@ async function inspectionScrollFixture(t,width,height){
  const before=await position();assert.ok(before.focus&&before.top>=before.clipTop-1&&before.bottom<=before.clipBottom+1,JSON.stringify(before));
  return {...page,pane,refresh,status,report,position};
 }
-for(const [width,height] of [[320,340],[1180,280]])for(const mode of ["out of view","partly clipped"])test("Member inspection · deliberate "+mode+" scroll while refresh pending stays in place at "+width+"x"+height,async t=>{
+// Keep the desktop out-of-view case short enough to establish the strict geometry precondition.
+for(const [width,height,mode] of [[320,340,"out of view"],[320,340,"partly clipped"],[1180,260,"out of view"],[1180,280,"partly clipped"]])test("Member inspection · deliberate "+mode+" scroll while refresh pending stays in place at "+width+"x"+height,async t=>{
  const {p,pane,refresh,status,report,handlers,posts,position}=await inspectionScrollFixture(t,width,height);
  const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
  await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));

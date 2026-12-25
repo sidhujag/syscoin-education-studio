@@ -259,7 +259,9 @@ def _dispatch(factory, a):
         return agent.synthesize(a.name, json.loads(_read(a.examples)), objective=a.objective,
                                 request_id=a.request_id)
     if command == "author":
-        return agent.author(json.loads(_read(a.proposal)), objective=a.objective, request_id=a.request_id)
+        from .client_json import unique
+        proposal = json.loads(_read(a.proposal), object_pairs_hook=unique)
+        return agent.author(proposal, objective=a.objective, request_id=a.request_id)
     if command == "rollback-tool":
         return {"id": a.id, "active_version": agent.rollback_tool(a.id, a.version, reason=a.reason)}
     if command in ("replan", "provide", "retry"):

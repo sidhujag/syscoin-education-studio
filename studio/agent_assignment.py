@@ -110,7 +110,7 @@ def hold(db,agent,run,reason,*,expired=None):
     return _hold(db,agent.actor,run and run.get("work_offer"),reason,expired=expired)
 
 
-def _hold(db,actor,offer,reason,*,expired=None):
+def _hold(db,actor,offer,reason,*,expired=None,settled=False):
     goal=_goal(db,offer)
     if not goal or not _bound(db,offer,goal) or _counts(db,actor,goal)[1]:
         return
@@ -120,8 +120,8 @@ def _hold(db,actor,offer,reason,*,expired=None):
             and db.execute("SELECT 1 FROM agent_studio_turn WHERE goal=? AND state='unknown'",(goal,)).fetchone()):
         return
     return bool(db.execute("""UPDATE goals SET state='held',reason=?,lease='',deadline=0
-                  WHERE id=? AND state=? AND (lease='' OR deadline<=?)""",
-                  (reason,goal,agent_iterative.READY,expired)).rowcount)
+                  WHERE id=? AND (state=? OR (? AND state='unknown')) AND (lease='' OR deadline<=?)""",
+                  (reason,goal,agent_iterative.READY,settled,expired)).rowcount)
 
 
 def hold_retired(db,agent,operation,run):
@@ -176,15 +176,18 @@ def recover_settled(db,actor,usage_ref):
         CROSS JOIN goal_operations o ON o.goal=g.id
         CROSS JOIN agent_goal_loops l ON l.goal=g.id
         CROSS JOIN person p ON p.actor=s.actor
-        WHERE s.actor=? AND s.usage_ref=? AND g.state='loop_ready'
+        WHERE s.actor=? AND s.usage_ref=? AND g.state IN ('loop_ready','unknown')
         AND (g.lease='' OR g.deadline<=?) AND o.operation GLOB 'task-work-*'
         AND json_type(l.config,'$.assignment')='object'
         AND json_extract(l.config,'$.identity')=p.identity""",(actor,usage_ref,cutoff)).fetchone()
     if row:
-        _retire_rows(db,actor,(row,),cutoff)
+        # Revoking the standing approval during dispatch may have marked
+        # this exact goal unknown. Only receipt settlement, with the same
+        # unresolved model and Studio guards, can replace that status.
+        _retire_rows(db,actor,(row,),cutoff,settled=True)
 
 
-def _retire_rows(db,actor,rows,cutoff):
+def _retire_rows(db,actor,rows,cutoff,*,settled=False):
     if not rows:
         return
     active=db.execute("SELECT run FROM peer_initiative WHERE state='active'").fetchone()
@@ -197,7 +200,7 @@ def _retire_rows(db,actor,rows,cutoff):
                AND json_extract(run,'$.work_offer.operation')=?""",(row["operation"],)))
         reason=("The initiative approval was stopped." if stopped else "The original assigned work is no longer active.")
         _hold(db,actor,dict(operation=row["operation"],config=json.loads(row["config"])),
-              reason,expired=cutoff)
+              reason,expired=cutoff,settled=settled)
 
 
 def _terminal(db,agent,offer,goal):

@@ -58,7 +58,7 @@ class ReceiptCases:
             self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?", (goal,)).fetchone()),
                              (agent_iterative.READY,lease))
 
-    def inflight_settlement(self, *, stop=True, failed=False):
+    def inflight_settlement(self, *, stop=True, failed=False, disable=False, unresolved=False):
         f=self.f
         f.prepare(); goal=f.start()
         cold=f.w.reopen(0)
@@ -75,8 +75,16 @@ class ReceiptCases:
                 request.append(key)
             if stop:
                 self.assertEqual(f.status(stop=True)["work"]["state"],"unknown")
-            cold.resume(recover=True)
-            self.ready(cold,goal,"")
+            if disable:
+                self.assertFalse(cold.continuation(False)["enabled"])
+                with cold.store() as db:
+                    self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),
+                                     ("unknown",""))
+            else:
+                cold.resume(recover=True)
+                self.ready(cold,goal,"")
+            if unresolved:
+                raise TimeoutError("Original provider receipt remains unconfirmed.")
             if failed:
                 return "invalid structured response",(93,17)
             return json.dumps(dict(action="answer",text=response,next="keep",delivery="retain")),(93,17)
@@ -86,12 +94,12 @@ class ReceiptCases:
             result=original(*args,**kwargs)
             if kwargs.get("goal")!=goal:
                 return result
-            self.assertEqual(result["state"],"failed" if failed else "interrupted")
+            self.assertEqual(result["state"],"unknown" if unresolved else "failed" if failed else "interrupted")
             with cold.store() as db:
                 self.assertEqual(db.execute("SELECT lease FROM goals WHERE id=?",(goal,)).fetchone()[0],"")
                 receipt=ai.receipt(db,cold.actor,request[0])
-                self.assertEqual(receipt["state"],"failed" if failed else "completed")
-                if not failed:
+                self.assertEqual(receipt["state"],"unknown" if unresolved else "failed" if failed else "completed")
+                if not failed and not unresolved:
                     self.assertEqual(receipt["text"],response)
             raise RuntimeError("Lost process after the original receipt settled.")
         with patch.object(agent_local,"run",lost), self.assertRaisesRegex(RuntimeError,"after the original receipt settled"):
@@ -108,6 +116,21 @@ class ReceiptCases:
     def test_inflight_failed_receipt_retires_its_stopped_assignment(self):
         cold,goal,request=self.inflight_settlement(failed=True)
         self.f.held_assignment(goal,"The initiative approval was stopped.")
+        self.assertEqual(self.f.wake(),"idle")
+        self.assertEqual(self.f.model.call_count,3)
+
+    def test_revoked_stopped_assignment_no_longer_reports_known_receipt_as_unknown(self):
+        cold,goal,request=self.inflight_settlement(disable=True)
+        self.f.held_assignment(goal,"The initiative approval was stopped.")
+        self.assertEqual(self.f.wake(),"idle")
+        self.assertEqual(self.f.model.call_count,3)
+
+    def test_revoked_stopped_assignment_preserves_truly_unknown_receipt(self):
+        cold,goal,request=self.inflight_settlement(disable=True,unresolved=True)
+        with cold.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("unknown",""))
+            self.assertEqual(ai.receipt(db,cold.actor,request)["state"],"unknown")
         self.assertEqual(self.f.wake(),"idle")
         self.assertEqual(self.f.model.call_count,3)
 

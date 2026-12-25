@@ -2400,6 +2400,57 @@ test("Sign-in waits for the account choice, sends the nonce to GIS, handles deni
   assert.deepEqual(posts.slice(4),[{op:"logout",body:{}},{op:"nonce",body:{}}]);
 });
 
+for(const [width,height] of [[320,340],[568,300],[1180,340]])for(const [scale,forced,scheme] of [[1,"none","dark"],[2,"none","dark"],[1,"active","light"],[2,"active","light"],[1,"active","dark"],[2,"active","dark"]])test("Pass52 passive Team view · native selected state "+width+"x"+height+" text "+scale+" "+forced+" "+scheme,async t=>{
+ const {p,open,reads,posts}=await portal(t,{role:"viewer",width});
+ await p.setViewportSize({width,height});await p.emulateMedia({forcedColors:forced,colorScheme:scheme,reducedMotion:"reduce"});
+ await pauseBeforeOpen(p,3);await open();
+ const mode=p.locator(".roster-mode"),selected=p.locator("#team-hierarchy"),alternate=p.locator("#team-people"),search=p.locator("#find");
+ await mode.waitFor();
+ assert.equal(await selected.getAttribute("aria-pressed"),"true");
+ assert.equal(await alternate.getAttribute("aria-pressed"),"false");assert.ok(await p.isVisible("#team-map")&&await p.isHidden("#people"));
+ if(scale===2)await p.locator(".roster-toolbar").evaluate(el=>{
+  const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ await mode.scrollIntoViewIfNeeded();await p.waitForTimeout(200);
+ const measure=button=>button.evaluate(e=>{
+  const b=n=>{const r=n.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}};
+  const r=b(e),m=b(e.closest(".roster-mode")),style=getComputedStyle(e);
+  const range=document.createRange();range.selectNodeContents(e);
+  const g=range.getBoundingClientRect();
+  return {label:e.textContent,pressed:e.getAttribute("aria-pressed"),r,m,range:{left:g.left,right:g.right,top:g.top,bottom:g.bottom},style:{
+   fg:style.color,bg:style.backgroundColor,border:style.borderTopColor,borderWidth:style.borderTopWidth,borderStyle:style.borderTopStyle,
+   textDecoration:style.textDecorationLine,textDecorationColor:style.textDecorationColor,textDecorationThickness:style.textDecorationThickness,textUnderlineOffset:style.textUnderlineOffset,fontWeight:style.fontWeight,outline:style.outline,outlineOffset:style.outlineOffset,
+   before:getComputedStyle(e,":before").content,after:getComputedStyle(e,":after").content},
+   active:document.activeElement===e,focusVisible:e.matches(":focus-visible"),hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),
+   root:document.documentElement.scrollWidth,viewport:innerWidth,toolbarOverflow:e.closest(".roster-toolbar").scrollWidth-e.closest(".roster-toolbar").clientWidth};
+ });
+ const initial=[await measure(selected),await measure(alternate)];
+ await search.focus();
+ await p.keyboard.press("Tab");
+ const focusedSelected=await measure(selected);assert.ok(focusedSelected.active&&focusedSelected.focusVisible&&focusedSelected.hit,JSON.stringify(focusedSelected));
+ await p.keyboard.press("Tab");
+ const focusedAlternate=await measure(alternate);assert.ok(focusedAlternate.active&&focusedAlternate.focusVisible&&focusedAlternate.hit,JSON.stringify(focusedAlternate));
+ if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"team-mode-"+width+"x"+height+"-text"+scale+"-"+forced+"-"+scheme+".png")});
+ await p.keyboard.press("Shift+Tab");assert.ok(await selected.evaluate(e=>document.activeElement===e&&e.matches(":focus-visible")));
+ assert.equal(await selected.getAttribute("aria-pressed"),"true");assert.equal(await alternate.getAttribute("aria-pressed"),"false");
+ assert.ok(await p.isVisible("#team-map")&&await p.isHidden("#people"));
+ assert.deepEqual(posts,[]);assert.deepEqual(reads,["session","snapshot"]);
+ if(process.env.STUDIO_PASS52_GEOMETRY)console.log("PASS52-MODE "+JSON.stringify({width,height,scale,forced,scheme,initial,focusedSelected,focusedAlternate,reads}));
+ assert.ok([initial[0],initial[1],focusedSelected,focusedAlternate].every(v=>v.root===v.viewport&&v.toolbarOverflow===0&&v.hit&&v.r.left>=0&&v.r.right<=width&&v.r.top>=0&&v.r.bottom<=height&&v.range.left>=v.r.left&&v.range.right<=v.r.right&&v.range.top>=v.r.top&&v.range.bottom<=v.r.bottom));
+ assert.deepEqual(focusedSelected.r,initial[0].r);assert.deepEqual(focusedAlternate.r,initial[1].r);
+ const expected=forced==="active"?"underline":"none";
+ assert.equal(initial[0].style.textDecoration,expected,"Selected mode remains visually distinguishable in system colors");
+ assert.equal(initial[1].style.textDecoration,"none");
+ assert.equal(focusedSelected.style.textDecoration,expected);assert.equal(focusedAlternate.style.textDecoration,"none");
+ if(forced==="active"){
+  assert.equal(initial[0].style.textDecorationThickness,"2px");
+  assert.equal(initial[0].style.textDecorationColor,scheme==="light"?"rgb(0, 0, 0)":"rgb(255, 255, 255)");
+  assert.equal(focusedSelected.style.textDecorationColor,initial[0].style.textDecorationColor);
+ }
+ assert.match(focusedSelected.style.outline,/solid 2px$/);assert.match(focusedAlternate.style.outline,/solid 2px$/);
+});
+
 for(const width of [320,1180])test("Workspace statistics · unchanged overview keeps passive status DOM at "+width,async t=>{
   const {p,open,handlers,posts,reads}=await portal(t,{width});
   const snapshot=handlers.snapshot,roster=snapshot().members;
@@ -16520,6 +16571,52 @@ async function channelFixture(t,width,live=false){
   }
   return {...setup,state,enter};
 }
+
+for(const width of [320,1180])for(const legacy of [false,true])test("Pass50 passive thread and post faces retain complete fictional graphemes at "+width+" legacy="+legacy,async t=>{
+  const cases=[
+    ["Sam","SA","S"],["Ari Ray","AR","AR"],["lowercase reader","LR","lr"],
+    ["E\u0301lodie Martin","E\u0301M","E\u0301M"],["किरण शर्मा","किश","किश"],
+    ["กำแพง ใจดี","กำใ","กำใ"],["👩🏽‍🔬 Lab","👩🏽‍🔬L","👩🏽‍🔬L"],["🇨🇦 Reader","🇨🇦R","🇨🇦R"],
+    ["李小龍","李小","李"],["ß Example","SS","ßE"],["👩🏽‍🔬","👩🏽‍🔬","👩🏽‍🔬"]
+  ];
+  const {p,enter,state,handlers,posts}=await channelFixture(t,width);
+  if(legacy){
+    await p.addInitScript(()=>{Intl.Segmenter=undefined;});
+    const previous=[["SA","S"],["AR","AR"],["LR","lr"],["EM","EM"],["कश","कश"],["กใ","กใ"],["👩L","👩L"],["🇨R","🇨R"],["李小","李"],["SS","ßE"],["👩🏽","👩"]];
+    cases.forEach((row,i)=>{[row[1],row[2]]=previous[i];});
+  }
+  const people=cases.map(([name],i)=>({id:"human-"+(i+1).toString(16).padStart(32,"0"),name}));
+  state.group.people=people;
+  state.roots.splice(0,state.roots.length,...people.map((person,i)=>({id:100+2*i,member_id:person.id,body:"Fictional educational reading "+i,created_at:now-100+i})));
+  state.replies.splice(0,state.replies.length,...people.map((person,i)=>({id:101+2*i,member_id:person.id,body:"Fictional reply label "+i,created_at:now-90+i,reply_to:100+2*i})));
+  const read=handlers.conversation;
+  handlers.conversation=(...args)=>({...read(...args),names:Object.fromEntries(people.map(person=>[person.id,person.name]))});
+  await enter();
+  assert.equal(await p.evaluate(()=>typeof Intl.Segmenter==="undefined"),legacy);
+  const found=[];
+  for(const [i,[name,postExpected,threadExpected]] of cases.entries()){
+    const article=p.locator("#messages [data-message='"+(100+2*i)+"']");
+    const post=article.locator(".post-face"),thread=article.locator(".thread-face");
+    await article.scrollIntoViewIfNeeded();
+    const postFace=await post.evaluate(el=>({label:el.dataset.initials,author:el.dataset.author,content:JSON.parse(getComputedStyle(el,"::before").content),hidden:el.getAttribute("aria-hidden")}));
+    const threadFace=await thread.evaluate(el=>{
+      const box=el.getBoundingClientRect(),range=new Range();range.selectNodeContents(el);
+      const parts=[...range.getClientRects()].filter(r=>r.width&&r.height);
+      return {label:el.textContent,author:el.dataset.author,title:el.title,
+        within:parts.length>0&&parts.every(r=>r.left>=box.left-.5&&r.right<=box.right+.5&&r.top>=box.top-.5&&r.bottom<=box.bottom+.5&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))};
+    });
+    assert.equal(await article.locator(".message-head strong").textContent(),name);
+    assert.equal(postFace.author,people[i].id);assert.equal(threadFace.author,people[i].id);
+    assert.equal(threadFace.title,name);assert.equal(postFace.hidden,"true");
+    found.push({name,postExpected,threadExpected,postFace,threadFace});
+  }
+  console.log("PASS50 thread faces "+JSON.stringify(found));
+  assert.deepEqual(found.map(x=>x.postFace.label),cases.map(x=>x[1]));
+  assert.deepEqual(found.map(x=>x.postFace.content),cases.map(x=>x[1]));
+  assert.deepEqual(found.map(x=>x.threadFace.label),cases.map(x=>x[2]));
+  assert.ok(found.every(x=>x.threadFace.within),JSON.stringify(found));
+  assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,1180])test("Channel threads · fold replies, keep a channel draft and send in a new thread at "+width,async t=>{
   const {p,enter,posts}=await channelFixture(t,width);

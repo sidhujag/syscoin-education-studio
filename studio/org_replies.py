@@ -344,13 +344,17 @@ def _linked_answer(db,now,event,member,answer):
     db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,origin["member_id"]))
 
 
-def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,events=None):
+def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,incoming_groups=False,events=None):
     """Use the same visible receipts for scheduling, pagination and delivery."""
     if not _installed(db):
         return []
     # An event cursor excludes older routes before their ancestry and holds
     # are resolved. Ordinary pending reads still include all open work.
     cursor=" AND r.event>:after" if after is not None else ""
+    # Delivery only consumes unanswered room requests for this recipient.
+    # Seek the existing (member,event) open-queue index before lineage checks.
+    if incoming_groups:
+        cursor += " AND r.answer IS NULL AND r.member=:actor AND r.room IS NOT NULL"
     if events is not None:
         cursor+=" AND r.event IN (SELECT value FROM json_each(:events))"
     rows=db.execute(f"""SELECT r.*,m.id AS actor,e.member_id AS sender,e.created_at AS asked_at,

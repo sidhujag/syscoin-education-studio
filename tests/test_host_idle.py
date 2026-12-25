@@ -153,23 +153,52 @@ class Idle(TestCase):
         with self.assertRaises(ValueError):
             self.h.result(ref)
 
-    def test_old_server_and_downgrade(self):
+    def test_malformed_signed_offer_never_pulls_and_next_valid_offer_recovers(self):
         offer = org_peer_hosts._offer
-        def old(*args):
+
+        def malformed(*args):
             result = offer(*args)
-            result.pop("probe")
+            self.assertEqual(set(result), {"host", "expires", "probe"})
+            self.assertIs(result["probe"], True)
+            change(result)
             return result
-        with patch.object(org_peer_hosts, "_offer", old):
-            self.warm()
-            self.warm()
+
+        corrupt = {
+            "missing probe": lambda r: r.pop("probe"),
+            "false probe": lambda r: r.update(probe=False),
+            "numeric probe": lambda r: r.update(probe=1),
+            "extra field": lambda r: r.update(extra=True),
+            "invalid host": lambda r: r.update(host=""),
+            "invalid expiry": lambda r: r.update(expires=True),
+        }
+        # Even the first offer cannot pull until its signed receipt is exact.
+        change = corrupt["missing probe"]
+        self.frames()
+        with patch.object(org_peer_hosts, "_offer", malformed):
+            self.assertEqual(self.h.sweep(), "check host")
+        self.assertEqual(self.actions(), ["host_offer"])
         self.warm()
-        def unsupported(packet):
+        for mode, change in corrupt.items():
+            with self.subTest(mode=mode):
+                ref = self.h.request(op=mode.replace(" ", "-"), method="capacity", args={})
+                self.frames()
+                with patch.object(org_peer_hosts, "_offer", malformed):
+                    self.assertEqual(self.h.sweep(), "check host")
+                self.assertEqual(self.actions(), ["host_idle", "host_offer"])
+                self.assertEqual(self.h.result(ref)["state"], "queued")
+                with self.h.provider.store() as db:
+                    self.assertIsNone(db.execute("SELECT 1 FROM operator_host").fetchone())
+                self.assertEqual(self.h.sweep(), "completed")
+                self.assertEqual(self.actions(), ["host_offer", "host_pull", "host_check", "host_finish"])
+                self.assertEqual(self.h.result(ref)["state"], "succeeded")
+
+    def test_idle_read_failure_renews_on_next_sweep(self):
+        self.warm()
+        def unavailable(packet):
             self.assertEqual(packet["data"]["action"], "host_idle")
             raise OSError
-        self.assertEqual(self.h.sweep(send=unsupported), "check host")
-        with patch.object(org_peer_hosts, "_offer", old):
-            self.warm()
-            self.warm()
+        self.assertEqual(self.h.sweep(send=unavailable), "check host")
+        self.warm()
 
     def test_lost_finish_receipt_precedes_idle_even_with_an_empty_remote_queue(self):
         self.warm()

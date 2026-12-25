@@ -435,6 +435,14 @@ def _join(db,room,actor):
     db.execute("INSERT INTO org_chat_members VALUES(?,?,?,?)",(room,actor,boundary,boundary))
 
 
+def _post_observation(db,now,applicant,result):
+    # Only the post operation returns exactly an event_id. Its durable
+    # receipt still contains just the ID; the signed view is freshly derived.
+    if isinstance(result,dict) and set(result)=={"event_id"}:
+        from . import org_agent_history
+        return org_agent_history.own_post(db,now,applicant,result["event_id"],"group")
+
+
 def exchange(db, now, applicant, data):
     if applicant["sponsor"] or store.member(db,applicant["member"])["reading_project"] is not None:
         raise store.Conflict(_CHANGED)
@@ -449,7 +457,11 @@ def exchange(db, now, applicant, data):
         saved=db.execute("""SELECT result FROM org_arrival_receipts WHERE applicant=?
             AND action='chat' AND operation=?""",(applicant["id"],identifier(data["operation"]))).fetchone()
         import json
-        return dict(receipt=json.loads(saved[0]) if saved else None)
+        result=json.loads(saved[0]) if saved else None
+        answer=dict(receipt=result)
+        if observation:=_post_observation(db,now,applicant,result):
+            answer["observation"]=observation
+        return answer
     key=None
     if action not in _READS:
         key=(applicant["id"],"chat",identifier(data.get("operation")))
@@ -460,7 +472,10 @@ def exchange(db, now, applicant, data):
             if old[0]!=checksum:
                 raise store.Conflict("This channel operation has different contents.")
             import json
-            return json.loads(old[1])
+            result=json.loads(old[1])
+            if action=="post" and (observation:=_post_observation(db,now,applicant,result)):
+                result=dict(result,observation=observation)
+            return result
     from . import org_shared_work
     communication=org_shared_work.access(db)["explicit"] and action in ("get","list","post","contacts","preference")
     scope=org_peer_access.Scope(db,now,applicant["member"],read_only=communication)
@@ -468,4 +483,6 @@ def exchange(db, now, applicant, data):
         return _read(db,now,applicant,scope,data)
     result=_mutation(db,now,applicant,scope,data)
     db.execute("INSERT INTO org_arrival_receipts VALUES(?,?,?,?,?)",(*key,checksum,encode(result)))
+    if action=="post" and (observation:=_post_observation(db,now,applicant,result)):
+        return dict(result,observation=observation)
     return result

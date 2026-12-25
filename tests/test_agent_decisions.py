@@ -864,6 +864,42 @@ class AutomaticHandoffs(TestCase):
     def test_regular_summary_does_not_override_a_new_named_hold(self):
         self._summary_hold(selected=False)
 
+    def test_unstructured_initial_handoff_does_not_override_a_new_named_hold(self):
+        f=self.fixture(Decisions)
+        agent=f.a
+        agent.prefer("local:extractive")
+        goal=agent.goal(OBJECTIVE,text=LOG)
+        original=decisions.agent_local.run
+        held=[]
+        def overlap(*args,**kwargs):
+            with agent.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT state,step,lease,deadline FROM goals WHERE id=?",
+                                                  (goal,)).fetchone()),("routing",0,"",0))
+            held.append(original(self.cold(agent),goal=goal,route="llama:not-granted",effort="",steps=1))
+            self.assertEqual(held[-1]["state"],"held")
+            return original(*args,**kwargs)
+        with patch.object(decisions.agent_local,"run",side_effect=overlap), \
+                patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            self.assertEqual(self.cold(agent).run(decide=True)["state"],"held")
+            model.assert_not_called()
+        with agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,reason,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("held",held[0]["reason"],"",0))
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+        self.assertEqual(self.cold(agent).run(decide=True)["state"],"idle")
+        with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            result=self.cold(agent).run(goal=goal,route="local:extractive")
+            self.assertEqual(result["state"],"completed")
+            self.assertEqual(self.cold(agent).run(goal=goal,decide=True),result)
+            model.assert_called_once()
+        # An actual fresh routing handoff is still eligible before its lease.
+        other=agent.goal("Which item failed?",text=LOG)
+        with patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
+            result=self.cold(agent).run(decide=True)
+            self.assertEqual((result["state"],result["goal"]),("completed",other))
+            model.assert_called_once()
+
+
     def test_automatic_decision_chain_preserves_a_disconnected_worker_hold(self):
         from tests.test_agent_discovery import Methods
         f=self.fixture(Methods)

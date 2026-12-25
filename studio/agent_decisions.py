@@ -308,6 +308,15 @@ class _Ordinary:
     route: str = ""
     effort: str = ""
     ready_only: bool = False
+    routing_step: int | None = None
+
+    def current(self, db, row):
+        if self.routing_step is not None and row["deadline"]<=agent_local.now():
+            # This automatic unstructured choice wrote its own routing
+            # marker before releasing discovery. Never replace a newer hold
+            # or carry that selected route into another unclaimed step.
+            return row["state"]=="routing" and row["step"]==self.routing_step
+        return _still_ready(db,row)
 
 
 def _still_ready(db, row):
@@ -326,7 +335,7 @@ def run(agent, *, goal, route, effort, steps):
     first = _decide(agent, goal, route, effort, None, True, scheduled=True)
     if isinstance(first, _Ordinary):
         return agent_local.run(agent, goal=first.goal, route=first.route, effort=first.effort, steps=steps,
-                               selection=_still_ready if first.ready_only else None)
+                               selection=first.current if first.ready_only else None)
     if first["state"] != "ready" or steps in (None, 1):
         return first
     # The first-step override is spent. Check the current objective preference
@@ -444,7 +453,8 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             # The ordinary driver reserves separately. Fence the handoff
             # before a pause or restart can replace this local selection.
             agent_local.routing(db, goal)
-            return _Ordinary(goal, route, effort)
+            return _Ordinary(goal,route,effort,ready_only=automatic,
+                             routing_step=row["step"] if automatic else None)
         if not db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone():
             return unavailable("A restored goal can continue locally. Use a new goal for a new decision.")
         if restricted:

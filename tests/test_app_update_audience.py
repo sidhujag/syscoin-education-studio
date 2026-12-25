@@ -181,3 +181,63 @@ class UpdateAudience(TestCase):
         self.assertEqual(self.projected, {self.actor: [first, next_item], self.human: [first, next_item]})
         self.f.discovery.assert_not_called()
         self.f.transport.assert_not_called()
+
+    def test_sparse_update_seeks_one_room_without_materializing_all_current_stays(self):
+        first = self.publish(self.f.dest, "audience-sparse-first")
+        baseline = self.read()
+        small = self.work.copy()
+        self.assertTrue(all(self.ids(page) == [first] for page in baseline))
+        # A long-lived workspace can have many still-joined, quiet rooms.
+        # Seed valid current channel/membership rows using the same placed
+        # actor, owner and verified participant; no extra post or app permission.
+        with self.f.p.db() as db:
+            start = db.execute("SELECT max(id) FROM org_chat_groups").fetchone()[0]
+            floor = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            rooms = range(start+1, start+12001)
+            db.executemany("""INSERT INTO org_chat_groups(id,title,creator,created_at,revision)
+                VALUES(?,?,'owner',?,2)""", ((room, f"Quiet channel {room}", self.f.p.now) for room in rooms))
+            db.executemany("""INSERT INTO org_chat_members(group_id,member_id,joined_after,seen)
+                VALUES(?,?,?,?)""", ((room, actor, floor, floor) for room in rooms
+                                     for actor in ("coordinator", self.actor)))
+            db.executemany("INSERT INTO org_people_channels VALUES(?,?,?)",
+                           ((room, self.human, floor) for room in rooms))
+
+        def bounded():
+            self.assertEqual(self.read(), baseline)
+            self.assertEqual(self.projected, {self.actor: [first], self.human: [first]})
+            for actor in (self.actor, self.human):
+                # Count real SQLite work, allowing small planner overhead,
+                # not the linear cost of rebuilding the membership directory.
+                self.assertLess(self.work[actor][0], small[actor][0]+100)
+
+        bounded()
+        with self.f.p.db() as db:
+            db.execute("ANALYZE")
+        bounded()
+        with self.f.p.db() as db:
+            db.execute("DROP INDEX org_my_groups")
+            db.execute("DROP INDEX org_people_access")
+        bounded()
+
+        # A restored, noncanonical thread label must never gain authority
+        # simply because its suffix casts to a currently joined room ID.
+        # Existing publication writers do not produce these aliases.
+        after = baseline[0]["after"]
+        with self.f.p.db() as db:
+            card = dict(db.execute("SELECT * FROM org_app_cards WHERE event=?", (first,)).fetchone())
+            event = dict(db.execute("SELECT * FROM org_events WHERE id=?", (first,)).fetchone())
+            event_fields = [key for key in event if key != "id"]
+            card_fields = [key for key in card if key != "event"]
+            room = self.f.room.room
+            for i, alias in enumerate((f"group:0{room}", f"group:{room}tail", f"GROUP:{room}", f"group:{room}.0"), 1):
+                copied = db.execute(f"INSERT INTO org_events({','.join(event_fields)}) VALUES({','.join('?' for _ in event_fields)})",
+                                    tuple(event[key] for key in event_fields)).lastrowid
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)", (copied, alias))
+                altered = dict(card, thread=alias, seq=after+i)
+                db.execute(f"INSERT INTO org_app_cards(event,{','.join(card_fields)}) VALUES(?,{','.join('?' for _ in card_fields)})",
+                           (copied, *(altered[key] for key in card_fields)))
+        for page in self.read(after):
+            self.assertEqual(page, dict(items=[], after=after, more=False))
+        self.assertEqual(self.projected, {self.actor: [], self.human: []})
+        self.f.discovery.assert_not_called()
+        self.f.transport.assert_not_called()

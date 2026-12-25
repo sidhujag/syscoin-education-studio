@@ -477,17 +477,21 @@ def _page(view, data):
         apps = view.hub.subscriptions(db, view.now, view.actor)
         destination_filter, destination_args = "", ()
         if apps and view.actor != "owner":
-            # Keep the app/sequence seek driving the poll. Unary + leaves the
-            # thread text unchanged but prevents SQLite choosing its index
-            # instead. Check destinations lazily before the original per-card
-            # join cutoff, author, ancestry, hold and permission checks.
+            # Seek each post-floor candidate's exact current destination,
+            # never all of the viewer's unrelated channel memberships. Keep
+            # the app/sequence index driving the poll (unary + is a no-op on
+            # thread text). The original per-card authority checks remain.
             if view.agent:
-                destination_filter = """ AND +c.thread IN (SELECT ? UNION ALL
-                    SELECT 'group:'||group_id FROM org_chat_members WHERE member_id=?)"""
+                destination_filter = """ AND (+c.thread=? OR EXISTS (
+                    SELECT 1 FROM org_chat_members m WHERE m.group_id=CAST(substr(c.thread,7) AS INTEGER)
+                    AND m.member_id=? AND c.thread='group:'||m.group_id))"""
                 destination_args = ("owner:" + view.actor, view.actor)
             elif org_people._installed(db):
-                destination_filter = """ AND +c.thread IN
-                    (SELECT 'group:'||group_id FROM org_people_channels WHERE person=?)"""
+                # LIMIT 1 keeps the membership lookup correlated before a
+                # newer SQLite planner can flatten it into the log join.
+                destination_filter = """ AND EXISTS (
+                    SELECT 1 FROM org_people_channels m WHERE m.group_id=CAST(substr(c.thread,7) AS INTEGER)
+                    AND m.person=? AND c.thread='group:'||m.group_id LIMIT 1)"""
                 destination_args = (view.actor,)
             else:
                 destination_filter = " AND 0"

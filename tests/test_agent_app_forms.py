@@ -116,7 +116,16 @@ class Following(TestCase):
                                 "definitions": {"id": {"type": "integer"}}, "required": required,
                                 "additionalProperties": False})
 
-    def _guided_reference(self, schema):
+    def test_guided_draft3_any_field_uses_service_contract(self):
+        schema = {"$schema": "http://json-schema.org/draft-03/schema#", "type": "object",
+                  "properties": {"sku": {"$ref": "#/definitions/id", "type": "string"},
+                                 "opaque": {"type": "any", "enum": ["ready"]}},
+                  "definitions": {"id": {"type": "integer"}}, "required": True,
+                  "additionalProperties": False}
+        self._guided_reference(schema, {"sku": 735, "opaque": "ready"})
+
+    def _guided_reference(self, schema, args=None):
+        args = {"sku": 735} if args is None else args
         self.f.discovery.return_value = [dict(_TOOL, inputSchema=schema)]
         # Verify the real service-side contract before the mock dispatch.
         def invoke(server, name, version, args, *, before_call):
@@ -125,11 +134,11 @@ class Following(TestCase):
 
         self.f.transport.side_effect = invoke
         self.begin(2)
-        self.steps[0] = ("call", '{"sku":735}')
+        self.steps[0] = ("call", json.dumps(args))
         self.assertEqual(self.wake(), "ready")
         self.assertEqual(self.wake(), "completed")
         call, = self.f.calls
-        self.assertEqual(call[-1], {"sku": 735})
+        self.assertEqual(call[-1], args)
 
     def test_reference_siblings_match_the_service_contract_by_draft(self):
         from studio.agent_app_tools import arguments
@@ -191,6 +200,33 @@ class Following(TestCase):
                         arguments(json.dumps(args), other)
                     with self.assertRaises(app_mcp.Rejected):
                         app_mcp._validate(dict(inputSchema=other), args)
+
+    def test_draft3_any_field_does_not_override_other_constraints(self):
+        from studio.agent_app_tools import arguments
+        schema = {"$schema": "http://json-schema.org/draft-03/schema#", "type": "object",
+                  "properties": {"opaque": {"type": "any"}, "count": {"type": "integer"}},
+                  "required": False, "additionalProperties": False}
+        for value in (None, True, 735, "ready", [], {"key": "value"}):
+            args = {"opaque": value, "count": 2}
+            with self.subTest(value=value):
+                app_mcp._validate(dict(inputSchema=schema), args)
+                self.assertEqual(arguments(json.dumps(args), schema), args)
+        for bad in ('{"opaque":"ready","count":"two"}', '{"opaque":true,"unknown":1}'):
+            with self.assertRaises(ValueError):
+                arguments(bad, schema)
+        contract = dict(schema, properties={"opaque": {"type": "any", "enum": ["ready"]}})
+        with self.assertRaises(app_mcp.Rejected):
+            app_mcp._validate(dict(inputSchema=contract), {"opaque": "later"})
+        # Modern/default schema does not recognize the legacy type name.
+        for draft in (None, "https://json-schema.org/draft/2020-12/schema"):
+            modern = dict(schema, required=[])
+            modern.pop("$schema")
+            if draft:
+                modern["$schema"] = draft
+            with self.assertRaises(ValueError):
+                arguments('{"opaque":"ready"}', modern)
+            with self.assertRaises(app_mcp.Rejected):
+                app_mcp._validate(dict(inputSchema=modern), {"opaque": "ready"})
 
     def test_decimal_record_id_is_exact_before_selection_and_on_the_wire(self):
         current = 939126185500000001

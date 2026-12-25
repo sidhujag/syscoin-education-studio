@@ -92,10 +92,11 @@ def arguments(text, schema):
         dialect = schema.get("$schema")
         dialect = urlsplit(dialect).geturl() if isinstance(dialect, str) else ""
         legacy_refs = dialect in _LEGACY_REF_DRAFTS
+        draft3 = dialect == "http://json-schema.org/draft-03/schema"
         if legacy_refs and "$ref" in schema:
             return args  # Root siblings are ignored; Studio resolves the reference.
         required = schema.get("required", ())
-        if dialect == "http://json-schema.org/draft-03/schema" and type(required) is bool:
+        if draft3 and type(required) is bool:
             required = ()  # Draft-03 uses a boolean, not a list of required keys.
         if not set(required) <= args.keys():
             raise ValueError
@@ -109,6 +110,8 @@ def arguments(text, schema):
             spec = props.get(name, {})
             if not isinstance(spec, dict) or legacy_refs and "$ref" in spec:
                 continue
+            if draft3 and spec.get("type") == "any":
+                continue  # No type restriction; Studio checks the remaining keywords.
             if (spec.get("type") == "integer" and isinstance(value, float) and value.is_integer()):
                 value = int(value)  # JSON Schema accepts 735.0. Preserve the original arguments.
             if (isinstance(spec.get("type"), str)

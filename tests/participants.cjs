@@ -1811,3 +1811,80 @@ for(const width of [320,1180])test("Pass50 passive avatar initials retain comple
   assert.deepEqual(legacy,{normal:["","","SS"],fallback:["EM","👩L","AL","李小","","SS"]});
   assert.ok((await p.evaluate(()=>fixture.calls)).every(c=>c.op==="channel-list"));
 });
+
+for(const [width,mode] of [
+  ...[320,1180].flatMap(width=>["new message","newer draft","unchanged","pointer","membership"].map(mode=>[width,mode])),
+  ...["unrelated roster","role","title","earlier page","access"].map(mode=>[320,mode])
+])test("Participant Channel header · "+mode+" at "+width,async t=>{
+  const p=await mount(t,width,undefined,{height:width===320?340:680});
+  const people=p.locator('.ph-main .ph-people'),feed=p.locator('.ph-main .ph-feed'),draft=p.locator('.ph-main .ph-compose textarea');
+  await p.locator('[data-message="42"]').waitFor();await people.waitFor();
+  await draft.fill("Keep this exact channel draft");
+  const focusPeople=async()=>{
+    await feed.focus();for(let i=0;i<14&&!await people.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+    assert.ok(await people.evaluate(el=>el===document.activeElement));
+  };
+  await focusPeople();
+  const original=await people.elementHandle(),head=await p.locator('.ph-main .ph-head').elementHandle();
+  const geometry=()=>people.evaluate(async el=>{const {elementPlacement}=await import('/ui.js'),a=elementPlacement(el),r=a.rect;
+    return {focus:el===document.activeElement,keyboard:el.matches(':focus-visible'),full:a.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      top:r.top,bottom:r.bottom,label:el.ariaLabel};});
+  const before=await geometry(),reads=await p.evaluate(()=>fixture.calls.filter(c=>c.op==='channel-read').length);
+  assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));assert.equal(before.label,"4 channel members");
+  if(mode==="unchanged")await p.evaluate(()=>home.refresh());
+  else if(mode==="earlier page"){
+    await p.evaluate(()=>{fixture.wait=true;});await p.locator('.ph-main .ph-older').press("Enter");await p.waitForFunction(()=>fixture.release);await focusPeople();
+    await p.evaluate(()=>fixture.release());await p.locator('[data-message="1"]').waitFor();
+  }else if(mode==="access"){
+    await p.evaluate(()=>{fixture.add(1,43,'ana','Old pending message');fixture.wait=true;fixture.oldRefresh=home.refresh();});await p.waitForFunction(()=>fixture.release);
+    await p.evaluate(async()=>{fixture.info.channels.shift();await home.refresh();fixture.release();await fixture.oldRefresh;});
+    await p.getByRole("heading",{name:"# Design",exact:true}).waitFor();
+    assert.ok(!(await original.evaluate(el=>el.isConnected)));assert.equal(await people.getAttribute("aria-label"),"2 channel members");
+    assert.equal(await p.getByText("Old pending message",{exact:true}).count(),0);assert.equal(await draft.inputValue(),"");assert.equal(await p.evaluate(()=>home.hasDraft()),false);
+  }else if(["membership","role","title","unrelated roster"].includes(mode)){
+    await p.evaluate(async mode=>{
+      if(mode==="membership"){fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;}
+      if(mode==="role")fixture.info.members.find(m=>m.id==="ana").role="Updated reviewer";
+      if(mode==="title")fixture.info.channels[0].title="Release review";
+      if(mode==="unrelated roster")fixture.info.members.unshift({id:"outside",name:"Unrelated reviewer",role:"Education"});
+      fixture.add(1,43,'ana','The current educational release is ready.');await home.refresh();
+    },mode);
+    await p.locator('[data-message="43"]').waitFor();
+  }else{
+    await p.evaluate(()=>{fixture.add(1,43,'ana','The current educational release is ready.');fixture.wait=true;fixture.refreshing=home.refresh();});await p.waitForFunction(()=>fixture.release);
+    assert.ok(await original.evaluate(el=>el===document.activeElement));
+    if(mode==="newer draft"){
+      await draft[width===320?'tap':'click']();await p.keyboard.press("End");await p.keyboard.type(" updated");assert.ok(await draft.evaluate(el=>el===document.activeElement));
+    }
+    await p.evaluate(async()=>{fixture.release();await fixture.refreshing;});await p.locator('[data-message="43"]').waitFor();
+  }
+  const after=await geometry(),connected=await original.evaluate(el=>el.isConnected),headConnected=await head.evaluate(el=>el.isConnected);
+  const expectedReads=reads+(mode==="unchanged"?0:mode==="access"?2:1);
+  console.log("PARTICIPANT_HEADER_SCOPE",JSON.stringify({width,mode,before,after,connected,headConnected,expectedReads}));
+  const changed=["membership","role","title","access"].includes(mode);
+  assert.equal(connected,!changed);assert.equal(headConnected,!changed);
+  if(!changed){assert.ok(await original.evaluate(el=>el===document.querySelector('.ph-main .ph-people')));assert.ok(await head.evaluate(el=>el===document.querySelector('.ph-main .ph-head')));}
+  if(mode==="newer draft")assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  else if(!changed)assert.ok(after.focus&&after.keyboard&&after.full&&after.hit,JSON.stringify(after));
+  if(mode!=="access")assert.equal(await draft.inputValue(),"Keep this exact channel draft"+(mode==="newer draft"?" updated":""));
+  if(mode==="membership"){
+    assert.equal(after.label,"5 channel members");assert.ok(await p.locator('.ph-main [aria-label="Send message"]').isDisabled());
+  }
+  if(mode==="title")assert.equal(await p.locator('.ph-main .ph-heading h2').textContent(),"# Release review");
+  if(!["newer draft","access"].includes(mode)){
+    if(changed)await focusPeople();
+    if(mode==="pointer")await people[width===320?"tap":"click"]();
+    else{
+      await p.keyboard.press("Tab");assert.ok(await feed.evaluate(el=>el===document.activeElement));
+      await p.keyboard.press("Shift+Tab");assert.ok(await people.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");
+    }
+    const panel=p.locator('.ph-side .ph-content');await panel.waitFor();assert.ok(await panel.getByText('Ana Cruz',{exact:true}).count());
+    assert.equal(await panel.locator('.ph-member').count(),mode==="membership"?5:4);
+    if(mode==="membership")assert.ok(await panel.getByText('Luis Kim',{exact:true}).count());
+    if(mode==="role")assert.ok(await panel.getByText('Updated reviewer',{exact:true}).count());
+    if(mode==="unrelated roster")assert.equal(await panel.getByText('Unrelated reviewer',{exact:true}).count(),0);
+    await p.locator('.ph-side .ph-head button').press("Enter");assert.equal(await draft.inputValue(),"Keep this exact channel draft");
+  }
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==='channel-read').length),expectedReads);
+  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op!=='channel-post')));
+});

@@ -91,7 +91,12 @@ def _candidates(db, params, names):
     if params.get("recent"):
         common += """ AND ((e.member_id='owner' AND e.kind='message') OR
             (e.member_id=:actor AND EXISTS (SELECT 1 FROM org_chat_answers WHERE report=e.id)))"""
-    def stream(scope,values,source="org_chat_log l JOIN org_events e ON e.id=l.event_id"):
+    def stream(scope,values,source=None):
+        if source is None:
+            # An explicit thread can also name exact events (an own post or
+            # quoted source). Seek those IDs first, not its entire history.
+            source=("json_each(:ids) i CROSS JOIN org_events e ON e.id=i.value CROSS JOIN org_chat_log l ON l.event_id=e.id"
+                    if "ids" in values else "org_chat_log l JOIN org_events e ON e.id=l.event_id")
         return db.execute(f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,
                 CASE WHEN :search AND l.thread=:direct AND (e.member_id=:actor OR
                      (e.member_id='owner' AND e.peer_id=:actor AND e.reply_to IS NULL)) THEN e.body END AS hint,
@@ -118,12 +123,11 @@ def _candidates(db, params, names):
         # Exact source checks already have their event keys. Retain the
         # direct, group join watermark and current pair prefilters.
         actor=params["actor"]
-        source="json_each(:ids) i CROSS JOIN org_events e ON e.id=i.value JOIN org_chat_log l ON l.event_id=e.id"
         scope="""(l.thread=:direct OR EXISTS(SELECT 1 FROM org_chat_members c
             WHERE c.group_id=CAST(substr(l.thread,7) AS INTEGER) AND c.member_id=:actor
             AND l.thread='group:'||c.group_id AND l.event_id>c.joined_after)
             OR (l.thread LIKE 'pair:%' AND :actor IN (e.member_id,e.peer_id)))"""
-        for row in stream(scope,params,source):
+        for row in stream(scope,params):
             thread=row["thread"]
             if thread==params["direct"] or thread.startswith("group:"):
                 yield row

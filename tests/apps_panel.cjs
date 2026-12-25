@@ -1518,3 +1518,55 @@ for(const width of [320,1180])for(const guest of [false,true])for(const mode of 
  if(mode!=="same")assert.equal((await calls(p,"respond")).length,0);
  assert.equal((await calls(p,"call")).length,0);assert.equal((await calls(p,"describe")).length,0);
 });
+
+for(const [width,rootRequired] of [[320,true],[1180,false]])test("Draft-03 standard form honors property-required booleans at "+width,async t=>{
+  const p=await mount(t,width);
+  await p.evaluate(rootRequired=>{
+    fx.tool.inputSchema={$schema:"http://json-schema.org/draft-03/schema#",type:"object",required:rootRequired,additionalProperties:false,
+      properties:{build:{type:"string",title:"Build",minLength:1,required:true},
+        days:{type:"integer",title:"Days",enum:[7,30],required:false}}};
+    fx.open();
+  },rootRequired);
+  const build=p.getByLabel("Build",{exact:true}),days=p.getByLabel("Days",{exact:true});
+  await build.waitFor();
+  assert.equal(await build.evaluate(el=>el.required),true);
+  assert.equal(await days.evaluate(el=>el.required),false);
+  assert.equal(await days.inputValue(),"");
+  await click(p,"Run privately");
+  assert.deepEqual(await calls(p,"call"),[]);
+  assert.equal(await build.evaluate(el=>el.validity.valueMissing),true);
+  await build.fill("735");await inspect(p,"draft03-private-"+width);
+  await click(p,"Run privately");
+  await p.getByText("Only you in Studio",{exact:true}).waitFor();
+  assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{build:"735"}]);
+});
+
+test("Draft-03 referenced required fields stay explicitly unsupported without a call",async t=>{
+  const p=await mount(t,320);
+  await p.evaluate(()=>{
+    fx.tool.inputSchema={$schema:"http://json-schema.org/draft-03/schema#",type:"object",required:true,
+      properties:{build:{$ref:"#/definitions/id",type:"string",required:false}},
+      definitions:{id:{type:"integer",required:true}}};
+    fx.open();
+  });
+  await p.getByText(/can’t display yet/).waitFor();
+  assert.equal(await byName(p,"Run privately").count(),0);
+  assert.equal(await p.getByLabel("Build",{exact:true}).count(),0);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const width of [320,1180])for(const root of [true,false])test("Draft-03 extends stays unsupported before private run · "+(root?"root":"field")+" at "+width,async t=>{
+  const p=await mount(t,width);
+  await p.evaluate(root=>{
+    const schema={$schema:"http://json-schema.org/draft-03/schema#",type:"object",required:true,
+      properties:{stage:{type:"string",title:"Stage",enum:["Test","Release"],required:false}}};
+    if(root)schema.extends={type:"object",properties:{build:{type:"string",minLength:1,required:true}}};
+    else schema.properties.build={type:"string",title:"Build",required:true,extends:[{enum:["735"]}]};
+    fx.tool.inputSchema=schema;fx.open();
+  },root);
+  await p.locator(".ap-form").waitFor();
+  assert.equal(await byName(p,"Run privately").count(),0,"unresolved inherited inputs must not appear runnable");
+  await p.getByText(/can’t display yet/).waitFor();
+  assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);
+  assert.deepEqual(await calls(p,"call"),[]);
+});

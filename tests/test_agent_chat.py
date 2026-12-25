@@ -815,7 +815,9 @@ class Scenarios:
             rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
             human=org_people.change(db,self.team.now,dict(action="add",group_id=room,revision=rev,
                      email="pat@example.org",name="Pat Person"),owner="owner@example.org")["id"]
-        event=self.ada.chat.interactive(self.ada.chat.get(room),self.attachment(),operation="card")["event_id"]
+        attachment=self.attachment()
+        attachment["actions"][0]["inputSchema"]["properties"]["note"]["maxLength"]=200
+        event=self.ada.chat.interactive(self.ada.chat.get(room),attachment,operation="card")["event_id"]
         service=self.team.service
         service.apps=org_apps.Hub(owner="owner@example.org")
         for actor,role in [("owner","owner"),(human,"participant")]:
@@ -833,6 +835,16 @@ class Scenarios:
             data=dict(action="respond",event=event,stamp=card["stamp"],button="choose",
                       values=dict(note="Private "+role,count=1),request_id="response_operation")
             self.assertRaises(PermissionError,portal,data,"other")
+            # The browser's authenticated form is another chat write route,
+            # not an exception to the signed SDK's private invitation boundary.
+            invite="join1_"+"A"*107
+            before=self.callbacks(self.ada)
+            with self.assertRaisesRegex(ValueError,"Keep invitations out"):
+                portal(dict(data,values=dict(note=invite,count=1)))
+            self.assertEqual(self.callbacks(self.ada),before)
+            self.assertFalse(portal(lookup)["items"][0]["sent"])
+            # The failed validation must reserve neither a response nor its
+            # request ID; the same valid operation can still be submitted.
             self.assertEqual(portal(data),dict(event=event,submitted=True))
             self.assertEqual(portal(data),dict(event=event,submitted=True))
             self.assertRaises(ValueError,portal,dict(data,values=dict(note="Changed",count=1)))

@@ -677,7 +677,6 @@ class ActorAudio(IsolatedAsyncioTestCase):
         from studio.agent_studio_turn import read_current
         entered,release,calls,signed=self.native_fixture(knowledge=True)
         release.set()
-        await self.open()
         query="界"*200
         def choose_read():
             def transport(packet):return self.exchange(packet)
@@ -687,7 +686,11 @@ class ActorAudio(IsolatedAsyncioTestCase):
             tool,=[item for item in client.tools(app)["items"] if item["name"]=="search"]
             tool=client.describe(app,tool,source_check=True)
             return client.call(app,tool,{"query":query},request_id="multibyte-live-source",source_check=True)
+        # One original native invocation before the concurrent voice
+        # watchdog starts. The current call requalifies its exact receipt,
+        # without replaying the invocation after a superseded response.
         result=await asyncio.to_thread(choose_read)
+        await self.open()
         proof={key:result[key] for key in ("app","revision","tool","version","request_id","source_stamp")}
         proof["query"]=query
         self.assertEqual(read_current(lambda:self.grant.source_snapshot({},[proof]),self.grant.current),

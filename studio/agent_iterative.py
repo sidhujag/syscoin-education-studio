@@ -1328,7 +1328,7 @@ class Iterative(agent_local.Personal):
                     agent_memory.commit(db, step.key, agent_local.now(), accepted=state=="completed", iteration=self.goal)
             elif config.get("local_attention") and state=="completed" and "studio" in usage:
                 from . import agent_memory
-                request=agent_local.decision_key(self.agent.identity,self.goal,0)
+                request=agent_local.decision_key(self.agent.identity,self.goal,row["step"]-1)
                 agent_memory.commit(db,request,agent_local.now(),iteration=self.goal)
             if state != "ready":
                 return (agent_local._completed(db, db.execute("SELECT * FROM goals WHERE id=?", (self.goal,)).fetchone())

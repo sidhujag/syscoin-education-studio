@@ -387,6 +387,84 @@ def expected(db,goal,step,config):
     return dict(ok=True,studio=record["kind"],stamp=proof["stamp"]),proof,record
 
 
+def attention_origin(db,goal):
+    """Exact completed private read continuation, not a new app invocation."""
+    from . import agent_iterative as loop, agent_local, client_expenses
+    try:
+        saved=loop.policy(db,goal)
+        config=json.loads(saved["config"])
+        row=db.execute("SELECT g.*,p.identity,p.actor FROM goals g CROSS JOIN person p WHERE g.id=?",
+                       (goal,)).fetchone()
+        if (not row or row["state"]!="completed" or row["phase"]!="done"
+                or not 3<=row["step"]<=config["steps"] or config["identity"]!=row["identity"]
+                or row["context"]!="private" or not config.get("local_attention")
+                or config.get("attention_page")!=digest(config["attention_pin"])
+                or not _scope_matches(db,config)):
+            return None
+        checkpoints=list(db.execute("SELECT step,phase,value,receipt FROM checkpoints WHERE goal=? ORDER BY step",(goal,)))
+        if [r["step"] for r in checkpoints]!=list(range(row["step"])):
+            return None
+        sources=[]
+        terminal=checkpoints[-1]
+        for number,cp in enumerate(checkpoints):
+            if number%2==0:
+                if cp["phase"]!="iterate":
+                    return None
+                continue
+            if cp["phase"]!="iterate_tool":
+                return None
+            proof=json.loads(cp["receipt"])
+            if proof["studio"]!=digest([row["identity"],goal,number]):
+                return None
+            actual,witness,record=expected(db,goal,proof["studio"],config)
+            prior=json.loads(checkpoints[number-1]["value"])
+            if (load(db,goal,proof["studio"])["route"]!=saved["route"]
+                    or actual!=json.loads(cp["value"]) or proof!=witness
+                    or prior.get("tool_plan")!=dict(studio=record["kind"],pin=digest(record["plan"]))):
+                return None
+            if record["kind"] in NATIVE_READS and cp!=terminal and not prior["consider"]:
+                sources.append(proof)
+            elif record["kind"]=="preference" and cp==terminal:
+                terminal=checkpoints[number-1]
+                sources.append(proof)
+            else:
+                return None
+        if not sources or terminal["step"]<2:
+            return None
+        model_step=terminal["step"]
+        request=agent_local.decision_key(row["identity"],goal,model_step)
+        run=db.execute("""SELECT r.* FROM agent_model_runs r
+            JOIN agent_model_steps s ON s.actor=r.actor AND s.usage_ref=r.usage_ref
+            WHERE r.actor=? AND r.request_id=? AND s.goal=? AND s.task='iteration'""",
+            (row["actor"],request,goal)).fetchone()
+        value=json.loads(terminal["value"])
+        usage=json.loads(terminal["receipt"])
+        proposal=json.loads(run["proposed"] or "null")
+        effect=model_step!=row["step"]-1
+        if (run["state"]!="completed" or run["kind"]!="ordinary" or run["scope"]!="private"
+                or run["delegate"] or run["check_id"] or run["plan_digest"] or run["payer"]!=config["payer"]
+                or run["objective"]!=client_expenses.objective_id(row["objective"])
+                or run["route"]!=saved["route"] or run["effort"]!=saved["effort"]
+                or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
+            return None
+        if not isinstance(proposal,dict):
+            return None
+        if effect:
+            proposal.pop("studio_selection",None)
+            selected={k:v for k,v in value.items() if k!="tool_plan"}
+        else:
+            if proposal["action"]!="answer" or run["text"]!="Local consideration complete.":
+                return None
+            selected=value
+        if selected!=dict(proposal,text=run["text"]):
+            return None
+        return dict(request=request,consider=value["consider"],stamp=digest([
+            row["identity"],goal,config["attention_pin"],sources,model_step,request,
+            run["digest"],run["usage_ref"],value]))
+    except (KeyError,IndexError,TypeError,ValueError):
+        return None
+
+
 def transport(agent):
     from . import agent_arrival
     with agent.store() as db:

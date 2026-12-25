@@ -657,8 +657,8 @@ def consume(agent,ids,*,retain=True):
         return dict(pending=pending,retained=retain)
 
 
-def plan(db,agent,route,generation,*,automatic=False):
-    """Only count/standing pin may enter the existing board choice."""
+def _plan(db,agent,route,generation,*,automatic=False):
+    """Return the current allocation and its exact local page pin."""
     from . import agent_iterative as loop
     saved=loop._standing(db)
     if not saved or saved["config"]=="null":
@@ -729,19 +729,29 @@ def plan(db,agent,route,generation,*,automatic=False):
     for page in _affordable_pages(db,agent,base):
         if automatic and not any(_wake_status(db,agent,item,quiet_intents)=="eligible" for item in page["items"]):
             continue
-        fingerprint=agent_store.digest(pin(page))
+        bound=pin(page)
+        fingerprint=agent_store.digest(bound)
         if db.execute(prior+"json_extract(l.config,'$.attention_page')=? AND g.reason!=?",(*keys,fingerprint,QUIET_REASON)).fetchone():
             continue
-        return dict(generation=saved["generation"],route=route,scope=page["scope"],page=fingerprint,
-                    source=page["source"],count=len(page["items"]))
+        return (dict(generation=saved["generation"],route=route,scope=page["scope"],page=fingerprint,
+                     source=page["source"],count=len(page["items"])),bound)
+
+
+def plan(db,agent,route,generation,*,automatic=False):
+    """Only count/standing pin may enter the existing board choice."""
+    if allocation:=_plan(db,agent,route,generation,automatic=automatic):
+        return allocation[0]
 
 
 def queue(db,agent,run,key,*,automatic=False):
     """Chosen local action in an existing decision's settlement transaction."""
     from . import agent_iterative as loop
     old=run.get("attention")
-    fresh=plan(db,agent,run["route"],run["generation"],automatic=automatic) if old else None
-    if not fresh or any(old[k]!=fresh[k] for k in ("generation","scope","route","page")):
+    allocation=_plan(db,agent,run["route"],run["generation"],automatic=automatic) if old else None
+    if not allocation:
+        return None
+    fresh,bound=allocation
+    if any(old[k]!=fresh[k] for k in ("generation","scope","route","page")):
         return None
     if old.get("source",fresh["source"])!=fresh["source"]:
         return None
@@ -771,10 +781,9 @@ def queue(db,agent,run,key,*,automatic=False):
     if automatic:
         config["attention_automatic"]=True
     if "apps" in spec.get("studio_actions",[]):
-        page=offer(db,agent,config)
-        if not page:
+        if not current(db,agent,bound,pending=True):
             return None
-        config["attention_pin"]=pin(page)
+        config["attention_pin"]=bound
     return loop.create_local_goal(db,agent,config,OBJECTIVE,"attention:"+agent_store.digest(key))
 
 

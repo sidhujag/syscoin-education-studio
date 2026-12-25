@@ -407,6 +407,14 @@ def _valid(db, origins, memo=None):
     for ident,expected in origins.get("local_records",{}).items():
         if not expected or agent_recall.record_pin(db,ident,memo=memo)!=expected:
             return False
+    if reads:=origins.get("studio_reads"):
+        from . import agent_studio_turn
+        if not isinstance(reads,dict) or len(reads)>agent_history.MAX_REFERENCES:
+            return False
+        for goal,stamp in reads.items():
+            receipt=agent_studio_turn.attention_origin(db,goal)
+            if not receipt or receipt["stamp"]!=stamp:
+                return False
     if pages:=origins.get("observations"):
         from . import agent_observation_turn as attention
         if not attention.origins_current(db,pages,retained=True):
@@ -580,7 +588,7 @@ def _observation_sources(pages):
 
 def _source_labels(origins):
     """Attribution, not a permission or a new provenance record."""
-    direct = {"work":"work","events":"studio_chat","notes":"note","apps":"studio_app"}
+    direct = {"work":"work","events":"studio_chat","notes":"note","apps":"studio_app","studio_reads":"studio_app"}
     return sorted({direct[k] for k in direct if origins.get(k)} |
                   {entry["source"] for entry in _observation_sources(origins.get("observations",{}))})
 
@@ -760,7 +768,8 @@ class Context:
         # Leave one reference for the next question. The size of one page
         # limits the model's context, not how long we can verify its sources.
         overflow = (len(origins.get("events", {})) >= agent_history.MAX_REFERENCES
-                    or len(origins.get("iterations", {})) >= agent_history.MAX_REFERENCES-1)
+                    or len(origins.get("iterations", {})) >= agent_history.MAX_REFERENCES-1
+                    or len(origins.get("studio_reads", {})) >= agent_history.MAX_REFERENCES-1)
         if self.source_terms or overflow:
             draft["terms"] = sorted(_terms(topic+" "+insight))[:36] + list(self.source_terms)
         if overflow:
@@ -1510,7 +1519,12 @@ def commit(db, request, now, *, accepted=True, iteration=None):
         item=db.execute("SELECT value FROM checkpoints WHERE goal=? AND phase='iterate' AND step=0",
                         (iteration,)).fetchone()
         config=json.loads(saved["config"]) if saved else {}
-        if not (row and row["state"]=="completed" and row["step"] in (1,2) and item
+        native=None
+        if row and row["step"]>2:
+            from . import agent_studio_turn
+            native=agent_studio_turn.attention_origin(db,iteration)
+            accepted=bool(native and native["request"]==request)
+        elif not (row and row["state"]=="completed" and row["step"] in (1,2) and item
                 and config.get("local_attention")
                 and request==agent_local.decision_key(db.execute("SELECT identity FROM person").fetchone()[0],iteration,0)):
             accepted=False
@@ -1531,10 +1545,12 @@ def commit(db, request, now, *, accepted=True, iteration=None):
             except (ValueError,KeyError,TypeError):
                 accepted=False
         if accepted:
-            considered={v["id"] for v in json.loads(item[0]).get("consider",[]) if v["retain"]}
+            considered={v["id"] for v in (native["consider"] if native else json.loads(item[0]).get("consider",[])) if v["retain"]}
             pages=data["observation_source"]
             accepted=(all(i["id"] in considered for page in pages.values() for i in page["items"])
                       and attention.origins_current(db,pages,retained=True))
+            if accepted and native and (origins:=data["draft"].get("origins")) is not None:
+                origins.setdefault("studio_reads",{})[iteration]=native["stamp"]
     elif accepted and iteration:
         # The model suggested a private lesson before the terminal checkpoint.
         # Bind that exact committed result here, in the same writer, not before.

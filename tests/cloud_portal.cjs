@@ -19957,3 +19957,127 @@ for(const width of [320,1180])test("Knowledge · paging close and reopen isolate
   assert.deepEqual(pages,["first","next:tool:1","first","next:tool:2"]);assert.deepEqual(posts,[]);
   await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });
+
+const receiptFocus=target=>target.evaluate(el=>{
+ const a=document.activeElement,r=el.getBoundingClientRect();
+ return {focus:a===el,active:a.tagName+":"+a.id,top:r.top,bottom:r.bottom,height:r.height,full:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),disabled:!!el.disabled,y:scrollY};
+});
+const focusReceipt=target=>target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+for(const width of [320,1180])for(const mode of ["refresh","failure","empty","older","older retained","batch changed","newer"])test("Shared resource keyboard · "+mode+" at "+width,async t=>{
+ const f=await sharedUsePage(t,{width}),{p,panel,cards,queries,posts,page,previous}=f;await p.setViewportSize({width,height:340});
+ if(mode==="newer"){await p.click("#uses-older");await cards.getByText(/Ren · Shared services/).waitFor();}
+ const older=["older","older retained","batch changed"].includes(mode),action=p.locator("#uses-"+(older?"older":mode==="newer"?"newer":"refresh")),status=p.locator("#uses-status"),refresh=p.locator("#uses-refresh");
+ await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit&&(width!==320||before.height>=44),JSON.stringify(before));
+ const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve(page));f.receipts=before=>{ready.resolve(before);return held.promise;};
+ const n=queries.length;await p.keyboard.press("Enter");const cursor=await ready.promise,pending=await receiptFocus(status);
+ assert.equal(cursor,older?"13":null);
+ held.resolve(mode==="failure"?{status:503,error:"Private backend fixture"}:mode==="empty"?{...page,events:[],before:0}:
+   mode==="older retained"?{...previous,before:11}:mode==="batch changed"?{...previous,batch:"changed"}:older?previous:page);
+ if(mode==="failure"||mode==="empty"||mode==="batch changed")await status.filter({hasText:mode==="failure"?"Couldn’t load receipts":mode==="empty"?"No receipts here yet":"The team changed"}).waitFor();
+ else await cards.getByText(older?/Ren · Shared services/:/Ren · Shared knowledge/).waitFor();
+ await p.waitForSelector("#uses-refresh:enabled");const after=await receiptFocus(mode==="older retained"?action:refresh);
+ assert.equal(queries.length,n+1);assert.deepEqual(posts,[]);assert.doesNotMatch(await panel.textContent(),/Private backend fixture|hidden proof/);
+ assert.ok(pending.focus&&pending.full&&pending.hit,JSON.stringify(pending));
+ assert.ok(after.focus&&!after.disabled&&after.full&&after.hit&&(width!==320||after.height>=44),JSON.stringify(after));
+});
+
+for(const width of [320,1180])for(const mode of ["confirmed","uncertain"])test("Shared resource keyboard · decision "+mode+" at "+width,async t=>{
+ const f=await sharedUsePage(t,{width}),{p,cards,posts,page,first,queries}=f;await p.setViewportSize({width,height:340});
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),status=p.locator("#uses-status");
+ await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit&&(width!==320||before.height>=44),JSON.stringify(before));
+ const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Synthetic decision receipt unavailable"}));f.decide=body=>{ready.resolve(body);return held.promise;};
+ p.once("dialog",d=>d.accept("Review exact receipt."));await p.keyboard.press("Enter");const request=await ready.promise,pending=await receiptFocus(status);
+ Object.assign(first,{allowed:false,blocked:true,reason:request.reason});
+ held.resolve(mode==="confirmed"?{batch:page.batch,state:"active"}:{status:503,error:"Synthetic decision receipt unavailable"});
+ await status.filter({hasText:mode==="confirmed"?"Decision recorded":"check the decision"}).waitFor();await p.waitForSelector("#uses-refresh:enabled");
+ const safe=mode==="confirmed"?cards.locator("summary").first():p.locator("#uses-refresh"),after=await receiptFocus(safe);
+ assert.equal(posts.length,1);assert.deepEqual(posts[0],{op:"assembly",body:request});assert.equal(request.action,"resource_restrict");assert.equal(request.id,14);assert.equal(request.batch,page.batch);assert.equal(request.reason,"Review exact receipt.");assert.ok(request.operation);
+ assert.deepEqual(queries,mode==="confirmed"?[null,null]:[null]);
+ assert.ok(pending.focus&&pending.full&&pending.hit,JSON.stringify(pending));
+ assert.ok(after.focus&&!after.disabled&&after.full&&after.hit&&(width!==320||after.height>=44),JSON.stringify(after));
+ await p.keyboard.press("Enter");
+ if(mode==="confirmed")assert.ok(!await cards.locator("details").first().evaluate(el=>el.open));
+ else{await cards.getByText(/Ren · Shared knowledge/).waitFor();await cards.locator("summary").first().click();await cards.getByRole("button",{name:"Restore",exact:true}).waitFor();}
+ assert.equal(posts.length,1);assert.deepEqual(queries,[null,null]);
+});
+
+for(const width of [320,1180])test("Shared resource keyboard · approval expiry retains safe focus at "+width,async t=>{
+ const {p,cards,posts,queries}=await sharedUsePage(t,{width,fresh:14});await p.setViewportSize({width,height:340});
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a");
+ await cards.locator("summary").first().focus();await p.keyboard.press("Tab");await action.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit&&(width!==320||before.height>=44),JSON.stringify(before));
+ await p.clock.fastForward(15000);await confirm.waitFor();assert.ok(await action.isDisabled());
+ const after=await receiptFocus(confirm);
+ assert.deepEqual(posts,[]);assert.deepEqual(queries,[null]);assert.ok(after.focus&&after.full&&after.hit&&(width!==320||after.height>=44),JSON.stringify(after));assert.ok(await confirm.evaluate(el=>el.matches(":focus-visible")));
+});
+
+for(const width of [320,1180])for(const mode of ["outside focus","status refocus","wheel","offscreen origin"])test("Shared resource keyboard · respects "+mode+" at "+width,async t=>{
+ const f=await sharedUsePage(t,{width}),{p,cards,queries,posts,page,previous}=f;await p.setViewportSize({width,height:340});
+ const older=p.locator("#uses-older"),status=p.locator("#uses-status"),outside=p.locator("#work-back"),refresh=p.locator("#uses-refresh");
+ await focusReceipt(older);const before=await receiptFocus(older);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ async function scrollUp(target){
+  const r=await target.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-4000);await p.waitForFunction(()=>scrollY===0);
+ }
+ if(mode==="offscreen origin"){await scrollUp(older);assert.ok((await receiptFocus(older)).focus&&!(await receiptFocus(older)).full);}
+ const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve(page));f.receipts=before=>{ready.resolve(before);return held.promise;};
+ await p.keyboard.press("Enter");assert.equal(await ready.promise,"13");
+ assert.ok((await receiptFocus(status)).focus);
+ if(mode==="outside focus"||mode==="status refocus"){
+  await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  if(mode==="status refocus")await status.focus();
+ }else if(mode==="wheel")await scrollUp(status);
+ const target=mode==="outside focus"?outside:mode==="status refocus"?status:refresh;
+ if(mode==="wheel"||mode==="offscreen origin"){const pending=await receiptFocus(status);assert.ok(pending.focus&&pending.y===0&&!pending.full,JSON.stringify(pending));}
+ held.resolve(previous);await cards.getByText(/Ren · Shared services/).waitFor();await p.waitForSelector("#uses-refresh:enabled");
+ const after=await receiptFocus(target);
+ assert.ok(after.focus,JSON.stringify(after));
+ if(mode==="wheel"||mode==="offscreen origin")assert.ok(after.y===0&&!after.full,JSON.stringify(after));
+ assert.deepEqual(posts,[]);assert.deepEqual(queries,[null,"13"]);
+});
+
+for(const width of [320,1180])test("Shared resource keyboard · expired authorization before decision at "+width,async t=>{
+ const f=await sharedUsePage(t,{width}),{p,cards,user,handlers,posts,queries}=f;await p.setViewportSize({width,height:340});
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a");
+ await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ handlers.session=()=>({...user,fresh_until:now-1});
+ p.once("dialog",d=>d.accept("Fixture reason."));await p.keyboard.press("Enter");
+ await p.locator("#uses-status").filter({hasText:"Confirm your account, then refresh"}).waitFor();await confirm.waitFor();
+ const after=await receiptFocus(confirm);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.deepEqual(posts,[]);assert.deepEqual(queries,[null]);
+});
+
+for(const width of [320,1180])for(const newer of ["wheel","focus"])test("Shared resource keyboard guard · pending decision respects newer "+newer+" at "+width,async t=>{
+ const f=await sharedUsePage(t,{width}),{p,cards,posts,first,page,queries}=f;await p.setViewportSize({width,height:340});
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),status=p.locator("#uses-status"),outside=p.locator("#work-back");
+ await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Synthetic"}));f.decide=body=>{ready.resolve(body);return held.promise;};
+ p.once("dialog",d=>d.accept("Fixture review."));await p.keyboard.press("Enter");const request=await ready.promise,pending=await receiptFocus(status);
+ assert.ok(pending.focus&&pending.full&&pending.hit,JSON.stringify(pending));
+ if(newer==="wheel"){
+  const r=await status.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-4000);await p.waitForFunction(()=>scrollY===0);
+  assert.ok((await receiptFocus(status)).focus);
+  held.resolve({status:503,error:"Synthetic uncertain"});
+ }else{
+  await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  Object.assign(first,{allowed:false,blocked:true,reason:request.reason});held.resolve({batch:page.batch,state:"active"});
+ }
+ await status.filter({hasText:newer==="wheel"?"check the decision":"Decision recorded"}).waitFor();await p.waitForSelector("#uses-refresh:enabled");
+ const after=await receiptFocus(newer==="wheel"?p.locator("#uses-refresh"):outside);assert.ok(after.focus,JSON.stringify(after));
+ if(newer==="wheel")assert.ok(after.y===0&&!after.full,JSON.stringify(after));
+ assert.deepEqual(posts,[{op:"assembly",body:request}]);assert.deepEqual(queries,newer==="wheel"?[null]:[null,null]);
+});
+
+for(const width of [320,1180])for(const newer of ["wheel","focus"])test("Shared resource keyboard guard · expiry respects newer "+newer+" at "+width,async t=>{
+ const {p,cards,posts,queries}=await sharedUsePage(t,{width,fresh:14});await p.setViewportSize({width,height:340});
+ await cards.locator("summary").first().click();const action=cards.getByRole("button",{name:"Restrict",exact:true}),confirm=p.locator("#uses-confirm a"),outside=p.locator("#work-back");
+ await cards.locator("summary").first().focus();await p.keyboard.press("Tab");await action.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ if(newer==="wheel"){
+  const r=await action.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-4000);await p.waitForFunction(()=>scrollY===0);
+  assert.ok((await receiptFocus(action)).focus);
+ }else{await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));}
+ await p.clock.fastForward(15000);await confirm.waitFor();assert.ok(await action.isDisabled());
+ const after=await receiptFocus(newer==="wheel"?confirm:outside);assert.ok(after.focus,JSON.stringify(after));
+ if(newer==="wheel")assert.ok(after.y===0&&!after.full,JSON.stringify(after));
+ assert.deepEqual(posts,[]);assert.deepEqual(queries,[null]);
+});

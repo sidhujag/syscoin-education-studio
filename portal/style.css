@@ -656,6 +656,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #peers .buttons button{padding-inline:10px}
 #peers #peer-counts{color:var(--mint);font-size:14px;margin:10px 0;max-width:none}
 #peers .peer-text{white-space:pre-wrap;color:var(--fg);margin:10px 0}
+#peer-uses :is(button,summary,a),#uses-status{scroll-margin-block:4px}
+@media(pointer:coarse){
+  #peer-uses :is(button,summary),#uses-confirm a{min-height:44px}
+  #uses-confirm a{display:inline-flex;align-items:center}
+}
 .learn summary{cursor:pointer;line-height:1.45}
 .learn>summary{font-size:17px;font-weight:550}
 .learn .buttons{flex-wrap:wrap;margin-top:12px}

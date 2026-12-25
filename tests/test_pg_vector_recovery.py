@@ -91,6 +91,26 @@ class Recovery(TestCase):
             self.assertEqual(list(workers.map(f.ids, (f.site, other))), [[], []])
             self.assertEqual(f.rows(), 0)
 
+    def test_cold_repair_preserves_the_native_owner_and_rebuilds_an_alias(self):
+        f = self.f
+        visible = f.note("Visible", "avalanche")
+        owner = f.note("Private", member="rpc")
+        self.assertEqual(f.index.update(f.site), 2)
+        with f.site.org_database(write=True) as db:
+            links = dict(db.execute("SELECT ref,vector FROM org_vectors WHERE family='note'"))
+            db.execute("UPDATE org_vectors SET vector=? WHERE family='note' AND ref=?",
+                       (links[owner], visible))
+        self.assertEqual(f.rows(), 4)
+        self.assertEqual(f.new_index().update(f.open()), 1)
+        with f.site.org_database() as db:
+            repaired = dict(db.execute("SELECT ref,vector FROM org_vectors WHERE family='note'"))
+            self.assertEqual(repaired[owner], links[owner])
+            self.assertNotIn(repaired[visible], links.values())
+        self.assertEqual(f.ids(), [visible])
+        self.assertEqual(f.rows(), 4)
+        self.assertEqual(f.new_index().update(f.open()), 0)
+        self.assertEqual(f.rows(), 4)
+
     def test_warm_native_worker_after_rollback(self):
         f = self.f
         first = f.note("Summit")

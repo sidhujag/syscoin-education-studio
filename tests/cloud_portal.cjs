@@ -11721,20 +11721,40 @@ for(const width of [390,1180])test("Owner delivery · only confirmation clears t
   await p.click(sam);await p.waitForSelector("#person:has-text('Sam')");
 });
 
-test("Owner delivery · a new draft still blocks creating a channel after a save",async t=>{
-  const {p,start,aster,handlers,posts}=await chatDesk(t,1180);
+test("Owner delivery · channel creation waits for a save and preserves the next plain draft",async t=>{
+  const {p,start,aster,rail,handlers,posts}=await chatDesk(t,1180);
   const gate=Promise.withResolvers();
   handlers.message=()=>gate.promise;
   await start();await p.click(aster);await p.fill("#draft","First question");await p.click("#rail-new");
-  await p.waitForSelector("#rail-notice:has-text('draft')");
+  await p.waitForSelector("#group-picker[open]");
+  await p.click("#group-close");
+  assert.equal(await p.inputValue("#draft"),"First question");
+  assert.deepEqual(posts,[]);
   await p.click("#post");await p.waitForSelector("#receipt:has-text('Sending')");
-  await p.fill("#draft","Different question");gate.resolve({event_id:79});
-  await p.waitForSelector("#post:enabled");await p.clock.fastForward(4100);
-  assert.match(await p.textContent("#rail-notice"),/draft/);
-  assert.equal(await p.inputValue("#draft"),"Different question");
-  await p.fill("#draft","");await p.clock.fastForward(4100);
-  await p.waitForSelector("#rail-notice",{state:"hidden"});
+  await p.fill("#draft","Different question");
+  await p.click("#rail-new");await p.waitForSelector("#rail-notice:has-text('operation')");
   assert.ok(await p.isHidden("#group-picker"));assert.equal(posts.length,1);
+  gate.resolve({event_id:79});
+  await p.waitForSelector("#post:enabled");await p.clock.fastForward(4100);
+  await p.waitForSelector("#rail-notice",{state:"hidden"});
+  assert.equal(await p.inputValue("#draft"),"Different question");
+  const read=handlers.conversation;
+  const group={id:9,title:"New review",revision:1,members:["eng"]};
+  handlers.group=()=>({group_id:9});
+  handlers.conversation=thread=>thread==="group:9"?{thread,group,items:[]}:read(thread);
+  await p.click("#rail-new");await p.waitForSelector("#group-picker[open]");
+  await p.fill("#group-name",group.title);await p.check('input[aria-label="Sam"]');
+  await p.click("#group-save");await p.waitForSelector("#person:has-text('New review')");
+  await p.waitForSelector("#post:enabled");
+  assert.equal(await p.inputValue("#draft"),"");
+  assert.deepEqual(posts.map(r=>r.op),["message","group"]);
+  assert.equal(posts[0].body.body,"First question");
+  assert.deepEqual(posts[1].body.members,["eng"]);
+  assert.doesNotMatch(JSON.stringify(posts),/Different question/);
+  await rail();await p.click(aster);
+  await p.waitForFunction(()=>document.querySelector("#draft").value==="Different question");
+  assert.equal(await p.textContent("#person"),"Aster");
+  assert.equal(posts.length,2);
 });
 
 test("Owner delivery · hanging up clears the call warning without changing chats",async t=>{

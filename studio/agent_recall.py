@@ -431,8 +431,8 @@ def capture_page(db,agent,selector):
     return found,pin
 
 
-def restore_page(db,agent,selector,pin):
-    """Read exactly the selected IDs, not the current top page of a changing query."""
+def restore_page(db,agent,selector,pin,*,legacy_offer=False):
+    """Read the exact selected IDs. A legacy excerpt requires the caller's whole-offer proof."""
     selection(selector)
     if (not isinstance(pin,dict) or set(pin) not in ({"binding","rows","truncated","cursor"},
                                                         {"binding","rows","truncated","cursor","view"})
@@ -461,9 +461,9 @@ def restore_page(db,agent,selector,pin):
                 raise ValueError("A selected local memory changed.")
             record=_record(key,source,at,parts,meta)
             if parts!=fields:
-                if "view" not in pin and selector["query"]:
-                    # An old query-dependent excerpt cannot be proven
-                    # without the original projection digest.
+                if "view" not in pin and selector["query"] and not legacy_offer:
+                    # Direct history and mail recovery cannot prove an old
+                    # query-dependent projection without its saved digest.
                     raise ValueError("Reopen the selected local excerpt.")
                 record["excerpt"]=True
             by_id[key]=record

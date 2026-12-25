@@ -1398,9 +1398,20 @@ export function createApps(host){
     direct.dataset.contact=id;
     function check(){
       if(eligible()||direct.hidden)return;
+      const focused=document.activeElement===direct;
+      const reveal=focused&&elementPlacement(direct)?.full;
+      const pane=direct.closest(".ap-scroll,.ap-bar");
       info.textContent="This contact changed. Refresh results.";
-      if(document.activeElement===direct){info.tabIndex=-1;info.focus({preventScroll:true});}
+      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});}
       direct.hidden=true;
+      // The replacement status can be taller than its former control.
+      // Reveal it within the original pane only for an owned, visible focus.
+      if(reveal&&pane&&document.activeElement===info&&info.getClientRects().length){
+        const rect=info.getBoundingClientRect(),box=pane.getBoundingClientRect();
+        const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
+        if(rect.top<top||rect.height>pane.clientHeight)pane.scrollTop+=Math.floor(rect.top-top);
+        else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
+      }
     }
     contactChecks.set(direct,check);
     return [direct,info];

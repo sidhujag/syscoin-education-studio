@@ -847,3 +847,49 @@ for(const width of [320,1180])test("Find passive author references · note-only 
   assert.deepEqual(calls.filter(d=>d.author).map(d=>d.kinds),[["method","tool","note"],["tool","note"],["method"]]);
   assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
 });
+
+for(const height of [340,240])for(const mode of ["owned","offscreen","newer"])test("Independent passive roster status · enlarged short reader "+mode+" at 320x"+height,async t=>{
+  const width=320;
+  const {p,panel,directory,find,pick,button,calls,state}=await mount(t,width,height,false,true);
+  await p.addStyleTag({content:".ap-panel .ap-hint{font-size:26px!important}.ap-panel .ap-reading{font-size:30px!important}.ap-panel .ap-btn{font-size:28px!important}"});
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+  await contact.focus();await contact.evaluate(e=>{
+    const b=e.closest(".ap-scroll");
+    b.scrollTop+=e.getBoundingClientRect().bottom-b.getBoundingClientRect().bottom+2;
+  });
+  const placement=el=>el.evaluate(async e=>(await import("/ui.js")).elementPlacement(e));
+  const old=await placement(contact);
+  assert.ok(old.full&&await contact.evaluate(e=>e===document.activeElement),JSON.stringify(old));
+  if(mode==="offscreen"){
+    await pane.evaluate(e=>e.scrollTop=0);
+    assert.ok(!(await placement(contact)).full&&await contact.evaluate(e=>e===document.activeElement));
+  }else if(mode==="newer"){
+    await button("Back").focus();
+    assert.ok(await button("Back").evaluate(e=>e===document.activeElement));
+  }
+  const scroll=await pane.evaluate(e=>e.scrollTop);
+  const prior=calls.filter(c=>c.action==="knowledge"||c.action==="discover").length;
+  state.members.splice(state.members.findIndex(m=>m.id==="sam"),1);
+  await p.clock.fastForward(16000);
+  const status=panel.getByText("This contact changed. Refresh results.",{exact:true});
+  await status.waitFor();
+  assert.ok(!await contact.isVisible());
+  const result=await status.evaluate(el=>{
+    const pane=el.closest(".ap-scroll"),b=pane.getBoundingClientRect(),r=el.getBoundingClientRect(),top=b.top+pane.clientTop,bottom=top+pane.clientHeight;
+    const range=document.createRange();const text=el.firstChild;range.setStart(text,text.length-1);range.setEnd(text,text.length);
+    const glyph=range.getBoundingClientRect();
+    return {focus:el===document.activeElement,scroll:pane.scrollTop,top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom,
+      lastGlyph:{top:glyph.top,bottom:glyph.bottom,hit:el.contains(document.elementFromPoint(glyph.x+glyph.width/2,glyph.y+glyph.height/2))}};
+  });
+  if(mode==="owned"){
+    assert.ok(result.focus&&result.bottom<=result.paneBottom&&result.lastGlyph.bottom<=result.paneBottom&&result.lastGlyph.hit,JSON.stringify({old,scroll,result}));
+  }else{
+    assert.ok(mode==="offscreen"?result.focus:await button("Back").evaluate(e=>e===document.activeElement));
+    assert.ok(Math.abs(result.scroll-scroll)<=1,JSON.stringify({old,scroll,result}));
+  }
+  assert.equal(calls.filter(c=>c.action==="knowledge"||c.action==="discover").length,prior);
+  assert.ok(!await p.isVisible("#detail"));
+  assert.ok(calls.every(c=>["catalog","knowledge","discover"].includes(c.action)),JSON.stringify(calls));
+});

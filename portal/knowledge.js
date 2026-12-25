@@ -106,7 +106,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }
     if(!item){b.closest(".kb-entry")?.remove();return;}
     b.dataset.status=item.status;
-    b.replaceChildren(badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item));
+    const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item)];
+    // A fresh detail read can leave the displayed card exactly unchanged.
+    // Keep those text nodes attached so a reader's selection survives.
+    if(content.length!==b.childNodes.length||content.some((el,i)=>!el.isEqualNode(b.childNodes[i])))
+      b.replaceChildren(...content);
   }
   function resolved(b,item){
     // Keep an open dispute filter honest when the underlying review changes

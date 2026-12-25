@@ -13218,6 +13218,51 @@ test("Knowledge · a delayed withdrawn reference does not steal newer focus",asy
 });
 
 
+
+for(const width of [320,1180])test("Pass18 diagnostic · unchanged Knowledge source read preserves card text nodes at "+width,async t=>{
+ const {p,row,item,handlers,reads,posts}=await libraryDesk(t,width);
+ delete item.task_key;item.source="https://example.invalid/public-reference";
+ await p.click("#top-knowledge");await row.waitFor();
+ const original=handlers.knowledge,held=Promise.withResolvers();
+ handlers.knowledge=(...args)=>args[3].has("item")?held.promise:original(...args);
+ const card=row.locator(".kb-card"),title=card.locator("strong"),trigger=row.getByRole("button",{name:"Source",exact:true});
+ const old=await title.elementHandle();
+ await card.evaluate(el=>{window.kbRemoved=0;new MutationObserver(records=>{for(const record of records)kbRemoved+=record.removedNodes.length;}).observe(el,{childList:true});});
+ const count=reads.filter(op=>op==="knowledge").length;
+ await trigger.press("Enter");await row.locator(".kb-inline:has-text('Opening')").waitFor();
+ const before=await title.evaluate(el=>{const range=document.createRange();range.selectNodeContents(el);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);return selection.toString();});
+ assert.equal(before,item.title);
+ held.resolve({item});await row.locator(".kb-source a").waitFor();
+ const after=await p.evaluate(()=>({removed:kbRemoved,selection:getSelection().toString()}));
+ const retained=await old.evaluate(el=>el.isConnected);
+ console.log(JSON.stringify({width,before,...after,retained}));
+ assert.deepEqual(posts,[]);assert.equal(await row.locator(".kb-source a").count(),1);
+ assert.equal(reads.filter(op=>op==="knowledge").length,count+1);
+ assert.equal(after.removed,0);assert.ok(retained);assert.equal(after.selection,before);
+});
+
+for(const width of [320,1180])test("Pass18 diagnostic · changed Knowledge card updates visible facts and disputed count at "+width,async t=>{
+ const {p,row,item,handlers,reads,posts}=await libraryDesk(t,width);
+ delete item.task_key;item.source="https://example.invalid/public-reference";
+ await p.click("#top-knowledge");await row.waitFor();
+ const original=handlers.knowledge,held=Promise.withResolvers();
+ handlers.knowledge=(...args)=>args[3].has("item")?held.promise:original(...args);
+ const card=row.locator(".kb-card"),title=card.locator("strong"),trigger=row.getByRole("button",{name:"Source",exact:true});
+ const old=await title.elementHandle(),count=reads.filter(op=>op==="knowledge").length;
+ await trigger.press("Enter");await row.locator(".kb-inline:has-text('Opening')").waitFor();
+ await p.locator("#knowledge-search").focus();
+ const changed={...item,title:"Updated public note",summary:"Updated summary",byline:"Sam",status:"contested",source:"https://example.invalid/updated"};
+ held.resolve({item:changed});await row.locator(".kb-source a").waitFor();
+ assert.equal(await title.textContent(),changed.title);assert.ok(!await old.evaluate(el=>el.isConnected));
+ assert.equal(await card.locator(".kb-summary").textContent(),changed.summary);
+ assert.match(await card.locator(".kb-meta").textContent(),/Sam/);
+ assert.equal(await card.getAttribute("data-status"),"contested");
+ assert.match(await p.textContent("#knowledge-summary"),/1 result/);assert.match(await p.textContent("#knowledge-issues"),/1 disputed/);
+ assert.equal(await row.locator(".kb-source a").getAttribute("href"),changed.source);
+ assert.ok(await p.locator("#knowledge-search").evaluate(el=>document.activeElement===el));
+ assert.equal(reads.filter(op=>op==="knowledge").length,count+1);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1320])test("Knowledge · failed paging returns keyboard focus to retry and recovered card at "+width,async t=>{
   const {p,posts,item,handlers}=await libraryDesk(t,width),pages=[];
   let fail=true;
@@ -16974,6 +17019,20 @@ for(const width of [320,390,1180])test("Workspace hierarchy · Team and Work sha
   if(width<500)for(const n of [team.work,team.link,team.ask,team.settings,work.back,work.link])assert.ok(n>=44,n);
   await p.click("#work-back");await p.waitForSelector("#team:visible");assert.equal(await p.innerText("#heading"),"The team");
   assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1180])for(const [kind,label,other] of [
+ ["dm","No direct conversations.","group:7"],["group","No channel conversations.","dm:eng"],
+ ["pair","No conversations between agents.","group:7"]])test("Work history · empty "+kind+" filter names its current scope at "+width,async t=>{
+ const {p,open,handlers,user,posts,reads}=await portal(t,{width});user.briefing=true;user.conversations=true;
+ const rows={retired:[],items:[],threads:[{thread:other,title:"Release notes",preview:"An existing conversation",created_at:now}]};
+ handlers.briefing=()=>rows;await open("/#activity");await enterHistory(p);await p.waitForSelector('#conversations [data-thread="'+other+'"]');
+ const count=reads.filter(x=>x==="briefing").length,filter=p.locator('#chat-filter [data-kind="'+kind+'"]');await filter.press("Enter");
+ assert.equal(await filter.getAttribute("aria-pressed"),"true");await p.waitForSelector('#conversations .empty');
+ assert.equal(await p.innerText('#conversations .empty'),label);assert.ok(await filter.evaluate(e=>e===document.activeElement));
+ await p.locator('#chat-filter [data-kind=""]').press("Enter");await p.waitForSelector('#conversations [data-thread="'+other+'"]');
+ assert.equal(reads.filter(x=>x==="briefing").length,count);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("History modal · failed read retry and keyboard pager preserve focus at "+width,async t=>{

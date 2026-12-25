@@ -1465,7 +1465,8 @@ function drawBriefing(next){
     };return btn;
   });
   $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty",
-    chatKind==="archived"?"No archived channels.":chatKind==="stale"?"No stale channels.":"Team chats will appear here.")]));
+    ({archived:"No archived channels.",stale:"No stale channels.",dm:"No direct conversations.",
+      group:"No channel conversations.",pair:"No conversations between agents."})[chatKind]||"Team chats will appear here.")]));
   $("chat-back").hidden=chatPage===1;
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);

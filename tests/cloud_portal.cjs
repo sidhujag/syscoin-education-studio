@@ -29737,6 +29737,36 @@ for(const width of [320,1180])test("Current Work compact contacts reserve author
  assert.equal(await p.textContent("#person"),"Alex Reed · dev-1");assert.equal(await p.textContent("#chat-member-key"),"dev-3");assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["close","forward"])test("Independent route · chat exit follows actual browser Back and Forward while draft stays open "+mode+" at "+width,async t=>{
+  const {p,open,aster,posts,reads}=await chatDesk(t,width);
+  await open();await p.click("#workspace-work");await p.waitForFunction(()=>location.hash==="#activity");
+  await p.click("#show-chats");await p.click(aster);await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep the current private note.");await p.locator("#draft").evaluate(e=>e.setSelectionRange(5,12));
+  const sample=()=>p.evaluate(()=>({route:location.hash,modal:document.querySelector("#detail").open,
+    visible:document.querySelector("#close").getClientRects().length>0,label:document.querySelector("#close").ariaLabel,
+    railLabel:document.querySelector("#rail-close").ariaLabel,draft:document.querySelector("#draft").value,
+    caret:[document.querySelector("#draft").selectionStart,document.querySelector("#draft").selectionEnd]}));
+  const initial=await sample();
+  await p.goBack();await p.waitForFunction(()=>location.hash!== "#activity"&&document.querySelector("#team").hidden===false);
+  await p.clock.fastForward(16000);await p.waitForFunction(()=>document.querySelector("[data-view=team]").getAttribute("aria-current")==="page");
+  const back=await sample();
+  if(mode==="close"){
+    await p.locator("#close").press("Enter");await p.waitForSelector("#detail:not([open])",{state:"attached"});
+    const settled=await p.evaluate(()=>({route:location.hash,team:!document.querySelector("#team").hidden,focus:document.activeElement.id||document.activeElement.tagName}));
+    await p.click("#show-chats");await p.click(aster);await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep the current private note.");
+    const restored=await sample();console.log("CHAT_ROUTE_CLOSE",JSON.stringify({width,initial,back,settled,restored,posts}));
+    assert.equal(back.label,"Back to Team");assert.equal(back.railLabel,"Back to Team");assert.ok(settled.team);assert.deepEqual(restored.caret,[5,12]);assert.deepEqual(posts,[]);return;
+  }
+  await p.goForward();await p.waitForFunction(()=>location.hash==="#activity"&&document.querySelector("#activity").hidden===false);
+  await p.clock.fastForward(16000);await p.waitForFunction(()=>document.querySelector("[data-view=activity]").getAttribute("aria-current")==="page");
+  const forward=await sample();
+  console.log("CHAT_ROUTE",JSON.stringify({width,initial,back,forward,posts,reads}));
+  assert.equal(back.label,"Back to Team");
+  assert.equal(forward.label,"Back to Work");assert.equal(back.railLabel,"Back to Team");assert.equal(forward.railLabel,"Back to Work");
+  assert.deepEqual(back.caret,[5,12]);assert.equal(back.draft,initial.draft);
+  assert.equal(forward.draft,initial.draft);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const surface of ["Inbox","Work"])for(const mode of ["success","repeat failure","withdrawn","changed","newer focus","refocused status","refocused status short","dismiss","role loss","definite","route change","withdrawn before retry"])test("Decision read Retry · "+surface+" "+mode+" at "+width,async t=>{
   const {p,open,handlers,posts,items,detail,dialog,user,config}=await decisionFixture(t,width);
   if(mode==="refocused status short")await p.setViewportSize({width,height:340});

@@ -119,11 +119,16 @@ def snapshot(swarm, now=None, *, owner=False):
             SELECT c.id,'Case #'||c.id AS title,c.status,c.lead_id,c.updated_at
             FROM org_cases c WHERE EXISTS (SELECT 1 FROM org_case_threads WHERE case_id=c.id)
             ORDER BY c.updated_at DESC,c.id DESC LIMIT 30""")]
-        activity = [dict(r) for r in db.execute(f"""
-            SELECT e.id,e.member_id,e.kind,e.created_at AS at
-            FROM org_events e JOIN org_members m ON m.id=e.member_id
-            WHERE m.active=1 AND {_SHARED_EVENT}
-            ORDER BY e.id DESC LIMIT 24""")]
+        # Every active member's last_at uses the same exact visibility rule.
+        # With no current shared event there is no feed to scan. A pending
+        # founder's public roster is withheld, not evidence of an empty feed.
+        activity = []
+        if (pending and not owner) or any(p["last_at"] is not None for p in members):
+            activity = [dict(r) for r in db.execute(f"""
+                SELECT e.id,e.member_id,e.kind,e.created_at AS at
+                FROM org_events e JOIN org_members m ON m.id=e.member_id
+                WHERE m.active=1 AND {_SHARED_EVENT}
+                ORDER BY e.id DESC LIMIT 24""")]
     return dict(now=now, enabled=bool(control["enabled"]), version=control["version"],
                 **({"inbox":inbox, "owner_portrait":owner_portrait} if owner else {}),
                 **({"app_revision":app_revision} if app_revision is not None else {}),

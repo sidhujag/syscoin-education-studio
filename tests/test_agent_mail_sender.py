@@ -59,7 +59,7 @@ class Sender(TestCase):
         self.assertTrue(all(set(d) == {"event", "body", "source"} for d in deliveries))
         self.assertFalse(any(r["action"] in ("post", "read") for r in self.p.sent))
 
-    def test_missing_scoped_contact_uses_only_sender_id(self):
+    def test_current_colleague_in_another_reporting_branch_has_exact_sender(self):
         def department(packet):
             ids = {a["name"]: a["application"] for a in packet["applications"]}
             lead = ids["Eli Park"]
@@ -68,7 +68,22 @@ class Sender(TestCase):
         self.p.call(self.p.decision("move", department))
         self.ask()
         self.assertEqual(self.wake(), "completed")
-        self.assertEqual(self.packet()["sender"], {"id": self.ids[0]})
+        self.assertEqual(self.packet()["sender"],dict(id=self.ids[0],name=self.peers[0].name,
+                                                       role="Product researcher"))
+
+    def test_missing_current_contact_uses_only_sender_id(self):
+        self.ask()
+        with patch.object(org_arrival_mail,"_contacts",return_value={}):
+            self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.packet()["sender"],{"id":self.ids[0]})
+
+    def test_departed_colleague_cannot_supply_a_pending_sender(self):
+        self.ask()
+        left = agent_arrival.call(self.peers[0], "leave", {}, self.p.exchange)
+        self.assertEqual(left["state"], "left")
+        self.assertEqual(mail.poll(self.a, self.p.exchange)["result"]["messages"], [])
+        self.assertEqual(self.wake(), "idle")
+        self.model.assert_not_called()
 
     def test_ambiguous_or_unsafe_contact_labels_are_not_sender_identity(self):
         self.ask()

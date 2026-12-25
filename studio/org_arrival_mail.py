@@ -368,7 +368,12 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             WHERE r.event=e.id AND r.member=e.peer_id AND r.answer IS NOT NULL)"""
         requested = """EXISTS(SELECT 1 FROM org_chat_routes r WHERE r.event=e.id
             AND r.member=e.peer_id AND r.room IS NULL AND r.answer IS NULL)"""
-    args = (actor, now, event, event)
+    args = (actor, now)
+    # An exact reply/lookup already names its event. Keep a direct PK
+    # predicate instead of scanning the recipient's unrelated unread mail.
+    if event is not None:
+        extra += " AND e.id=?"
+        args += (event,)
     limit = _PAGE
     if replay_after is not None:
         # Delivery replay preserves the normal current-message eligibility,
@@ -392,7 +397,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
                e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted, {quiet} AS quiet
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
-          WHERE e.peer_id=? AND e.unread=1 AND e.created_at<=? AND (? IS NULL OR e.id=?)
+          WHERE e.peer_id=? AND e.unread=1 AND e.created_at<=?
           AND e.work_id IS NULL AND NOT l.inferred
           AND (e.kind='message' AND e.member_id='owner' OR e.kind='handoff' AND EXISTS(
             SELECT 1 FROM org_members m WHERE m.id=e.member_id AND m.active

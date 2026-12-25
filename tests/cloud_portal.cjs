@@ -28572,8 +28572,19 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
    };
    if(mode==="wheel then resize")await wheelReturn();
    if(mode==="newer focus")await p.locator("#side-close").focus();
-   await resize(stationaryRaw?550:568,300);const rotated=await geometry();
+   // Wrapped media dates change the actual content extent. Keep the real
+   // responsive clamp, including the one-pixel rounding boundary exercised
+   // by reordered input (and the opposite stationary-raw control).
+   await resize(stationaryRaw?550:564,340);const rotated=await geometry();
    if(mode!=="clipped origin")assert.ok(rotated.y<before.y&&Math.abs(rotated.y-rotated.max)<=1,JSON.stringify({before,rotated}));
+   if(reordered||stationaryRaw){
+     const gap=await pane.evaluate(el=>{
+       const content=el.querySelector(".thread-shelf"),outer=el.getBoundingClientRect(),inner=content.getBoundingClientRect();
+       return inner.bottom+parseFloat(getComputedStyle(content).marginBottom)+parseFloat(getComputedStyle(el).paddingBottom)-
+         (outer.bottom-parseFloat(getComputedStyle(el).borderBottomWidth));
+     });
+     assert.ok(reordered?gap<-.5&&gap>=-1:gap>-.5&&gap<=.5,JSON.stringify({rotated,gap}));
+   }
    if(mode==="resize and return")await resize(320,340);
    if(mode==="resize then wheel")await wheelReturn();
    let earlierInput;

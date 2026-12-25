@@ -51,8 +51,10 @@ const findKind={person:"Person",method:"Method",tool:"Tool",guide:"Guide",note:"
   solution:"Lesson",app:"App",operation:"Operation"};
 const findKinds={people:["person"],methods:["method"],knowledge:["note","guide","tool"],
   lessons:["solution"],apps:["app"],operations:["operation"]};
-function sourceLabel(item){
-  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidenceLabels[item.status],
+function sourceLabel(item,exactKnowledge=false){
+  // Only the exact Knowledge detail includes release publication evidence.
+  const evidence=exactKnowledge?evidenceLabel(item):evidenceLabels[item.status];
+  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidence,
     item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline,
     item.kind==="app"?appPreference(item):"");
 }
@@ -1433,7 +1435,7 @@ export function createApps(host){
       const {item}=await host.knowledge(id);
       if(!live(token))return;
       if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
-      main.append(node("span","ap-kind",sourceLabel({...item,kind})),heading(item.title),
+      main.append(node("span","ap-kind",sourceLabel({...item,kind},true)),heading(item.title),
         node("p","ap-reading",item.body));
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));

@@ -41,10 +41,16 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 .workspace-heading{justify-content:flex-start;flex-wrap:wrap;gap:8px}
 #workspace-work{white-space:nowrap}
 #workspace-work:not([aria-current]){border-color:#3c554c;color:var(--fg)}
-.workspace-goal{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 14px;padding:0 2px;font-size:14px;line-height:1.45}
+.workspace-goal{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,max-content);align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 14px;padding:0 2px;font-size:14px;line-height:1.45;container:goal-summary / inline-size}
+.workspace-goal:has(>a[hidden]){grid-template-columns:minmax(0,max-content)}
 .workspace-goal p{margin:0;min-width:0;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--muted)}
 .workspace-goal strong{font-weight:600;color:var(--fg);margin-right:6px}
-.workspace-goal a{flex-shrink:0;white-space:nowrap}
+.workspace-goal a{white-space:nowrap}
+@container goal-summary (max-width:14em){
+  /* At enlarged text sizes the two-line preview needs its full reading width. */
+  .workspace-goal:has(>a:not([hidden]))>:is(p,a){grid-column:1/-1}
+  .workspace-goal a{justify-self:start}
+}
 
 .stats{gap:clamp(16px,3.8vw,64px);padding-bottom:4px}
 .stats div{border-left:1px solid var(--hair);padding-left:clamp(16px,1.6vw,26px);display:grid;gap:3px}

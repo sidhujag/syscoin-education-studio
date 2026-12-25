@@ -317,6 +317,113 @@ class UnifiedExperience(TestCase):
             with cold.store() as db:
                 self.assertEqual(agent_inference.receipt(db,cold.actor,request),receipt)
 
+    def _recalled_reflection(self):
+        from studio import agent_memory,agent_recall,agent_local
+        self.seed_call()
+        self.seed_mail(second_message=False)
+        meeting=self.live.reserve("Meet")
+        meeting.dispatch()
+        sid="synthetic-provenance-meeting"
+        meeting.settle({"session_id":sid},final=False)
+        meeting.begin_observer(sid)
+        meeting.remember_captions(sid,[dict(type="session.input_transcript.delta",event_id="synthetic-meet",
+            start_ms=1,end_ms=10,delta="Synthetic attended meeting source.")])
+        meeting.settle({"seconds":2},final=True)
+        meeting.end_observer(sid,closed=True)
+        with self.agent.store(write=True) as db:
+            items=list(attention.iter_observations(db,self.agent,["studio_calls","meet_calls","personal_mail"]))
+            self.assertEqual({i["source"] for i in items},{"studio_calls","meet_calls","personal_mail"})
+            key,=db.execute("SELECT id FROM memories WHERE text=?",(NOTE,)).fetchone()
+            ids={i["id"]:agent_recall.record_pin(db,i["id"],self.agent) for i in items}
+            ids[key]=agent_recall.record_pin(db,key,self.agent)
+            agent_memory._remember(db,"prior-recalled-note","personal",dict(
+                topic="Earlier notebook lesson",insight="Synthetic interpretation of the note.",
+                summary="",importance=2,parents=[],origins=dict(local_records={key:ids[key]})),agent_local.now())
+            prior="reflection:prior-recalled-note"
+            ids[prior]=agent_recall.record_pin(db,prior,self.agent)
+            self.assertTrue(all(ids.values()))
+            agent_memory._remember(db,"private-recalled-provenance","personal",dict(
+                topic="Exact private source provenance",insight="Synthetic lesson from retained local records.",
+                summary="",importance=2,parents=[],origins=dict(local_records=ids)),agent_local.now())
+        return "reflection:private-recalled-provenance",ids,items
+
+    def test_recalled_provenance_is_local_presentation_not_changed_source_receipt(self):
+        from studio import agent_memory,agent_recall as recall,agent_store
+        ident,ids,items=self._recalled_reflection()
+        expected=["meet_calls","note","personal_mail","reflection","studio_calls"]
+        old_labels=lambda *_: []
+        for selector in (dict(query="",cursor="",open=[ident]),
+                         dict(query="Exact private source provenance",cursor="",open=[])):
+            with self.agent.store() as db,patch.object(agent_memory,"_recalled_labels",old_labels,create=True):
+                old,old_pin=recall.capture_page(db,self.agent,selector)
+                prior_stamp=recall.record_pin(db,ident,self.agent)
+            with self.agent.store() as db:
+                row=next(r for r in recall.model_page(db,self.agent,selector)["items"] if r["id"]==ident)
+                self.assertEqual(row["provenance"],[])
+                self.assertEqual(row.get("recalled_provenance"),expected)
+                self.assertEqual(recall.record_pin(db,ident,self.agent),prior_stamp)
+                new,new_pin=recall.capture_page(db,self.agent,selector)
+                self.assertEqual(recall.restore_page(db,self.agent,selector,recall.decode_page_pin(recall.encode_page_pin(old_pin))),old)
+                self.assertEqual(recall.restore_page(db,self.agent,selector,recall.decode_page_pin(recall.encode_page_pin(new_pin))),new)
+                self.assertEqual(agent_store.digest(recall.restore_page(db,self.agent,selector,old_pin)),
+                                 agent_store.digest(old))
+                self.assertEqual(old_pin["rows"],new_pin["rows"])
+                self.assertEqual(old_pin["view"],new_pin["view"])
+                self.assertNotIn("recalled_provenance",old_pin["labels"])
+                self.assertIn("recalled_provenance",new_pin["labels"])
+                origins=json.loads(db.execute("SELECT origins FROM agent_insights WHERE id=?",(ident.removeprefix("reflection:"),)).fetchone()[0])
+                self.assertEqual(origins,dict(local_records=ids))
+                card=agent_memory._card(db,db.execute("SELECT * FROM agent_insights WHERE id=?",(ident.removeprefix("reflection:"),)).fetchone())
+                self.assertEqual(card["view"]["recalled_provenance"],expected)
+        reviewed,=self.agent.reflections("Exact private source provenance")
+        self.assertEqual(reviewed["recalled_provenance"],expected)
+        self.assertEqual(reviewed["provenance"],[])
+        self.assertNotIn("recalled_provenance",str(self.team.sent))
+        with self.agent.store() as db:
+            self.assertIsNone(recall.record_source(db,items[0]["id"],"invalid-exact-pin"))
+        self.agent.consume_observations([items[0]["id"]],retain=False)
+        self.assertFalse(self.agent.reflections("Exact private source provenance"))
+        with self.agent.store() as db:
+            for pin in (old_pin,new_pin):
+                with self.assertRaises(ValueError):
+                    recall.restore_page(db,self.agent,selector,pin)
+        self.assertNotIn("recalled_provenance",str(self.team.sent))
+
+    def test_completed_private_history_recovers_old_and_new_recalled_provenance(self):
+        from contextlib import ExitStack
+        from itertools import product
+        from studio import agent_memory,agent_recall as recall,agent_iterative,agent_local
+        ident,_,_=self._recalled_reflection()
+        exact=dict(query="",cursor="",open=[ident])
+        ranked=dict(query="Exact private source provenance",cursor="",open=[])
+        for prior,lookup in product((True,False),(exact,ranked)):
+            with self.subTest(prior=prior,selector=lookup),ExitStack() as stack:
+                if prior:
+                    stack.enter_context(patch.object(agent_memory,"_recalled_labels",return_value=[],create=True))
+                model=stack.enter_context(patch.object(agent_models,"complete"))
+                goal=self.agent.goal("Recall the selected local record.",loop=dict(
+                    route=ROUTE,effort="low",steps=3,budget_micros=0))
+                model.return_value=(json.dumps(dict(action="reconsider",text=lookup,next="keep")),(30,8))
+                self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+                model.return_value=(json.dumps(dict(action="answer",text="I found the source.",next="keep")),(30,8))
+                with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost checkpoint")),self.assertRaisesRegex(RuntimeError,"Lost checkpoint"):
+                    self.agent.run(goal=goal)
+                with self.agent.store() as db:
+                    request=agent_local.decision_key(self.agent.identity,goal,1)
+                    receipt=agent_inference.receipt(db,self.agent.actor,request)
+                    offer=json.loads(agent_iterative.policy(db,goal)["offer"])
+                self.assertEqual(receipt["state"],"completed")
+                self.assertEqual("recalled_provenance" in offer["history_page"]["labels"],not prior)
+                self.assertEqual(model.call_count,2)
+            with patch.object(agent_models,"complete",side_effect=AssertionError("No repeated model call.")) as model:
+                cold=Agent(self.slot)
+                result=cold.run(goal=goal)
+                self.assertEqual((result["state"],result["text"]),("completed",receipt["text"]))
+                model.assert_not_called()
+            with cold.store() as db:
+                self.assertEqual(agent_inference.receipt(db,cold.actor,request),receipt)
+        self.assertNotIn("recalled_provenance",str(self.team.sent))
+
     def test_unknown_mail_sender_is_not_an_authorized_reply_target(self):
         self.mail.configure(recipients=[],reply_inbound=True,daily=2)
         self.live.now+=1

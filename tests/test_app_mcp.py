@@ -253,6 +253,123 @@ class Remote(unittest.TestCase):
         schema["$defs"] = {"key": {"type": "integer"}}
         self.assertEqual(self._invoke(self._version())["summary"], "OK")
 
+    def test_composed_modern_inputs_remain_available_to_exact_sdk(self):
+        for shape in ("root allOf", "root ref", "root anyOf", "root oneOf", "root nested ref", "root dynamic ref",
+                      "root conditional", "root dependent schema", "root dependent required", "root legacy dependency", "draft03 dependency", "root negation",
+                      "field allOf", "field ref", "field nested allOf", "field nested ref", "field nested dynamic ref", "field recursive ref"):
+            with self.subTest(shape=shape):
+                schema = {"type": "object", "properties": {"stage": {"type": "string", "enum": ["Test", "Release"]}}}
+                build = {"type": "string", "enum": ["735"]}
+                required = {"type": "object", "properties": {"build": build}, "required": ["build"]}
+                if shape == "root allOf":
+                    schema["allOf"] = [required]
+                elif shape == "root ref":
+                    schema.update({"$defs": {"build": required}, "$ref": "#/$defs/build"})
+                elif shape in ("root anyOf", "root oneOf"):
+                    schema[shape.split()[1]] = [required, {"type": "object", "properties": {"commit": {"type": "string"}}, "required": ["commit"]}]
+                elif shape == "root nested ref":
+                    schema.update({"$defs": {"build": required}, "anyOf": [{"oneOf": [{"$ref": "#/$defs/build"}]}]})
+                elif shape == "root dynamic ref":
+                    schema.update({"$schema": "https://json-schema.org/draft/2020-12/schema",
+                                   "$defs": {"build": {"$dynamicAnchor": "build", **required}}, "$dynamicRef": "#build"})
+                elif shape == "root conditional":
+                    schema.update({"if": {"properties": {"stage": {"const": "Test"}}, "required": ["stage"]}, "then": required})
+                elif shape == "root dependent schema":
+                    schema["dependentSchemas"] = {"stage": required}
+                elif shape == "root dependent required":
+                    schema["dependentRequired"] = {"stage": ["build"]}
+                elif shape == "root legacy dependency":
+                    schema.update({"$schema": "http://json-schema.org/draft-07/schema#", "dependencies": {"stage": required}})
+                elif shape == "draft03 dependency":
+                    schema.update({"$schema": "http://json-schema.org/draft-03/schema", "dependencies": {
+                        "stage": {"type": "object", "properties": {"build": {**build, "required": True}}}}})
+                elif shape == "root negation":
+                    schema["not"] = {"not": {"required": ["build"]}}
+                else:
+                    schema["required"] = ["build"]
+                    field = schema["properties"]["build"] = {"type": "string"}
+                    if shape == "field allOf":
+                        field["allOf"] = [build]
+                    elif shape == "field nested allOf":
+                        field["anyOf"] = [{"allOf": [build]}, {"allOf": [{"enum": ["736"]}]}]
+                    elif shape == "field nested ref":
+                        schema["$defs"] = {"build": build}
+                        field["oneOf"] = [{"type": "null"}, {"$ref": "#/$defs/build"}]
+                    elif shape == "field nested dynamic ref":
+                        schema.update({"$schema": "https://json-schema.org/draft/2020-12/schema",
+                                       "$defs": {"build": {"$dynamicAnchor": "build", **build}}})
+                        field["oneOf"] = [{"type": "null"}, {"$dynamicRef": "#build"}]
+                    elif shape == "field recursive ref":
+                        schema.update({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": True})
+                        field["anyOf"] = [build, {"$recursiveRef": "#"}]
+                    else:
+                        schema["$defs"] = {"build": build}
+                        field["$ref"] = "#/$defs/build"
+                self.pages[0][0]["inputSchema"] = schema
+                version = self._version()
+                prior = len(self.calls), len(self.starts)
+                invalid = [{"stage": "Test"}]
+                if shape not in ("root conditional", "root dependent schema", "root dependent required", "root legacy dependency", "draft03 dependency"):
+                    invalid.append({})
+                if shape not in ("root dependent required", "root negation"):
+                    invalid.append({"build": "other", "stage": "Test"})
+                for args in invalid:
+                    with self.assertRaises(app_mcp.Rejected):
+                        self._invoke(version, args)
+                self.assertEqual((len(self.calls), len(self.starts)), prior)
+                wanted = {"build": "735", "stage": "Test"}
+                self.assertEqual(self._invoke(version, wanted)["summary"], "OK")
+                self.assertEqual(self.calls[-1], ("lookup", wanted, prior[0] + 1))
+                if shape in ("root anyOf", "root oneOf"):
+                    other = {"commit": "abc", "stage": "Test"}
+                    self.assertEqual(self._invoke(version, other)["summary"], "OK")
+                    self.assertEqual(self.calls[-1], ("lookup", other, prior[0] + 2))
+                if shape == "field nested allOf":
+                    other = {"build": "736", "stage": "Test"}
+                    self.assertEqual(self._invoke(version, other)["summary"], "OK")
+                    self.assertEqual(self.calls[-1], ("lookup", other, prior[0] + 2))
+
+    def test_named_object_beyond_browser_editor_remains_available_to_exact_sdk(self):
+        for shape in ("property names", "overlapping patterns", "enum", "const", "draft03 enum", "draft03 patterns"):
+            with self.subTest(shape=shape):
+                schema = {"type": "object", "properties": {"stage": {"type": "string", "enum": ["Test", "Release"]}}}
+                if shape == "property names":
+                    schema.update({"minProperties": 1, "propertyNames": {"pattern": "^build$"}})
+                elif shape == "overlapping patterns":
+                    schema.update({"minProperties": 1, "patternProperties": {
+                        "^stage$": {"type": "integer"}, "^build$": {"type": "string"}}})
+                elif shape in ("enum", "const", "draft03 enum"):
+                    key = "const" if shape == "const" else "enum"
+                    schema[key] = {"build": "735"} if key == "const" else [{"build": "735"}]
+                    if shape == "draft03 enum":
+                        schema["$schema"] = "http://json-schema.org/draft-03/schema"
+                else:
+                    schema.update({"$schema": "http://json-schema.org/draft-03/schema",
+                                   "patternProperties": {"^stage$": {"enum": ["Other"]}}})
+                self.pages[0][0]["inputSchema"] = schema
+                version = self._version()
+                prior = len(self.calls), len(self.starts)
+                invalid = [{"stage": "Test"}, {"stage": "Release"}]
+                if shape != "draft03 patterns":
+                    invalid.append({})
+                for args in invalid:
+                    with self.assertRaises(app_mcp.Rejected):
+                        self._invoke(version, args)
+                self.assertEqual((len(self.calls), len(self.starts)), prior)
+                wanted = {"build": "735"}
+                self.assertEqual(self._invoke(version, wanted)["summary"], "OK")
+                self.assertEqual(self.calls[-1], ("lookup", wanted, prior[0] + 1))
+
+    def test_dynamic_minimum_keys_remain_available_to_exact_sdk(self):
+        self.pages[0][0]["inputSchema"] = {"type": "object", "minProperties": 1,
+            "patternProperties": {"^sku_[0-9]+$": {"type": "integer"}}, "additionalProperties": False}
+        version = self._version()
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(version, {})
+        self.assertFalse(self.calls or self.starts)
+        self.assertEqual(self._invoke(version, {"sku_1": 3})["summary"], "OK")
+        self.assertEqual(self.calls, [("lookup", {"sku_1": 3}, 1)])
+
     def test_extensible_contract_preserves_optional_fields_without_auth_context(self):
         del self.pages[0][0]["inputSchema"]["additionalProperties"]
         args = {"id": 3, "flags": ["a", "b"], "optional": {"day": 1}}

@@ -401,8 +401,29 @@ function decimalKey(text){
   const significant=digits.replace(/0+$/,"");
   return (base.startsWith("-")?"-":"")+significant+"e"+(Number(power)-fraction.length+digits.length-significant.length);
 }
+// Inherited constraints are resolved by the exact signed server contract,
+// not by guessing from the sibling fields of an unresolved schema.
+const referenceApplicators=["$ref","$dynamicRef","$recursiveRef","allOf"];
+// Object-wide branches, dynamic/overlapping names and whole-object
+// choices are outside the named-property editor's representable shapes.
+const objectApplicators=["anyOf","oneOf","not","if","then","else","dependentSchemas","dependentRequired","dependencies",
+  "propertyNames","patternProperties","enum","const"];
+const hasApplicator=(schema,keys)=>keys.some(key=>Object.hasOwn(schema,key));
+function composedInput(schema){
+  const pending=[schema];
+  while(pending.length){
+    const s=pending.pop();
+    if(!s||typeof s!=="object")continue;
+    if(hasApplicator(s,referenceApplicators))return true;
+    // Walk field applicator branches, not unrelated local definitions.
+    // Nullable alternatives and conditional schemas can hide a reference.
+    for(const key of ["anyOf","oneOf"])if(Array.isArray(s[key]))for(const branch of s[key])pending.push(branch);
+    for(const key of ["not","if","then","else"])if(s[key]&&typeof s[key]==="object")pending.push(s[key]);
+  }
+  return false;
+}
 function field(schema,required,native,textBytes=0){
-  if(!schema||typeof schema!=="object")return;
+  if(!schema||typeof schema!=="object"||composedInput(schema))return;
   const options=(schema.anyOf||schema.oneOf)?.filter(v=>v.type!=="null");
   if(options?.length===1)schema={...schema,...options[0]};
   const type=Array.isArray(schema.type)?schema.type.filter(v=>v!=="null"): [schema.type];
@@ -465,14 +486,21 @@ function selectedTarget(choice,app=null,tool=null){
   }
   return target;
 }
+const draft3Schema=schema=>schema.$schema==="http://json-schema.org/draft-03/schema"||schema.$schema==="http://json-schema.org/draft-03/schema#";
 function requiredInputs(schema){
-  const draft3=schema.$schema==="http://json-schema.org/draft-03/schema"||schema.$schema==="http://json-schema.org/draft-03/schema#";
-  if(!draft3)return schema.required===undefined?[]:Array.isArray(schema.required)?schema.required:null;
+  if(!draft3Schema(schema)){
+    const keys=schema.required===undefined?[]:Array.isArray(schema.required)?schema.required:null;
+    // The named-field editor has no object branch selector, inherited
+    // property resolver or conditional required-input state. These object
+    // applicators can require inputs that the local properties don't list.
+    return !keys||composedInput(schema)||hasApplicator(schema,objectApplicators)||
+      keys.some(key=>composedInput(schema.properties?.[key]))?null:keys;
+  }
   const properties=Object.entries(schema.properties||{});
   // Draft-03 marks properties as required. References and inheritance can
   // supply different fields; let the SDK and Studio resolve those contracts.
   const unresolved=s=>s&&(Object.hasOwn(s,"$ref")||Object.hasOwn(s,"extends"));
-  if((schema.required!==undefined&&typeof schema.required!=="boolean")||unresolved(schema)||
+  if((schema.required!==undefined&&typeof schema.required!=="boolean")||unresolved(schema)||hasApplicator(schema,["dependencies","patternProperties","enum"])||
      properties.some(([,s])=>unresolved(s)))return null;
   return properties.filter(([,s])=>s?.required===true).map(([key])=>key);
 }
@@ -518,6 +546,10 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     if(s.description)wrap.append(node("small","ap-detail",s.description));
     form.append(wrap);if(picker)form.append(picker.selected,picker.list);controls.push([key,entry]);
   }
+  // A named-field editor cannot supply a required minimum number of keys
+  // beyond its actual controls and the exact already selected arguments.
+  if(!draft3Schema(schema)&&Number.isSafeInteger(schema.minProperties)&&
+     new Set([...Object.keys(choice?.arguments||{}),...controls.map(([key])=>key)]).size<schema.minProperties)supported=false;
   if(!supported){
     form.append(hint("This operation needs an input that Studio can’t display yet."));
     return {form};

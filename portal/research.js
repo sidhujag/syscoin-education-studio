@@ -316,17 +316,17 @@ function runPreview({api,form,fields,evidence,item,decision,registry,current,cha
 // Work is polled. Keep edits and the exact request for an unconfirmed save
 // outside the refreshed list. A newer version can never inherit an old vote.
 export function researchPanel({api,refresh,ready,version,memberName}){
-  let dialog,receiptDialog,shown,benchmarks=[],registry,rendered;
+  let dialog,receiptDialog,shown,benchmarks=[],registry,rendered,renderedContext;
   const outdated=new Map();
-  const panel=$("research-scopes");
+  const panel=$("research-scopes"),rowKeys=new WeakMap();
   function clear(){
-    shown=null;receiptDialog=null;benchmarks=[];registry=null;rendered=null;
+    shown=null;receiptDialog=null;benchmarks=[];registry=null;rendered=renderedContext=null;
     outdated.clear();
     if(dialog){dialog.close();dialog.remove();dialog=null;}
     panel.hidden=true;
     panel.replaceChildren();
   }
-  function edit(items,decision,item){
+  function edit(decision,item){
     // A dialog closes synchronously, but the browser can fire its close
     // event after the next activation of the button on the board.
     if(dialog&&!dialog.open){dialog.remove();dialog=null;}
@@ -505,7 +505,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         }
         return;
       }
-      shown=null;benchmarks=[];registry=null;rendered=null;outdated.clear();
+      shown=null;benchmarks=[];registry=null;rendered=renderedContext=null;outdated.clear();
       panel.hidden=true;panel.replaceChildren();
       return;
     }
@@ -517,35 +517,48 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     // Other Work updates need not replace this historical reading pane.
     // Compare the complete scope/registry and displayed roster labels so an
     // unchanged projection keeps its text selection and existing controls.
-    const projection=JSON.stringify([items,benchmarks,registry,[...outdated],items.map(item=>[
-      memberName(item.author),item.reason?(item.reviewer==="owner"?"You":memberName(item.reviewer)):null])]);
+    const context=JSON.stringify([benchmarks,registry]);
+    const entries=items.map(item=>{
+      const author=memberName(item.author),reviewer=item.reason?(item.reviewer==="owner"?"You":memberName(item.reviewer)):null;
+      return {item,author,reviewer,key:JSON.stringify([item,author,reviewer,outdated.has(item.scope_id)])};
+    });
+    const projection=JSON.stringify([context,entries.map(entry=>entry.key)]);
     if(rendered===projection&&!panel.hidden&&panel.childElementCount)return;
     rendered=null;
-    const focused=panel.contains(document.activeElement)?document.activeElement.dataset.action||"":"";
+    const active=document.activeElement,focused=panel.contains(active)?active.dataset.action||"":"";
+    const prior=[...panel.children].filter(row=>rowKeys.has(row)),selection=document.getSelection();
+    // An unrelated assignment can change while a reader selects this exact
+    // card. Leave only that owned, unambiguous card physically connected.
+    const reading=(selection?.rangeCount===1&&!selection.isCollapsed&&prior.find(row=>
+      row.contains(selection.anchorNode)&&row.contains(selection.focusNode)))||prior.find(row=>row.contains(active));
+    const key=rowKeys.get(reading),anchor=renderedContext===context&&key&&
+      prior.filter(row=>rowKeys.get(row)===key).length===1&&entries.filter(entry=>entry.key===key).length===1?reading:null;
     function action(label,decision,item,cls){
-      const el=button(label,()=>edit(items,decision,item),cls);
+      const el=button(label,()=>edit(decision,item),cls);
       el.dataset.action=decision+"-"+(item?.scope_id||0);
       return el;
     }
     const review=items.filter(v=>v.decision==="propose"||v.decision==="verify").length;
     panel.hidden=false;
     const heading=node("summary","","Earlier research assignments"+(review?" · "+review+" awaiting review":""));
-    heading.dataset.action="heading";panel.replaceChildren(heading);
-    for(const item of items){
+    heading.dataset.action="heading";const desired=[heading];
+    for(const {item,author,reviewer,key:identity} of entries){
+      if(anchor&&identity===key){desired.push(anchor);continue;}
       const row=node("article","initiative"),buttons=node("div","buttons");
+      rowKeys.set(row,identity);
       row.append(node("strong","",item.title),
-        node("small","",memberName(item.author)+" · #"+item.scope_id+" v"+item.scope_revision));
+        node("small","",author+" · #"+item.scope_id+" v"+item.scope_revision));
       if(item.decision==="verify"){
         row.append(node("small","needed","Past work #"+item.job+" · Confirm the original requirements to check credit."),
           action("Review earlier evidence","verify",item));
-        panel.append(row);
+        desired.push(row);
         continue;
       }
       if(outdated.has(item.scope_id)){
         const retry=button("Refresh assignments",()=>refresh());
         retry.dataset.action="refresh-"+item.scope_id;
         row.append(node("small","","Assignment changed. Refresh to see the latest version."),retry);
-        panel.append(row);
+        desired.push(row);
         continue;
       }
       if(item.decision==="unavailable"){
@@ -557,15 +570,22 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         row.append(node("p","",item.brief),node("p","","Success criterion · "+item.criterion),
           node("p","",(proposed?"Proposed":"Required")+" subjects · "+item.subjects.join(", ")));
         researchEvidence(row,item,registry);
-        if(item.reason)row.append(node("small","",(item.reviewer==="owner"?"You":memberName(item.reviewer))+" · "+item.reason));
+        if(item.reason)row.append(node("small","",reviewer+" · "+item.reason));
         if(proposed&&!item.trial_rule_error)buttons.append(action("Review subjects","confirm",item,"primary"));
         buttons.append(action("Amend scope","amend",item));
       }
       buttons.append(action("Close assignment","decline",item));
-      row.append(buttons);panel.append(row);
+      row.append(buttons);desired.push(row);
     }
-    if(focused)restore(focused);
-    rendered=projection;
+    if(anchor){
+      for(const child of [...panel.children])if(child!==anchor)child.remove();
+      const at=desired.indexOf(anchor);
+      desired.forEach((row,i)=>{if(row!==anchor)panel.insertBefore(row,i<at?anchor:null);});
+    }else{
+      panel.replaceChildren();for(const row of desired)panel.append(row);
+    }
+    if(focused&&document.activeElement!==active)restore(focused);
+    rendered=projection;renderedContext=context;
   }
   return {draw,clear};
 }

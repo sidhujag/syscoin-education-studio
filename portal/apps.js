@@ -175,7 +175,26 @@ function resultBody(result,choose){
   // record shape, with the same authorized choices and exact field values.
   const titled=item=>item&&typeof item.title==="string"&&item.title.trim()&&
     typeof item.summary==="string"&&item.summary.trim();
-  const titleKey=item=>item.title.trim().replace(/\s+/g," ").toLowerCase();
+  // Compare a disclosure's complete accessible name without rewriting its title.
+  const labelKey=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
+    .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim().toLowerCase();
+  const titleKey=item=>labelKey(item.title);
+  function disambiguateDetails(){
+    // All Details disclosures belong to the same saved result, including
+    // root and independently nested summary arrays.
+    const entries=[...body.querySelectorAll(".ap-info > summary")];
+    if(entries.length<2)return;
+    const used=new Set(entries.map(toggle=>labelKey(toggle.ariaLabel))),seen=new Set();
+    for(const [index,toggle] of entries.entries()){
+      const key=labelKey(toggle.ariaLabel);
+      if(!seen.has(key)){seen.add(key);continue;}
+      const suffix="Result "+(index+1);
+      let name=line(toggle.ariaLabel,suffix),attempt=1;
+      while(used.has(labelKey(name)))name=line(toggle.ariaLabel,suffix+" ("+(++attempt)+")");
+      toggle.ariaLabel=name;
+      used.add(labelKey(name));
+    }
+  }
   function reading(row,item,depth,steps,duplicate=0){
     const {title,summary,...fields}=item;
     const note=[],details={},full=item===data;
@@ -350,6 +369,7 @@ function resultBody(result,choose){
     if(raw.open&&!raw.querySelector("pre"))raw.append(node("pre","",JSON.stringify(data,null,2)));
   };
   body.append(values);
+  disambiguateDetails();
   addChoices(body,actions.filter(a=>a.row==null));
   body.append(raw);
   return body;

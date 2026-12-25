@@ -267,6 +267,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #call-bar:not(.live):has(#call-status:empty):has(#hangup[hidden]){display:none}
 #call-status{flex:1 1 125px}
 #call-bar.live #call-status{color:var(--mint)}
+#call-bar.live.reconnecting #call-status{color:#ffda9c}
 #call-bar.live #call-status::before{content:"";display:inline-block;width:.55rem;height:.55rem;background:currentColor;border-radius:50%;margin-right:.5rem}
 @media(max-width:470px){
  #detail #call-bar{gap:6px}

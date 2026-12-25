@@ -329,3 +329,71 @@ for(const width of [320,390,1180])test("Native table keeps ordinary words readab
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
   assert.deepEqual(await p.evaluate(()=>actions),["tools","describe","call"]);
 });
+
+for(const [width,height,scale] of [
+  [320,340,1],[390,340,1],[568,320,1],[1180,340,1],
+  [320,340,2],[390,340,2],[568,320,2],[1180,340,2],[320,220,2],[568,240,2]
+])test("Pass30 passive saved graph · readable exact scale labels at "+width+"x"+height+" text="+scale,async t=>{
+  const data={
+    observations:[100000.25,120000.5,101000.75,99000.25,110000.5],
+    comparisons:[-12500.25,-12000.5,-13500.75,-11500.25],
+    constant:[12.345,12.345,12.345,12.345],
+    extreme:[-Number.MAX_VALUE,0,Number.MAX_VALUE,0]
+  };
+  const p=await mount(t,width,{summary:"Saved measurements",data},{height,inline:true});
+  // A keyboard-opened saved receipt is a read, not an operation invocation.
+  const open=p.locator(".ap-open");await open.press("Enter");
+  const series=p.locator(".ap-series");await series.first().waitFor();
+  assert.equal(await series.count(),Object.keys(data).length);
+  await series.evaluateAll((els,scale)=>{
+    const nodes=els.flatMap(el=>[el,...el.querySelectorAll("*")]);
+    const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },scale);
+  const info=await series.evaluateAll(els=>els.map(el=>{
+    const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};};
+    const lines=e=>{const r=document.createRange();r.selectNodeContents(e);return [...r.getClientRects()].map(x=>({x:x.x,y:x.y,w:x.width,h:x.height}));};
+    const plot=el.querySelector(".ap-plot"),range=el.querySelector(".ap-range"),svg=el.querySelector("svg");
+    return {series:rect(el),plot:rect(plot),range:rect(range),svg:rect(svg),
+      root:document.documentElement.scrollWidth,width:innerWidth,labels:[...range.children].map(e=>({text:e.textContent,rect:rect(e),lines:lines(e)})),
+      values:[...el.querySelectorAll("li")].map(e=>({text:e.textContent,rect:rect(e),lines:lines(e)}))};
+  }));
+  if(process.env.STUDIO_PASS30_GEOMETRY)console.log("PASS30 PLOT "+JSON.stringify({width,height,scale,info}));
+  for(const [i,values] of Object.values(data).entries()){
+    const graph=series.nth(i),shape=info[i];
+    const plot=graph.locator(".ap-plot");
+    assert.equal(await plot.getAttribute("aria-hidden"),"true");
+    const endpoints=[String(Math.max(...values))];
+    if(Math.min(...values)!==Math.max(...values))endpoints.push(String(Math.min(...values)));
+    assert.deepEqual(shape.labels.map(label=>label.text),endpoints,"Exact signed axis values");
+    assert.deepEqual(await graph.getByRole("list",{name:values.length+" values in order"}).getByRole("listitem").allTextContents(),values.map(String));
+    assert.equal(shape.root,shape.width,"No document horizontal overflow");
+    assert.ok(shape.svg.w>=shape.plot.w/2-8,"Reserve at least half the plot width less its gap for the chart: "+JSON.stringify(shape));
+    assert.ok(await plot.locator("polyline").evaluate(el=>[...el.points].every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))));
+    assert.ok(shape.labels.every(label=>label.lines.every(line=>line.x>=shape.plot.x-.5&&line.x+line.w<=shape.plot.x+shape.plot.w+.5)));
+    if(i===3)continue; // Extremely long exact number representations may wrap.
+    assert.ok(shape.labels.every(label=>label.lines.length===1),
+      "Each ordinary signed number must be visually intact at its graph boundary: "+JSON.stringify(shape.labels));
+    assert.ok(shape.values.every(value=>value.lines.length===1),"Ordinary ordered values must remain visually intact");
+    for(const label of await graph.locator(".ap-range span").all()){
+      await label.scrollIntoViewIfNeeded();
+      assert.ok(await label.evaluate(el=>{
+        const range=document.createRange();range.selectNodeContents(el);
+        const r=range.getBoundingClientRect();
+        const scroll=el.closest(".ap-scroll").getBoundingClientRect();
+        return r.width>0&&r.height>0&&r.left>=Math.max(0,scroll.left)&&r.right<=Math.min(innerWidth,scroll.right)&&
+          r.top>=Math.max(0,scroll.top)&&r.bottom<=Math.min(innerHeight,scroll.bottom)&&
+          el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));
+      }),"The actual endpoint text is visibly reachable inside the scroller");
+    }
+  }
+  if(process.env.STUDIO_PASS30_CAPTURE&&scale===2){
+    await series.first().locator(".ap-plot").scrollIntoViewIfNeeded();
+    await p.screenshot({path:"/tmp/studio-pass30-plot-fixed-"+width+"x"+height+"-text2.png"});
+  }
+  const json=p.locator(".ap-json summary");await json.press("Enter");
+  assert.ok(await json.evaluate(el=>document.activeElement===el&&el.parentElement.open));
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  await check(p,"pass30-saved-graph-"+width+"-"+height+"-"+scale);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+});

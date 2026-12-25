@@ -585,7 +585,6 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .storyboard ol{margin:0;padding-left:1.4rem}
 .storyboard li::marker{color:var(--mint);font-size:13px}
 .storyboard :is(small,p){margin:0}
-.storyboard li small{text-transform:capitalize}
 .storyboard img{display:block;width:100%;max-width:48rem;aspect-ratio:16/9;border-radius:9px}
 .storyboard .buttons select{width:auto;max-width:100%;font-size:14px;padding:7px 10px;min-height:36px}
 .storyboard .citation{font-size:14px}

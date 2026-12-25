@@ -100,11 +100,15 @@ export function storyboardPanel(work,send,ask){
   const fields={project_id:m.project_id,work_id:m.work_id,pin:m.pin,review_id:m.review_id};
   const title="Storyboard · v"+work.version+(m.supersedes?" · replaces Work #"+m.supersedes:"");
   const labels={pending:"Awaiting review",held:"On hold",manager:"Manager reviewed",owner:"Owner reviewed"};
-  const state=node("small","needed",labels[m.review]+" · "+(story.rights||"unknown")+" rights");
+  const display=value=>value.replace(/^./,c=>c.toUpperCase());
+  const rights=story.rights?"Declared rights: "+display(story.rights):"Rights not declared";
+  const state=node("small","needed",labels[m.review]+" · "+rights);
   const list=node("ol"),preview=node("div"),controls=node("div","buttons");
   const notice=node("small");
   notice.setAttribute("role","status");
-  const languages=options("Caption language",m.languages.map(tag=>[tag,tag==="und"?"Original":tag.toUpperCase()]));
+  const languages=options("Caption language",m.languages.map((tag,index)=>[tag,
+    index===0&&tag==="und"?"Original · Unspecified":
+      (tag==="und"?"Unspecified":tag.toUpperCase())+" · "+(index===0?"Original":"Translation")]));
   const formats=[["svg","Animated SVG"],["vtt","WebVTT subtitles"],["json","Storyboard JSON"]];
   if(window.VideoEncoder)formats.unshift(["webm","WebM video"]);
   const format=options("Download format",formats);
@@ -122,7 +126,9 @@ export function storyboardPanel(work,send,ask){
     preview.replaceChildren();play.textContent="Preview";
     list.replaceChildren(...story.frames.map((frame,i)=>{
       const text=story.subtitles?.[languages.value]?.[i]??frame.caption;
-      const stage=[frame.scene,frame.stage||"draft",frame.source?"["+frame.source+"]":""].join(" ");
+      const stage=["Scene: "+display(frame.scene),
+        frame.stage?"Declared claim stage: "+display(frame.stage):"Claim stage not specified",
+        frame.source?"Source ["+frame.source+"]":""].filter(Boolean).join(" · ");
       const li=node("li");
       li.append(node("small","",stage),node("p","",text));
       return li;

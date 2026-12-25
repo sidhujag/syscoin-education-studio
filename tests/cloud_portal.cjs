@@ -6490,6 +6490,98 @@ test("Storyboard keeps a completed review after the owner navigates away",async 
   assert.equal(posts.length,1);
 });
 
+for(const width of [320,1180])test("Pass30 passive storyboard transcript distinguishes recorded claims and original captions at "+width,async t=>{
+  const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+  user.briefing=true;
+  const frames=[
+    {scene:"studio",caption:"An unclassified illustration",source:1},
+    {scene:"workshop",caption:"Read the educational example",stage:"educational",source:2},
+    {scene:"outdoors",caption:"An example for a test network",stage:"testnet"},
+    {scene:"conversation",caption:"A declared release example",stage:"released",source:2}
+  ];
+  const es=["Ilustración sin clasificar","Lee el ejemplo <i>educativo</i>","Un ejemplo de prueba","Un ejemplo declarado"];
+  const sources=[{title:"Reference notes",url:"https://example.invalid/reference"},{title:"Reading sample",url:"https://example.invalid/reading"}];
+  const cards=[
+    {id:3,title:"Caption reading",story:{language:"en",rights:"original",frames,subtitles:{es,"pt-BR":["A","B","C","D"]}},
+      languages:["en","es","pt-BR"],issues:["Frame 1 needs a claim stage.","Frame 3 needs a matching source number."]},
+    {id:4,title:"Unspecified reading",story:{frames:frames.slice(0,2),subtitles:{es:es.slice(0,2)}},
+      languages:["und","es"],issues:["The creator must identify the rights to this work.","Identify the caption language."]},
+    {id:5,title:"Unknown rights reading",story:{language:"en",rights:"unknown",frames:frames.slice(0,2)},
+      languages:["en"],issues:["The creator must identify the rights to this work."]},
+    {id:6,title:"Owner reviewed reading",story:{language:"en",rights:"licensed",license_source:1,frames:[
+      {...frames[0],stage:"educational"},frames[1]]},languages:["en"],review:"owner",issues:[]},
+    {id:7,title:"Manager reviewed reading",story:{language:"en",rights:"original",frames:[
+      {...frames[0],stage:"educational"},{...frames[1],stage:"proposed"}]},languages:["en"],review:"manager",issues:[]},
+    {id:8,title:"Held reading",story:{language:"en",rights:"original",frames:frames.slice(0,2)},
+      languages:["en"],review:"held",issues:["Frame 1 needs a claim stage."]}
+  ].map(c=>{
+    const media={project_id:c.id,work_id:10+c.id,author:"eng",pin:String(c.id).repeat(64),review_id:c.review?1:0,
+      languages:c.languages,issues:c.issues,review:c.review||"pending"};
+    const item={id:c.id,category:"Project",lead_id:"eng",title:c.title,status:"active",updated_at:now,media_revision:[media.pin,media.review_id]};
+    return {item,detail:{...item,manager_id:"coordinator",work:{id:media.work_id,version:1,title:"Public reading",body:"Read the captions.",kind:"storyboard",
+      media,story:c.story,sources}}};
+  });
+  handlers.briefing=(_a,_b,_c,params)=>params.get("item")?cards.find(c=>"project:"+c.item.id===params.get("item")).detail:
+    {items:cards.map(c=>c.item),threads:[],retired:[]};
+  await open("/#activity");
+  const found=[];
+  for(const {item,detail} of cards){
+    const article=p.locator("#initiatives .initiative").filter({has:p.getByText(item.title,{exact:true})});
+    await article.locator("summary").first().click();
+    const panel=article.locator(".storyboard");await panel.waitFor();
+    const labels=await panel.locator(":scope > small.needed").innerText();
+    const metadata=await panel.locator("ol li small").allTextContents();
+    const language=panel.getByLabel("Caption language"),choices=await language.locator("option").allTextContents();
+    const fit=await language.evaluate(el=>{
+      const probe=el.cloneNode(true);
+      probe.style.cssText="position:absolute;width:max-content;max-width:none;visibility:hidden;pointer-events:none;";
+      el.after(probe);
+      const actual=el.getBoundingClientRect().width,intrinsic=probe.getBoundingClientRect().width;
+      probe.remove();return {actual,intrinsic};
+    });
+    assert.ok(fit.actual>=fit.intrinsic-1,JSON.stringify({width,choices,fit}));
+    assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.frames.map(f=>f.caption));
+    if(detail.work.story.subtitles?.es){
+      await language.selectOption("es");
+      assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.subtitles.es);
+      assert.deepEqual(await panel.locator("ol li small").allTextContents(),metadata);
+      assert.equal(await panel.locator("ol i").count(),0);
+    }
+    assert.equal(await panel.locator("img,video,canvas").count(),0);
+    assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    found.push({labels,metadata,choices});
+  }
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("storyboard"));
+  assert.deepEqual(found,[
+    {labels:"Awaiting review · Declared rights: Original",metadata:[
+      "Scene: Studio · Claim stage not specified · Source [1]",
+      "Scene: Workshop · Declared claim stage: Educational · Source [2]",
+      "Scene: Outdoors · Declared claim stage: Testnet",
+      "Scene: Conversation · Declared claim stage: Released · Source [2]"],
+      choices:["EN · Original","ES · Translation","PT-BR · Translation"]},
+    {labels:"Awaiting review · Rights not declared",metadata:[
+      "Scene: Studio · Claim stage not specified · Source [1]",
+      "Scene: Workshop · Declared claim stage: Educational · Source [2]"],
+      choices:["Original · Unspecified","ES · Translation"]},
+    {labels:"Awaiting review · Declared rights: Unknown",metadata:[
+      "Scene: Studio · Claim stage not specified · Source [1]",
+      "Scene: Workshop · Declared claim stage: Educational · Source [2]"],
+      choices:["EN · Original"]},
+    {labels:"Owner reviewed · Declared rights: Licensed",metadata:[
+      "Scene: Studio · Declared claim stage: Educational · Source [1]",
+      "Scene: Workshop · Declared claim stage: Educational · Source [2]"],
+      choices:["EN · Original"]},
+    {labels:"Manager reviewed · Declared rights: Original",metadata:[
+      "Scene: Studio · Declared claim stage: Educational · Source [1]",
+      "Scene: Workshop · Declared claim stage: Proposed · Source [2]"],
+      choices:["EN · Original"]},
+    {labels:"On hold · Declared rights: Original",metadata:[
+      "Scene: Studio · Claim stage not specified · Source [1]",
+      "Scene: Workshop · Declared claim stage: Educational · Source [2]"],
+      choices:["EN · Original"]}
+  ]);
+});
+
 for(const width of [320,1180])test("Storyboard captions, review, revising and stale approvals at "+width,async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width});
   user.briefing=true;

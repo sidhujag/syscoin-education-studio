@@ -952,13 +952,16 @@ function render(){
     if(!groups.includes(filter))filter="";
     const aliases=new Set(groups.filter(key=>departmentName(key)!==key).map(departmentName));
     aliases.add("Everyone");
-    $("filters").replaceChildren(...groups.map(group=>{
+    const filters=$("filters"),controls=groups.map(group=>{
       const b=node("button","",aliases.has(group)?"Department · "+group:departmentName(group)||"Everyone");
       if(group&&!occupied.has(group))b.append(node("small",""," · Vacant"));
       b.setAttribute("aria-pressed",String(group===filter));b.dataset.group=group;
       b.onclick=()=>selectDepartment(group);
       return b;
-    }));
+    });
+    // Unrelated viewer roster changes need not detach unchanged filters.
+    if(owner()||hasRail()||controls.length!==filters.childNodes.length||
+       controls.some((control,i)=>!control.isEqualNode(filters.childNodes[i])))filters.replaceChildren(...controls);
     directory();
     teamRendered=teamProjection;
   }

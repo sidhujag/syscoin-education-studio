@@ -14,7 +14,7 @@ def assignment(examples, value):
     return dict(input=value, examples=examples)
 
 
-def _match(db, actor, row, examples, objective, request, now, preferred):
+def _match(db, actor, row, examples, objective, request, now, preferred, *, retry_unavailable=False):
     # Try at most three local candidates. A name alone is insufficient.
     # The candidate has to agree on every demonstration.
     options = [item for item in agent_tools.discover(db, actor, row["objective"], now=now)
@@ -42,15 +42,16 @@ def _match(db, actor, row, examples, objective, request, now, preferred):
     name = "method-" + objective.split(":")[-1][:16]
     purpose = task_title(row["objective"])[:220]
     method = agent_tools.synthesize(db, actor, name, examples, purpose=purpose, objective=objective,
-                                    request_id=request, now=now)
+                                    request_id=request, now=now, retry_unavailable=retry_unavailable)
     return dict(method, decision="author", checked=checked)
 
 
-def learn(db, actor, row, objective, request, now, *, preferred=None):
+def learn(db, actor, row, objective, request, now, *, preferred=None, retry_unavailable=False):
     """The artifact, selection, learning note and next step commit together."""
     task = json.loads(row["arguments"])
     parts = assignment(task["examples"], task["input"])
-    method = _match(db, actor, row, parts["examples"], objective, request, now, preferred)
+    method = _match(db, actor, row, parts["examples"], objective, request, now, preferred,
+                    retry_unavailable=retry_unavailable)
     if method["ok"]:
         summary = dict(id=method["id"], version=method["version"], digest=method["digest"],
                        decision=method["decision"], checked=method["checked"], passed=method["passed"])

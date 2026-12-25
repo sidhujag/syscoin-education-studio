@@ -607,11 +607,17 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             with agent.store() as db:
                 driver._current(db, turn.step)
         if row["phase"] == "learn":
+            from . import agent_wasm
             from .agent_practice import learn
+            # An operator naming this held goal after installing the local
+            # runner can retry only its original unavailable artifact receipt.
+            retry_unavailable=bool(goal and selection is None and row["state"]=="help"
+                                   and row["reason"]==agent_wasm.UNAVAILABLE)
             with agent.store(write=True) as db, agent_inference.tool_costs(db, agent.actor, driver.goal):
                 active = driver._current(db, turn.step)
                 try:
-                    method = learn(db, agent.actor, active, driver.objective, turn.key, now())
+                    method = learn(db, agent.actor, active, driver.objective, turn.key, now(),
+                                   retry_unavailable=retry_unavailable)
                 except ValueError as exc:
                     raise _Wait("help", str(exc)) from exc
                 if method["ok"]:

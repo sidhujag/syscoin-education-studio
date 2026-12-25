@@ -4,7 +4,7 @@ import json
 from . import org_agent_chat as channels, org_peer_access as seats, org_store as store
 from .agent_chat import INTERACTIVE_BODY as BODY
 from .agent_store import digest, encode
-from .client_cards import descriptor, read_only, display, _value
+from .client_cards import descriptor, read_only, reply_attachment, display, _value
 
 _MAX = 2**63-1
 _CHANGED = "Check the current card, recipients and action."
@@ -53,8 +53,8 @@ def add(db, now, applicant, scope, room, post, event, body):
     root=0
     if room is None:
         # Only an already committed independent reply to its own owner DM.
-        # No direct-channel form or callback authority is created here.
-        if (body["actions"] or not parent or not db.execute("""SELECT 1 FROM org_chat_answers a
+        # The owner alone may explicitly submit a bounded private response.
+        if (not parent or not db.execute("""SELECT 1 FROM org_chat_answers a
                 JOIN org_events q ON q.id=a.message AND q.member_id='owner' AND q.peer_id=? AND q.kind='message'
                 JOIN org_events r ON r.id=a.report AND r.member_id=? AND r.kind='progress'
                 WHERE a.message=? AND a.report=? AND r.reply_to=q.id""",(owner,owner,parent,event)).fetchone()):
@@ -83,19 +83,22 @@ def add(db, now, applicant, scope, room, post, event, body):
 
 
 
-def _author_source(db,now,row):
+def _author_source(db,now,row,*,scope=None):
     source=_source(row)
     # Earlier releases could save an invitation in an attachment. Keep the
     # original record intact, but withhold its display and response authority
     # on every current or replayed read, not only when creating a new card.
     if "join1_" in encode(source["body"]):
         return
-    scope=seats.Scope(db,now,None,owner=True)
     actor=row["actor"]
+    if scope is None:
+        scope=seats.Scope(db,now,None,owner=True)
+    elif scope.db is not db or scope.now!=now or not scope.owner and scope.actor!=actor:
+        raise ValueError("Check the current card authority scope.")
     room=None if row["thread"]=="owner:"+actor else int(row["thread"][6:])
     author=channels._placed(db,actor,scope)
     if (not author or author["id"]!=source["applicant"] or _pin(db,room,author,scope)!=source["pin"]
-            or room is None and (row["root"] or not row["parent"] or source["body"]["actions"])):
+            or room is None and (row["root"] or not row["parent"])):
         return
     return source,author,scope
 
@@ -114,9 +117,9 @@ def own_display(db,now,applicant,event,parent):
                 card_content=display(current[0]["body"]))
 
 
-def project(view, row, audience):
+def project(view, row, audience, *, scope=None):
     db,now,actor=view.db,view.now,view.actor
-    current=_author_source(db,now,row)
+    current=_author_source(db,now,row,scope=scope)
     if not current:
         return
     source,author,scope=current
@@ -130,7 +133,11 @@ def project(view, row, audience):
             return
         sender="owner" if actor=="owner" else source["pin"]
         audience_pin=source["pin"]
-        can_respond=False
+        if body["actions"]:
+            from . import org_arrival_mail
+            if not org_arrival_mail._current(db,now,row["parent"],row["event"]):
+                return
+        can_respond=bool(body["actions"] and actor=="owner" and body["expires"]>now)
     else:
         from . import org_app_chat as cards
         if not cards.signed_visible(db,now,row["actor"],row["thread"],[row["event"]]):
@@ -196,8 +203,12 @@ def respond(db, now, actor, data):
     # The event contains only a deliberately submitted answer for one exact
     # recipient placement, never a room message or an actionable inbox row.
     pin=digest([source["pin"],row["checksum"]])
-    room=int(row["thread"][6:])
-    revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+    if row["thread"].startswith("owner:"):
+        # The immutable DM card event is its revision. No group is created.
+        revision=row["event"]
+    else:
+        room=int(row["thread"][6:])
+        revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
     org_coord_events.emit(db,now,actor,"card.response","card:"+str(row["event"]),
                           revision,dict(button=choice["id"],values=values),{source["applicant"]:pin})
     return dict(event=row["event"],submitted=True)
@@ -223,7 +234,7 @@ def portal(db,now,actor,data):
     return result
 
 
-def event_visible(db,now,applicant,payload,pin):
+def event_visible(db,now,applicant,payload,pin,*,scope=None):
     # A submitted response is a historic fact to its original recipient.
     # Neither sender departure nor archive/expiry unsends it. The receiver
     # still needs its original placement/stay and current source history.
@@ -240,12 +251,25 @@ def event_visible(db,now,applicant,payload,pin):
         # visible; no cursor, grant or receipt is rewritten.
         if "join1_" in encode(source["body"]) or "join1_" in encode(payload["facts"]):
             return False
-        room=int(row["thread"][6:])
         actor=applicant["member"]
-        scope=seats.Scope(db,now,None,owner=True)
-        return (source["applicant"]==applicant["id"] and row["actor"]==actor
+        dm=row["thread"]=="owner:"+actor
+        room=None if dm else int(row["thread"][6:])
+        # The enclosing replay already owns its current actor's complete
+        # transaction authority. Reuse it for this exact DM author only;
+        # group callback checks keep their existing owner view.
+        if not dm or scope is None:
+            scope=seats.Scope(db,now,None,owner=True)
+        elif scope.db is not db or scope.now!=now or not scope.owner and scope.actor!=actor:
+            return False
+        if not (source["applicant"]==applicant["id"] and row["actor"]==actor
                 and _pin(db,room,applicant,scope)==source["pin"]
-                and pin==digest([source["pin"],row["checksum"]])
-                and cards.signed_visible(db,now,actor,row["thread"],[key]))
+                and pin==digest([source["pin"],row["checksum"]])):
+            return False
+        if dm:
+            # The owner-visible exact original reply is also the source of
+            # a checked/isolated card; do not open any ambient DM history.
+            return (payload["revision"]==key and bool(source["body"]["actions"])
+                    and bool(cards._View(db,now,None,"owner",[row]).card(row,interactive_scope=scope)))
+        return cards.signed_visible(db,now,actor,row["thread"],[key])
     except (ValueError,PermissionError):
         return False

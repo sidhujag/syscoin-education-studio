@@ -763,6 +763,7 @@ function directory(){
     if(!hasRail()||!p.assignment?.key)return person;
     const row=node("div","directory-contact");
     const task=node("button","task-jump",p.assignment.title);
+    task.dataset.taskKey=p.assignment.key;
     task.title=task.ariaLabel=(p.assignment.active?"Assigned to ":"Last task for ")+p.name+" · "+p.assignment.title;
     task.onclick=()=>{
       if(!hasRail()||!roster.has(p.id))return;
@@ -812,9 +813,12 @@ function memberFocus(){
   if(button.dataset.sharedRow&&button.dataset.member)return {section,row:button.dataset.sharedRow,id:button.dataset.member,top:button.getBoundingClientRect().top};
   if(section.id==="filters")return {section,group:button.dataset.group};
   if(button.dataset.reportBranch)return {section,id:button.dataset.reportBranch,disclosure:true};
-  const task=button.classList.contains("task-jump");
+  const task=button.classList.contains("task-jump")&&button.dataset.taskKey;
   const id=(task?button.previousElementSibling:button)?.dataset.member;
-  if(id)return {section,id,task};
+  if(id){
+    const r=task&&button.getBoundingClientRect();
+    return {section,id,task,taskVisible:!!r&&r.top>=0&&r.bottom<=innerHeight};
+  }
 }
 function restoreMemberFocus(anchor){
   if(!anchor||$("detail").open)return;
@@ -847,9 +851,17 @@ function restoreMemberFocus(anchor){
     return;
   }
   const person=[...anchor.section.querySelectorAll("[data-member]")].find(b=>b.dataset.member===anchor.id);
-  const task=anchor.task&&person?.closest(".directory-contact")?.querySelector(".task-jump");
+  const currentTask=anchor.task&&person?.closest(".directory-contact")?.querySelector(".task-jump");
+  const task=currentTask&&currentTask.dataset.taskKey===anchor.task?currentTask:null;
   const disclosure=anchor.disclosure&&[...anchor.section.querySelectorAll("[data-report-branch]")].find(b=>b.dataset.reportBranch===anchor.id);
-  (disclosure||task||person||$("find")).focus({preventScroll:true});
+  const target=disclosure||task||person||$("find");
+  target.focus({preventScroll:true});
+  // A different assignment returns to the member; an unchanged task can
+  // also move after a roster update. Reveal only prior visible task focus.
+  if(anchor.task&&anchor.taskVisible&&document.activeElement===target){
+    const r=target.getBoundingClientRect();
+    if(r.top<0||r.bottom>innerHeight)target.scrollIntoView({block:"center",behavior:"instant"});
+  }
 }
 // Passive viewer directory reads may reposition a visible selection but
 // must not reclaim focus or scroll from a reader who moved elsewhere.

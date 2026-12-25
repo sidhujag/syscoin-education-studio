@@ -38,6 +38,34 @@ export function rememberPosition(box){
   };
 }
 
+// A focused control can still be deliberately clipped or scrolled out of
+// view. Capture its placement against every scrollport and the visual viewport
+// before replacing it; only reveal a previously fully visible owned control.
+export function elementPlacement(target){
+  if(!target||!target.getClientRects().length)return null;
+  const rect=target.getBoundingClientRect();
+  let {left,right,top,bottom}=rect;
+  const vp=window.visualViewport;
+  left=Math.max(left,vp?.offsetLeft||0);
+  right=Math.min(right,vp?vp.offsetLeft+vp.width:innerWidth);
+  top=Math.max(top,vp?.offsetTop||0);
+  bottom=Math.min(bottom,vp?vp.offsetTop+vp.height:innerHeight);
+  for(let parent=target.parentElement;parent;parent=parent.parentElement){
+    if(!parent.getClientRects().length)continue; // e.g. display:contents
+    const style=getComputedStyle(parent),box=parent.getBoundingClientRect();
+    if(style.overflowX!=="visible"){
+      left=Math.max(left,box.left+parent.clientLeft);
+      right=Math.min(right,box.left+parent.clientLeft+parent.clientWidth);
+    }
+    if(style.overflowY!=="visible"){
+      top=Math.max(top,box.top+parent.clientTop);
+      bottom=Math.min(bottom,box.top+parent.clientTop+parent.clientHeight);
+    }
+  }
+  return {rect,visible:left<right&&top<bottom,
+    full:left<=rect.left+.5&&right>=rect.right-.5&&top<=rect.top+.5&&bottom>=rect.bottom-.5};
+}
+
 export function avatarInitials(name){
   const [first,second]=name.trim().split(/\s+/u,2);
   const letters=second?[...first][0]+[...second][0]:[...first].slice(0,2).join("");

@@ -71,12 +71,14 @@ def _body(original,source="studio_chat"):
             if "card_content" in original:
                 try:
                     card=original["card_content"]
-                    client_cards.read_only(card,"self",0)
+                    (client_cards.read_only if original["kind"]=="group" else client_cards.reply_attachment)(card,"self",0)
                     body.update(title=card["title"],text=card["text"],card_data=card["data"])
+                    if card.get("actions"):
+                        body["card_actions"]=card["actions"]
                 except (ValueError,TypeError,KeyError):
                     return dict(id=original["id"],withheld=True)
     if (type(body["id"]) is not int or any(type(v) is not str for k,v in body.items()
-                                            if k not in ("id","coordination","attachment","card_data"))
+                                            if k not in ("id","coordination","attachment","card_data","card_actions"))
             or not _safe("observation",*(v for v in body.values() if isinstance(v,str)))
             or len(agent_store.encode(body).encode())>_MAX_BYTES-512):
         # Do not let unsafe or indivisible text pin the intake queue forever.

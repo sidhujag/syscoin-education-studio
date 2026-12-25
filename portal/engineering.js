@@ -88,7 +88,9 @@ export function engineeringPanel({api,access,notice}){
         const row=rows.get(focused.job.id),same=sameJob(focused.job,row?.job);
         const target=same?row.button:reviewHeading();
         if(document.activeElement!==target)target.focus({preventScroll:true});
-        if(!same||focusVisible&&!inView(target))target.scrollIntoView({block:"nearest"});
+        // Passive reads must not undo deliberate scroll just because the
+        // focused record vanished. Only reveal a previously visible target.
+        if(focusVisible&&(!same||!inView(target)))target.scrollIntoView({block:"nearest"});
       }
     }
     $("older-jobs").hidden=!next.before;$("latest-jobs").hidden=!beforeJob;

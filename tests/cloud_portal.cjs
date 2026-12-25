@@ -1916,6 +1916,31 @@ for(const width of [320,1180]){
   });
 }
 
+for(const width of [320,1180])for(const mode of ["removed","changed"])for(const position of ["offscreen","clipped"])test("Review keyboard · passive "+mode+" record preserves deliberately "+position+" scroll at "+width,async t=>{
+  const {p,open,data,job,requests,posts}=await engineering(t,{width});
+  await p.setViewportSize({width,height:420});
+  const title="Historical tested engineering work. Review the exact patch, build checks and independent test evidence before deciding.";
+  const first={...job,id:100,case_id:100,title};
+  data.jobs=[first,...Array.from({length:11},(_,i)=>({...job,id:99-i,case_id:99-i,title}))];
+  await open("/#engineering");
+  const record=p.locator("#job-list button:first-child");await record.focus();
+  const before=await record.evaluate((el,position)=>{
+    const r=el.getBoundingClientRect();
+    window.scrollBy(0,position==="offscreen"?r.bottom+160:r.bottom-7);
+    const b=el.getBoundingClientRect();return {y:scrollY,top:b.top,bottom:b.bottom,focused:el===document.activeElement};
+  },position);
+  assert.ok(before.focused&&before.y>0&&(position==="offscreen"?before.bottom<0:before.top<0&&before.bottom>0),JSON.stringify(before));
+  if(mode==="removed")data.jobs[0]={...first,id:101,case_id:101};
+  else Object.assign(first,{head:"9".repeat(40),status:"failed"});
+  await p.clock.fastForward(5100);
+  if(mode==="removed")await p.waitForSelector("#job-list button:first-child:has-text('#101')");
+  else await p.waitForSelector("#job-list button:first-child small:has-text('failed')");
+  assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+  assert.ok(await p.isVisible("#engineering-board h2:focus"));
+  const after=await p.evaluate(()=>({y:scrollY,tag:document.activeElement.tagName}));
+  assert.ok(Math.abs(after.y-before.y)<4,JSON.stringify({before,after}));
+});
+
 async function resourcesPage(t,options={}){
   const scope=await portal(t,options);
   const {handlers,p,open,reads}=scope;

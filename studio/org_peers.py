@@ -118,8 +118,10 @@ def draft_review(db, goal, item, author, seat, target, details, state):
 
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
-    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None, formats=None):
+    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None, formats=None, task_order=False):
         self.scope = scope
+        # Only owner headlines need receipt order beyond the shared projection.
+        self.task_receipts = {} if task_order and scope.owner else None
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
         self._stale_authors = set()

@@ -219,7 +219,15 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     const parked=source.dataset.questionDirection===direction&&source.parentElement===position?.parentElement;
     const wasVisible=parked&&elementPlacement(source)?.full,caption=position?.textContent;
     let ownsPark=parked,parkedScroll,settledScroll,reveal=false,restore=false,newerPosition=false,restarted=false;
+    let reader,lastScroll,lastLayout,readerMoved=false;
     const abandon=()=>{ownsPark=false;};
+    const layout=()=>[innerWidth,innerHeight].join(":");
+    const observe=()=>{
+      if(!ownsPark||!current()||document.activeElement!==position)return;
+      const y=scrollY,next=layout();
+      if(next===lastLayout&&y!==lastScroll)readerMoved=true;
+      lastScroll=y;lastLayout=next;
+    };
     if(parked){
       // Keep the owned read launcher beside the questions while native
       // paging buttons are disabled. A first blur ends this ownership, even
@@ -229,12 +237,20 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       ownsPark=document.activeElement===position;
       if(ownsPark)position.addEventListener("blur",abandon,{once:true});
       if(wasVisible&&!elementPlacement(position)?.full)position.scrollIntoView({block:"nearest",behavior:"instant"});
-      parkedScroll=scrollY;
+      parkedScroll=lastScroll=scrollY;lastLayout=layout();
+      if(ownsPark){
+        reader=watchReaderScroll({events:document,scrollEvents:window,
+          focused:()=>ownsPark&&current()&&document.activeElement===position?position:null,
+          position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+        window.addEventListener("scroll",observe,{passive:true});window.addEventListener("resize",observe);
+      }
     }
     const settle=()=>{
       const focused=parked&&document.activeElement===position&&position.isConnected;
       restore=focused&&ownsPark;newerPosition=focused&&!ownsPark;
-      settledScroll=scrollY;reveal=wasVisible&&settledScroll===parkedScroll;
+      // Actual reader motion still owns the viewport after scrolling back.
+      observe();const motion=reader?.snapshot();
+      settledScroll=scrollY;reveal=wasVisible&&settledScroll===parkedScroll&&!readerMoved&&!motion;
     };
     saving(true);
     try{
@@ -258,6 +274,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     }finally{
       if(parked){
         position.removeEventListener("blur",abandon);
+        if(reader){reader.close();window.removeEventListener("scroll",observe);window.removeEventListener("resize",observe);}
         if(position.isConnected)position.textContent=caption;
       }
       if(start===epoch)saving(false);

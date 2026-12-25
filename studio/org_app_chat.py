@@ -477,20 +477,20 @@ def _page(view, data):
         apps = view.hub.subscriptions(db, view.now, view.actor)
         destination_filter, destination_args = "", ()
         if apps and view.actor != "owner":
-            # Discard destinations outside this transaction's current stays
-            # before opening their cards. The original per-card checks still
-            # enforce join cutoffs, authors, ancestry, holds and permissions.
+            # Keep the app/sequence seek driving the poll. Unary + leaves the
+            # thread text unchanged but prevents SQLite choosing its index
+            # instead. Check destinations lazily before the original per-card
+            # join cutoff, author, ancestry, hold and permission checks.
             if view.agent:
-                threads = ["owner:" + view.actor]
-                groups = db.execute("SELECT group_id FROM org_chat_members WHERE member_id=?", (view.actor,))
+                destination_filter = """ AND +c.thread IN (SELECT ? UNION ALL
+                    SELECT 'group:'||group_id FROM org_chat_members WHERE member_id=?)"""
+                destination_args = ("owner:" + view.actor, view.actor)
+            elif org_people._installed(db):
+                destination_filter = """ AND +c.thread IN
+                    (SELECT 'group:'||group_id FROM org_people_channels WHERE person=?)"""
+                destination_args = (view.actor,)
             else:
-                threads = []
-                groups = ()
-                if org_people._installed(db):
-                    groups = db.execute("SELECT group_id FROM org_people_channels WHERE person=?", (view.actor,))
-            threads.extend(f"group:{room}" for room, in groups)
-            destination_filter = " AND c.thread IN (SELECT value FROM json_each(?))"
-            destination_args = (store.compact(threads),)
+                destination_filter = " AND 0"
         # Equal effective floors share the same indexed range and ordered
         # cursor. Different floors must not backfill unrelated old cards.
         floors = {max(after, value) for value in apps.values()}

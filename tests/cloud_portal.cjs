@@ -18358,6 +18358,93 @@ async function channelFixture(t,width,live=false){
   return {...setup,state,enter};
 }
 
+// At short heights the thread reader needs both a real reading window and
+// a way to reach the membership warning without sending or losing either draft.
+for(const [width,height,scale] of [[320,220,2],[320,240,2],[568,240,2],[1180,340,2],[320,220,1],[320,580,1]])
+ test("Short channel thread · readable warning, log and composer at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,enter,state,posts}=await channelFixture(t,width===568?390:width);
+  state.group.people=[{id:"human-"+"b".repeat(32),name:"Ari Chen"}];
+  await p.setViewportSize({width,height});await enter();await p.fill("#draft","Keep this original channel draft");
+  await p.click("#messages .thread-summary");await p.waitForSelector('.discussion-list [data-message="12"]');
+  if(scale===2)await p.evaluate(()=>{
+    const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));
+    for(const s of ["#person","#sector","#side-title","#discussion-draft","#discussion-send",".discussion-status"]){
+      const el=document.querySelector(s);if(el)sheet.insertRule(s+"{font-size:"+parseFloat(getComputedStyle(el).fontSize)*2+"px!important}",sheet.cssRules.length);
+    }
+  });
+  const draft=p.locator("#discussion-draft"),send=p.locator("#discussion-send"),close=p.locator("#side-close"),
+    log=p.locator(".discussion-list"),port=p.locator("#chat-side"),option=p.getByRole("option",{name:"@Ari Chen",exact:true});
+  const hit=el=>el.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),at=elementPlacement(el),r=at.rect;
+    return at.full&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  });
+  if(width>=860){
+    const grip=port.locator(".side-size");assert.ok(await hit(grip));
+    const before=await port.evaluate(el=>el.offsetWidth);await grip.focus();await p.keyboard.press("ArrowLeft");
+    assert.ok(await port.evaluate((el,w)=>el.offsetWidth>w,before));await p.keyboard.press("Enter");
+    assert.equal(await port.evaluate(el=>el.offsetWidth),before);
+  }
+  // The suggestions intentionally open above the form. A new overflow on
+  // the inner grid would clip them; exercise both actual input paths.
+  await draft.focus();await p.keyboard.type("@Ari");await option.waitFor();assert.ok(await hit(option));
+  await p.keyboard.press("Enter");assert.equal(await draft.inputValue(),"@Ari Chen ");
+  await draft.fill("");await draft.focus();await p.keyboard.type("@Ari");await option.waitFor();assert.ok(await hit(option));
+  const choice=await option.boundingBox();await p.mouse.click(choice.x+choice.width/2,choice.y+choice.height/2);
+  assert.equal(await draft.inputValue(),"@Ari Chen ");await draft.fill("Confirm the current device list");
+  state.group.revision++;state.group.members.push("coordinator");await p.clock.fastForward(4100);
+  await p.waitForSelector('#discussion-send:enabled:has-text("Review")');
+  assert.equal(await draft.inputValue(),"Confirm the current device list");assert.ok(await draft.evaluate(el=>!el.readOnly));
+  await p.keyboard.press("Tab");assert.ok(await send.evaluate(el=>el===document.activeElement));assert.ok(await hit(send));
+  const sample=()=>p.evaluate(async()=>{
+    const {elementPlacement}=await import("/ui.js"),port=document.querySelector("#chat-side"),log=port.querySelector(".discussion-list"),status=port.querySelector(".discussion-status");
+    const clip=el=>{const {rect,clip}=elementPlacement(el);return {left:Math.max(clip.left,rect.left+el.clientLeft),right:Math.min(clip.right,rect.left+el.clientLeft+el.clientWidth),top:Math.max(clip.top,rect.top+el.clientTop),bottom:Math.min(clip.bottom,rect.top+el.clientTop+el.clientHeight)};};
+    const glyphs=(el,box)=>{const r=document.createRange();r.selectNodeContents(el);return [...r.getClientRects()].filter(g=>g.width&&g.height).map(g=>g.top>=box.top-.5&&g.bottom<=box.bottom+.5&&g.left>=box.left-.5&&g.right<=box.right+.5&&el.contains(document.elementFromPoint((g.left+g.right)/2,(g.top+g.bottom)/2)));};
+    return {y:port.scrollTop,max:port.scrollHeight-port.clientHeight,pageY:scrollY,warning:glyphs(status,clip(port)),
+      logY:log.scrollTop,logHeight:log.clientHeight,readable:[...log.querySelectorAll(".bubble,.thread-excerpt")].flatMap(el=>glyphs(el,clip(log))).some(Boolean)};
+  });
+  const initial=await sample(),samples=[initial];
+  assert.match(await p.locator(".discussion-status").innerText(),/Membership changed\. Review who will see your reply\./);
+  for(const key of ["ArrowDown","ArrowDown","PageDown","End","ArrowUp","Home"]){await p.keyboard.press(key);await p.waitForTimeout(180);samples.push(await sample());}
+  // Small real wheel increments can reveal each line even when enlarged
+  // text cannot all fit within the same viewport at once.
+  if(scale===2){
+    const b=await port.boundingBox();await p.mouse.move(b.x+(width>=860?b.width*.65:9),b.y+b.height-4);
+    for(let i=0;i<9;i++){await p.mouse.wheel(0,20);await p.waitForTimeout(150);samples.push(await sample());}
+    assert.ok(samples.some(s=>s.y!==initial.y),JSON.stringify(samples));
+  }
+  assert.ok(initial.warning.length&&initial.warning.every((_,i)=>samples.some(s=>s.warning[i])),JSON.stringify(samples));
+  if(scale===1)assert.ok(initial.warning.every(Boolean),JSON.stringify(initial));
+  if(scale===2&&width<860){
+    // True native touch down and back up. At the inner log's boundary,
+    // scrolling must be able to return to Close instead of becoming trapped.
+    await send.focus();await p.keyboard.press("Home");await p.waitForTimeout(200);
+    const start=await sample(),touch=[start],box=await port.boundingBox(),cdp=await p.context().newCDPSession(p);
+    if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+    async function swipe(dir){
+      const x=box.x+9,y=dir>0?box.y+box.height-8:box.y+8;
+      await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y,id:1}]});
+      for(const d of [16,34,54,70]){
+        const next=Math.max(box.y+3,Math.min(box.y+box.height-3,y-dir*d));await p.waitForTimeout(75);
+        await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x,y:next,id:1}]});
+        await p.waitForTimeout(35);touch.push(await sample());
+      }
+      await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await p.waitForTimeout(250);touch.push(await sample());
+    }
+    for(let n=0;n<4;n++)await swipe(1);const bottom=await sample();
+    for(let n=0;n<4;n++)await swipe(-1);const top=await sample();await cdp.detach();
+    assert.ok(bottom.y>start.y&&top.y<bottom.y&&await hit(close),JSON.stringify({start,bottom,top}));
+    assert.ok(initial.warning.every((_,i)=>touch.some(s=>s.warning[i]))&&touch.every(s=>s.pageY===start.pageY),JSON.stringify(touch));
+  }
+  await close.focus();await p.keyboard.press("Tab");assert.ok(await log.evaluate(el=>el===document.activeElement));
+  const reading=[];for(const key of ["Home","ArrowDown","PageDown","End","ArrowUp","ArrowUp"]){await p.keyboard.press(key);await p.waitForTimeout(180);reading.push(await sample());}
+  assert.ok(reading.some(s=>s.readable)&&(height>540||new Set(reading.map(s=>s.logY)).size>1),JSON.stringify(reading));
+  await draft.focus();assert.equal(await draft.inputValue(),"Confirm the current device list");assert.deepEqual(posts,[]);
+  await p.keyboard.press("Control+a");await p.keyboard.press("Backspace");await close.focus();assert.ok(await hit(close));
+  await p.keyboard.press("Enter");await p.waitForSelector("#side-discussion",{state:"hidden"});
+  assert.equal(await p.inputValue("#draft"),"Keep this original channel draft");assert.deepEqual(posts,[]);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ });
+
 for(const width of [320,1180])for(const legacy of [false,true])test("Pass50 passive thread and post faces retain complete fictional graphemes at "+width+" legacy="+legacy,async t=>{
   const cases=[
     ["Sam","SA","S"],["Ari Ray","AR","AR"],["lowercase reader","LR","lr"],

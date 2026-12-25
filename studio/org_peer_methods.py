@@ -11,6 +11,9 @@ def key(entry):
 
 def submit(db, entry, author, data):
     agent_tools.install(db)
+    # Owner inspection seeks the member's latest typed decisions, not the
+    # unrelated review archive. Upgrade on an actual Studio submission.
+    db.execute("CREATE INDEX IF NOT EXISTS agent_tool_actor_audit ON agent_tool_decisions(actor)")
     org_tool_review.start(db, "peer", entry, data["version"], author, digest(data))
 
 

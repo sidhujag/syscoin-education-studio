@@ -16151,6 +16151,57 @@ for(const width of [320,1180]){
   });
 }
 
+for(const width of [320,1180])for(const mode of ["clipped","offscreen","wheel return","raw return","wheel","key","touch","stationary","newer Tab","failure boundary","failure wheel return"])test("Hosting Refresh reader context · "+mode+" "+width,async t=>{
+ const f=await independentCPU(t,{width,existing:true}),{p,team,posts,reads}=f;
+ await p.setViewportSize({width,height:340});
+ const refresh=p.locator("#hosting-refresh"),parking=p.locator("#hosting > summary");
+ await refresh.evaluate((el,mode)=>{el.scrollIntoView({block:mode.startsWith("failure")?"end":"center",behavior:"instant"});if(mode.startsWith("failure")&&el.getBoundingClientRect().bottom>innerHeight)scrollBy({top:1,behavior:"instant"});el.focus({preventScroll:true});},mode);
+ if(mode==="offscreen")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ if(mode==="clipped")await refresh.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
+ const geo=()=>p.evaluate(()=>{let a=document.activeElement,r=a.getBoundingClientRect();return {id:a.id,text:a.textContent?.trim().slice(0,50),y:scrollY,top:r.top,bottom:r.bottom,full:r.top>=0&&r.bottom<=innerHeight,max:document.documentElement.scrollHeight-innerHeight};});
+ const before=await geo();assert.ok(["clipped","offscreen"].includes(mode)?!before.full:before.full,JSON.stringify(before));
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+ const count=reads.filter(r=>r==="assembly").length,hostReads=reads.filter(r=>r==="meet-host").length;
+ if(mode.startsWith("failure"))f.handlers["meet-host"]=()=>({status:503,error:"Temporary hosting unavailable. Please check the current network and refresh this status again."});
+ await p.evaluate(()=>{window.hostReveals=[];const old=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest("#hosting"))hostReveals.push(this.id||this.textContent?.trim().slice(0,50));return old.apply(this,args);};});
+ await p.keyboard.press("Enter");await started.promise;const park=await geo();assert.ok(await parking.evaluate(el=>el===document.activeElement&&el.tabIndex===0&&!el.hasAttribute("tabindex")));
+ if(mode.includes("wheel")){
+   await p.mouse.move(5,180);await p.mouse.wheel(0,180);await p.waitForFunction(y=>scrollY>y,park.y);await p.waitForTimeout(150);
+   if(mode.endsWith("return")){const delta=(await geo()).y-park.y;await p.mouse.wheel(0,-delta);await p.waitForFunction(y=>scrollY===y,park.y);await p.waitForTimeout(150);}
+ }
+ if(mode.startsWith("raw")){await p.evaluate(()=>scrollBy({top:180,behavior:"instant"}));await p.waitForFunction(y=>scrollY>y,park.y);await p.waitForTimeout(150);await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),park.y);await p.waitForTimeout(150);}
+ if(mode==="key"){await p.keyboard.press("PageDown");await p.waitForFunction(y=>scrollY>y,park.y);await p.waitForTimeout(150);}
+ if(mode==="touch"){
+   const cdp=await p.context().newCDPSession(p);if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+   const send=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:145,y}]});
+   await send("touchStart",245);for(const y of [220,190,160,130,100]){await send("touchMove",y);await p.waitForTimeout(60);}await send("touchEnd");await cdp.detach();await p.waitForFunction(y=>scrollY>y,park.y);await p.waitForTimeout(300);
+ }
+ let newer;if(mode==="newer Tab"){await p.keyboard.press("Tab");newer=await p.evaluateHandle(()=>document.activeElement);assert.ok(await newer.evaluate(el=>el!==document.querySelector("#sharing-title")));}
+ const chosen=await geo(),calls=await p.evaluate(()=>hostReveals.length);
+ pending.resolve(team);await p.waitForSelector("#hosting-refresh:enabled");
+ const after=await geo(),reveals=await p.evaluate(()=>hostReveals);
+ console.log("HOSTING_READER",JSON.stringify({width,mode,before,park,chosen,after,calls,reveals}));
+ if(newer)assert.ok(await newer.evaluate(el=>el===document.activeElement));else assert.ok(await refresh.evaluate(el=>el===document.activeElement));
+ if(["clipped","offscreen"].includes(mode)){assert.ok(!before.full);assert.equal(park.y,before.y);}
+ if(!["stationary","failure boundary"].includes(mode))assert.equal(reveals.length,calls);else assert.ok(after.full);
+ if(mode.endsWith("return")||["clipped","offscreen","key","touch","newer Tab"].includes(mode))assert.equal(after.y,chosen.y,JSON.stringify({chosen,after}));
+ assert.equal(reads.filter(r=>r==="assembly").length,count+1);assert.equal(reads.filter(r=>r==="meet-host").length,hostReads+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Hosting Refresh reader context · native close invalidates held read at "+width,async t=>{
+ const f=await independentCPU(t,{width,existing:true}),{p,team,posts,reads}=f;
+ const refresh=p.locator("#hosting-refresh"),parking=p.locator("#hosting > summary");
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();
+ f.handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+ const count=reads.filter(r=>r==="assembly").length,hostReads=reads.filter(r=>r==="meet-host").length;
+ await refresh.focus();await p.keyboard.press("Enter");await started.promise;
+ assert.ok(await parking.evaluate(el=>el===document.activeElement&&el.tabIndex===0&&!el.hasAttribute("tabindex")));
+ await p.keyboard.press("Enter");await p.waitForFunction(()=>!document.querySelector("#hosting").open);
+ pending.resolve(team);await p.waitForTimeout(100);
+ assert.ok(await parking.evaluate(el=>el===document.activeElement));
+ assert.equal(reads.filter(r=>r==="assembly").length,count+1);assert.equal(reads.filter(r=>r==="meet-host").length,hostReads+1);assert.deepEqual(posts,[]);
+});
+
 
 for(const width of [320,1180]){
   test("Independent CPU pressure · late explicit inspection respects deliberate scroll "+width,async t=>{

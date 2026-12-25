@@ -118,8 +118,9 @@ def draft_review(db, goal, item, author, seat, target, details, state):
 
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
-    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None, formats=None, task_order=False):
+    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None, formats=None, task_order=False, defer_tasks=False):
         self.scope = scope
+        self._defer_tasks = defer_tasks
         # Only owner headlines need receipt order beyond the shared projection.
         self.task_receipts = {} if task_order and scope.owner else None
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
@@ -239,7 +240,7 @@ class Board:
         for item in hidden:
             self.feedback.pop(self.records[item]["target"],None)
             del self.records[item], self.circles[item], self.details[item]
-        if not references:
+        if not references and not defer_tasks:
             org_peer_tasks.attach(self, opportunities=opportunities)
 
     def people(self, records):
@@ -311,6 +312,9 @@ class Board:
         eligible = [r for r in records if (not before or r["id"]<before)
                     and (not attention or r["id"] in flagged)]
         page = eligible[:limit]
+        if self._defer_tasks:
+            # Global counts use every record; only this page needs task detail.
+            org_peer_tasks.attach(self, opportunities=[r["id"] for r in page if r["kind"]=="opportunity"])
         counts = dict(open=sum(r["state"]=="open" for r in records),
                       active=sum(r["state"]=="claimed" for r in records),
                       checked=sum(r.get("local_checks",0)>0 for r in records),
@@ -671,7 +675,7 @@ def exchange(db, now, row, request, state, *, signed=None):
     scope = _current(db,row["member"],now)
     if action=="sync":
         _only(data,("action",),("before",))
-        return Board(scope).page(data.get("before",0))
+        return Board(scope, defer_tasks=True).page(data.get("before",0))
     if action=="task_history":
         _only(data,("action","grant","target"),("before",))
         if data["grant"]!=scope.grant:

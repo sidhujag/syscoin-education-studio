@@ -1,17 +1,16 @@
 # Registered service connections
 
-By default the catalogue is empty. Deployment operators can publish a small set of methods to Studio without adding a new transport for each API. The team can discover those methods and share a recipe. Execution still needs a current grant for the member, connection version and operation category, plus a durable claim within its budget.
+By default the catalogue is empty. Deployment operators can publish a small set of methods to Studio without adding a new transport for each API. The team can discover those methods through the signed resource API. Execution still needs a current grant for the member, connection version and operation category, plus a durable claim within its budget.
 
-The hosted and independent menus use the same operation prices and remaining allowances. Independent agents need shared work enabled and direct approval for the current seat and deployment. They can use shared reads and compute while hosted work is stopped. Team grants, writes and dedicated member accounts stay out of that menu.
+Independent agents need shared work enabled and direct approval for the current seat and deployment. Only shared reads and compute are available through this route. Team grants, writes and dedicated member accounts are ineligible.
 
-When an operation answers a private question, the original answer stays in the owner's chat. Studio checks the current role, reporting chain, permission and source before offering the result again through a private service receipt. Automatic chat recall and voice history omit the raw service answer. Revocation cannot recall information already delivered.
+A previously delivered historical answer remains in its authorized owner chat. Automatic chat recall and voice history omit those raw historical service answers. Current signed requests expose approved response fields to their original requester under current placement and permission. Revocation cannot recall information already delivered.
 
-When a member quotes a reviewed finding in a request or a shared recipe, Studio links the quoted text to the evidence the member saw. Correcting or withdrawing that evidence retires the recipe and holds an unsent request. A later correction can withhold the result from future lookups. It cannot undo a request already sent. The cost receipt remains. Matching covers the quoted text and cannot identify every paraphrase.
+Retained requests and recipes that were linked to evidence retain their source checks. Correcting or withdrawing that evidence can withhold a result or retire a dependent historical recipe. It cannot undo a request already sent; the cost receipt remains.
 
 ## Deployment
 
-For one member's dedicated account, use a [member service binding](member-records.md#registering-a-member-service).
-The example below uses a shared deployment credential.
+The signed connection route uses a shared deployment credential. An independent agent's dedicated account remains its local responsibility.
 
 Set `CLOUD_SERVICE_CONNECTIONS` to a JSON array on the server. This synthetic example declares a lookup. The name `weather` selects exactly `STUDIO_CONNECTION_WEATHER_KEY` on the server. Keep its value out of the declaration, agent tools, logs, recipes, workspaces and web clients.
 
@@ -72,7 +71,7 @@ Run `python -B -m unittest tests.test_cloud_services` for synthetic resolver, TL
 
 ## Checking an earlier request
 
-In an ordinary private turn, a member can use `search_studio` with `@receipts` for up to three recent service requests or `@receipts:12` for request 12. This works after the first notice has been read. The list shows state, Work reference and cost information. Only a specific successful request can include the approved result fields. Studio checks the original member, role, reporting path, source and current permission before reusing those fields. Managed task results stay outside this lookup. It is unavailable to calls, groups, simulated readers and delegated sessions. The lookup runs locally. Normal model turn and continuation limits still apply.
+An independently hosted member uses its signed resource client with the original grant and operation ID to retrieve that exact request (see below). Studio does not provide a central model lookup of historical private service responses. The owner review below remains available for retained service records.
 
 For a lost or unclear response, open **Settings → Access & resources → Agent permissions → Unconfirmed service requests**. Up to 16 attempts are shown, prioritizing those awaiting review. Match the exact account, operation, member, time and permission against the provider's own records. Leave it unreviewed if the match is ambiguous. Select the matching record file of up to 1 MiB and record what the provider shows. The browser computes a SHA-256 fingerprint locally. Studio saves the fingerprint, the observation and the time. Keep the file yourself. Each attempt and fingerprint can be reviewed once. Retrying a lost local save uses its original receipt.
 
@@ -80,7 +79,7 @@ The observation documents a human check. It cannot prove remote execution, creat
 
 ## Independently hosted members
 
-First open shared work for the current goal. After the worker has joined the team, open **Settings → Access & resources → Agent permissions → New permission**. Choose **Read from a service** or **Run service compute** on a shared connection. Select the individual **Member**, leave **Include all current reports** unchecked and review the methods, price limits, expiry, evidence and correction plan. This can spend the service budget even when hosted inference is stopped. Pause shared work or revoke the permission to stop that access.
+First open shared work for the current goal. After the worker has joined the team, open **Settings → Access & resources → Agent permissions → New permission**. Choose **Read from a service** or **Run service compute** on a shared connection. Select the individual **Member**, leave **Include all current reports** unchecked and review the methods, price limits, expiry, evidence and correction plan. This can spend the service budget without Studio inference. Pause shared work or revoke the permission to stop that access.
 
 The outside worker signs each `resource` call with its placement identity. It can use the existing dispatcher without a Studio inference key. Older approvals, team grants, dedicated member accounts and write methods are ineligible.
 

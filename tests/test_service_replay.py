@@ -15,7 +15,7 @@ class ServiceReplay(TestCase):
         f.setUp()
         f.permit()
         q=f.ask()
-        self.assertIn("queued",f.submit(f.offer(messages=[q]),question=q["id"]))
+        self.assertIn("queued",f.seed(question=q["id"]))
         # Explicitly settle a prior persisted receipt; never revive the old
         # hosted queue or perform a provider call to reconstruct it.
         with store.database(f.path,write=True) as db:

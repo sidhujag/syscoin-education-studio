@@ -793,6 +793,7 @@ function sharedRows(id,rows,empty){
 let returnMemberFocus=null,teamRendered=null,directoryRendered=null;
 function memberFocus(){
   const button=document.activeElement,section=button?.closest("#root,#branches,#people,#filters,#timeline,#jobs");
+  if(button===$("directory-clear"))return {clear:true};
   if(!section)return;
   if(button.dataset.sharedRow&&button.dataset.member)return {section,row:button.dataset.sharedRow,id:button.dataset.member,top:button.getBoundingClientRect().top};
   if(section.id==="filters")return {section,group:button.dataset.group};
@@ -825,16 +826,24 @@ function restoreMemberFocus(anchor){
     }
     return;
   }
-  if(view!=="team")return;
+  if(view!=="team"||$("directory").hidden)return;
+  if(anchor.clear){
+    if($("directory-clear").hidden)focusDirectory();
+    return;
+  }
   if(anchor.section.id==="filters"){
-    const rows=[...anchor.section.children];
-    (rows.find(b=>b.dataset.group===anchor.group)||rows.find(b=>b.dataset.group===filter)||$("find")).focus({preventScroll:true});
+    const rows=[...anchor.section.children],same=rows.find(b=>b.dataset.group===anchor.group);
+    const target=same||rows.find(b=>b.dataset.group===filter)||$("find");
+    target.focus({preventScroll:true});
+    if(!same)target.scrollIntoView({block:"nearest"});
     return;
   }
   const person=[...anchor.section.querySelectorAll("[data-member]")].find(b=>b.dataset.member===anchor.id);
   const task=anchor.task&&person?.closest(".directory-contact")?.querySelector(".task-jump");
   const disclosure=anchor.disclosure&&[...anchor.section.querySelectorAll("[data-report-branch]")].find(b=>b.dataset.reportBranch===anchor.id);
-  (disclosure||task||person||$("find")).focus({preventScroll:true});
+  const target=disclosure||task||person;
+  if(target)target.focus({preventScroll:true});
+  else focusDirectory();
 }
 function render(){
   const active=memberFocus();

@@ -2336,6 +2336,81 @@ class Scenarios:
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
         self.assertTrue(second>first)
 
+    def test_native_conclusion_reopens_after_explicit_owner_restore(self):
+        from studio import org_groups
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        first=self.ada.chat.post(self.ada.chat.get(room),"Initial result.",operation="initial")["event_id"]
+        start=self.ada.chat.get(room)
+        self.assertFalse(self.ada.chat.conclude(start,operation="first-vote")["concluded"])
+        final_view=self.bob.chat.get(room)
+        closed=self.bob.chat.conclude(final_view,operation="final-vote")
+        self.assertTrue(closed["concluded"])
+        concluded=self.ada.chat.get(room)
+        self.assertTrue(concluded["concluded"])
+        with self.assertRaises(ValueError):
+            self.ada.chat.post(concluded,"Before reopening.",operation="before-restore")
+        self.assertTrue(self.owner_group(room,"archive_group")["archived"])
+        archived=self.ada.chat.get(room)
+        self.assertTrue(archived["archived"] and archived["concluded"])
+        self.assertFalse(self.owner_group(room,"restore_group")["archived"])
+        self.restart_workspace()
+        restored=self.ada.chat.get(room)
+        self.assertFalse(restored["archived"] or restored["concluded"])
+        self.assertNotEqual(restored["audience"],archived["audience"])
+        def facts():
+            with self.team.db() as db:
+                current=org_groups.groups(db,self.team.now,[room])[room]
+                rows=[tuple(r) for r in db.execute(
+                    "SELECT action,after_event FROM org_group_actions WHERE room=? ORDER BY id",(room,))]
+                return current["status"],current["last"],rows
+        status,last,rows=facts()
+        self.assertEqual(last,first)
+        self.assertEqual(status["agreed"],0)
+        self.assertFalse(status["concluded"] or status["restore_required"])
+        self.assertEqual(rows,[(a,first) for a in ("agreed","agreed","concluded","archived","restored")])
+        with self.assertRaises(ValueError):
+            self.ada.chat.post(concluded,"Old audience.",operation="stale")
+        with self.assertRaises(ValueError):
+            self.cam.chat.get(room)
+        self.assertEqual(self.bob.chat.conclude(final_view,operation="final-vote"),closed)
+        self.assertEqual(self.bob.chat.receipt("final-vote"),closed)
+        self.assertEqual(facts(),(status,last,rows))
+        latest=self.bob.chat.post(self.bob.chat.get(room),"New result.",operation="restored")["event_id"]
+        self.assertGreater(latest,first)
+        self.assertEqual(self.texts(self.ada),["Initial result.","New result."])
+        self.assertFalse(self.ada.chat.conclude(self.ada.chat.get(room),operation="second-vote")["concluded"])
+        self.assertTrue(self.bob.chat.conclude(self.bob.chat.get(room),operation="second-final")["concluded"])
+        # Another owner restore permits a new deliberate agreement round
+        # even if the participants choose to conclude the same last post.
+        self.owner_group(room,"archive_group")
+        self.owner_group(room,"restore_group")
+        self.assertFalse(self.ada.chat.conclude(self.ada.chat.get(room),operation="third-vote")["concluded"])
+        self.assertTrue(self.bob.chat.conclude(self.bob.chat.get(room),operation="third-final")["concluded"])
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    def test_native_partial_agreement_survives_administrative_restore(self):
+        from studio import org_groups
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        self.ada.chat.post(self.ada.chat.get(room),"One pending vote.",operation="initial")
+        initial=self.ada.chat.get(room)
+        vote=self.ada.chat.conclude(initial,operation="partial")
+        self.assertFalse(vote["concluded"])
+        stale=self.bob.chat.get(room)
+        self.owner_group(room,"archive_group")
+        self.owner_group(room,"restore_group")
+        current=self.bob.chat.get(room)
+        self.assertFalse(current["concluded"] or current["archived"])
+        with self.team.db() as db:
+            status=org_groups.groups(db,self.team.now,[room])[room]["status"]
+            self.assertEqual((status["agreed"],status["total"]),(1,2))
+        self.assertEqual(self.ada.chat.conclude(initial,operation="partial"),vote)
+        with self.assertRaises(ValueError):
+            self.bob.chat.conclude(stale,operation="old-view")
+        self.assertTrue(self.bob.chat.conclude(current,operation="current-vote")["concluded"])
+
     def test_replay_receipts_stale_audiences_and_rejoin(self):
         room=self.create()
         self.join(room,self.ada,self.bob)

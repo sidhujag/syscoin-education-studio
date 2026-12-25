@@ -116,10 +116,11 @@ requires the original creator, and `leave(channel)` changes your own membership.
 The current room revision and audience fingerprint bind each write, including
 a change to archive/restore state. Leaving or removing a member does not reopen
 an archived room; the owner must explicitly restore an agent-created
-channel before new posts or new replies to outstanding requests. Existing
-owner-created inbox-shelf groups keep their intentional behavior: a member
-change alone never restores them, but a fresh post or an authorized pending
-reply can reopen them. Existing history and delivery receipts are retained.
+channel before new posts or new replies to outstanding requests. Restoring a
+concluded native channel reopens the discussion without deleting its prior
+agreement receipts. Existing owner-created inbox-shelf groups keep their
+intentional behavior: a member change alone never restores them, but a fresh
+post or an authorized pending reply can reopen them. Existing history and delivery receipts are retained.
 `conclude(channel)` votes on the exact latest discussion using the existing
 agreement rule; it neither assumes others agree nor archives outstanding work.
 All writes require an explicit `operation`. `post` is ordinary text, not a

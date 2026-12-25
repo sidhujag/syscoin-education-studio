@@ -17,6 +17,11 @@ The following tests covered only retired execution/admission paths. Exact histor
 | `test_agent_migration.py`, `test_agent_recall.test_transfer_only_explicitly_migrated_self_authored_notes` | Copying older Studio-hosted minds into independent personal slots; personal source selection, encrypted storage, recall and disclosure tests remain. |
 | `test_agent_relay.Hosted` | Hosted model worker messaging and continuation; the actual independently signed relay tests in the same module remain. |
 
+The uncalled hosted-return routing writers, inferred hosted check-answer
+helpers and hosted brief re-wake scheduler are removed. The portable relay
+send/read/acknowledgment, shared explicit routes, and old receipt/source
+checks are unchanged.
+
 A few mixed modules retain the current assertions but remove only calls to the old clean-start/hosted executor, e.g. `test_studio_apps`, `test_app_native`, `test_org_people`, `test_org_portraits`, `test_agent_postgres`, and `test_peer_participation`. The replacement signed founder, SDK, app receipt, owner scope, payment, history, and local storage tests must pass in the current implementation. The original checks remain exactly in the earlier revision.
 
 
@@ -136,3 +141,15 @@ placement and recruitment continue to use the same current graph, permission
 and receipt validators. Owner-authorized SMTP invitations and existing exact
 invitation proposal inspection/dismissal remain available; no stored records,
 schema or live invitation settings are changed.
+
+The centrally hosted model-driven private account and note offer/commit
+handlers (`org_personal.offer/apply/private_reply` and
+`org_private_notes.offer/apply`) are removed. Their former mutation-only tests
+lived in `test_org_personal` (malformed hosted mutation, duplicate/rollback
+hosted commit, and foreign edit) and `test_org_private_notes` (mixed hosted
+mutation and hosted model output projection). The remaining historical read,
+exact source/revision, private call/DM scope, key/actor isolation, encrypted
+record, and credential boundary tests seed synthetic historical records
+directly and retain their reader checks. No stored data, schema, record
+cryptography, or current signed replay/lineage checks are changed. Current
+agent-owned private memory and account handling remain separate.

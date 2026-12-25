@@ -5,14 +5,9 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from studio import cloud_voice, org_personal, org_private_records, org_store as store
 from tests.historical_workspace_fixture import History
 from tests import test_operator_voice_only as signed
-from tests.test_org_personal import MEMO
+from tests.test_org_personal import MEMO, seed_account
 
 ACTOR="coordinator"
-
-def save(db,actor,now,memo=MEMO):
-    who=store.member(db,actor)
-    return org_personal.apply(db,who,{"you":{"id":actor}},{"personal_account":memo},now)
-
 
 class Channels(TestCase):
     def setUp(self):
@@ -20,14 +15,14 @@ class Channels(TestCase):
         self.addCleanup(self.history.doCleanups)
         self.history.setUp()
         with store.database(self.history.path,write=True) as db:
-            save(db,ACTOR,self.history.now)
+            seed_account(db,ACTOR)
 
     def test_named_identifiers_do_not_hide_ordinary_work(self):
         c=self.history
         with store.database(c.path,write=True) as db:
             who=store.member(db,ACTOR)
             for channel in ("x","reddit","social"):
-                save(db,ACTOR,c.now,dict(MEMO,channel=channel,identifier="test_"+channel))
+                seed_account(db,ACTOR,dict(MEMO,channel=channel,identifier="test_"+channel))
             cases={"What is your Twitter handle?":"x","tu cuenta de Reddit":"reddit",
                    "Your social handle, please?":"social","¿Cuál es tu correo electrónico?":"email",
                    "What’s your work email address for a meeting?":"email",
@@ -61,7 +56,7 @@ class Channels(TestCase):
         c.pair()
         self.assertTrue(c.consent(worker=True)["enabled"])
         with c.db() as db:
-            save(db,ACTOR,c.now)
+            seed_account(db,ACTOR)
             records=org_private_records.Records(AESGCM(AESGCM.generate_key(bit_length=256)),namespace="test")
             records.put_note(db,ACTOR,"garden",0,"Visitor","The drawing is under the lilac.")
         profile,_=cloud_voice.reserve(c.service,ACTOR,signed.TICKET)

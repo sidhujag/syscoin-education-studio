@@ -393,6 +393,29 @@ class Scenarios:
         self.assertRaises(ValueError,self.bob.chat.card,key)
         self.assertEqual(self.callbacks(self.bob),[])
 
+    def test_interactive_utf8_field_and_response_byte_bounds(self):
+        from studio.agent_store import encode
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        body=self.attachment()
+        body["actions"][0]["inputSchema"]=dict(type="object",additionalProperties=False,
+            properties={"note":dict(type="string",title="Note",maxLength=800),
+                        "detail":dict(type="string",title="Detail"),"extra":dict(type="string",title="Extra")},
+            required=["note","detail","extra"])
+        key=self.ada.chat.interactive(self.ada.chat.get(room),body,operation="card-budget")["event_id"]
+        card=self.bob.chat.card(key)
+        field="🌐"*200
+        exact=dict(note=field,detail=field,extra="🌐"*91+"aa")
+        self.assertEqual(len(encode(exact).encode()),2000)
+        for index,values in enumerate((dict(note=field+"a",detail="short",extra=""),
+            dict(note="short",detail=field+"a",extra=""),dict(exact,extra=exact["extra"]+"a"))):
+            with self.assertRaises(ValueError):
+                self.bob.chat.respond(card,"choose",values,operation=f"overflow-{index}")
+        self.assertEqual(self.callbacks(self.ada),[])
+        self.bob.chat.respond(card,"choose",exact,operation="exact-response")
+        event,=self.callbacks(self.ada)
+        self.assertEqual(event["coordination"]["facts"],dict(button="choose",values=exact))
+
     def test_interactive_reply_cannot_cross_prejoin_branch_and_button_without_fields(self):
         room=self.create()
         self.join(room,self.ada,self.bob)

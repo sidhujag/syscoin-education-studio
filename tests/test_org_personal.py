@@ -12,8 +12,12 @@ MEMO=dict(action="remember",id=0,revision=0,channel="email",label="Design",
           identifier="design@example.invalid")
 
 
-def edit(row,action="forget",**data):
-    return dict(action=action,id=row["id"],revision=row["revision"],**data)
+def seed_account(db,actor,data=MEMO):
+    """Synthetic historical rows only; no hosted model writer."""
+    db.execute(directory.SCHEMA)
+    db.execute("""INSERT INTO org_personal_accounts(member_id,revision,channel,label,identifier)
+        VALUES(?,1,?,?,?)""",(actor,data["channel"],data["label"],
+                             directory._identifier(data["channel"],data["identifier"])))
 
 
 class PersonalDirectory(TestCase):
@@ -27,10 +31,11 @@ class PersonalDirectory(TestCase):
         self.who=store.member(self.db,"rpc")
         self.context={"you":{"id":"rpc"}}
 
-    def offer(self,context):
-        schema={"properties":{},"required":[]}
-        text=directory.offer(self.db,self.who,context,schema,self.now)
-        return text,schema
+    def snapshot(self,context):
+        counts=directory._counts(self.db,self.who["id"],self.now)
+        if counts:
+            context["personal_accounts"]=counts
+        return context
 
     def read(self,actor="rpc"):
         inputs=SimpleNamespace(personal_views=[])
@@ -38,13 +43,8 @@ class PersonalDirectory(TestCase):
                               self.now,{"you":{"id":actor}})["accounts"]
         return rows,inputs
 
-    def save(self,data,inputs=None):
-        return directory.apply(self.db,self.who,self.context,{"personal_account":data},self.now,inputs=inputs)
-
-    def saved(self,data,inputs=None):
-        receipt=self.save(data,inputs)
-        self.assertIs(type(receipt),str)
-        self.assertNotIn(data.get("identifier","@"),receipt)
+    def saved(self,data):
+        seed_account(self.db,self.who["id"],data)
 
     def link(self,actor="rpc",address="office@example.invalid"):
         self.db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
@@ -56,20 +56,14 @@ class PersonalDirectory(TestCase):
             purpose="education",subreddit="",custodian="Human operator",writable=False,approved=True,fee=400000))
         self.db.execute("UPDATE org_public_accounts SET state='ready',checked=?",(self.now,))
 
-    def test_summary_strict_action_and_no_details_by_default(self):
+    def test_summary_has_no_details_and_rechecks_exact_counts(self):
         context={"you":{"id":"rpc"}}
-        text,schema=self.offer(context)
-        self.assertIn("@accounts",text)
+        self.snapshot(context)
         self.assertNotIn("personal_accounts",context)
-        self.assertIn("personal_account",schema["required"])
-        for obj in schema["properties"]["personal_account"]["anyOf"][1:]:
-            self.assertFalse(obj["additionalProperties"])
-            self.assertEqual(set(obj["required"]),set(obj["properties"]))
-            self.assertTrue(set(obj["properties"])<=set(MEMO))
         self.link()
         self.project()
         self.saved(MEMO)
-        self.offer(context)
+        self.snapshot(context)
         self.assertEqual(context["personal_accounts"],dict(remembered=1,verified=1,project=1))
         self.assertNotIn("example.invalid",str(context))
         self.assertTrue(directory.summary_current(self.db,self.who,context,self.now))
@@ -94,7 +88,7 @@ class PersonalDirectory(TestCase):
                 self.assertFalse(db.execute("SELECT 1 FROM "+table).fetchone())
             self.assertFalse(org_public.installed(db))
 
-    def test_project_operator_is_separate_and_neither_source_is_editable(self):
+    def test_project_operator_is_separate_and_has_no_credentials(self):
         self.link()
         self.project()
         self.db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
@@ -104,10 +98,8 @@ class PersonalDirectory(TestCase):
             [("verified","office@example.invalid"),("verified","local_user"),("project","project")])
         for r in rows:
             self.assertEqual(set(r),{"source","identifier","label","channel"})
-            self.assertIsInstance(self.save(dict(MEMO,channel=r["channel"],identifier=r["identifier"])),store.Held)
         for value in ("714915","private-provider-id","external-id","reference","Human operator"):
             self.assertNotIn(value,str(rows))
-        self.assertIsInstance(self.save(dict(action="forget",id=1,revision=1),inputs),store.Held)
         self.assertTrue(directory.current(self.db,self.now,inputs.personal_views))
         self.assertEqual(self.read("coordinator")[0],[])
         self.assertEqual(self.read("engineering")[0],[])
@@ -135,26 +127,22 @@ class PersonalDirectory(TestCase):
         for actor in ("engineering","coordinator","auxpow"):
             rows,inputs=self.read(actor)
             self.assertNotIn(MEMO["identifier"],str(rows))
-            self.assertIsInstance(self.save(edit(self.read()[0][0]),inputs),store.Held)
         for query in ("@accounts:engineering","@accounts:1","@accounts rpc","@accounts:"):
             self.assertEqual(directory.lookup(self.db,self.who,query,SimpleNamespace(personal_views=[]),
                                               self.now,self.context),{"accounts":[]})
 
-    def test_no_offer_or_read_or_write_in_shared_or_ambiguous_context(self):
+    def test_no_read_in_shared_or_ambiguous_context(self):
         self.saved(MEMO)
         for ctx in (None,{},{"you":{"id":"engineering"}},*(dict(self.context,**extra) for extra in (
             {"group_request":{}},{"team_result":{}},{"huddle":{}},{"public":True},{"shared":True},
             {"group_review":[]},{"group_id":1},{"decision_request":{}},{"simulation":True},
             {"reading_project":0},{"voice_request":{"source":"Meet"}},{"voice_followup":{"source":"Meet"}}))):
             with self.subTest(context=ctx):
-                self.assertEqual(self.offer(ctx),("",dict(properties={},required=[])))
                 inputs=SimpleNamespace(personal_views=[])
                 self.assertEqual(directory.lookup(self.db,self.who,"@accounts",inputs,self.now,ctx),{"accounts":[]})
                 self.assertEqual(inputs.personal_views,[])
-                self.assertIsInstance(directory.apply(self.db,self.who,ctx,dict(personal_account=dict(
-                    MEMO,identifier="other@example.invalid")),self.now),store.Held)
         self.assertEqual(len(self.read()[0]),1)
-        self.assertIn("@accounts",self.offer(dict(self.context,voice_request={"source":"Studio call"}))[0])
+        self.assertTrue(directory._private(self.db,self.who,dict(self.context,voice_request={"source":"Studio call"})))
 
     def test_reader_and_role_replacement_cannot_reuse_old_identity(self):
         self.saved(MEMO)
@@ -168,23 +156,19 @@ class PersonalDirectory(TestCase):
         actor=store.retire(self.db,self.now+1,self.who,"New assignment",True,owner=True)
         self.assertFalse(directory.current(self.db,self.now+2,inputs.personal_views))
         self.assertFalse(directory.lookup(self.db,self.who,"@accounts",inputs,self.now+2,self.context)["accounts"])
-        self.assertIsInstance(self.save(edit(rows[-1]),inputs),store.Held)
         self.assertEqual(self.read(actor)[0],[])
 
-    def test_concurrent_edits_and_forget_need_current_read(self):
+    def test_historical_revision_and_removal_invalidate_prior_read(self):
         self.saved(MEMO)
         rows,first=self.read()
         _,second=self.read()
         before=rows[0]
-        change=edit(before,"revise",label="Spain",channel="email",identifier="new@example.invalid")
-        self.assertIsInstance(self.save(change),store.Held)
-        self.saved(change,first)
+        self.db.execute("UPDATE org_personal_accounts SET label='Spain',revision=2,identifier='new@example.invalid'")
+        self.assertFalse(directory.current(self.db,self.now,first.personal_views))
         self.assertFalse(directory.current(self.db,self.now,second.personal_views))
-        self.assertIsInstance(self.save(edit(before),second),store.Held)
         rows,latest=self.read()
         self.assertEqual((rows[0]["revision"],rows[0]["label"]),(2,"Spain"))
-        self.assertIsInstance(self.save(edit(before),latest),store.Held)
-        self.saved(edit(rows[0]),latest)
+        self.db.execute("DELETE FROM org_personal_accounts")
         self.assertFalse(self.read()[0])
         self.assertFalse(directory.current(self.db,self.now,latest.personal_views))
         self.saved(MEMO)
@@ -193,29 +177,10 @@ class PersonalDirectory(TestCase):
     def test_empty_lookup_and_unrelated_member_changes(self):
         _,mine=self.read()
         _,theirs=self.read("engineering")
-        self.saved(MEMO,mine)
+        self.saved(MEMO)
         self.assertFalse(directory.current(self.db,self.now,mine.personal_views))
         self.assertTrue(directory.current(self.db,self.now,theirs.personal_views))
-        self.assertIsInstance(self.save(dict(MEMO,identifier="other@example.invalid"),mine),store.Held)
-        self.assertIsInstance(self.save(dict(MEMO,identifier="DESIGN@EXAMPLE.INVALID")),store.Held)
         self.assertEqual(len(self.read()[0]),1)
-
-    def test_sensitive_or_malformed_data_is_never_echoed_or_stored(self):
-        for data in (dict(MEMO,key="forbidden"),dict(MEMO,member_id="other"),dict(MEMO,source="verified"),
-                     dict(MEMO,channel="wallet"), dict(MEMO,id=False),dict(MEMO,revision=True),
-                     dict(MEMO,identifier=None), dict(MEMO,label="https://example.invalid"),dict(MEMO,label="seed phrase"),
-                     dict(MEMO,label="private key"),dict(MEMO,label="Test\nLabel"),dict(MEMO,label="safe\u202elabel"),
-                     dict(MEMO,identifier="sk-"+"a"*21+"@example.invalid"),dict(MEMO,label="login:pass"),
-                     *(dict(MEMO,channel="social",identifier=value) for value in (
-                         "https://example.invalid","www.example.invalid","x.com/name","am_"+"a"*14,
-                         "0x"+"a"*18,"sys1"+"a"*18,"123456","example secret","passphrase","ghp_test",
-                         "sk-proj-synthetic","one two three four five six seven eight nine ten eleven twelve"))):
-            with self.subTest(channel=data["channel"]):
-                receipt=self.save(data)
-                self.assertIsInstance(receipt,store.Held)
-                self.assertNotIn(str(data.get("identifier")),receipt)
-        self.assertEqual(self.read()[0],[])
-        self.assertFalse(self.db.execute("SELECT 1 FROM org_notes").fetchone())
 
     def test_wrong_member_provider_unverified_or_bad_handle_not_projected(self):
         self.link()
@@ -230,30 +195,3 @@ class PersonalDirectory(TestCase):
         self.assertEqual(self.read()[0],[])
         self.db.execute("UPDATE org_accounts SET issue='',checked_at=NULL")
         self.assertEqual(self.read()[0],[])
-
-    def test_duplicate_after_lost_ack_and_rollback(self):
-        self.db.execute("SAVEPOINT commit_turn")
-        self.saved(MEMO)
-        self.db.execute("ROLLBACK TO commit_turn")
-        self.assertEqual(self.read()[0],[])
-        self.db.execute("RELEASE commit_turn")
-        self.saved(MEMO)
-        self.assertIsInstance(self.save(MEMO),store.Held)
-        rows,inputs=self.read()
-        self.assertEqual(len(rows),1)
-        change=edit(rows[0],"revise",label="Office",channel="x",identifier="@NewName")
-        self.saved(change,inputs)
-        self.assertIsInstance(self.save(change,inputs),store.Held)
-        updated,latest=self.read()
-        self.assertEqual([(r["identifier"],r["revision"]) for r in updated],[("NewName",2)])
-        self.assertIsInstance(self.save(dict(MEMO,channel="x",identifier="newname")),store.Held)
-        self.assertTrue(directory.current(self.db,self.now,latest.personal_views))
-
-    def test_foreign_read_cannot_authorize_an_edit_even_with_exact_ids(self):
-        self.saved(MEMO)
-        rows,inputs=self.read()
-        who=store.member(self.db,"engineering")
-        self.assertIsInstance(directory.apply(self.db,who,{"you":{"id":"engineering"}},
-            {"personal_account":edit(rows[0])},self.now,inputs=inputs),store.Held)
-        self.assertTrue(directory.current(self.db,self.now,inputs.personal_views))
-        self.assertEqual(self.read()[0],rows)

@@ -134,7 +134,14 @@ def _projection(original,source):
     return _call_body(original) if source in _CALL_CHANNELS else _body(original,source)
 
 
-def _source_rows(db,agent,config,scope,source,*,pending=True,exact=None,recent=None,received_only=False,exclude_ticket=None,count_only=False):
+def _shared_source(source):
+    # A signed callback is a distinct source even when only chat attention
+    # is approved. Never give the same original a different disposition ID.
+    card="coalesce(json_extract(payload,'$.coordination.type'),'')='card.response'"
+    return card if source=="studio_callbacks" else "NOT ("+card+")"
+
+
+def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,received_only=False,exclude_ticket=None,count_only=False):
     from . import agent_messages as events
     if source=="personal_mail":
         from . import agent_mailbox
@@ -168,11 +175,7 @@ def _source_rows(db,agent,config,scope,source,*,pending=True,exact=None,recent=N
             args.append(exact)
         # Split sources before ordering or any bounded recent lookup; an
         # approved callback must not be hidden behind unrelated chat records.
-        card_type="coalesce(json_extract(payload,'$.coordination.type'),'')='card.response'"
-        if source=="studio_callbacks":
-            where+=" AND "+card_type
-        elif "studio_callbacks" in sources(config):
-            where+=" AND NOT ("+card_type+")"
+        where+=" AND "+_shared_source(source)
         where=" FROM arrival_observations WHERE workspace=? AND reference=? AND member=?"+where
         if count_only:
             yield db.execute("SELECT count(*)"+where,args).fetchone()[0]
@@ -225,7 +228,7 @@ def _items(db,agent,config,*,pending=True,exact=None,recent=None,received_only=F
             continue
         if not (binding:=_source_scope(db,agent,source)):
             continue
-        for key,original,observed,is_pending in _source_rows(db,agent,config,binding,source,pending=pending,exact=exact,recent=recent,received_only=received_only,exclude_ticket=exclude_ticket):
+        for key,original,observed,is_pending in _source_rows(db,agent,binding,source,pending=pending,exact=exact,recent=recent,received_only=received_only,exclude_ticket=exclude_ticket):
             yield dict(_item(source,binding,key,original,observed),pending=is_pending)
 
 
@@ -241,7 +244,7 @@ def _pending_count(db,agent,config):
     total=0
     for source in sources(config):
         if binding:=_source_scope(db,agent,source):
-            total+=next(_source_rows(db,agent,config,binding,source,count_only=True),0)
+            total+=next(_source_rows(db,agent,binding,source,count_only=True),0)
     return total
 
 
@@ -302,7 +305,8 @@ def _row(db,agent,item):
         return calls.observation(db,agent,_CALL_CHANNELS[source],event)
     from . import agent_messages as events
     return db.execute("""SELECT payload,pending,observed FROM arrival_observations WHERE workspace=? AND reference=?
-        AND member=? AND event=?""",(*item["scope"],event)).fetchone() if events._has_observations(db) else None
+        AND member=? AND event=? AND """+_shared_source(source),
+        (*item["scope"],event)).fetchone() if events._has_observations(db) else None
 
 
 def open_observation(db,agent,item,*,retained=False,pending=False):
@@ -419,7 +423,6 @@ def open_ids(db,agent,ids):
     if (not isinstance(ids,(list,tuple)) or not 1<=len(ids)<=128
             or any(type(i) is not str or len(i)>128 for i in ids) or len(set(ids))!=len(ids)):
         raise ValueError("Choose distinct local observation references.")
-    config=dict(observation_sources=list(SOURCES))
     result=[]
     for ident in ids:
         source,sep,native=ident.partition(":")
@@ -429,7 +432,7 @@ def open_ids(db,agent,ids):
         key=int(key)
         if not 0<key<2**63 or not (binding:=_source_scope(db,agent,source)):
             continue
-        for candidate,original,observed,pending in _source_rows(db,agent,config,binding,source,pending=None,exact=key):
+        for candidate,original,observed,pending in _source_rows(db,agent,binding,source,pending=None,exact=key):
             item=_item(source,binding,candidate,original,observed)
             if item["id"]==ident:
                 result.append(dict(item,pending=pending))

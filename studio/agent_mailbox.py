@@ -15,6 +15,7 @@ from . import client_agentmail as org_mail, client_mail_send as org_outbound
 _PROVIDER = "agentmail"
 _BASE = {"inbox_read","message_read","api_key_read"}
 _ERROR = "Check this agent's assigned mailbox, current permission and original receipt."
+_CLAIM_AGE = 120
 
 
 def _require(ok):
@@ -409,12 +410,23 @@ class Tools:
         subject,text=store.text(subject,200),store.text(text,6000)
         purpose=store.text(purpose,240)
         binding=store.digest([purpose,to,subject,text]+([reply_plan] if reply_plan else []))
+        old=None
         with self.agent.store() as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_receipts'").fetchone():
-                old=db.execute("SELECT binding,state,remote FROM personal_mail_receipts WHERE operation=?",(request,)).fetchone()
+                old=db.execute("SELECT binding,state,remote,created FROM personal_mail_receipts WHERE operation=?",(request,)).fetchone()
                 if old:
                     _require(old["binding"]==binding)
-                    return dict(state=old["state"],remote=old["remote"])
+                    if old["state"]!="reserved" or old["created"]>agent_local.now()-_CLAIM_AGE:
+                        return dict(state=old["state"],remote=old["remote"])
+        if old:
+            # Exact replay can settle its own expired local claim without
+            # reopening provider authority or attempting the request again.
+            with self.agent.store(write=True) as db:
+                db.execute("""UPDATE personal_mail_receipts SET state='refused'
+                    WHERE operation=? AND binding=? AND state='reserved' AND created<=?""",
+                           (request,binding,agent_local.now()-_CLAIM_AGE))
+                return dict(db.execute("SELECT state,remote FROM personal_mail_receipts WHERE operation=?",
+                                       (request,)).fetchone())
         p,key,epoch=self._start(purpose)
         _require((to in p["recipients"] or reply_plan and p["reply_inbound"])
                  and key not in subject and key not in text)
@@ -450,6 +462,11 @@ class Tools:
             if old:
                 _require(old["binding"]==binding)
                 return dict(state=old["state"],remote=old["remote"])
+            # A crashed pre-dispatch claimant cannot reach POST without
+            # atomically moving this exact reservation to unknown. Retire
+            # only stale reservations; a late claimant now fails that CAS.
+            db.execute("""UPDATE personal_mail_receipts SET state='refused'
+                WHERE mailbox=? AND state='reserved' AND created<=?""",(mailbox,now-_CLAIM_AGE))
             # Count all dispatch claims, including ambiguous receipts and
             # previous policy generations. Never race an unresolved send.
             _require(not db.execute("SELECT 1 FROM personal_mail_receipts WHERE mailbox=? AND state IN ('reserved','unknown')",
@@ -474,9 +491,14 @@ class Tools:
         except Exception:
             state,remote="unknown",None
         with self.agent.store(write=True) as db:
-            db.execute("UPDATE personal_mail_receipts SET state=?,remote=? WHERE operation=? AND state IN ('reserved','unknown')",
-                       (state,remote,request))
-        return dict(state=state,remote=remote)
+            # A transport exception before the durable dispatch callback
+            # proves no POST. After that callback, only an explicit provider
+            # refusal or receipt may resolve unknown.
+            db.execute("""UPDATE personal_mail_receipts
+                SET state=CASE WHEN state='reserved' AND ?='unknown' THEN 'refused' ELSE ? END,remote=?
+                WHERE operation=? AND state IN ('reserved','unknown')""",(state,state,remote,request))
+            return dict(db.execute("SELECT state,remote FROM personal_mail_receipts WHERE operation=?",
+                                   (request,)).fetchone())
 
     def dispatch_reply(self):
         """One previously chosen, committed private reply between this worker's turns."""
@@ -488,10 +510,14 @@ class Tools:
             # A cold worker can retire an interrupted action from its own
             # original receipt. A waiting receipt never authorizes a resend.
             stale=db.execute("SELECT operation FROM personal_mail_replies WHERE state='sending' AND claimed<=? LIMIT 1",
-                             (now-120,)).fetchone()
+                             (now-_CLAIM_AGE,)).fetchone()
             if stale:
                 operation=stale["operation"]
                 receipt=store.digest([self.agent.identity,"local-mail",operation])
+                # This is the same immutable sending claim, even if its
+                # reservation was created later during slow source reads.
+                db.execute("""UPDATE personal_mail_receipts SET state='refused'
+                    WHERE operation=? AND state='reserved'""",(receipt,))
                 prior=db.execute("SELECT state FROM personal_mail_receipts WHERE operation=?",(receipt,)).fetchone()
                 state=prior["state"] if prior else "held"
                 db.execute("UPDATE personal_mail_replies SET state=?"+

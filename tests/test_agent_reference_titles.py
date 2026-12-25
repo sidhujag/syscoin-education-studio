@@ -62,6 +62,50 @@ class ReferenceTitles(TestCase):
             self.assertEqual(heads('"FALCON   compiler"'), (note, item, report))
             self.assertEqual(heads("Falcon"), (last, newer, latest))
 
+    def test_complete_titles_without_index_terms_share_the_same_lookup(self):
+        from tests import historical_hosted_receipts as archived
+        self.p._large_chart_backend()  # exercise the same SQLite/real PG path
+        with self.p.db() as db:
+            exact = self.note(db, "HTTPS")
+            spaced = self.note(db, "HTTP   HTTPS", text="Transport setup.")
+            unicode = self.note(db, "É"*65, text="Technical title.")
+            folded = self.note(db, "ß"*40, text="Casefolded title.")
+            self.note(db, "HTTPS", shared=False, text="Private note.")
+            retired = self.note(db, "HTTPS", text="Withdrawn note.")
+            org_knowledge.withdraw(db, retired, now=self.p.now)
+            project = self.note(db, "HTTPS", text="Source-linked note.")
+            job = archived.brief(db, self.p.now, dict(track="joint", title="Release", body="Review build"))
+            db.execute("INSERT INTO org_brief_links VALUES('note',?,?)", (project, job["project_id"]))
+        pairs = (("HTTPS", exact), ('"HTTP HTTPS"', spaced),
+                 ("e\u0301"*65, unicode), ("SS"*40, folded))
+        for query, expected in pairs:
+            with self.subTest(query=query):
+                self.assertEqual([r["id"] for r in self.history(query)["notes"]], [expected])
+                page = self.reader.knowledge(grant=self.grant, query=query, purpose=PURPOSE)
+                self.assertEqual([r["id"] for r in page["notes"]], [expected])
+        # Every public lookup uses the same source rights: an exact label,
+        # numeric selection, ordinary topic and unfiltered current shelf.
+        for key in (retired, project):
+            for query in ("HTTPS", "", f"knowledge:{key}", "Source-linked"):
+                self.assertFalse(self.reader.knowledge(grant=self.grant, query=query, purpose=PURPOSE,
+                                                      ids=[key])["notes"])
+            self.assertFalse(self.history(f"knowledge:{key}")["notes"])
+        self.assertFalse(self.history("Source-linked")["notes"])
+        page = self.reader.knowledge(grant=self.grant, query="", purpose=PURPOSE)
+        self.assertEqual({r["id"] for r in page["notes"]}, {exact, spaced, unicode, folded})
+        with self.p.db() as db:
+            self.assertIn(project, {r["id"] for r in org_knowledge.search(db, "")})  # owner audit
+        # Semantic blending retains exact title priority and the same audience.
+        index = self.p.service.swarm.org_index = Mock()
+        vector = index.query.return_value = ("fixture", pack("=ff", 1, 0))
+        with self.p.db() as db:
+            related = self.note(db, "Related title")
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,'0',?,?)",
+                           [(key, *vector) for key in (related, project)])
+        self.assertEqual([r["id"] for r in self.history("HTTPS")["notes"]], [exact, related])
+        page = self.reader.knowledge(grant=self.grant, query="HTTPS", purpose=PURPOSE)
+        self.assertEqual([r["id"] for r in page["notes"]], [exact, related])
+
     def test_direct_knowledge_access_supersession_and_restriction(self):
         with self.p.db() as db:
             old = self.note(db, TITLE)

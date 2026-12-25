@@ -52,14 +52,8 @@ def reference_key(group, row):
 
 def public_notes(db, *, actor=None):
     """Only published notes can be addressed directly by their Studio key."""
-    from . import org_peer_access
     sector = store.member(db, actor)["sector"] if actor else None
-    where, args = knowledge._scope(sector, actor, (), False, "shared", db=db)
-    for table, predicate in (("org_meet_parts", "note=n.id"), ("org_spoken", "note=n.id"),
-                             ("org_brief_links", "family='note' AND ref=n.id")):
-        if org_peer_access.installed(db, table):
-            where += f" AND NOT EXISTS(SELECT 1 FROM {table} WHERE {predicate})"
-    return where, args
+    return knowledge._scope(sector, actor, (), False, "shared", db=db)
 
 
 def title_query(db, text):
@@ -159,29 +153,15 @@ def _notes(db, actor, query, vector, limit):
         return knowledge.search(db, query, only_scope="shared", member_id=actor, sector=sector,
                                 limit=knowledge.MAX_RESULTS, vector=vector, ids=ids, rank_titles=True)
 
-    # A complete technical title (for example HTTPS) can consist entirely
-    # of words ignored by the keyword index. Match the title itself without
-    # making every URL in the corpus a candidate.
-    exact = set()
-    if query and not next(knowledge._terms(query), None) and (wanted := title_key(query)):
-        where, args = public_notes(db, actor=actor)
-        for row in db.execute(f"""SELECT n.* FROM org_notes n WHERE n.title=? COLLATE NOCASE
-                AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {where}
-                ORDER BY n.created_at DESC,n.id DESC""", (wanted, *args)):
-            if item := _item(row, _NOTE):
-                exact.add(row["id"])
-                yield item
-        if not vector:
-            return
     rows = search()
     for row in rows:
-        if row["id"] not in exact and (item := _item(row, _NOTE)):
+        if item := _item(row, _NOTE):
             yield item
     if len(rows) < knowledge.MAX_RESULTS:
         return
     # The first shortlist can consist entirely of ineligible text. Only on
     # exhausting it, rank the remaining shared IDs under the same search rules.
-    seen = exact | {r["id"] for r in rows}
+    seen = {r["id"] for r in rows}
     remaining = (key for key, in db.execute("""SELECT id FROM org_notes WHERE shared=1
         AND withdrawn_at IS NULL AND superseded_by IS NULL""") if key not in seen)
     topic = title_key(query)

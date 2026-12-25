@@ -1338,3 +1338,68 @@ test("Read-only agent card displays data without response or provider operations
   assert.equal((await calls(p,"respond")).length,0);
   assert.equal((await calls(p,"call")).length,0);
 });
+
+for(const [width,height,scale] of [[320,340,2],[568,300,2],[1180,844,1],[1180,340,2]])for(const guest of [false,true])test("Interactive card · one current edited response survives action choices at "+width+"x"+height+" text="+scale+" guest="+guest,async t=>{
+ const p=await mount(t,width,height,{guest});
+ await p.evaluate(guest=>{
+   if(!guest){fx.ctx.destination={thread:"owner:ada",root:0};fx.ctx.label="Ada";}
+   const reply=(id,label)=>({id,label,inputSchema:{type:"object",additionalProperties:false,
+     properties:{note:{type:"string",title:"Your note"}},required:["note"]}});
+   const card={event:72,app:"",mode:"interactive",revision:"fixed",name:"Release decision",
+     summary:"Describe the next check.",author:"Ada",data:{status:"ready"},receiver:"ada",sent:false,
+     actions:[reply("choose","Suggest a check"),reply("decline","Request a revision")],can_respond:true,
+     audience:guest?"Release · 2 members":"Private to Ada",stamp:"s1",destination:fx.ctx.destination};
+   fx.shared=[card];const slot=document.createElement("div");document.querySelector("#chat").append(slot);fx.panel.card(slot,card);
+   fx.hook=d=>{if(d.action==="respond"){fx.writes.set(d.request_id,{event:card.event,submitted:true});return fx.writes.get(d.request_id);}};
+ },guest);
+ const first=byName(p,"Suggest a check"),second=byName(p,"Request a revision");
+ await first.click();
+ // Unedited alternatives can still switch directly.
+ await second.click();await first.click();
+ const note=p.getByLabel("Your note",{exact:true});await note.fill("Keep the existing timing evidence.");
+ if(scale===2)await p.evaluate(()=>{
+   const sizes=[...document.querySelectorAll("#chat .ap-card button,#chat .ap-card input,#chat .ap-card .ap-hint")].map(e=>[e,parseFloat(getComputedStyle(e).fontSize)]);
+   for(const [e,size] of sizes)e.style.setProperty("font-size",size*2+"px","important");
+ });
+ const old=await note.elementHandle();await first.click();
+ assert.equal(await note.inputValue(),"Keep the existing timing evidence.");
+ assert.ok(await old.evaluate(e=>e.isConnected&&document.activeElement===e));
+ await second.click();
+ assert.equal(await note.inputValue(),"Keep the existing timing evidence.");
+ const warning=p.getByText("Finish or cancel this response before choosing another.",{exact:true});
+ await warning.waitFor();
+ assert.ok(await old.evaluate(e=>e.isConnected));
+ const cancel=byName(p,"Cancel");assert.ok(await cancel.evaluate(e=>document.activeElement===e));
+ assert.equal((await calls(p,"respond")).length,0);
+ assert.ok(await p.locator("#chat .ap-card").evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+ await cancel.press("Enter");assert.equal(await note.count(),0);
+ await second.press("Enter");await note.fill("Use the other check.");
+ assert.equal((await calls(p,"respond")).length,0);
+ await click(p,"Send privately");await p.getByText("Sent privately.").waitFor();
+ const sent=await calls(p,"respond");assert.equal(sent.length,1);
+ assert.equal(sent[0].button,"decline");assert.equal(sent[0].event,72);assert.equal(sent[0].stamp,"s1");assert.deepEqual(sent[0].values,{note:"Use the other check."});
+ assert.ok(sent[0].request_id);assert.equal(await p.evaluate(()=>fx.writes.size),1);
+ assert.equal(await note.count(),0);
+ assert.equal((await calls(p,"call")).length,0);
+});
+
+for(const width of [320,1180])test("Interactive card · changed or revoked inline action retires its edited editor at "+width,async t=>{
+ const p=await mount(t,width,844);
+ await p.evaluate(()=>{
+   const card={event:73,app:"",mode:"interactive",revision:"fixed",name:"Release decision",
+     summary:"Describe the next check.",author:"Ada",data:{status:"ready"},receiver:"ada",sent:false,
+     actions:[{id:"choose",label:"Suggest a check",inputSchema:{type:"object",additionalProperties:false,
+       properties:{note:{type:"string",title:"Your note"}},required:["note"]}}],can_respond:true,
+     audience:"Release · 2 members",stamp:"s1",destination:fx.ctx.destination};
+   fx.shared=[card];const slot=document.createElement("div");document.querySelector("#chat").append(slot);fx.panel.card(slot,card);fx.slot=slot;
+ });
+ await click(p,"Suggest a check");const note=p.getByLabel("Your note",{exact:true});await note.fill("Old draft");
+ const old=await note.elementHandle();
+ const submit=await byName(p,"Send privately").elementHandle();
+ await p.evaluate(()=>{fx.shared[0].stamp="s2";fx.shared[0].can_respond=false;fx.shared[0].actions=[];fx.panel.card(fx.slot,fx.shared[0]);});
+ assert.equal(await note.count(),0);assert.equal(await old.evaluate(e=>e.isConnected),false);
+ await submit.evaluate(e=>e.click());
+ assert.equal((await calls(p,"respond")).length,0);
+ await p.evaluate(()=>{fx.shared=[];fx.panel.clear();});
+ assert.equal(await p.locator("#chat .ap-card").count(),0);
+});

@@ -31,6 +31,65 @@ def names(session):
     return {item["name"] for item in session["delegation"]["responses"]["tools"] if "name" in item}
 
 
+def marker_history(case, path, now, speak, end):
+    """Current signed call markers use exact actor/ref, not a retained roster."""
+    from studio import cloud_presence
+
+    def read(at=now):
+        with store.database(path) as db:
+            db.execute("PRAGMA query_only=ON")
+            cloud_presence.read(db,at)
+            steps=[]
+            db.set_progress_handler(lambda:steps.append(1) or 0,100)
+            try:
+                labels=cloud_presence.read(db,at)
+            finally:
+                db.set_progress_handler(None,0)
+            return labels,len(steps)
+
+    initial,small=read()
+    case.assertEqual(initial,{ACTOR:[{"label":"Speaking"}]})
+    with store.database(path,write=True) as db:
+        # Ordinary previous members can retain both their final speaking
+        # marker and a completed hosted turn marker across retirement.
+        db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)
+            INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,personality,interests,active,created_at,retired_at)
+            SELECT 'former-marker-'||i,?,'studio','staff','Former contributor '||i,'Old role','Global','','',0,1,2 FROM n""",(ACTOR,))
+        db.execute("""INSERT INTO org_calls(ticket,actor,sector,channel,status,start,expires,last_ping,room,revision,deployment,finished,live_seconds)
+            SELECT 'old-mark-call-'||m.id,m.id,m.sector,'Studio call','ended',?-240,?-120,?-121,'',1,'fixture',?-120,120
+            FROM org_members m WHERE m.id LIKE 'former-marker-%'""",(now,now,now,now))
+        db.execute("""INSERT INTO org_activity_now SELECT actor,'call',id,'Speaking',
+            json_object('threads',json('[]'),'groups',json('[]'),'at',last_ping)
+            FROM org_calls WHERE ticket GLOB 'old-mark-call-*'""")
+        db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result,finished_at)
+            SELECT id,0,?-240,?-120,'synthetic','completed','Historical work',?-120
+            FROM org_members WHERE id LIKE 'former-marker-%'""",(now,now,now))
+        db.execute("""INSERT INTO org_activity_now SELECT member_id,'turn',id,'Thinking',
+            json_object('threads',json('[]'),'groups',json('[]'),'at',0)
+            FROM org_turns WHERE member_id LIKE 'former-marker-%'""")
+    labels,large=read()
+    case.assertEqual(labels,initial)
+    case.assertLessEqual(large,small+20)
+    case.assertEqual(read(now+5)[0],initial)
+    case.assertEqual(read(now+6)[0],{ACTOR:[{"label":"On a call"}]})
+    with store.database(path,write=True) as db:
+        # A fresh timestamp on a different, earlier call is not evidence
+        # that the current call is speaking.
+        prior=db.execute("""INSERT INTO org_calls(ticket,actor,sector,channel,status,start,expires,last_ping,room,revision,deployment,finished,live_seconds)
+            SELECT 'previous-current-call',actor,sector,channel,'ended',?-240,?-120,?-121,room,revision,deployment,?-120,120
+            FROM org_calls WHERE actor=? AND status='live'""",(now,now,now,now,ACTOR)).lastrowid
+        cloud_presence._mark(db,ACTOR,"call",prior,"Speaking",at=now)
+    case.assertEqual(read()[0],{ACTOR:[{"label":"On a call"}]})
+    speak(True)
+    case.assertEqual(read()[0],initial)
+    speak(False)
+    case.assertEqual(read()[0],{ACTOR:[{"label":"On a call"}]})
+    end()
+    case.assertEqual(read()[0],{})
+    with store.database(path) as db:
+        case.assertEqual(db.execute("SELECT count(*) FROM org_activity_now").fetchone()[0],24001)
+
+
 class IndependentVoice(TestCase):
     def setUp(self, *, paired=True):
         self.team = t = placement.Placement()
@@ -178,6 +237,12 @@ class IndependentVoice(TestCase):
         self.assertTrue(owner["working"])
         self.assertFalse(viewer["working"])
         self.assertNotIn("live",viewer)
+
+    def test_current_call_marker_skips_retired_history(self):
+        self.private()
+        self.browser(speaking=True)
+        marker_history(self,self.team.path,self.team.now,
+                       lambda value:self.browser(speaking=value),lambda:voice.end(self.service,PRIVATE))
 
     def test_call_presence_index_legacy_read_and_atomic_writer_upgrade(self):
         from studio import cloud_presence, org_discussions

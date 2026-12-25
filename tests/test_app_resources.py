@@ -3,9 +3,10 @@
 from contextlib import closing
 from dataclasses import replace
 import json
+import os
 import sqlite3
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_apps, agent_arrival as wire, agent_hiring, agent_peer_compute, agent_resources
@@ -548,6 +549,85 @@ class Services(TestCase):
         self.assertEqual(result, s.call(dict(lookup, action="result")))
         self.assertEqual((result["id"], result["state"], s.usage()), (request["id"], "succeeded", (25, 0, 1)))
         s.transport.assert_called_once()
+
+
+class CurrentResourceCohort(TestCase):
+    def test_active_approval_and_cpu_views_ignore_archives(self):
+        self._cohort(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_active_approval_and_cpu_views_ignore_archives_postgres(self):
+        self._cohort(postgres=True)
+
+    def _cohort(self, *, postgres):
+        from studio import cloud_learning, cloud_services, org_coord_events
+        from tests.peer_workspace import peer_workspace
+        self.enterContext(patch.dict(os.environ,{"STUDIO_CONNECTION_SAMPLE_KEY":test_peer_services._KEY,
+            "CLOUD_SERVICE_CONNECTIONS":json.dumps([test_peer_services.profile("service_read")])}))
+        send=self.enterContext(patch.object(cloud_services,"_exchange",side_effect=AssertionError("No provider call")))
+        w=self.enterContext(peer_workspace(postgres=postgres))
+        deployment=w.service.config.deployment
+        actor,reader=w.members
+
+        def snapshot():
+            with w.db() as db:
+                scope=org_peer_access.Scope(db,w.now,"owner",owner=True)
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    rows=org_coord_events.current_placements(db,scope._members)
+                finally:
+                    db.set_progress_handler(None,0)
+                approval=org_peer_services.approval(db,w.now,deployment)
+                compute=cpu._View(db,w.now,deployment).members
+                board=cloud_learning._scope(db,w.now,deployment=deployment)
+                return rows,approval,compute,board,len(ticks)
+
+        baseline=snapshot()
+        with w.db(write=True) as db:
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+               personality,interests,active,created_at,retired_at)
+               VALUES(?,'coordinator','engineering','staff',?,'Old role','Global','','',0,1,2)""",
+               ((f"archive-{i}",f"Former person {i}") for i in range(10000)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+               VALUES(?,'placed',?,?,?,1)""",
+               ((w.batch,f"archive-{i}",f"archive-ref-{i}","old") for i in range(10000)))
+        again=snapshot()
+        self.assertEqual(again[:4],baseline[:4])
+        self.assertLessEqual(again[4],baseline[4]+2)
+        with w.db(write=True) as db:
+            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(reader,))
+        current=snapshot()
+        self.assertIn(reader,current[0])
+        self.assertIsNone(dict(current[1][1])[reader])
+        self.assertNotIn(reader,current[2])
+        self.assertNotEqual(current[3]["scope"],baseline[3]["scope"])
+        target,=[item for item in current[3]["targets"] if item["action"]=="service_read"]
+        data=dict(action="grant",actor=actor,team=False,operation="service_read",target=target["target"],
+                  managed=True,max_micros=80,limit_micros=120,day_limit=3,expires_at=w.now+3600,
+                  evidence="Current receipt",remedy="Inspect uncertainty",confirm=True,request_id="current-approval")
+        with self.assertRaises(org_store.Conflict), w.db(write=True) as db:
+            cloud_learning.decide(db,w.now,dict(data,scope=baseline[3]["scope"]),deployment=deployment)
+        with w.db(write=True) as db:
+            result=cloud_learning.decide(db,w.now,dict(data,scope=current[3]["scope"]),deployment=deployment)["result"]
+        worker=agent_resources.Client(w.reopen(0),w.transport)
+        self.assertEqual(worker.services()["services"][0]["grant_id"],result["id"])
+        with w.db(write=True) as db:
+            cloud_learning.decide(db,w.now,dict(result,action="revoke",request_id="revoke-current"),deployment=deployment)
+        self.assertEqual(worker.services()["services"],[])
+        revoked=snapshot()
+        # A later non-placed receipt cannot resurrect the old placement.
+        with w.db(write=True) as db:
+            db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
+                VALUES(?,'retired-projection','left',?,'retired-projection','fixture',0)""",(w.batch,reader))
+        latest=snapshot()
+        self.assertNotIn(reader,latest[0])
+        self.assertNotIn(reader,dict(latest[1][1]))
+        self.assertNotIn(reader,latest[2])
+        self.assertNotEqual(latest[3]["scope"],revoked[3]["scope"])
+        self.assertEqual(latest[1][1],[(member,grant) for member,grant in revoked[1][1] if member!=reader])
+        self.assertEqual(latest[2],revoked[2])
+        send.assert_not_called()
 
 
 class Hosts(TestCase):

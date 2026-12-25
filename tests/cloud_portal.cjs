@@ -19520,3 +19520,94 @@ for(const width of [320,1180])test("Task filters · an error Back remains offscr
   assert.ok(Math.abs(await position()-prior)<2);
   assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["grant success","grant uncertain","refresh success","refresh failure"])test("Access permission keyboard · "+mode+" "+width,async t=>{
+ const page=await learningPage(t,width,"settings"),{p,handlers,data,posts,reads}=page;
+ await p.setViewportSize({width,height:340});
+ const grant=mode.startsWith("grant"),panel=p.locator("#permissions"),message=panel.locator(".learn-message"),refresh=panel.getByRole("button",{name:"Refresh",exact:true});
+ if(grant)await chooseGrant(page,"eng");
+ const action=grant?p.locator(grantForm+"button"):refresh;
+ await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geometry=()=>p.evaluate(()=>{const e=document.activeElement,r=e.getBoundingClientRect(),m=document.querySelector("#permissions .learn-message"),b=m.getBoundingClientRect();return {tag:e.tagName,text:e.tagName==="BODY"?"":e.textContent,focusVisible:e.matches(":focus-visible"),disabled:!!e.disabled,top:r.top,bottom:r.bottom,y:scrollY,message:m.textContent,msgTop:b.top,msgBottom:b.bottom,hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))};});
+ const prior=await geometry();assert.ok(prior.tag==="BUTTON"&&prior.top>=0&&prior.bottom<=340&&prior.hit,JSON.stringify(prior));
+ const held=Promise.withResolvers(),started=Promise.withResolvers();let request;
+ if(grant){handlers.learning_action=b=>{request=b;started.resolve();return held.promise;};p.once("dialog",d=>d.accept());}
+ else handlers.learning=()=>{started.resolve();return held.promise;};
+ const count=reads.filter(op=>op==="learning").length;
+ await p.keyboard.press("Enter");await started.promise;const during=await geometry();
+ if(grant&&mode.endsWith("success")){data.grants=[grantReceipt(request,["eng"])];held.resolve({...data,request_id:request.request_id,result:{id:3,revision:1}});}
+ else if(grant)held.resolve({status:503,error:"Fixture lost receipt"});
+ else if(mode.endsWith("success"))held.resolve(data);
+ else held.resolve({status:503,error:"Fixture read unavailable"});
+ await refresh.waitFor();await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+ if(grant)await message.filter({hasText:mode.endsWith("success")?"Permission granted":"No confirmation"}).waitFor();
+ else if(mode.endsWith("failure"))await message.filter({hasText:"Could not refresh"}).waitFor();
+ const after=await geometry();assert.equal(posts.length,grant?1:0);assert.equal(reads.filter(op=>op==="learning").length,count+(grant?0:1));
+ assert.ok(during.tag==="P"&&during.message===during.text&&during.focusVisible&&during.hit&&during.top>=0&&during.bottom<=340&&after.tag===(grant?"P":"BUTTON")&&after.focusVisible&&!after.disabled&&after.hit&&after.top>=0&&after.bottom<=340,JSON.stringify({prior,during,after}));
+ if(!grant)assert.equal(after.text,"Refresh");
+ if(mode==="refresh failure")assert.ok(after.msgTop>=0&&after.msgBottom<=340,JSON.stringify(after));
+});
+
+for(const width of [320,1180])for(const mode of ["invalid","conflict","auth","retry success","clear retry","newer focus","newer status","newer scroll","read newer focus","read stale scope"])test("Access permission keyboard recovery · "+mode+" at "+width,async t=>{
+ const page=await learningPage(t,width,"settings"),{p,handlers,data,posts,reads}=page;
+ await p.setViewportSize({width,height:340});
+ const panel=p.locator("#permissions"),message=panel.locator(".learn-message"),refresh=panel.getByRole("button",{name:"Refresh",exact:true}),retry=panel.getByRole("button",{name:"Retry same request",exact:true}),forget=panel.getByRole("button",{name:"Clear retry",exact:true});
+ const grant=!mode.startsWith("read"),action=grant?p.locator(grantForm+"button"):refresh;
+ if(grant)await chooseGrant(page,"eng");
+ const activate=async button=>{await button.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");};
+ const geometry=locator=>locator.evaluate(el=>{const r=el.getBoundingClientRect();return {focused:el===document.activeElement,focusVisible:el.matches(":focus-visible"),top:r.top,bottom:r.bottom,y:scrollY,hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),text:el.textContent};});
+ const full=g=>g.focused&&g.focusVisible&&g.hit&&g.top>=0&&g.bottom<=340;
+ const count=reads.filter(op=>op==="learning").length;
+ let request,held=Promise.withResolvers(),started=Promise.withResolvers();
+ if(grant){handlers.learning_action=b=>{request=b;started.resolve();return held.promise;};p.once("dialog",d=>d.accept());}
+ else handlers.learning=()=>{started.resolve();return held.promise;};
+ await activate(action);await started.promise;
+ assert.ok(full(await geometry(message)));
+ if(mode==="newer focus"||mode==="read newer focus"||mode==="newer status"){
+   const outside=panel.locator(":scope > summary");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+   if(mode==="newer status")await message.click();
+   const current=mode==="newer status"?message:outside;const prior=await geometry(current);
+   const before=await p.evaluate(()=>({y:scrollY}));
+   if(grant)held.resolve({status:503,error:"Synthetic uncertain receipt"});else held.resolve(data);
+   await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+   assert.ok(await current.evaluate(el=>el===document.activeElement));const after=await geometry(current);
+   if(mode!=="newer status")assert.ok(after.y===before.y&&Math.abs(after.top-prior.top)<2,JSON.stringify({prior,after}));
+   else assert.ok(after.hit&&Math.abs(after.y-prior.y)<2,JSON.stringify({prior,after}));
+ }else if(mode==="newer scroll"){
+   await p.evaluate(()=>window.scrollTo(0,0));const prior=await geometry(message);assert.ok(prior.focused&&prior.top>=340&&prior.y===0,JSON.stringify(prior));
+   data.grants=[grantReceipt(request,["eng"])];held.resolve({...data,request_id:request.request_id,result:{id:3,revision:1}});
+   await message.filter({hasText:"Permission granted"}).waitFor();await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+   const after=await geometry(message);assert.ok(after.focused&&after.y===0&&after.top>=340,JSON.stringify({prior,after}));
+ }else if(mode==="read stale scope"){
+   held.resolve({...data,roster:data.roster.map((member,i)=>i===0?{...member,name:member.name+" updated"}:member)});await message.filter({hasText:"team changed"}).waitFor();
+   assert.ok(full(await geometry(refresh)));assert.ok(await panel.locator("form fieldset").evaluate(el=>el.disabled&&el.querySelector("select").matches(":disabled")));
+ }else if(["invalid","conflict","auth"].includes(mode)){
+   held.resolve({status:{invalid:400,conflict:409,auth:428}[mode],error:"Synthetic rejected permission"});
+   await message.filter({hasText:mode==="invalid"?"Could not save":"Access or the record changed"}).waitFor();
+   await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+   assert.ok(full(await geometry(message)));assert.ok(await retry.isHidden());
+   assert.equal(await p.inputValue(grantForm+"[name=actor]"),"eng");
+   assert.equal(await p.inputValue(grantForm+"[name=evidence]"),"Verify the sample.");
+   assert.equal(await action.isDisabled(),mode!=="invalid");
+ }else{
+   held.resolve({status:503,error:"Synthetic lost receipt"});await retry.waitFor();
+   await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+   assert.ok(full(await geometry(message)));const original=structuredClone(request);
+   if(mode==="retry success"){
+     await p.keyboard.press("Tab");assert.ok(await retry.evaluate(el=>el===document.activeElement));
+     held=Promise.withResolvers();started=Promise.withResolvers();p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");await started.promise;
+     assert.deepEqual(request,original);assert.ok(full(await geometry(message)));
+     data.grants=[grantReceipt(request,["eng"])];held.resolve({...data,request_id:request.request_id,result:{id:3,revision:1}});
+     await message.filter({hasText:"Permission granted"}).waitFor();await retry.waitFor({state:"hidden"});assert.ok(full(await geometry(message)));
+     assert.deepEqual(posts.map(x=>x.body),[original,original]);
+   }else{
+     held=Promise.withResolvers();started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return held.promise;};
+     p.once("dialog",d=>d.accept());await activate(forget);await started.promise;assert.ok(full(await geometry(message)));held.resolve(data);
+     await p.waitForFunction(()=>!document.querySelector("#permissions .buttons button").disabled);
+     assert.ok(full(await geometry(refresh)));assert.ok(await retry.isHidden());
+     assert.deepEqual(posts.map(x=>x.body),[original]);
+   }
+ }
+ assert.equal(posts.length,mode==="retry success"?2:grant?1:0);
+ assert.equal(reads.filter(op=>op==="learning").length,count+(!grant||mode==="clear retry"?1:0));
+});

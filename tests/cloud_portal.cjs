@@ -462,6 +462,7 @@ test("Community owner confirms one invitation without exposing Studio management
   await open("/#activity");await p.click("#community > summary");
   const area=p.locator("#community-panel");
   await area.getByText("Start an opt-in project").click();
+  await area.locator("[name=kind]").selectOption("es-zksys");
   await area.locator("[name=label]").fill("Prueba");
   await area.locator("[name=brief]").fill("Usa un bloque público.");
   await area.locator("[name=email]").fill("viewer@example.invalid");
@@ -15139,5 +15140,186 @@ for(const activation of ["tap","keyboard"])test("Chat launcher · mobile "+activ
   assert.equal(focused,activation==="tap"?"rail-close":"rail-search");
   await p.keyboard.press("Escape");
   await p.waitForSelector("#show-chats:focus");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Community invitations · generic default and explicit specialized guidance at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width});
+  user.community=true;handlers.community=()=>({owner:true,can_invite:true,now,projects:[]});
+  await open("/#activity");await p.click("#community > summary");
+  const area=p.locator("#community-panel");
+  await area.getByText("Start an opt-in project").click();
+  const kind=area.locator("[name=kind]"),brief=area.locator("[name=brief]"),hint=area.locator("#community-brief-hint");
+  assert.equal(await kind.inputValue(),"general");
+  assert.match(await hint.innerText(),/purpose.*feedback/);
+  assert.equal(await brief.getAttribute("aria-describedby"),"community-brief-hint");
+  assert.ok(await area.locator("[name=observer]").isDisabled());
+  await brief.fill("A draft for this group.");
+  await kind.selectOption("es-zksys");
+  assert.match(await hint.innerText(),/testnet guide in Spanish/);
+  await area.getByText("Refresh projects").click();
+  await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+  assert.equal(await kind.inputValue(),"es-zksys");
+  assert.match(await hint.innerText(),/testnet guide in Spanish/);
+  assert.equal(await brief.inputValue(),"A draft for this group.");
+  await kind.selectOption("zksys-build");
+  assert.match(await hint.innerText(),/witnessed local build/);
+  assert.ok(await area.locator("[name=observer]").isVisible());
+  await kind.selectOption("general");
+  assert.match(await hint.innerText(),/purpose.*feedback/);
+  assert.ok(await area.locator("[name=observer]").isDisabled());
+  assert.equal(await brief.inputValue(),"A draft for this group.");
+  assert.deepEqual(posts,[]);
+});
+
+for(const kind of ["general","es-zksys"])test("Community contributions · source guidance matches supported categories for "+kind,async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width:320});
+  user.community=true;
+  handlers.community=()=>({owner:false,can_invite:false,now,projects:[{id:"one",kind,label:"Feedback",brief:"Example",
+    start:now-300,initial_end:now+604800,end:now+1209600,
+    members:[{id:2,state:"active",revision:1,credit:"",posts:[]}]}]});
+  await open("/#activity");await p.click("#community > summary");
+  const source=p.locator("#community-panel [name=source]");
+  await source.waitFor();
+  const label=await source.evaluate(el=>el.parentElement.innerText);
+  assert.match(label,/Syscoin.*GitHub|GitHub.*Syscoin/i);
+  assert.match(label,/pull request/);
+  assert.match(label,/X/);assert.match(label,/Reddit/);
+  assert.deepEqual(posts,[]);
+});
+
+test("Public answer citation prompt identifies currently supported sources without sending",async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width:320});
+  inventory.public={accounts:[projectAccount({state:"ready"})],posts:[],questions:[{
+    case_id:12,provider:"x",account_id:"42",revision:2,status:"drafted",draft:"See the guide.",
+    citation:"https://syscoin.org/learn",url:"https://x.com/i/web/status/10",drafter:"eng"}]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  await p.click("#project-receipts summary");
+  const prompts=[];
+  const handle=d=>{prompts.push(d.message());return prompts.length===1?d.accept("A draft."):d.dismiss();};
+  p.on("dialog",handle);
+  await p.locator("#project-receipts").getByText("Save local answer",{exact:true}).click();
+  p.off("dialog",handle);
+  assert.equal(prompts.length,2);
+  assert.match(prompts[1],/public GitHub repository page or Syscoin documentation without query parameters/);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Community read recovery clears stale error without disturbing draft at "+width,async t=>{
+  const {p,open,user,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  user.community=true;
+  const person={id:9,revision:1,state:"active",posts:[]};
+  const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"es-zksys",
+    start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
+  let failed=false;
+  handlers.community=()=>failed?{status:503,error:"Unavailable"}:{owner:false,can_invite:false,now,projects:[project]};
+  await open("/#activity");await p.click("#community > summary");
+  const panel=p.locator("#community-panel"),note=panel.locator('[data-key="post-9"] [name=body]'),status=panel.locator("[data-community-read]");
+  await note.fill("Unsent read-only question");await note.focus();await pauseAfterSetup(p);
+  failed=true;
+  await p.clock.fastForward(23000);await status.waitFor();
+  const notice=await status.textContent();assert.match(notice,/Could not/);
+  failed=false;
+  const response=p.waitForResponse(r=>r.url().endsWith("op=community"));
+  await p.clock.fastForward(23000);assert.equal((await response).status(),200);
+  await status.waitFor({state:"detached"});
+  assert.equal(await note.inputValue(),"Unsent read-only question");
+  assert.ok(await note.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(posts,[]);
+  // A simulated user submission fails separately. A later read error and
+  // recovery must not erase the unconfirmed write receipt or invent a retry.
+  handlers.contribute=()=>({status:503,error:"Unavailable"});
+  await panel.locator('[data-key="post-9"] [name=action]').selectOption("question");
+  await panel.getByRole("button",{name:"Enviar al responsable"}).click();
+  const writeWarning=panel.getByText("Could not confirm the update. Try again or refresh.",{exact:true});
+  await writeWarning.waitFor();
+  await note.focus();const original=await note.elementHandle();
+  failed=true;await p.clock.fastForward(23000);await status.waitFor();
+  assert.ok(await writeWarning.isVisible());
+  failed=false;
+  const recovery=p.waitForResponse(r=>r.url().endsWith("op=community"));
+  await p.clock.fastForward(23000);assert.equal((await recovery).status(),200);
+  await status.waitFor({state:"detached"});
+  assert.ok(await writeWarning.isVisible());
+  assert.equal(await note.inputValue(),"Unsent read-only question");
+  assert.ok(await original.evaluate(el=>el.isConnected&&document.activeElement===el));
+  // Manual refresh has the same read-only semantics even when it rebuilds
+  // the view. The pending write warning and draft still belong to it.
+  await panel.getByText("Actualizar proyectos").click();
+  await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+  assert.ok(await writeWarning.isVisible());
+  assert.equal(await note.inputValue(),"Unsent read-only question");
+  assert.equal(posts.length,1);assert.equal(posts[0].op,"contribute");
+});
+
+for(const width of [320,1180])test("Public receipts · unchanged server poll preserves read-only receipt DOM at "+width,async t=>{
+  const {p,inventory,posts,reads}=await resourcesPage(t,{width});
+  inventory.servers.sequencer.configured=true;
+  inventory.public={accounts:[],posts:[],questions:[],channels:[
+    {provider:"folder",destination:"Local folder 1234",handle:"Education",account_state:"ready",account_id:"42",
+      revision:1,operator:"eng",id:1,mode:"media",author:"eng",state:"verified",counters:{}}
+  ]};
+  await p.click("#resource-refresh");
+  await p.click("#project-accounts > summary");
+  const summary=p.locator("#project-receipts details > summary"),row=p.locator("#project-receipts details");
+  await summary.click();await summary.focus();
+  const old=await row.elementHandle();
+  const before=reads.filter(op=>op==="resources").length;
+  await p.evaluate(()=>{
+    window.receiptRebuilds=0;
+    new MutationObserver(entries=>window.receiptRebuilds+=entries.reduce((count,r)=>count+[...r.removedNodes].filter(n=>n.nodeName==="DETAILS").length,0))
+      .observe(document.querySelector("#project-receipts"),{childList:true});
+  });
+  await p.clock.fastForward(31000);
+  await p.waitForSelector("#resource-refresh:enabled");
+  assert.equal(reads.filter(op=>op==="resources").length,before+1);
+  assert.equal(await p.evaluate(()=>window.receiptRebuilds),0);
+  assert.ok(await old.evaluate(el=>el.isConnected&&el.open&&el.contains(document.activeElement)));
+  await p.click("#resources > summary");await p.waitForSelector("#resource-body",{state:"hidden"});
+  await p.click("#resources > summary");await p.click("#project-accounts > summary");
+  await summary.waitFor();
+  assert.ok(!await old.evaluate(el=>el.isConnected),"closing Resources discards the previous receipt DOM");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Public receipts · changed source, labels and identity replace read-only receipt DOM at "+width,async t=>{
+  const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width});
+  inventory.servers.sequencer.configured=true;
+  const channel={provider:"folder",destination:"Local folder 1234",handle:"Education",account_state:"ready",account_id:"42",
+    revision:1,operator:"eng",id:1,mode:"media",author:"eng",state:"verified",counters:{}};
+  inventory.public={accounts:[],posts:[],questions:[],channels:[channel]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  const row=p.locator("#project-receipts details").first();
+  await row.locator("summary").click();
+  const tick=async()=>{
+    const before=reads.filter(op=>op==="resources").length;
+    await p.clock.fastForward(31000);await p.waitForSelector("#resource-refresh:enabled");
+    assert.equal(reads.filter(op=>op==="resources").length,before+1);
+  };
+  let old=await row.elementHandle();
+  channel.destination="Local folder 5678";await tick();
+  assert.ok(!await old.evaluate(el=>el.isConnected));
+  assert.match(await row.innerText(),/Local folder 5678/);assert.ok(await row.evaluate(el=>el.open));
+  old=await row.elementHandle();
+  handlers.snapshot().members.find(m=>m.id==="eng").name="Updated receipt name";
+  // Let the roster commit before the independent 30-second server report.
+  const sync=await p.textContent("#sync");
+  const snapshot=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+  await p.clock.fastForward(16000);await snapshot;
+  await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous,sync);
+  await tick();
+  assert.ok(!await old.evaluate(el=>el.isConnected));
+  assert.match(await row.innerText(),/By Updated receipt name/);
+  old=await row.elementHandle();
+  channel.account_id="43";channel.revision=2;await tick();
+  assert.ok(!await old.evaluate(el=>el.isConnected));
+  assert.match(await row.innerText(),/Account 43 · v2/);
+  inventory.public.channels=[];
+  inventory.public.questions=[{case_id:12,provider:"x",revision:2,account_id:"43",status:"drafted",held:true,
+    draft:"Archived local text",citation:"https://syscoin.org/learn",url:"https://example.invalid/question"}];
+  await tick();
+  assert.equal(await p.locator("#project-receipts details[data-ref='Question #12']").count(),1);
+  assert.match(await p.textContent("#project-receipts"),/on hold · do not reply/);
+  assert.equal(await p.locator("#project-receipts button").count(),0);
   assert.deepEqual(posts,[]);
 });

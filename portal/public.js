@@ -32,7 +32,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   const section=$("project-accounts"), form=$("project-connect");
   const selector=$("project-service");
   const provider=()=>selector.value;
-  let state, history, locked=true, uncertain=false, epoch=0;
+  let state, history, locked=true, uncertain=false, epoch=0, readOnlyMark=null;
   const selected=()=>state?.accounts.find(a=>a.provider===provider());
   const editing=()=>section.open&&(history?.page>1||!!history?.changed);
   const blocked=()=>locked||uncertain||!fresh()||!state||section.hidden||!visible();
@@ -43,7 +43,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
 
   function reset(){
-    ++epoch;uncertain=false;state=history=null;
+    ++epoch;uncertain=false;state=history=readOnlyMark=null;
     section.open=false;
     section.hidden=true;
     form.reset();
@@ -184,6 +184,14 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
   function receipts(){
     const list=$("project-receipts");
+    const data=history||state,page=history?.page||1,total=data.question_pages?.[provider()];
+    // Channel receipts are explanatory records with no receipt actions.
+    // Leave unchanged records in place on unrelated server reports. Keep
+    // the existing rebuild path for every action-bearing collection.
+    const mark=!history&&!state.posts.length&&!data.questions.length&&!(total>1)?
+      JSON.stringify([state,provider(),(state.channels||[]).map(r=>[name(r.author||r.operator),r.reviewer&&name(r.reviewer)])]):null;
+    if(mark!==null&&mark===readOnlyMark)return;
+    readOnlyMark=null;
     const expanded=new Set([...list.querySelectorAll("details[open]")].map(b=>b.dataset.ref));
     list.replaceChildren();
     const account=selected();
@@ -239,7 +247,6 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }));
       list.append(block);
     }
-    const data=history||state,page=history?.page||1,total=data.question_pages?.[provider()];
     if(total>1){
       const nav=node("div","buttons");
       nav.append(node("span","","Questions · "+page+" of "+total));
@@ -265,7 +272,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       const saveDraft=correcting=>{
         const draft=prompt(correcting?"Draft an in-place correction. Saving clears the prior verification and confirmation.":"Write the exact public answer. This does not send it.",q.draft);
         if(!draft)return;
-        const evidence=prompt("Cite the supporting public Syscoin or GitHub page.",q.citation);
+        const evidence=prompt("Cite a public GitHub repository page or Syscoin documentation without query parameters.",q.citation);
         if(evidence)send({...base,action:"draft_answer",draft,evidence,...(correcting?{correcting:true}:{})});
       };
       if(q.status==="answered")block.append(button("Draft a correction",()=>saveDraft(true)));
@@ -285,6 +292,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }
       list.append(block);
     }
+    readOnlyMark=mark;
   }
   function draw(data,refreshed=false){
     if(!data){reset();return;}

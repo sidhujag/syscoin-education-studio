@@ -1,6 +1,14 @@
-"""JSON numbers shared by Studio and independently installed app clients."""
+"""Shared JSON value checks for Studio and independent clients."""
 from decimal import Decimal, InvalidOperation
 import math
+
+
+def unique(pairs):
+    """Reject ambiguous objects instead of silently choosing a value."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Repeated JSON field.")
+    return obj
 
 
 def number(token):

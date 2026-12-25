@@ -177,7 +177,7 @@ class _Attempt:
         messages = reader(self.item["inbox"],origin=self.studio_origin.removesuffix(":443"),now=self.clock())
         now = self.clock()
         current = (link["workspace"],link["reference"])
-        records, latest = {}, row["sequence"]
+        records, latest, proof_sequences = {}, row["sequence"], {}
         replaced = set(json.loads(row["replaced"]))
         for item in messages:
             if (type(item["sequence"]) is not int or not 0<item["sequence"]<2**32
@@ -186,7 +186,14 @@ class _Attempt:
             target = wire._destination(item["token"])
             if row["proof"] and target[1] in replaced:
                 continue
-            latest = max(latest,item["sequence"])
+            if item["stage"]=="proof":
+                # Only proofs for this key and reference can advance its
+                # cutoff. BotsInbox can assign unrelated proofs the same
+                # received second, even after an invitation is reissued.
+                if item["fingerprint"]==self.mark:
+                    proof_sequences[target] = max(proof_sequences.get(target,0),item["sequence"])
+            else:
+                latest = max(latest,item["sequence"])
             # A redelivery of an older code can follow a reissue in the same
             # printed minute. Rank each code by its *first* observed delivery.
             key = item["stage"],item["token"]
@@ -213,7 +220,8 @@ class _Attempt:
             if changed:
                 # Earlier clients could prematurely mark an active challenge
                 # replaced. A fresh signed receipt can recover that reference.
-                cutoff = pending.get(target[1],invite["sequence"] if target[1] in replaced else latest)
+                cutoff = pending.get(target[1],invite["sequence"] if target[1] in replaced else
+                                     max(latest,proof_sequences.get(target,0)))
             proofs = [m for m,t in records.values() if m["stage"]=="proof" and t==target
                       and m["fingerprint"]==self.mark and m["sequence"]>cutoff]
             expires, failed = row["proof"], row["failed"]

@@ -16153,6 +16153,57 @@ for(const width of [320,390])for(const spot of ["initiative","top"])
     if(spot==="top")assert.equal(await p.evaluate(()=>scrollY),0);
   });
 
+for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const scale of [1,2])test("Pass20 passive Worklog facts · readable ordinary assignee at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,open,handlers,reads,posts,scripts}=await chatDesk(t,width);await p.setViewportSize({width,height});
+  const base=handlers.worklog,people={coordinator:"Alexandra",eng:"Reference reviewer","dev-1":"María del Carmen · 教育資料"};
+  handlers.worklog=(...args)=>{
+    const data=base(...args);
+    const historical=card=>({...card,historical:true,closed:true,supervisor:"dev-1",assignees:["eng","dev-1"],title:"Historical reference review"});
+    if(data.card)return {...data,card:historical(data.card),names:people,links:{items:[]},summary:"Static public reading note. "+"LongReferenceIdentifier".repeat(5)};
+    return {...data,items:data.items.map(historical),names:people};
+  };
+  await open("/#activity");
+  const directory=p.locator("#task-directory"),root=p.locator("#directory-work"),summary=directory.locator(":scope>summary");
+  await directory.waitFor();if(!await directory.evaluate(el=>el.open))await summary.press("Enter");
+  const card=root.locator(".task-card");await card.waitFor();await card.focus();await p.keyboard.press("Enter");
+  const facts=root.locator(".task-facts");await facts.waitFor();
+  assert.deepEqual(await facts.locator("dt").allTextContents(),["Created by","Responsible","Supervisor","Shared with"]);
+  assert.deepEqual(await facts.locator("dd").allTextContents(),[people.coordinator,people.eng+", "+people["dev-1"],people["dev-1"],"Studio"]);
+  const note=root.locator(".task-copy").first(),longNote="Static public reading note. "+"LongReferenceIdentifier".repeat(5);
+  assert.equal(await note.textContent(),longNote);
+  const geometry=async()=>facts.evaluate(el=>{
+    const label=el.querySelector("dt"),value=el.querySelector("dd"),r=label.getBoundingClientRect(),v=value.getBoundingClientRect(),box=el.getBoundingClientRect(),range=document.createRange();
+    range.selectNodeContents(value);
+    const letters=Array.from(range.getClientRects()).filter(p=>p.width&&p.height);
+    return {width:box.width,labelWidth:r.width,valueWidth:v.width,labelLeft:r.left,labelRight:r.right,labelBottom:r.bottom,valueLeft:v.left,valueTop:v.top,
+      rects:letters.length,doc:document.documentElement.scrollWidth,viewport:innerWidth};
+  });
+  const normal=await geometry();
+  assert.ok(normal.valueLeft>=normal.labelRight,JSON.stringify(normal));
+  if(scale===2)await facts.evaluate(el=>{
+    const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]);
+    for(const [node,size] of sizes)node.style.setProperty("font-size",size*2+"px","important");
+  });
+  const result=await geometry();
+  assert.ok(result.doc<=width);assert.ok(await facts.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.ok(await note.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.deepEqual(await facts.locator("dd").allTextContents(),[people.coordinator,people.eng+", "+people["dev-1"],people["dev-1"],"Studio"]);
+  if(scale===2&&width===320){
+    const responsible=await facts.locator("dd").nth(1).evaluate(el=>{
+      const range=document.createRange(),node=el.firstChild;
+      range.setStart(node,0);range.setEnd(node,"Reference".length);
+      return Array.from(range.getClientRects()).filter(part=>part.width&&part.height).length;
+    });
+    assert.equal(responsible,1);
+    assert.ok(Math.abs(result.valueLeft-result.labelLeft)<=1&&result.valueTop>=result.labelBottom,JSON.stringify(result));
+  }else{
+    assert.ok(result.valueLeft>=result.labelRight,JSON.stringify(result));
+    if(scale===1)assert.deepEqual(result,normal);
+  }
+  assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+  assert.equal(result.rects,1,JSON.stringify(result));
+});
+
 for(const failure of [false,true])test("Work scroll · initial task index preserves the reader on a short phone "+(failure?"after error":"after success"),async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:320});
   await p.setViewportSize({width:320,height:568});

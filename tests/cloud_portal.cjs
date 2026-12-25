@@ -13347,7 +13347,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["stationar
 });
 
 for(const [width,height,nextWidth,nextHeight,mode="stationary"] of [[320,340,568,300],[1180,340,320,240],[1180,340,1180,240],[320,340,1180,240],
- ...["wheel before","wheel after","raw before","raw after","boundary after","resize return","newer"].map(mode=>[320,340,1180,240,mode])])
+ ...["wheel before","wheel after","raw before","raw after","resize return","newer"].map(mode=>[320,340,1180,240,mode]),[320,340,568,300,"boundary after"]])
 test("Research preview keyboard reader · resize "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
  const {p,pane,brief,check,geometry,begin,wheel,complete,resultPlacement}=await researchPreviewReaderFixture(t,width,height);
  const {initial,parked}=await begin(mode);

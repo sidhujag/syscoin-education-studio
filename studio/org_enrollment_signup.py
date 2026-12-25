@@ -100,12 +100,14 @@ def view(db,now,providers,*,only=None):
     records={r["actor"]:r for r in db.execute("SELECT * FROM org_agent_signup")} if installed(db) else {}
     states={actor:_state(db,row,now) for actor,row in records.items()}
     active=run(db)
+    if not active and not records:
+        return {}
     busy=any(status in RESERVED for status in states.values())
     result={}
     people=db.execute("SELECT id,name,active FROM org_members WHERE (? IS NULL OR id=?)",(only,only))
     for actor,name,enabled in people:
         r=records.get(actor)
-        if not enabled and not r:
+        if not r and (not enabled or not active):
             continue
         status=states.get(actor,"available")
         pin,_=_path(db,actor)

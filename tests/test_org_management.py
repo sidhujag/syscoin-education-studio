@@ -5,7 +5,6 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from tests import historical_brain_fixture as brain
 from studio import org_knowledge as knowledge
 from studio import org_store as store
 from tests import seeded_roster
@@ -87,9 +86,9 @@ class ManagementTests(TestCase):
             readers = ("engineering", "auxpow", branch, child)
             outsiders = ("engineering-team", "rpc", new_peer, "marketing", "coordinator")
             for actor in (*readers, *outsiders):
-                context, _, _ = brain.prepare(db, store.member(db, actor), {}, NOW + 3)
-                self.assertEqual("Original calibration." in str(context["memory"]), actor in readers)
-                self.assertNotIn("Personal observations.", str(context["memory"]))
+                current = visible(db, actor)
+                self.assertEqual("Original calibration." in str(current), actor in readers)
+                self.assertNotIn("Personal observations.", str(current))
             self.assertEqual([m["id"] for m in knowledge.search(db, "calibration")], [note])
             updated = knowledge.supersede(db, note, title="Fixture method", body="Updated calibration.",
                                            source="Corrected reference", now=NOW + 4)

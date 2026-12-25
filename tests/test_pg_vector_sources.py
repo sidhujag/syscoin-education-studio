@@ -4,7 +4,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, agent_resources, agent_shared, guide_sources
-from studio import org_episodes, org_personality, org_recall, org_semantic, org_store, pg_workspace
+from studio import org_episodes, org_personality, org_semantic, org_store, pg_workspace
 from tests import test_org_public_semantic as public
 from tests import seeded_roster
 
@@ -58,12 +58,18 @@ class VectorSources(TestCase):
             self.assertEqual(org_semantic.people(db, public.QUERY, vector, limit=1)[0]["id"], "rpc")
             hit, = org_semantic.people(db, public.QUERY, vector, visible=["auxpow"])
             self.assertEqual(hit["id"], "auxpow")
-            context = dict(you=dict(id="auxpow", traits=org_personality.active(db, "auxpow")),
-                           messages=[], direction=public.QUERY, contacts=[])
-            org_recall.prepare(db, org_store.member(db, "auxpow"), context, self.index, 4, [])
-            trait, = context["you"]["traits"]
-            self.assertTrue(trait["related_to_task"])
-            self.assertEqual(context["earlier_view"]["perspective"], "weakhit outlook")
+            # Preserve exact vector source scope on the retained rows, without
+            # reconstructing an actor's now-local cognitive context centrally.
+            trait, = org_personality.active(db, "auxpow")
+            traits = org_semantic.matches(db, "trait", """SELECT t.id,v.part,v.vector AS link FROM org_traits t
+                JOIN org_vectors v ON v.family='trait' AND v.ref=t.id AND v.model=?
+                WHERE t.member_id=? AND t.ended_by IS NULL""", ("auxpow",), vector, 8)
+            self.assertEqual(set(traits), {trait["id"]})
+            outlooks = org_semantic.matches(db, "outlook", """SELECT o.id,v.part,v.vector AS link FROM org_outlooks o
+                JOIN org_vectors v ON v.family='outlook' AND v.ref=o.id AND v.model=?
+                WHERE o.member_id=?""", ("auxpow",), vector, 8)
+            self.assertEqual([db.execute("SELECT body FROM org_outlooks WHERE id=?",(key,)).fetchone()[0]
+                              for key in outlooks], ["weakhit outlook"])
             # A private DM is searchable by its recipient in memory, never in studio_vectors.
             episode, = org_episodes.statements(db, public.QUERY, 4, self.index, vector, member="rpc")
             self.assertEqual(episode["text"], message)

@@ -1,13 +1,10 @@
-"""Exercise recall on a private fixture database with an offline, deterministic index."""
-import json
+"""Shared knowledge lookup and historical recall withdrawal, offline deterministic index."""
 import struct
 from unittest import TestCase
+from unittest.mock import patch
 
-from tests import historical_brain_fixture as org_brain
-from studio import (org_recall, org_chat, org_knowledge, org_projects,
-                    org_semantic, org_store as store)
+from studio import org_knowledge, org_semantic, org_store as store
 from tests import historical_workspace_fixture as scripted
-from tests.test_org_readers import answer
 
 
 ACTOR, PEER = "auxpow", "protocol-research"
@@ -29,11 +26,12 @@ class RecallTests(TestCase):
         self.f = scripted.History()
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
-        self.f.update("UPDATE org_minds SET next_at=?, review_at=0", self.f.now + 7 * store.DAY)
 
-    def latest(self, actor=ACTOR):
-        with store.database(self.f.path) as db:
-            return org_recall.latest(db,actor)["items"]
+    def restart(self):
+        from studio import pg_workspace
+        if isinstance(self.f.path,pg_workspace.Workspace):
+            self.f.path=pg_workspace.Workspace(self.f.path.pool,None)
+        self.f.restart()
 
     def team_lesson(self):
         # A match is needed to bring this lesson back beyond the two most recent.
@@ -47,25 +45,46 @@ class RecallTests(TestCase):
         return key
 
 
-    def test_manager_priority_and_revised_assignment_retrieve_by_meaning_after_restart(self):
+    def test_current_scoped_shared_lookup_retrieves_by_meaning_after_restart(self):
         f = self.f
         key = self.team_lesson()
-        f.update("UPDATE org_control SET goal='Compare crystalline labels.'")
-        f.update("UPDATE org_minds SET focus='Measure margins.'")
-        with store.database(f.path, write=True) as db:
-            actor = store.member(db, "protocol")
-            group = org_chat.change(db, f.now, dict(action="create_group", title="Drafts",
-                                    members=[PEER, "wallet-dev"]))["group_id"]
-            org_chat.post(db, f.now, dict(group_id=group, revision=1, body="Which crystalline marks?"))
-            project = org_projects.apply(db, actor, f.now, dict(action="create", id=0, title="Draft",
-                                         body="Compare colors.", lead_id=ACTOR, status="active"))
-            org_projects.apply(db, actor, f.now, dict(action="update", id=project, title="",
-                               body="Compare crystalline colors.", lead_id="", status=""))
-        f.restart()
+        self.restart()
         index = org_semantic.Index(SampleEncoder())
         self.assertGreater(index.update(f.path, limit=250), 0)
         with store.database(f.path) as db:
-            for member in ("protocol", ACTOR, PEER):
-                ctx = org_brain.prepare(db, store.member(db, member), {}, f.now, index=index)[0]
-                self.assertEqual("direction" in ctx, member=="protocol")
-                self.assertIn(key, [note["id"] for note in ctx["memory"]], member)
+            query = "Compare crystalline colors."
+            vector = index.query(query)
+            for member in ("protocol", ACTOR, PEER,"marketing"):
+                who=store.member(db,member)
+                notes=org_knowledge.search(db,query,sector=who["sector"],member_id=member,
+                    group_ids=store.ancestors(db,who),vector=vector)
+                self.assertEqual(key in {note["id"] for note in notes},member!="marketing")
+
+    def test_historical_recall_traces_are_withdrawn_with_their_exact_source(self):
+        f=self.f
+        key=self.team_lesson()
+        with store.database(f.path,write=True) as db:
+            other=store.remember(db,f.now,"protocol","team",store.member(db,"protocol"),
+                "lesson","Other","Unrelated reference.","Team review")
+            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                VALUES(?,1,?,?,'fixture','completed')""",(ACTOR,f.now,f.now+60)).lastrowid
+            for pos,ref in enumerate((key,other)):
+                db.execute("INSERT INTO org_recalled VALUES(?,'note',?,1,?,?)",(ACTOR,ref,f.now,turn))
+                db.execute("INSERT INTO org_latest_recall VALUES(?,?,'note',?,'full','fixture','prior')",(ACTOR,pos,ref))
+        self.restart()
+        with store.database(f.path,write=True) as db:
+            org_knowledge.withdraw(db,key,now=f.now+1)
+        with store.database(f.path) as db:
+            for table in ("org_recalled","org_latest_recall"):
+                self.assertEqual([row[0] for row in db.execute(f"SELECT ref FROM {table}")],[other])
+            self.assertIsNotNone(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=?",(key,)).fetchone()[0])
+
+
+class PostgresRecallTests(RecallTests):
+    def setUp(self):
+        from tests.pg_fixture import pg_pool
+        from studio import pg_workspace
+        pool=self.enterContext(pg_pool())
+        super().setUp()
+        with patch.object(pg_workspace,"_initial_image",return_value=self.f.path.read_bytes()):
+            self.f.path=self.f.swarm.db_path=pg_workspace.Workspace(pool,None)

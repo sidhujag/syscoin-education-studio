@@ -2508,6 +2508,10 @@ This is a static comparison of the previous release `3c70d62240c9dbdefe84fa4aa7e
 
 ### `test_org_recall.py`
 
+The former hosted context-to-memory selection is retired. Current explicit scoped semantic lookup and exact historical recall withdrawal remain tested in this module; actor-owned context and reflection are tested separately by local memory/recall tests. The retained vector source case in `test_pg_vector_sources.py` now verifies exact member scope and source invalidation directly, without reconstructing a hosted model context.
+
+- `RecallTests.test_manager_priority_and_revised_assignment_retrieve_by_meaning_after_restart`
+
 - `RecallTests.test_dormant_memory_keeps_source_and_regains_detail_on_a_match`
 - `RecallTests.test_new_group_question_retrieves_team_lesson_without_replaying_own_or_read_posts`
 - `RecallTests.test_old_private_reflection_survives_crowded_shared_results_and_recall_rolls_back`

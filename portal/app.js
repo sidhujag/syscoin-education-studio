@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, departmentName, memberRole, memberDisambiguators, matchesMember, avatarInitials, rememberPosition, watchReaderScroll } from "./ui.js";
+import { $, node, text, showProgress, departmentName, memberRole, memberDisambiguators, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -561,7 +561,7 @@ function portalStream(){
 const stream=portalStream();
 function clean(){
   plainDrafts.clear();window.removeEventListener("beforeunload",draftWarning);
-  workReturning=false;returnHistory=focusHistory=null;closeHistory(false);
+  workReturning=false;reviewContext=null;returnHistory=focusHistory=null;closeHistory(false);
   chatPage=1;chatKind="";maxChats=6;filterRemote=revealChats=false;
   portraits.close();
   clearTimeout(sessionTimer);
@@ -1548,13 +1548,43 @@ $("chat-history").oncancel=e=>{e.preventDefault();closeHistory();};
 $("work-back").onclick=()=>{
   workReturning=true;moveToView("team",$("work-back"));
 };
-let routeFocus;
+let routeFocus,reviewContext;
 function moveToView(target,trigger){
   if(location.hash==="#"+target)return;
   // Fragment navigation may drop focus before hashchange runs. Retain the
   // explicit focused launcher for just this transition.
-  routeFocus=trigger&&document.activeElement===trigger?{target,trigger}:null;
+  routeFocus=trigger&&document.activeElement===trigger?{target,trigger,full:target==="engineering"&&elementPlacement(trigger)?.full}:null;
   location.hash=target;
+}
+function returnReviewFocus(context){
+  const target=()=>{
+    const archive=$("work-archive"),review=$("engineering-tab");
+    return context.launcher&&review.getClientRects().length?review:
+      context.archive&&archive.getClientRects().length?archive.querySelector("summary"):$("work-back");
+  };
+  if(!context.reveal){target().focus({preventScroll:true});return;}
+  const preferred=target(),header=$("work-back");
+  const parking=elementPlacement(preferred)?.full||!elementPlacement(header)?.full?preferred:header;
+  const activity=$("activity"),tasks=$("task-directory"),body=$("directory-work"),v=version;
+  const current=()=>view==="activity"&&v===version&&!retired&&!activity.hidden;
+  parking.focus({preventScroll:true});
+  if(document.activeElement===parking&&!elementPlacement(parking)?.full)
+    parking.scrollIntoView({block:"nearest",behavior:"instant"});
+  const reader=ownedReader(parking,{current});
+  if(!reader)return;
+  const stop=()=>{observer.disconnect();parking.removeEventListener("blur",stop);reader.close();};
+  const observer=new MutationObserver(()=>{
+    if(!current()||document.activeElement!==parking){stop();return;}
+    // The already-requested task reader can expand above the archive.
+    // Wait for the current read(s), not another request or a fixed delay.
+    if(activity.hasAttribute("aria-busy")||tasks.open&&(!body.hasChildNodes()||body.hasAttribute("aria-busy")))return;
+    observer.disconnect();parking.removeEventListener("blur",stop);
+    reader.beforeApply();reader.handoff(target());reader.close();
+  });
+  const tab=parking.getAttribute("tabindex");
+  reader.park(parking,()=>{if(tab===null)parking.removeAttribute("tabindex");else parking.setAttribute("tabindex",tab);});
+  parking.addEventListener("blur",stop,{once:true});
+  observer.observe(activity,{subtree:true,childList:true,attributes:true,attributeFilter:["aria-busy","hidden","open"]});
 }
 function openWorkspaceWork(){
   if(view==="activity"){
@@ -2435,7 +2465,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
 }
 function navigate(verified){
   let target=location.hash.slice(1);
-  const trigger=routeFocus?.target===target?routeFocus.trigger:null;
+  const route=routeFocus?.target===target?routeFocus:null,trigger=route?.trigger;
   routeFocus=null;
   if(session?.role==="participant"){refresh(session);return;}
   if(!["team","activity"].includes(target)&&!(target==="channels"&&session?.channels)&&
@@ -2448,6 +2478,11 @@ function navigate(verified){
     return;
   }
   const prior=trigger||document.activeElement;
+  const returningReview=target==="activity"&&view==="engineering"?reviewContext:null;
+  if(target==="engineering"&&view!=="engineering"){
+    reviewContext=view==="activity"?{tasks:$("task-directory").open,archive:$("work-archive").open,
+      launcher:trigger===$("engineering-tab"),reveal:route?.full}:null;
+  }else if(view==="engineering"&&target!==view)reviewContext=null;
   const outgoingFocus=target!==view&&$(view).contains(prior);
   if(target!=="activity")workIntent=false;
   if(target!==view)portraits.close();
@@ -2470,6 +2505,7 @@ function navigate(verified){
   const heading={team:"The team",activity:"Work",channels:"Channels",engineering:"Review",settings:"Settings"}[view];
   text("heading",heading);
   $("workspace-work").hidden=view==="activity";
+  $("workspace-work").firstChild.textContent=view==="engineering"&&reviewContext?"Back to Work":"Work";
   $("work-back").hidden=view!=="activity";
   document.title=(view==="team"?"Team":heading)+" · Syscoin Studio";
   for(const b of document.querySelectorAll("[data-view]")){
@@ -2479,6 +2515,7 @@ function navigate(verified){
   if(state&&!channelsOnly())render();
   if(enteringWork){
     if($("alert").querySelector(".opening-workspace"))notice();
+    if(returningReview){workIntent=returningReview.tasks;$("work-archive").open=returningReview.archive;}
     prepareWork();
   }
   else if(!state&&view!=="activity")$("workspace").hidden=true;
@@ -2487,7 +2524,9 @@ function navigate(verified){
   // navigation. Keep keyboard users oriented at the new heading. Persistent
   // navigation controls retain their own focus.
   if(document.activeElement===document.body||document.activeElement===prior){
-    if(enteringWork&&trigger===$("workspace-work"))$("work-back").focus({preventScroll:true});
+    if(returningReview&&(trigger===$("workspace-work")||!trigger&&[document.body,$("heading")].includes(document.activeElement)))
+      returnReviewFocus(returningReview);
+    else if(enteringWork&&trigger===$("workspace-work"))$("work-back").focus({preventScroll:true});
     else if(returningFromWork)$("workspace-work").focus({preventScroll:true});
     else if(trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     else if(traversingWork&&document.activeElement===document.body&&state){

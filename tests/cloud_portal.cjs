@@ -27959,3 +27959,69 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
      }
    }
  });
+
+for(const width of [320,1180])for(const mode of ["keyboard closed","pointer open","clipped","newer focus","deep link","browser Back","wheel while held","raw while held","first blur return","back Team","task delayed"])test("Work review · contextual return "+mode+" at "+width,async t=>{
+ const {p,open,user,handlers,posts,reads}=await engineering(t,{width});user.briefing=true;user.conversations=true;
+ const briefing={items:[],threads:[],retired:[]};handlers.briefing=()=>briefing;
+ await p.setViewportSize({width,height:340});
+ await open(mode==="deep link"?"/#engineering":"/#team");
+ const launcher=p.locator("#workspace-work"),archive=p.locator("#engineering-tab");
+ if(mode==="deep link")await p.waitForSelector("#job-list button");
+ else {
+   await launcher.press("Enter");await p.waitForSelector("#work-tools");
+   if(!["pointer open","task delayed"].includes(mode))await p.locator("#task-directory > summary").click();
+   await p.locator("#work-archive summary").click();
+   if(mode==="clipped")await archive.evaluate(el=>{el.focus({preventScroll:true});scrollTo({top:0,behavior:"instant"});});
+   else if(mode!=="pointer open")await archive.focus();
+   const placement=await archive.evaluate(el=>{const r=el.getBoundingClientRect();return {full:r.top>=0&&r.bottom<=innerHeight,focus:el===document.activeElement};});
+   if(mode==="clipped")assert.ok(!placement.full&&placement.focus,JSON.stringify(placement));
+   if(mode==="pointer open")await archive.click();else await p.keyboard.press("Enter");
+   await p.waitForSelector("#job-list button");
+ }
+ assert.equal(await launcher.innerText(),mode==="deep link"?"Work":"Back to Work");
+ const count=op=>reads.filter(value=>value===op).length,briefReads=count("briefing"),taskReads=count("worklog");
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(briefing));
+ const waiting=["newer focus","wheel while held","raw while held","first blur return"].includes(mode);
+ const taskHold=Promise.withResolvers(),taskStart=Promise.withResolvers(),worklog=handlers.worklog;
+ t.after(()=>taskHold.resolve(worklog()));
+ if(mode==="task delayed")handlers.worklog=()=>{taskStart.resolve();return taskHold.promise;};
+ if(waiting)handlers.briefing=()=>{started.resolve();return held.promise;};
+ await p.evaluate(()=>{window.reviewReturnReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="engineering-tab")reviewReturnReveals.push(this.id);return native.apply(this,args);};});
+ if(mode==="back Team"){await p.locator('#nav [data-view="team"]').press("Enter");await p.waitForSelector("#team:visible");assert.equal(await launcher.innerText(),"Work");assert.deepEqual(posts,[]);return;}
+ if(mode==="browser Back")await p.goBack();
+ else if(mode==="pointer open")await launcher.click();else await launcher.press("Enter");
+ let chosen;
+ if(waiting){
+   await started.promise;await p.locator("#work-back:focus").waitFor();
+   if(mode==="newer focus")await p.locator("#prefs").focus();
+   if(mode==="first blur return"){await p.locator("#prefs").focus();await p.locator("#work-back").focus();}
+   if(mode.endsWith("while held")){
+     const y=await p.evaluate(()=>scrollY);
+     if(mode.startsWith("wheel")){await p.mouse.move(width/2,170);await p.mouse.wheel(0,40);}
+     else await p.evaluate(()=>scrollBy(0,40));
+     await p.waitForFunction(y=>scrollY>y,y);await p.waitForTimeout(160);
+     chosen=await p.evaluate(()=>scrollY);
+   }
+   held.resolve(briefing);
+ }
+ if(mode==="task delayed"){
+   await taskStart.promise;await p.waitForFunction(()=>!document.getElementById("activity").hasAttribute("aria-busy"));
+   assert.ok(await p.evaluate(()=>["work-back","engineering-tab"].includes(document.activeElement.id)&&document.getElementById("directory-work").hasAttribute("aria-busy")));
+   taskHold.resolve(worklog());
+   await p.locator("#engineering-tab:focus").waitFor();
+ }
+ await p.waitForSelector("#work-tools");await p.waitForFunction(()=>!document.getElementById("activity").hasAttribute("aria-busy"));
+ const after=await p.evaluate(()=>({focus:document.activeElement.id,taskOpen:document.getElementById("task-directory").open,archiveOpen:document.getElementById("work-archive").open,visible:!!document.getElementById("engineering-tab").getClientRects().length,y:scrollY,reveals:reviewReturnReveals,full:document.activeElement.getBoundingClientRect().top>=0&&document.activeElement.getBoundingClientRect().bottom<=innerHeight}));
+ console.log("REVIEW_RETURN_CONTEXT",JSON.stringify({width,mode,after}));
+ if(mode==="deep link"){assert.equal(after.focus,"work-back");assert.ok(after.taskOpen);}
+ else{
+   assert.equal(after.focus,mode==="newer focus"?"prefs":mode==="first blur return"?"work-back":"engineering-tab");assert.equal(after.taskOpen,["pointer open","task delayed"].includes(mode));assert.ok(after.archiveOpen&&after.visible);
+   if(mode==="clipped"||mode.endsWith("while held")||mode==="first blur return")assert.deepEqual(after.reveals,[]);
+   if(chosen!==undefined)assert.equal(after.y,chosen);
+   if(["keyboard closed","pointer open","browser Back","task delayed"].includes(mode))assert.ok(after.full,JSON.stringify(after));
+ }
+ if(after.taskOpen)await p.waitForSelector("#directory-work .task-refresh");
+ assert.equal(count("briefing"),briefReads+1);
+ assert.equal(count("worklog"),taskReads+(after.taskOpen?1:0));
+ assert.deepEqual(posts,[]);
+});

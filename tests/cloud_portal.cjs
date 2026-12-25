@@ -2618,7 +2618,8 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   const {p,handlers,user,open}=fixture;
   user.voice=true;
   handlers.snapshot().members.forEach(m=>m.independent=true);
-  Object.assign(fixture.config,configuration);
+  const {keyboardCall,...callConfig}=configuration;
+  Object.assign(fixture.config,callConfig);
   if(independent){
     handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",private_transcript:configuration.privateTranscript===true,items:[{id:7,member_id:"owner",created_at:now,
       subject:"Voice follow-up",body:"Send me a summary of the last test."}]});
@@ -2630,16 +2631,18 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   p.on("dialog",d=>{dialogs.push(d.message());return d.dismiss();});
   t.after(()=>assert.deepEqual(dialogs,[]));
   await p.addInitScript(({paused,sdp})=>{
-    window.audioTrace={stops:0,sent:[],peers:0};
-    const track={enabled:true,stop(){audioTrace.stops++;}};
+    window.audioTrace={stops:0,sent:[],peers:0,requests:0};
+    const track=audioTrace.track={enabled:true,stop(){audioTrace.stops++;}};
     const mic={getTracks:()=>[track],getAudioTracks:()=>[track]};
     Object.defineProperty(navigator,"mediaDevices",{value:{
-      getUserMedia:()=>paused?new Promise(resolve=>{window.allowMic=()=>resolve(mic);}):Promise.resolve(mic)
+      getUserMedia:()=>{audioTrace.requests++;return paused?new Promise((resolve,reject)=>{
+        window.allowMic=()=>resolve(mic);window.denyMic=()=>reject(new DOMException("Denied","NotAllowedError"));
+      }):Promise.resolve(mic);}
     }});
     const channel={readyState:"open",send(data){audioTrace.sent.push(JSON.parse(data));}};
     window.emitLive=data=>channel.onmessage({data:JSON.stringify(data)});
     window.RTCPeerConnection=class {
-      constructor(){audioTrace.peers++;this.iceGatheringState="complete";this.connectionState=this.iceConnectionState="new";}
+      constructor(){audioTrace.peer=this;audioTrace.peers++;this.iceGatheringState="complete";this.connectionState=this.iceConnectionState="new";}
       addTrack(){}
       createDataChannel(label){audioTrace.channel=label;return channel;}
       async createOffer(){return {type:"offer",sdp};}
@@ -2647,7 +2650,9 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
       async setRemoteDescription(d){audioTrace.answer=d;emitLive({type:"session.started"});
         this.connectionState=this.iceConnectionState="connected";
         this.oniceconnectionstatechange();this.onconnectionstatechange();}
-      async getStats(){return new Map([
+      async getStats(){
+        if(audioTrace.holdStats)await new Promise(resolve=>{audioTrace.releaseStats=resolve;});
+        return new Map([
         ["t",{type:"transport",selectedCandidatePairId:"p"}],["p",{state:"succeeded",localCandidateId:"l",remoteCandidateId:"r"}],
         ["l",{candidateType:"relay",address:"8.8.8.8",port:50000}],["r",{candidateType:"relay",address:"8.8.8.8",port:50001}]
       ]);}
@@ -2668,8 +2673,125 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   assert.match(tooltip,/OpenAI Live.*transcript/);
   assert.doesNotMatch(tooltip,/paid|price|cost|[$¢]/i);
   assert.equal(await p.evaluate(()=>audioTrace.peers),0);
-  await p.click("#call");
+  if(keyboardCall){await p.focus("#call");await p.keyboard.press("Enter");}else await p.click("#call");
   return fixture;
+}
+
+
+for(const width of [320,1180]){
+  test("Live call keyboard · launcher hands off to cancellation "+width,async t=>{
+    const {p,posts}=await liveCall(t,width,true,false,{keyboardCall:true});
+    await p.waitForSelector("#hangup");
+    const focus=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id}));
+    assert.deepEqual(focus,{tag:"BUTTON",id:"hangup"});
+    await p.keyboard.press("Enter");await p.waitForSelector("#call:enabled");
+    assert.ok(await p.isVisible("#call:focus"));
+    await p.evaluate(()=>allowMic());await p.waitForFunction(()=>audioTrace.stops===1);
+    assert.deepEqual(posts,[]);assert.equal(await p.evaluate(()=>audioTrace.requests),1);
+  });
+  test("Live call keyboard · confirmed end returns to launcher after final update "+width,async t=>{
+    const {p,posts,handlers}=await liveCall(t,width);
+    await p.waitForSelector("#mute");
+    const old=handlers.voice,done=Promise.withResolvers(),started=Promise.withResolvers();
+    handlers.voice=body=>{if(body.action==="end"){started.resolve();return done.promise;}return old(body);};
+    await p.focus("#hangup");await p.keyboard.press("Enter");
+    assert.ok(await p.isDisabled("#call"));
+    const parked=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id}));
+    await p.evaluate(()=>emitLive({type:"session.closed",reason:"close_requested",usage:{seconds:2}}));
+    await started.promise;done.resolve({ended:true});await p.waitForSelector("#call:enabled");
+    const after=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id}));
+    assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start","end"]);
+    assert.deepEqual({parked,after},{parked:{tag:"SMALL",id:"call-status"},after:{tag:"BUTTON",id:"call"}});
+    assert.equal(await p.evaluate(()=>audioTrace.requests),1);
+  });
+  test("Live call connection · relay interruption has an honest status and recovers "+width,async t=>{
+    const {p,posts}=await liveCall(t,width);
+    await p.waitForSelector("#mute");
+    await p.fill("#draft","Question while connected");
+    await p.evaluate(()=>{const peer=audioTrace.peer;peer.connectionState=peer.iceConnectionState="disconnected";peer.onconnectionstatechange();});
+    const during=await p.evaluate(()=>({label:document.getElementById("call-status").textContent,enabled:audioTrace.track.enabled,focus:document.activeElement.id}));
+    assert.equal(during.enabled,false);assert.equal(during.focus,"draft");
+    assert.ok(await p.isVisible("#hangup"));
+    assert.match(during.label,/reconnect|interrupt|checking/i);
+    const bar=p.locator("#call-bar");assert.ok(await bar.evaluate(e=>e.classList.contains("reconnecting")));
+    await p.evaluate(()=>{audioTrace.holdStats=true;const peer=audioTrace.peer;peer.connectionState=peer.iceConnectionState="connected";peer.onconnectionstatechange();});
+    await p.waitForFunction(()=>!!audioTrace.releaseStats);
+    assert.match(await p.textContent("#call-status"),/Reconnecting/);assert.equal(await p.evaluate(()=>audioTrace.track.enabled),false);
+    await p.evaluate(()=>{audioTrace.holdStats=false;audioTrace.releaseStats();});
+    await p.waitForFunction(()=>audioTrace.track.enabled);
+    assert.ok(await bar.evaluate(e=>!e.classList.contains("reconnecting")));
+    assert.match(await p.textContent("#call-status"),/On the call/);
+    assert.equal(await p.inputValue("#draft"),"Question while connected");
+    assert.ok(await p.isVisible("#draft:focus"));
+    assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start"]);
+    assert.equal(await p.evaluate(()=>audioTrace.requests),1);
+  });
+}
+
+for(const width of [320,1180]){
+  test("Live call keyboard · short viewport permission failure leaves a usable focused retry "+width,async t=>{
+    const f=await portal(t,{width});await f.p.setViewportSize({width,height:340});
+    const {p,posts}=await liveCall(t,width,true,false,{keyboardCall:true},f);
+    const hit=id=>p.locator(id).evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+    assert.ok(await hit("#hangup"));
+    await p.evaluate(()=>denyMic());await p.waitForSelector("#call:enabled");
+    assert.match(await p.textContent("#call-status"),/Microphone unavailable/);
+    assert.ok(await hit("#call"));assert.ok(await p.isVisible("#draft"));
+    assert.deepEqual(posts,[]);assert.equal(await p.evaluate(()=>audioTrace.requests),1);
+  });
+  test("Live call keyboard · final settlement cannot take newer draft focus "+width,async t=>{
+    const {p,posts,handlers}=await liveCall(t,width);
+    await p.waitForSelector("#mute");
+    const old=handlers.voice,done=Promise.withResolvers(),started=Promise.withResolvers();
+    handlers.voice=body=>{if(body.action==="end"){started.resolve();return done.promise;}return old(body);};
+    await p.focus("#hangup");await p.keyboard.press("Enter");await p.waitForSelector("#call-status:focus");
+    await p.fill("#draft","Keep writing after the call");
+    await p.evaluate(()=>emitLive({type:"session.closed",reason:"close_requested",usage:{seconds:2}}));
+    await started.promise;done.resolve({ended:true});await p.waitForSelector("#call:enabled");
+    assert.ok(await p.isVisible("#draft:focus"));assert.equal(await p.inputValue("#draft"),"Keep writing after the call");
+    assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start","end"]);
+  });
+  test("Live call keyboard · late final settlement cannot follow into another chat "+width,async t=>{
+    const {p,posts,handlers}=await liveCall(t,width);
+    await p.waitForSelector("#mute");
+    const old=handlers.voice,done=Promise.withResolvers(),started=Promise.withResolvers();
+    handlers.voice=body=>{if(body.action==="end"){started.resolve();return done.promise;}return old(body);};
+    await p.focus("#hangup");await p.keyboard.press("Enter");await p.waitForSelector("#call-status:focus");
+    await p.evaluate(()=>emitLive({type:"session.closed",reason:"close_requested",usage:{seconds:2}}));await started.promise;
+    await p.click("#close");await p.locator('[data-member="eng"]').first().click();
+    await p.waitForSelector('#call[aria-label="Call Sam"]:enabled');await p.fill("#draft","Different conversation");
+    const ended=p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON()?.action==="end");
+    done.resolve({ended:true});await ended;
+    await p.evaluate(()=>new Promise(requestAnimationFrame));
+    assert.ok(await p.isVisible("#draft:focus"));assert.equal(await p.inputValue("#draft"),"Different conversation");
+    assert.equal(await p.textContent("#call-status"),"");
+    assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start","end"]);
+  });
+  test("Live call keyboard · withdrawal of a focused call leaves only safe navigation "+width,async t=>{
+    const {p,posts,handlers}=await liveCall(t,width,false,true);
+    await p.waitForSelector("#mute");await p.focus("#hangup");
+    handlers.messages=member=>({member,voice:false,items:[]});await p.clock.fastForward(4100);
+    await p.waitForSelector("#call-bar",{state:"hidden"});
+    assert.ok(await p.isVisible("#close:focus"));assert.ok(await p.isHidden("#call"));
+    const ended=p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON()?.action==="end");
+    await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:2}}));await ended;
+    await p.waitForFunction(()=>audioTrace.closed);
+    assert.equal(await p.evaluate(()=>audioTrace.requests),1);
+    assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start","end"]);
+  });
+  test("Live call connection · a deliberate mute survives relay recovery "+width,async t=>{
+    const {p,posts}=await liveCall(t,width);
+    await p.waitForSelector("#mute");await p.focus("#mute");await p.keyboard.press("Enter");
+    assert.equal(await p.getAttribute("#mute","aria-label"),"Unmute");assert.equal(await p.evaluate(()=>audioTrace.track.enabled),false);
+    await p.evaluate(()=>{const peer=audioTrace.peer;peer.connectionState=peer.iceConnectionState="disconnected";peer.onconnectionstatechange();});
+    assert.match(await p.textContent("#call-status"),/Reconnecting/);assert.ok(await p.isVisible("#mute:focus"));
+    await p.evaluate(()=>{const peer=audioTrace.peer;peer.connectionState=peer.iceConnectionState="connected";peer.onconnectionstatechange();});
+    await p.waitForFunction(()=>document.getElementById("call-status").textContent.startsWith("On the call"));
+    assert.equal(await p.evaluate(()=>audioTrace.track.enabled),false);assert.equal(await p.getAttribute("#mute","aria-label"),"Unmute");
+    await p.keyboard.press("Enter");assert.equal(await p.evaluate(()=>audioTrace.track.enabled),true);
+    assert.deepEqual(posts.filter(x=>x.op==="voice"&&x.body.action!=="update").map(x=>x.body.action),["prepare","start"]);
+    assert.equal(await p.evaluate(()=>audioTrace.requests),1);
+  });
 }
 
 // A rendered call is admitted exactly once. Selected stats can settle after

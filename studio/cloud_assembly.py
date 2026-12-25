@@ -23,16 +23,6 @@ def current(db):
         return db.execute("SELECT * FROM org_assembly ORDER BY created DESC,rowid DESC LIMIT 1").fetchone()
 
 
-def _people(db):
-    # Transfer public biographies alone. The applicant identity controls its
-    # own keys, instructions and memories in a separate personal store.
-    return [dict(member=key,name=name,role=role,region=region or "Global",
-                 qualifications=interests or role,introduction=style or interests or name)
-            for key,name,role,region,style,interests in db.execute("""SELECT id,name,role,region,personality,interests
-            FROM org_members m WHERE active AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)
-            ORDER BY id""")]
-
-
 def _sharing(service,db,row):
     ctl=store.settings(db)
     state=org_shared_work.summary(db,ctl)
@@ -65,20 +55,21 @@ def _access(service,db,now,old,data):
     return _status(service,db,now)
 
 def _status(service,db,now):
-    from . import cloud_email_invites, org_founder, org_peer_compute
+    from . import cloud_email_invites, org_founder, org_peer_compute, org_roster
     row=current(db)
     if not row or row["state"]!="active":
         raise store.Conflict("This Studio requires its signed independent founder.")
     batch=row["batch"]
     counts=db.execute("""SELECT count(*) FILTER(WHERE submitted>0),
-        count(*) FILTER(WHERE state='placed'),count(*) FILTER(WHERE state='declined'),
+        count(*) FILTER(WHERE state='declined'),
         count(*) FILTER(WHERE state='submitted') FROM org_arrivals WHERE batch=?""",(batch,)).fetchone()
-    result=dict(state="active",batch=batch,independent=True,placed=len(_people(db)),
+    placed=db.execute(f"""SELECT count(*) FROM {org_roster.active_source(db,"m")} WHERE m.active=1
+        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""").fetchone()[0]
+    result=dict(state="active",batch=batch,independent=True,placed=placed,
                 access=_sharing(service,db,row),invite=bool(store.settings(db)["staffing"]),
                 email=cloud_email_invites.status(service,db,now,batch),
                 compute=org_peer_compute.owner(db,now,deployment=service.config.deployment))
-    result.update(zip(("submitted","placed","declined","pending"),counts))
-    result["placed"]=len(_people(db))
+    result.update(zip(("submitted","declined","pending"),counts))
     org_founder.status(db,now,result)
     return result
 

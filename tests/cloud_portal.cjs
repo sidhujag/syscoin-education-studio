@@ -9757,6 +9757,59 @@ test("Research proposal · strengthen observations, then explicitly reset only w
   assert.equal(posts[1].body.scope_revision,2);
 });
 
+for(const width of [320,1180])test("Research subjects · authoritative wrappers, Unicode lengths and correctable scope errors at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  let item={scope_id:9,scope_revision:1,author:"dev-1",decision:"propose",title:"Compare public methods",
+    subjects:["(Bitcoin)","Straße"],brief:"Compare both subjects.",criterion:"Cited result per subject."};
+  const valid=["Bitcoin","STRASSE",...Array.from({length:6},(_,i)=>String.fromCodePoint(0x20bb7+i).repeat(60))];
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item],benchmarks:["Sample"]});
+  handlers["research-scope"]=body=>{
+    assert.equal(body.scope_id,item.scope_id);assert.equal(body.scope_revision,item.scope_revision);
+    if(body.decision==="confirm"){
+      if(body.subjects.includes("(BITCOIN)"))return {status:400,code:"research_subjects",field:"subjects",error:"Each required subject must be distinct."};
+      if(body.subjects.length===1)return {status:400,code:"research_subjects",field:"subjects",error:"Removing a subject requires an explicit amendment."};
+      assert.deepEqual(body.subjects,valid);
+    }else if(body.criterion===item.criterion){
+      return {status:400,code:"research_subjects",field:"criterion",error:"Update the public assignment to reflect the narrower scope."};
+    }
+    item={...item,decision:body.decision,scope_revision:item.scope_revision+1,subjects:body.subjects,
+      brief:body.brief||item.brief,criterion:body.criterion||item.criterion,trial_rule:null,reviewer:"owner"};
+    return {ok:true,scope_id:item.scope_id,scope_revision:item.scope_revision,decision:item.decision};
+  };
+  await open("/#activity");const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+  await board.locator("summary").click();await board.getByRole("button",{name:"Review subjects"}).click();
+  const subjects=form.getByLabel("Required subjects"),confirm=form.getByRole("button",{name:"Confirm subjects"});
+  await form.getByLabel("Compute evidence").selectOption("none");
+  await form.getByLabel("Reason for this decision").fill("Preserve the required subjects.");
+  await subjects.fill("Bitcoin\nSTRASSE\n"+"𠮷".repeat(61));await confirm.click();
+  await form.getByText("Use 1–8 distinct subjects, up to 60 characters each.",{exact:true}).waitFor();
+  assert.ok(await subjects.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+  for(const [text,message] of [["Bitcoin\n(BITCOIN)\nSTRASSE","Each required subject must be distinct."],
+                              ["Bitcoin","Removing a subject requires an explicit amendment."]]){
+    await subjects.fill(text);await confirm.click();await form.getByText(message,{exact:true}).waitFor();
+    assert.ok(await subjects.evaluate(el=>el===document.activeElement));assert.ok(await confirm.isEnabled());
+  }
+  assert.equal(posts.length,2);assert.equal(await subjects.inputValue(),"Bitcoin");
+  const combined=valid.join("\n");assert.ok(combined.length>500);
+  await subjects.fill(combined);assert.equal(await subjects.inputValue(),combined);await confirm.click();
+  await board.getByText(/#9 v2/).waitFor();assert.equal(posts.length,3);
+  assert.deepEqual(posts[2].body.subjects,valid);
+  // A real semantic rejection leaves the exact scope editable, without
+  // changing its revision, sending a second request, or locking as stale.
+  await board.getByRole("button",{name:"Amend scope"}).click();
+  await form.getByLabel("Reason for this decision").fill("Review the narrower scope.");
+  await subjects.fill("Bitcoin");await form.getByRole("button",{name:"Save new version"}).click();
+  await form.getByText("Update the public assignment to reflect the narrower scope.",{exact:true}).waitFor();
+  const criterion=form.getByLabel("Success criterion");assert.ok(await criterion.evaluate(el=>el===document.activeElement));
+  assert.equal(posts.length,4);assert.equal(posts[3].body.scope_revision,2);
+  await criterion.fill("Cited result for Bitcoin.");await form.getByRole("button",{name:"Save new version"}).click();
+  await board.getByText(/#9 v3/).waitFor();
+  assert.deepEqual(posts.map(r=>r.op),Array(5).fill("research-scope"));
+  assert.deepEqual(posts.map(r=>r.body.scope_revision),[1,1,1,2,2]);
+  assert.equal(new Set(posts.map(r=>r.body.request_id)).size,5);
+});
+
 test("Research proposal review, stale version and task credit remain distinct",async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width:390});
   user.briefing=true;

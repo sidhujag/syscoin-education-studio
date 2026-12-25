@@ -153,7 +153,7 @@ def _invitations(db):
     return org_peer_access.installed(db,"org_channel_invites")
 
 
-def _valid_invite(db, now, scope, row):
+def _valid_invite(db, now, scope, row, *, current_room=None):
     if not row or row["state"]!="pending" or row["expires"]<=now:
         return None
     issuer = db.execute("SELECT * FROM org_arrivals WHERE id=?",(row["issuer"],)).fetchone()
@@ -167,8 +167,13 @@ def _valid_invite(db, now, scope, row):
             or contact[1]!=row["target_seat"] or _stay(db,row["room"],target["member"])):
         return None
     try:
-        group = _room(db,now,row["room"])
-        view = _view(db,now,group,target,scope)
+        if current_room is None:
+            group, participants = _room(db,now,row["room"]), None
+        else:
+            group, participants = current_room
+            if group["id"] != row["room"]:
+                raise ValueError(_CHANGED)
+        view = _view(db,now,group,target,scope,participants=participants)
         _open(view)
     except ValueError:
         return None
@@ -251,12 +256,16 @@ def _read(db, now, applicant, scope, data):
         group_id=store.integer(data["group_id"],1,_MAX,"group")
         if _member_after(db,group_id,actor) is None:
             raise store.Conflict(_CHANGED)
-        view = _view(db,now,_room(db,now,group_id),applicant,scope)
+        group = _room(db,now,group_id)
+        participants = _members(db,group_id,scope), _people(db,group_id)
+        view = _view(db,now,group,applicant,scope,participants=participants)
         if view["admin"] and _invitations(db):
+            # All candidates belong to the already checked room. Reuse its
+            # current audience, not the caller-specific administration flag.
             view["invitations"] = [dict(id=r["event"],member=target["member"],expires=r["expires"])
                 for r in db.execute("""SELECT * FROM org_channel_invites WHERE room=? AND state='pending'
                     AND expires>? ORDER BY event DESC LIMIT 64""",(group_id,now))
-                if (valid:=_valid_invite(db,now,scope,r)) for target in [valid[2]]]
+                if (valid:=_valid_invite(db,now,scope,r,current_room=(group,participants))) for target in [valid[2]]]
         return view
     if action=="list" and set(data)=={"action","before"}:
         from . import org_chat_cleanup, org_group_sources

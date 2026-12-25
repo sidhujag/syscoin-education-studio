@@ -36,6 +36,11 @@ class Broker:
     def use_secret(self, agent, label, provider, fn):
         return fn(self.data[agent.identity, label, provider])
 
+    def secret_current(self, agent, db, label, provider, expected, generation):
+        from studio import agent_cloud
+        return (self.data.get((agent.identity,label,provider))==expected
+                and agent_cloud.connection_generation(db,label,provider)==generation)
+
     def forget_secret(self, agent, label, provider):
         return self.data.pop((agent.identity, label, provider), None) is not None
 
@@ -498,6 +503,91 @@ class Platform(Checks):
     def test_same_credential_reinstall_during_write_tls_fences_old_generation(self):
         self._credential_change_during_write_tls("reinstall")
 
+    def _credential_change_during_final_consent_read(self, change):
+        from studio import agent_cloud
+        p = self.authorize()
+        key = p.draft(TEXT)
+        account, = self.broker.data
+        _, label, provider = account
+        with self.agent.store(write=True) as db:
+            prior = agent_cloud.connection_generation(db,label,provider,renew=True)
+        original = p._guard
+        dial, changed = 0, False
+        def connect():
+            nonlocal dial
+            dial += 1
+        def consent(*args, **kwargs):
+            nonlocal changed
+            # The post-connect credential check in the old implementation
+            # completed before a separate, potentially blocking consent read.
+            # Model a real credential change committed before that read opens.
+            if dial==2 and not changed:
+                changed = True
+                if change=="rotate":
+                    self.broker.data[account] = "different-test-value"
+                elif change=="remove":
+                    del self.broker.data[account]
+                # Even identical reinstalled bytes have a new generation.
+                with self.agent.store(write=True) as db:
+                    agent_cloud.connection_generation(db,label,provider,renew=True)
+            return original(*args, **kwargs)
+        self.client.reset_mock()
+        self.expect(PROFILE,RECEIPT)
+        self.client.connect.side_effect = connect
+        with patch.object(p,"_guard",side_effect=consent):
+            self.assertRaises(ValueError,p.submit,key)
+        self.assertTrue(changed)
+        self.assertEqual(dial,2)
+        self.assertEqual(len(self.requests("/api/v1/accounts/verify_credentials")),1)
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        with self.agent.store() as db:
+            self.assertNotEqual(agent_cloud.connection_generation(db,label,provider),prior)
+            self.assertEqual(db.execute("SELECT state FROM org_cost_usage").fetchone()[0],"unknown")
+        self.broker.data[account] = self.token["access_token"]
+        self.assertEqual(self.open().submit(key)["state"],"unknown")
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        self.assertEqual(dial,2)
+
+    def test_credential_rotation_at_final_consent_snapshot_prevents_old_bearer(self):
+        self._credential_change_during_final_consent_read("rotate")
+
+    def test_credential_removal_at_final_consent_snapshot_prevents_old_bearer(self):
+        self._credential_change_during_final_consent_read("remove")
+
+    def test_same_credential_reinstall_at_final_consent_snapshot_prevents_old_bearer(self):
+        self._credential_change_during_final_consent_read("reinstall")
+
+    def test_pkce_removal_at_final_consent_snapshot_prevents_token_request(self):
+        from studio import agent_cloud
+        self.begin()
+        account, = self.broker.data
+        _, label, provider = account
+        with self.agent.store(write=True) as db:
+            agent_cloud.connection_generation(db,label,provider,renew=True)
+        p = self.profile
+        original = p._guard
+        dial, removed = 0, False
+        def connect():
+            nonlocal dial
+            dial += 1
+        def consent(*args, **kwargs):
+            nonlocal removed
+            if dial==1 and not removed:
+                removed = True
+                del self.broker.data[account]
+                with self.agent.store(write=True) as db:
+                    agent_cloud.connection_generation(db,label,provider,renew=True)
+            return original(*args, **kwargs)
+        self.expect(self.token,PROFILE)
+        self.client.connect.side_effect = connect
+        with patch.object(p,"_guard",side_effect=consent):
+            self.assertRaises(ValueError,p.complete,self.callback,"operator-only")
+        self.assertTrue(removed)
+        self.assertEqual(dial,1)
+        self.assertFalse(self.requests("/oauth/token"))
+        self.assertRaises(ValueError,self.open().complete,self.callback,"operator-only")
+        self.assertFalse(self.requests("/oauth/token"))
+
     def test_credential_removal_during_verify_tls_prevents_request(self):
         p = self.authorize()
         key = p.draft(TEXT)
@@ -793,6 +883,44 @@ class Platform(Checks):
 
 @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use a disposable personal Postgres store")
 class Encrypted(Checks):
+    def test_real_reinstalled_credential_at_final_consent_snapshot_never_posts(self):
+        from studio import agent_cloud
+        from tests.pg_fixture import pg_pool
+        pool = self.enterContext(pg_pool())
+        fleet = agent_cloud.Fleet(pool,os.urandom(32))
+        self.transport(sealed=True)
+        self.open(Agent.create(fleet.slot("personal"),"Alex"))
+        p = self.authorize()
+        key = p.draft(TEXT)
+        with self.agent.store() as db:
+            label, provider = db.execute("SELECT label,provider FROM personal_connections").fetchone()
+            prior = agent_cloud.connection_generation(db,label,provider)
+        original = p._guard
+        dial, changed = 0, False
+        def connect():
+            nonlocal dial
+            dial += 1
+        def consent(*args, **kwargs):
+            nonlocal changed
+            if dial==2 and not changed:
+                changed = True
+                self.assertTrue(agent_cloud.forget_secret(self.agent,label,provider))
+                agent_cloud.put_secret(self.agent,label,provider,self.token["access_token"])
+            return original(*args, **kwargs)
+        self.client.reset_mock()
+        self.expect(PROFILE,RECEIPT)
+        self.client.connect.side_effect = connect
+        with patch.object(p,"_guard",side_effect=consent):
+            self.assertRaises(ValueError,p.submit,key)
+        self.assertTrue(changed)
+        self.assertEqual(dial,2)
+        self.assertFalse(self.requests("/api/v1/statuses"))
+        with self.agent.store() as db:
+            self.assertNotEqual(agent_cloud.connection_generation(db,label,provider),prior)
+            self.assertEqual(db.execute("SELECT state FROM org_cost_usage").fetchone()[0],"unknown")
+        self.assertEqual(self.open().submit(key)["state"],"unknown")
+        self.assertFalse(self.requests("/api/v1/statuses"))
+
     def test_provider_token_scoped_to_sealed_personal_slot(self):
         from studio import agent_cloud
         from tests.pg_fixture import pg_pool

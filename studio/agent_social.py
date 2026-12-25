@@ -5,7 +5,6 @@ not follow an archive or use Studio memberships, project channels or grants.
 """
 from base64 import urlsafe_b64encode
 from hashlib import sha256
-from hmac import compare_digest
 import json
 from pathlib import Path
 import re
@@ -135,11 +134,9 @@ def _secret_generation(agent, profile, purpose):
         return agent_cloud.connection_generation(db, *_secret_key(agent, profile, purpose))
 
 
-def _check_secret(agent, profile, purpose, expected, generation):
-    same = _secret(agent, profile, purpose,
-                   use=lambda current: isinstance(current,str) and current.isascii()
-                   and compare_digest(current,expected))
-    _require(same and _secret_generation(agent,profile,purpose)==generation,
+def _check_secret(db, agent, profile, purpose, expected, generation):
+    label, provider = _secret_key(agent, profile, purpose)
+    _require(_broker().secret_current(agent,db,label,provider,expected,generation),
              "Check the personal credential.")
 
 
@@ -225,8 +222,7 @@ class Personal:
 
         def exchange(verifier):
             def guard():
-                _check_secret(self.agent,p,"pkce",verifier,generation)
-                self._guard(p)
+                self._guard(p,secret=("pkce",verifier,generation))
                 _require(self.now() < p["deadline"], "Authorization expired.")
             body = urlencode(dict(grant_type="authorization_code", client_id=p["client"],
                                   client_secret=client_secret, code=params["code"][0],
@@ -244,23 +240,35 @@ class Personal:
             _trusted(lambda: _secret(self.agent, p, "pkce", forget=True))
         return self._verify(p)
 
-    def _guard(self, p, permission=None):
-        with self.agent.store() as db:
-            _require(_person(db) == p["epoch"] and _profile(db) == p, "Account or consent changed.")
-            if permission:
-                _require(p["state"] == "ready" and permission in p["permissions"] and self.now() < p["expires"],
-                         "Renew this personal permission.")
+    def _guard_snapshot(self, db, p, permission=None):
+        """Extend local consent checks here, never by reopening the store."""
+        _require(_person(db) == p["epoch"] and _profile(db) == p, "Account or consent changed.")
+        if permission:
+            _require(p["state"] == "ready" and permission in p["permissions"] and self.now() < p["expires"],
+                     "Renew this personal permission.")
 
-    def _session(self, p, guard, operation, *, provision=False):
+    def _guard(self, p, permission=None, *, secret=None):
+        with self.agent.store() as db:
+            self._guard_snapshot(db,p,permission)
+            if secret is not None:
+                # Consent and the exact credential generation/value must be
+                # checked in one local snapshot. Opening another store read
+                # after either check could let a concurrent rotation pass.
+                _check_secret(db,self.agent,p,*secret)
+
+    def _session(self, p, permission, operation, *, provision=False):
+        def guard():
+            self._guard(p,permission)
         def use(token, generation):
-            def pinned():
-                _check_secret(self.agent,p,"account",token,generation)
-                return token
-            check = feeds._credential_guard(guard,pinned,token)
-            uid, name, note = feeds.disclosed_bot(p["host"], token, check)
+            def current():
+                self._guard(p,permission,secret=("account",token,generation))
+            uid, name, note = feeds.disclosed_bot(p["host"], token, current)
             _require(name == p["handle"] and (not p["uid"] or p["uid"] == uid)
                      and note.partition("\n")[0].strip() == DISCLOSURE, "Check the personal bot identity.")
-            return operation(feeds.Mastodon(p["host"], uid, name, 1, pinned))
+            # Every HTTPS operation uses the same combined guard, including
+            # the final check after TLS. The resolver returns only the exact
+            # pinned token; it cannot adopt a newly installed credential.
+            return operation(feeds.Mastodon(p["host"], uid, name, 1, lambda:token),current)
         def run():
             guard()
             if p.get("host"):
@@ -268,11 +276,11 @@ class Personal:
                 return _secret(self.agent,p,"account",use=lambda token: use(token,generation))
             driver = _PersonalFolder(Path(p["directory"]), p["uid"], p["handle"])
             driver.verify(guard, provision=provision)
-            return operation(driver)
+            return operation(driver,guard)
         return _trusted(run)
 
     def _verify(self, p, *, provision=False):
-        uid = self._session(p, lambda: self._guard(p), lambda driver: driver.uid, provision=provision)
+        uid = self._session(p, None, lambda driver,guard: driver.uid, provision=provision)
         with self.agent.store(write=True) as db:
             _require(_person(db) == p["epoch"] and _profile(db) == p, "Account changed.")
             _save(db, p, state="ready", uid=uid)
@@ -410,10 +418,12 @@ class Personal:
             _require((not data["sha256"] and video is None) or
                      (isinstance(video, bytes) and data["sha256"] == sha256(video).hexdigest()),
                      "Submit the exact reviewed media.")
-        guard = lambda: self._guard(p, mode)
 
         def claim(phase):
-            guard()
+            # Keep the original durable claim semantics. A credential change
+            # after identity verification cannot dispatch through the final
+            # combined guard, and a claimed operation remains unknown.
+            self._guard(p,mode)
             with self.agent.store(write=True) as db:
                 now = self.now()
                 _require(_profile(db) == p and _person(db) == p["epoch"] and now < p["expires"]
@@ -428,7 +438,7 @@ class Personal:
                 db.execute("""UPDATE personal_post SET state=?,closure=NULL,started=coalesce(started,?),
                            attempted=CASE WHEN ?='unknown' THEN ? END WHERE digest=?""", (phase,now,phase,now,key))
 
-        def send(driver):
+        def send(driver, guard):
             if data["sha256"]:
                 if row["state"] == "draft":
                     claim("upload_unknown")
@@ -476,7 +486,7 @@ class Personal:
                          "Recheck the original submission.")
                 self._cost(db, key, "completed")
 
-        self._session(p, guard, send)
+        self._session(p, mode, send)
         return self.status(key)
 
     def measure(self, key, *, candidate=None):
@@ -490,14 +500,13 @@ class Personal:
                          "Obtain a native submission receipt first.")
                 remote = row["remote"]
             _unique_remote(db,key,remote)
-        guard = lambda: self._guard(p, "read")
-        result = self._session(p, guard, lambda driver: driver.read(remote, guard))
+        result = self._session(p, "read", lambda driver,guard: driver.read(remote, guard))
         _require(not p.get("host") and remote == feeds.file_id(key) or
                  p.get("host") and (candidate is None or row["attempted"] <= result["created"]
                                     <= min(self.now(), row["attempted"] + 120)),
                  "Recheck native status identity and timing.")
         receipt = _verified_copy(row, _target(self.agent, p), result)
-        guard()
+        self._guard(p,"read")
         with self.agent.store(write=True) as db:
             _require(_job(db, key) == row and _person(db) == p["epoch"] and _profile(db) == p,
                      "Recheck the current account and publication.")

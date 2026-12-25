@@ -179,6 +179,8 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
     evidence = {}
     adopters,groups_by_author={},{}
     if refs or find_people:
+        rank = owner._ranker(library.title_key(query))
+        exact_author = owner._ranker("")
         for card, group, raw in _published(ctx, query, refs | (_BOARD if find_people else set()),
                                           vector, board_only=not refs or bool(author), author=author,
                                           adopters=adopters if ctx.agent and find_people else None, access=access):
@@ -187,7 +189,7 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
             if group:
                 receipts[card["id"]] = group, raw
             entry = dict(card, key=card["id"], body=raw.get("body", ""), example=raw.get("example", ""), timestamp=0)
-            matched = next(owner._rank([entry], library.title_key(query)), None) if group not in counts else None
+            matched = rank(entry) if group not in counts else None
             if card["kind"] in refs:
                 rows.append(card)
                 if group in counts:
@@ -212,9 +214,9 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
                 # The UI reopens a person by exact opaque ID, not the topic
                 # that first found them. Recheck the current publication.
                 if card["author"] == query:
-                    matched = next(owner._rank([entry], ""), None)
+                    matched = exact_author(entry)
                 if matched:
-                    evidence.setdefault(card["author"], []).append((matched[0], card))
+                    evidence.setdefault(card["author"], []).append((matched, card))
     for member, matches in evidence.items():
         # Publication already disclosed author ID and name. A peer outside
         # the directory may be discoverable by this evidence, not given a

@@ -395,7 +395,28 @@ function costView(costs,people){
   }
   return box;
 }
-function studies(body,data,people,commit,now,ask){
+// Outcomes have no record IDs. Reuse only their complete rendered values;
+// after any list change, duplicate values cannot establish a row identity.
+const outcomeKeys=new WeakMap();
+function outcomeKey(item){
+  return JSON.stringify([String(item.title??""),label(item.status),label(item.source),item.detail?String(item.detail):null]);
+}
+function outcomePlan(body,items){
+  const prior=[...body.children].filter(row=>outcomeKeys.has(row));
+  const keys=(Array.isArray(items)?items:[]).map(outcomeKey);
+  const same=prior.length===keys.length&&prior.every((row,i)=>outcomeKeys.get(row)===keys[i]);
+  if(same)return {same,rows:prior};
+  const unique=new Map(),counts=new Map();
+  for(const row of prior){const key=outcomeKeys.get(row);unique.set(key,unique.has(key)?null:row);}
+  for(const key of keys)counts.set(key,(counts.get(key)||0)+1);
+  return {same,rows:keys.map(key=>counts.get(key)===1?unique.get(key):null)};
+}
+function staticOutcomes(body,data,plan){
+  return plan?.same&&plan.rows.length&&!data.studies.length&&!data.progress?.studies&&!data.progress?.owner_wait&&
+    !data.objectives?.length&&!(data.costs&&Object.keys(data.costs).length)&&body.childElementCount===plan.rows.length+1&&
+    body.firstElementChild?.tagName==="H3"&&body.firstElementChild.textContent==="Outcomes";
+}
+function studies(body,data,people,commit,now,ask,previousOutcomes=[]){
   const current=[],history=[];
   for(const item of data.studies){
     const open=["proposed","running","review"].includes(item.status);
@@ -407,9 +428,14 @@ function studies(body,data,people,commit,now,ask){
   if(data.costs&&Object.keys(data.costs).length)body.append(costView(data.costs,people));
   if(data.outcomes?.length){
     body.append(node("h3","","Outcomes"));
+    let index=0;
     for(const outcome of data.outcomes){
-      const row=detail(outcome.title,[label(outcome.status),label(outcome.source)].filter(Boolean).join(" · "));
-      if(outcome.detail)row.append(node("p","",outcome.detail));
+      let row=previousOutcomes[index++];
+      if(!row){
+        row=detail(outcome.title,[label(outcome.status),label(outcome.source)].filter(Boolean).join(" · "));
+        if(outcome.detail)row.append(node("p","",outcome.detail));
+        outcomeKeys.set(row,outcomeKey(outcome));
+      }
       body.append(row);
     }
   }
@@ -743,10 +769,19 @@ function section(box,draw,{api,expires,members,owner,ask}){
     const focused=document.activeElement;
     const focusedStudy=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body?
       focused.parentElement.dataset.studyId:undefined;
+    const focusedOutcome=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body&&
+      outcomeKeys.has(focused.parentElement)?focused.parentElement:null;
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
     const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight;
-    stale=false;dirty=false;body.replaceChildren();
-    draw(body,data,people,commit,now,ask);
+    const outcomeRect=focusedOutcome?focused.getBoundingClientRect():null;
+    const revealOutcome=outcomeRect&&outcomeRect.width>0&&outcomeRect.height>0&&outcomeRect.top>=0&&
+      outcomeRect.bottom<=innerHeight&&outcomeRect.left>=0&&outcomeRect.right<=innerWidth;
+    const outcomes=reading?outcomePlan(body,data.outcomes):null;
+    stale=false;dirty=false;
+    if(!staticOutcomes(body,data,outcomes)){
+      body.replaceChildren();
+      draw(body,data,people,commit,now,ask,outcomes?.rows);
+    }
     if(openStudies){
       let studySummary=null;
       for(const item of body.querySelectorAll(":scope > details[data-study-id]")){
@@ -758,6 +793,19 @@ function section(box,draw,{api,expires,members,owner,ask}){
         target.focus({preventScroll:true});
         if(reveal&&document.activeElement===target){
           target.scrollIntoView({block:"nearest",behavior:"instant"});
+          const r=target.getBoundingClientRect();
+          const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+          if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+        }
+      }
+    }
+    if(focusedOutcome&&document.activeElement===document.body){
+      const target=focusedOutcome.isConnected?focusedOutcome.querySelector(":scope > summary"):box.querySelector(":scope > summary");
+      target.focus({preventScroll:true});
+      if(revealOutcome&&document.activeElement===target){
+        const prior=target.getBoundingClientRect();
+        if(prior.top<0||prior.bottom>innerHeight||prior.left<0||prior.right>innerWidth){
+          target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
           const r=target.getBoundingClientRect();
           const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
           if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});

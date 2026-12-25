@@ -6620,6 +6620,155 @@ for(const width of [320,1180])for(const mode of ["reorder","removed","offscreen"
 });
 
 
+async function passiveOutcomePage(t,width,configure=()=>{}){
+  return learningPage(t,width,"activity",board=>{
+    board.studies=[];board.actions=[];board.targets=[];board.grants=[];
+    board.outcomes=Array.from({length:40},(_,i)=>({title:"Completed module "+i,status:"verified",source:"receipt",detail:"Read-only educational outcome "+i}));
+    configure(board);
+  });
+}
+const outcomeTitle=i=>"Completed module "+i;
+const outcomeSummary=(section,i)=>section.locator("summary").filter({hasText:new RegExp("^"+outcomeTitle(i)+"(?:[^0-9]|$)")});
+async function outcomeGeometry(summary){
+  return summary.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,open:el.parentElement.open,
+    top:r.top,bottom:r.bottom,y:scrollY,height:innerHeight};});
+}
+async function ownOutcome(p,summary){
+  await summary.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  await p.keyboard.press("Enter");
+  const prior=await outcomeGeometry(summary);
+  assert.ok(prior.focus&&prior.open&&prior.top>=0&&prior.bottom<=prior.height,JSON.stringify(prior));
+  return prior;
+}
+async function waitOutcomeRefresh(p){await p.waitForFunction(()=>!document.querySelector("#experiments .buttons button").disabled);}
+for(const width of [320,1180])for(const mode of ["unchanged","reordered","newer focus"])test("Pass20 passive Outcomes · "+mode+" at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await passiveOutcomePage(t,width);
+  await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),summary=outcomeSummary(section,20),outer=section.locator(":scope > summary");
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  const before=await ownOutcome(p,summary);
+  await summary.evaluate(el=>{const list=el.parentElement.parentElement;window.outcomeRowsBefore=[...list.querySelectorAll(":scope > details.learn-item")];
+    window.outcomeMutations=0;const observer=new MutationObserver(records=>window.outcomeMutations+=records.length);observer.observe(list,{childList:true});window.outcomeObserver=observer;});
+  if(mode==="newer focus")await outer.evaluate(el=>el.focus({preventScroll:true}));
+  const priorY=await p.evaluate(()=>scrollY);
+  const outcomes=mode==="reordered"?[{title:"Fresh module",status:"verified",source:"receipt",detail:"New passive item"},...data.outcomes.slice(21),...data.outcomes.slice(0,21)]:data.outcomes;
+  late.resolve({...data,now:data.now+60,outcomes});await waitOutcomeRefresh(p);
+  if(mode==="reordered")await section.getByText("Fresh module",{exact:true}).waitFor({state:"attached"});
+  const after=await outcomeGeometry(summary);
+  const retained=await summary.evaluate(el=>({same:window.outcomeRowsBefore[20]===el.parentElement,rows:window.outcomeRowsBefore.filter(x=>x.isConnected).length,mutations:window.outcomeMutations}));
+  assert.ok(after.open&&retained.same&&retained.rows===40,JSON.stringify({before,after,retained}));
+  if(mode==="newer focus")assert.ok(await outer.evaluate(el=>el===document.activeElement));
+  else assert.ok(after.focus&&after.top>=0&&after.bottom<=after.height,JSON.stringify({before,after}));
+  if(mode!=="reordered")assert.equal(retained.mutations,0,"unchanged static outcome list needs no child replacement");
+  if(mode!=="reordered")assert.equal(after.y,priorY);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
+for(const width of [320,1180])for(const mode of ["identical duplicates","reordered duplicates","new duplicate","changed details","changed status","changed source","removed"])test("Pass20 passive Outcomes exact tuple · "+mode+" at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await passiveOutcomePage(t,width,board=>{
+    if(mode.endsWith("duplicates"))board.outcomes[21]={...board.outcomes[20]};
+  });
+  await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),outer=section.locator(":scope > summary"),rows=outcomeSummary(section,20);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  const target=mode.endsWith("duplicates")?rows.nth(1):rows.first();
+  const before=await ownOutcome(p,target);
+  await target.evaluate(el=>{window.outcomeOwned=el.parentElement;});
+  const other=outcomeSummary(section,10);await other.evaluate(el=>{window.outcomeOther=el.parentElement;});
+  let outcomes=data.outcomes;
+  if(mode==="reordered duplicates")outcomes=[...outcomes.slice(21),...outcomes.slice(0,21)];
+  if(mode==="new duplicate")outcomes=[...outcomes,{...outcomes[20]}];
+  if(mode==="changed details")outcomes=outcomes.map((row,i)=>i===20?{...row,detail:"Fresh meaning, same title"}:row);
+  if(mode==="changed status")outcomes=outcomes.map((row,i)=>i===20?{...row,status:"unconfirmed"}:row);
+  if(mode==="changed source")outcomes=outcomes.map((row,i)=>i===20?{...row,source:"report"}:row);
+  if(mode==="removed")outcomes=outcomes.filter((row,i)=>i!==20);
+  late.resolve({...data,outcomes});await waitOutcomeRefresh(p);
+  assert.ok(await other.evaluate(el=>el.parentElement===window.outcomeOther));
+  if(mode==="identical duplicates"){
+    assert.equal(await rows.count(),2);assert.ok(await target.evaluate(el=>el.parentElement===window.outcomeOwned));
+    assert.ok((await outcomeGeometry(target)).focus&&(await outcomeGeometry(target)).open);
+    assert.equal(await rows.first().evaluate(el=>el.parentElement.open),false);
+  }else{
+    assert.equal(await p.evaluate(()=>window.outcomeOwned.isConnected),false);
+    const after=await outcomeGeometry(outer);
+    assert.ok(after.focus&&after.top>=0&&after.bottom<=after.height,JSON.stringify({before,after}));
+    if(mode==="removed")assert.equal(await rows.count(),0);
+    else assert.ok(await rows.evaluateAll(els=>els.every(el=>!el.parentElement.open&&el!==document.activeElement)));
+    if(mode==="changed details")assert.match(await rows.first().locator("..").textContent(),/Fresh meaning, same title/);
+    if(mode==="changed status")assert.match(await rows.first().textContent(),/unconfirmed/);
+    if(mode==="changed source")assert.match(await rows.first().textContent(),/report/);
+  }
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
+for(const width of [320,1180])test("Pass20 passive Outcomes exact tuple · same title different detail at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await passiveOutcomePage(t,width,board=>{board.outcomes[21]={...board.outcomes[21],title:outcomeTitle(20)};});
+  await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),rows=outcomeSummary(section,20),first=rows.first();
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  await ownOutcome(p,first);await first.evaluate(el=>{window.outcomeOwned=el.parentElement;});
+  const outcomes=[...data.outcomes.slice(21),...data.outcomes.slice(0,21)];
+  late.resolve({...data,outcomes});await waitOutcomeRefresh(p);
+  const current=rows.nth(1),after=await outcomeGeometry(current);
+  assert.ok(after.focus&&after.open&&after.top>=0&&after.bottom<=after.height,JSON.stringify(after));
+  assert.ok(await current.evaluate(el=>el.parentElement===window.outcomeOwned));
+  assert.match(await current.locator("..").textContent(),/Read-only educational outcome 20/);
+  assert.equal(await rows.first().evaluate(el=>el.parentElement.open),false);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
+for(const width of [320,1180])for(const mode of ["reorder wheel","reorder clipped","remove wheel","remove clipped"])test("Pass20 passive Outcomes scroll · "+mode+" at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await passiveOutcomePage(t,width);await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),target=outcomeSummary(section,20),outer=section.locator(":scope > summary");
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;await ownOutcome(p,target);
+  if(mode.endsWith("wheel")){
+    await p.mouse.move(width/2,170);await p.mouse.wheel(0,-10000);await p.waitForFunction(()=>scrollY===0);
+  }else await target.evaluate(el=>scrollBy({top:el.getBoundingClientRect().top-innerHeight+10,behavior:"instant"}));
+  const prior=await outcomeGeometry(target);
+  assert.ok(prior.focus&&(mode.endsWith("wheel")?prior.top>=340:prior.top<340&&prior.bottom>340),JSON.stringify(prior));
+  const outcomes=data.outcomes.filter((row,i)=>i!==20);
+  if(mode.startsWith("reorder"))outcomes.push(data.outcomes[20]);
+  late.resolve({...data,outcomes});await waitOutcomeRefresh(p);
+  const after=await outcomeGeometry(mode.startsWith("reorder")?target:outer);
+  assert.ok(after.focus,JSON.stringify({prior,after}));assert.equal(after.y,prior.y,JSON.stringify({prior,after}));
+  if(mode.startsWith("reorder"))assert.equal(after.open,true);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
+for(const width of [320,1180])for(const mode of ["failure","mixed","newer row"])test("Pass20 passive Outcomes current reader · "+mode+" at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    board.studies=mode==="mixed"?[{...board.studies[1],id:7,status:"inconclusive",title:"Archived lesson"}]:[];
+    board.actions=[];board.targets=[];board.grants=[];
+    board.outcomes=Array.from({length:40},(_,i)=>({title:outcomeTitle(i),status:"verified",source:"receipt",detail:"Read-only educational outcome "+i}));
+  });
+  await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),first=outcomeSummary(section,20),second=outcomeSummary(section,25);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;await ownOutcome(p,first);
+  if(mode==="newer row")await ownOutcome(p,second);
+  const target=mode==="newer row"?second:first;
+  await target.evaluate(el=>{window.currentOutcome=el.parentElement;});
+  const prior=await outcomeGeometry(target);
+  if(mode==="failure")late.resolve({status:503,error:"Synthetic educational read unavailable"});
+  else if(mode==="mixed")late.resolve({...data,studies:data.studies.map(s=>({...s,title:"Updated archived lesson"}))});
+  else late.resolve({...data,outcomes:[...data.outcomes.filter((row,i)=>i!==20).reverse(),{...data.outcomes[20],detail:"Changed earlier choice"}]});
+  await waitOutcomeRefresh(p);
+  if(mode==="failure")await section.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();
+  if(mode==="mixed")await section.getByText(/Updated archived lesson/).waitFor({state:"attached"});
+  const after=await outcomeGeometry(target);
+  assert.ok(after.focus&&after.open&&after.top>=0&&after.bottom<=after.height,JSON.stringify({prior,after}));
+  assert.ok(await target.evaluate(el=>el.parentElement===window.currentOutcome));
+  if(mode==="newer row")assert.equal(await first.evaluate(el=>el.parentElement.open),false);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
+
+
 test("Learning · viewer never fetches owner data or sees the controls",async t=>{
   const {p,open,reads,posts}=await portal(t,{width:320,role:"viewer"});
   await open("/#activity");await p.clock.fastForward(5100);

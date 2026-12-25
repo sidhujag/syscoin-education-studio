@@ -1,4 +1,4 @@
-import { $, node, button, elementPlacement, localTimestamp as stamp } from "./ui.js";
+import { $, node, button, elementPlacement, ownedReader, localTimestamp as stamp } from "./ui.js";
 import { dollars, operations } from "./learning.js";
 
 const names={...operations,private_patch:"Prepare a private patch",ordinary:"Historical hosted model calls",helper:"Historical hosted child calls",
@@ -292,13 +292,8 @@ export function memberInspection(api,member){
   const panel=$("member-inspection"),status=$("inspection-status");
   const body=$("inspection-report"),refresh=$("inspection-refresh"),pane=$("person-more");
   let generation=0,releaseFocus=null;
-  function fullyVisible(control){
-    const r=control.getBoundingClientRect(),box=pane.getBoundingClientRect();
-    const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
-    return r.height>0&&r.top>=Math.max(0,top)-1&&r.bottom<=Math.min(innerHeight,bottom)+1;
-  }
   function clear(){
-    releaseFocus?.();generation++;panel.open=false;status.textContent="";body.replaceChildren();refresh.disabled=false;
+    releaseFocus?.();releaseFocus=null;generation++;panel.open=false;status.textContent="";body.replaceChildren();refresh.disabled=false;
   }
   function reset(){clear();panel.hidden=true;}
   function show(id){
@@ -310,44 +305,24 @@ export function memberInspection(api,member){
     if(!actor||!panel.open||panel.hidden||refresh.disabled)return;
     const key=++generation;
     const current=()=>generation===key&&actor===member()&&panel.open&&!panel.hidden;
-    const restore=document.activeElement===refresh,wasVisible=restore&&fullyVisible(refresh);
+    const reader=ownedReader(refresh,{port:pane,current});
     status.textContent="Checking…";
-    // Disable duplicate reads without discarding the keyboard's return
-    // point. A deliberate move elsewhere takes precedence over recovery.
-    if(restore){status.tabIndex=-1;status.focus({preventScroll:true});}
-    let owned=restore&&document.activeElement===status;
-    const abandon=()=>{
-      owned=false;status.removeEventListener("blur",abandon);
-      if(releaseFocus===abandon)releaseFocus=null;
-    };
-    if(owned){releaseFocus=abandon;status.addEventListener("blur",abandon,{once:true});}
-    refresh.disabled=true;body.replaceChildren();
-    const parkedScroll=wasVisible?pane.scrollTop:0;
-    let reveal=false;
-    // Read the return point before changing the result. If the reader moved
-    // the pane so the owned status or Refresh is clipped, keep that position
-    // rather than scrolling back merely because keyboard focus is restored.
-    const ownsVisiblePosition=()=>owned&&wasVisible&&document.activeElement===status&&
-      (Math.abs(pane.scrollTop-parkedScroll)<1||fullyVisible(status)&&fullyVisible(refresh));
+    // The exact member read owns only its disabled keyboard launcher.
+    const begin=()=>{refresh.disabled=true;body.replaceChildren();};
+    if(reader){releaseFocus=reader.close;reader.park(status,begin);}else begin();
     try{
       const data=await api("member-inspection",null,"&member="+encodeURIComponent(actor));
       if(!current())return;
       if(data.member!==actor)throw Error();
-      reveal=ownsVisiblePosition();
+      reader?.beforeApply();
       body.replaceChildren(...report(data));
       status.textContent="As of "+stamp(data.as_of);
     }catch{
-      if(current()){reveal=ownsVisiblePosition();status.textContent="Couldn’t verify this profile. Refresh to retry.";}
+      if(current()){reader?.beforeApply();status.textContent="Couldn’t verify this profile. Refresh to retry.";}
     }finally{
-      const returnFocus=owned&&document.activeElement===status;
-      abandon();
-      if(current()){
-        refresh.disabled=false;
-        if(returnFocus){
-          refresh.focus({preventScroll:true});
-          if(reveal&&!fullyVisible(refresh))refresh.scrollIntoView({block:"nearest",behavior:"instant"});
-        }
-      }
+      if(releaseFocus===reader?.close)releaseFocus=null;
+      if(current()){refresh.disabled=false;reader?.handoff(refresh);}
+      reader?.close();
     }
   }
   panel.ontoggle=()=>panel.open?read():clear();

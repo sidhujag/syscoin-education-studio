@@ -330,7 +330,9 @@ class Fleet:
                 if result[name] != "idle":
                     continue
                 if reply!="idle":
-                    result[name]="waiting" if reply in ("unknown","reserved") else "completed"
+                    # Only a positive mail receipt completes this idle turn.
+                    result[name]=("completed" if reply=="accepted" else
+                                  "waiting" if reply in ("unknown","reserved") else "held")
                     continue
                 answer = None
                 if mail or mail_tools:

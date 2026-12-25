@@ -237,6 +237,7 @@ def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
     identity,actor=db.execute("SELECT identity,actor FROM person").fetchone()
     agent=SimpleNamespace(identity=identity,actor=actor,path=None)
     items=[]
+    size=2  # Compact JSON array brackets and one comma between items.
     for row in _select(db,agent,source,recent=64):
         if row["ticket"]==record["ticket"] or row["scope"]!=scope(record):
             continue
@@ -252,13 +253,16 @@ def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
             output_status(item,row["role"],row["start"],row["end"])
         elif row["role"]=="context":
             item["speech"]="context_sent"
-        if len(encode([item,*items]).encode())>budget:
+        item=encode(item)
+        cost=len(item.encode())+int(bool(items))
+        if size+cost>budget:
             if not items:
                 continue
             break
-        items.insert(0,item)
+        size+=cost
+        items.append(item)
     if items:
-        return prefix+encode(items)
+        return prefix+"["+",".join(reversed(items))+"]"
     return ""
 
 

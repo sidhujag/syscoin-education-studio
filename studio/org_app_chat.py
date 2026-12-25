@@ -37,10 +37,11 @@ def _install(db):
         app TEXT NOT NULL, revision TEXT NOT NULL, source TEXT NOT NULL, checksum TEXT NOT NULL,
         mode TEXT NOT NULL, updated INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0)""")
     db.execute("CREATE INDEX IF NOT EXISTS org_app_thread ON org_app_cards(thread,root,event)")
-    # Only ordinary app cards have a nonempty app; interactive chat sources
-    # can contain a long message body and never participate in publication recovery.
+    # Ordinary result IDs are at most 80 characters. Form references start
+    # with a version or caption proof; index only their short prefix, then
+    # check the complete source below. Interactive chat sources have no app.
     db.execute("""CREATE INDEX IF NOT EXISTS org_app_publication
-        ON org_app_cards(actor,source,thread,root,event DESC) WHERE app!=''""")
+        ON org_app_cards(actor,substr(source,1,80),thread,root,event DESC) WHERE app!=''""")
     db.execute("CREATE INDEX IF NOT EXISTS org_app_updates ON org_app_cards(app,seq)")
     db.execute("CREATE INDEX IF NOT EXISTS org_app_poll ON org_app_cards(seq)")
     db.execute("CREATE INDEX IF NOT EXISTS org_app_refresh ON org_app_cards(thread,seq)")
@@ -254,9 +255,9 @@ class _View:
         view, audience, _, checksum = self.preview(data)
         if self.agent:
             return view
-        row = next(_rows(self.db, """c.actor=? AND c.app!='' AND c.app=? AND c.revision=? AND c.source=?
-            AND c.thread=? AND c.root=?""", (self.actor, data["app"], data["revision"], data["source"],
-                                            audience.thread, audience.root), "ORDER BY c.event DESC LIMIT 1"), None)
+        row = next(_rows(self.db, """c.actor=? AND c.app!='' AND c.app=? AND c.revision=?
+            AND substr(c.source,1,80)=substr(?,1,80) AND c.source=? AND c.thread=? AND c.root=?""",
+            (self.actor, data["app"], data["revision"], data["source"], data["source"], audience.thread, audience.root), "ORDER BY c.event DESC LIMIT 1"), None)
         last = None
         if row and (not view.get("form") or row["checksum"] == checksum) and self.visible(audience, row):
             last = row["event"]

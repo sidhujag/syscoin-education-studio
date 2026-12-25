@@ -19,6 +19,7 @@ from .agent_store import identifier
 
 _OK = {"idle", "paused", "busy", "ready", "completed", "waiting"}
 _ATTENTION = {"help", "held", "failed", "unknown", "interrupted", "queued", "check slot"}
+_RETRY_DEPLOYMENT = 3  # Internal to an already-running realtime scheduler.
 
 
 class _Parser(argparse.ArgumentParser):
@@ -200,7 +201,7 @@ def configuration(argv):
     return args, slots, plan, host
 
 
-def main(argv=None, *, online=None, mail_policy=None):
+def main(argv=None, *, online=None, mail_policy=None, retry_deployment=False):
     try:
         args, slots, plan, host = configuration(argv)
         args.mail_policy = mail_policy
@@ -214,10 +215,13 @@ def main(argv=None, *, online=None, mail_policy=None):
 
     states, agents = [], {}
     result = {}
+    deployment_boundary=False
     try:
         # Keep driver and provider diagnostics out of the command's output.
         with open(os.devnull, "w") as quiet, redirect_stderr(quiet), redirect_stdout(quiet):
+            deployment_boundary=True
             with agent_cloud.deployment() as fleet:
+                deployment_boundary=False
                 if plan:
                     from . import agent_arrival
                     for slot in slots:
@@ -259,9 +263,11 @@ def main(argv=None, *, online=None, mail_policy=None):
                     result["onboarding"] = [
                         agent_onboarding.advance(fleet, slot, plan, agent=agents[slot]) if slot in agents else
                         "check onboarding" if slot in plan.slots else "off" for slot in slots]
-    except Exception:
+                deployment_boundary=True  # Only connection open or close can request a retry.
+            deployment_boundary=False
+    except Exception as error:
         print(json.dumps({"error": "deployment unavailable", "states": states}))
-        return 2
+        return _RETRY_DEPLOYMENT if retry_deployment and deployment_boundary and not isinstance(error,ValueError) else 2
     print(json.dumps(dict(states=states, **result)))
     needs_help = plan and any(state not in agent_onboarding.OK for state in result["onboarding"])
     return int(any(state not in _OK for state in states) or bool(needs_help)

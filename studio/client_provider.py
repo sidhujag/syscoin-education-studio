@@ -226,9 +226,10 @@ class Provider:
                       if recording else nullcontext(body))
             try:
                 with incoming as wire:
-                    if accounts:
-                        from .agent_model_pool import connect
-                        connect(connection)
+                    # Explicitly finish the connection before handing over POST
+                    # bytes, even for an ordinary single-account grant.
+                    from .agent_model_pool import connect
+                    connect(connection)
                     try:
                         connection.request("POST", "/v1/responses", body=wire, headers=headers)
                         with connection.getresponse() as reply:

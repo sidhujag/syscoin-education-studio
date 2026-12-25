@@ -129,7 +129,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
           expected.push("before");assert.match(url.searchParams.get("before"),/^[\w-]{34}$/);
         }
       }
-      if(op==="worklog")for(const key of ["member","item","before","linked_before","outputs_before","thread","events"]){
+      if(op==="worklog")for(const key of ["member","item","before","linked_before","outputs_before","thread","events","search"]){
         if(url.searchParams.has(key))expected.push(key);
       }
       if(op==="knowledge")for(const key of ["search","kind","before","item"]){
@@ -12052,6 +12052,58 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const mode of [
     if(mode==="failure")assert.ok(same,"existing status focus was not kept during error");
     if(mode==="refocus then wheel")assert.ok(Math.abs(after.y-chosen)<2,JSON.stringify({chosen,after}));
   }finally{late.resolve(result(2));restart.resolve(result(1,"34:34:0"));}
+});
+
+for(const width of [320,1180])for(const mode of ["wheel return failure","raw return failure","wheel return success","raw return success","wheel return final","stationary failure","stationary success","clipped origin","key","touch","changed restart motion","newer focus","refocus","slow stationary"])test("Public questions reader context · "+width+" "+mode,async t=>{
+ const {p,inventory,posts,handlers,reads}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});
+ const q=id=>({case_id:id,provider:"x",account_id:"42",status:"unanswered",url:"https://x.com/i/web/status/"+id});
+ const total=mode==="wheel return final"?2:3,changed=mode==="changed restart motion";
+ const result=(page,version="33:33:0")=>({questions:[q(page===1?33:17)],question_pages:{x:total},question_versions:{x:version}});
+ const retained=Array.from({length:9},(_,i)=>({id:900+i,provider:"x",account_id:"42",state:"sent",digest:"retained-"+i,text:"Prior reviewed post "+i,author:"eng",reviewer:"coordinator",samples:[]}));
+ inventory.public={accounts:[projectAccount({state:"ready"})],posts:retained,...result(1)};
+ const late=Promise.withResolvers(),started=Promise.withResolvers(),restart=Promise.withResolvers(),restartStarted=Promise.withResolvers();
+ t.after(()=>{late.resolve(result(2));restart.resolve(result(1));});handlers.public=data=>{
+   if(changed&&data.page===1){assert.deepEqual(data,{action:"questions",provider:"x",page:1});restartStarted.resolve();return restart.promise;}
+   assert.deepEqual(data,{action:"questions",provider:"x",page:2});started.resolve();return late.promise;
+ };
+ await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+ const receipts=p.locator("#project-receipts"),older=receipts.getByRole("button",{name:"Older questions",exact:true}),position=receipts.locator("[data-question-position]"),notice=p.locator("#project-result");
+ await older.evaluate(el=>{el.scrollIntoView({block:"end",behavior:"instant"});if(el.getBoundingClientRect().bottom>innerHeight)scrollBy({top:1,behavior:"instant"});el.focus({preventScroll:true});});
+ if(mode==="clipped origin")await older.evaluate(el=>scrollBy({top:Math.ceil(el.getBoundingClientRect().bottom-8),behavior:"instant"}));
+ const geo=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect(),o=document.querySelector('[data-question-direction="older"]'),b=o?.getBoundingClientRect(),pos=document.querySelector("[data-question-position]"),pr=pos.getBoundingClientRect();return {active:a.dataset.questionDirection||a.textContent?.trim().slice(0,40),y:scrollY,max:document.documentElement.scrollHeight-innerHeight,top:r.top,bottom:r.bottom,full:r.top>=-.5&&r.bottom<=innerHeight+.5,older:b&&{top:b.top,bottom:b.bottom},position:{top:pr.top,bottom:pr.bottom}};});
+ const before=await geo(),oldPosts=posts.length,oldReads=reads.filter(op=>op==="resources").length;assert.ok(mode==="clipped origin"?!before.full:before.full,JSON.stringify(before));
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await position.evaluate(el=>el===document.activeElement));const parked=await geo();if(mode==="slow stationary"){await p.clock.fastForward(2100);await position.getByText("Still loading questions…",{exact:true}).waitFor();}
+ if(changed){late.resolve(result(2,"34:34:0"));await restartStarted.promise;assert.ok(await position.evaluate(el=>el===document.activeElement));}
+ const settle=()=>p.evaluate(async()=>{let old=scrollY,n=0;for(let i=0;i<120&&n<5;i++){await new Promise(requestAnimationFrame);n=scrollY===old?n+1:0;old=scrollY;}return n===5;});
+ if(mode.startsWith("wheel")||mode.startsWith("raw")||changed){
+   if(mode.startsWith("wheel")||changed){await p.mouse.move(8,160);await p.mouse.wheel(0,-180);}else await p.evaluate(()=>scrollBy({top:-180,behavior:"instant"}));
+   await p.waitForFunction(y=>scrollY<y,parked.y);assert.ok(await settle());const moved=await geo();
+   if(mode.startsWith("wheel")||changed)await p.mouse.wheel(0,parked.y-moved.y+(parked.y===parked.max?3:0));else await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),parked.y);
+   await p.waitForFunction(y=>scrollY>y,moved.y);assert.ok(await settle());assert.ok(Math.abs((await geo()).y-parked.y)<=1);
+ }
+ if(mode==="key"){await p.keyboard.press("PageUp");await p.waitForFunction(y=>scrollY<y,parked.y);assert.ok(await settle());}
+ if(mode==="touch"){
+   const cdp=await p.context().newCDPSession(p);if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
+   const dispatch=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:12,y}]});
+   await dispatch("touchStart",80);for(const y of [105,135,165,195,225]){await dispatch("touchMove",y);await p.waitForTimeout(60);}await dispatch("touchEnd");await cdp.detach();await p.waitForFunction(y=>scrollY<y,parked.y);assert.ok(await settle());
+ }
+ let newer;
+ if(mode==="newer focus"||mode==="refocus"){newer=p.locator("#project-accounts > summary");await newer.focus();assert.ok(await newer.evaluate(el=>el===document.activeElement));if(mode==="refocus"){await position.focus();assert.ok(await position.evaluate(el=>el===document.activeElement));}}
+ const chosen=await geo();await p.evaluate(()=>{window.pubReveals=[];const old=Element.prototype.scrollIntoView,by=window.scrollBy;Element.prototype.scrollIntoView=function(...args){if(this.closest("#project-accounts"))pubReveals.push("into:"+this.textContent?.trim());return old.apply(this,args);};window.scrollBy=function(...args){pubReveals.push("by");return by.apply(this,args);};});
+ const failed=mode.includes("failure")||["clipped origin","key","touch","refocus","newer focus","slow stationary"].includes(mode);
+ if(changed)restart.resolve(result(1,"34:34:0"));else late.resolve(failed?{status:503,error:"Synthetic public page unavailable"}:result(2));
+ if(failed)await notice.getByText(/Could not load that page/).waitFor();else await receipts.getByText("Questions · "+(changed?1:2)+" of "+total,{exact:true}).waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#project-receipts button").disabled);
+ const after=await geo(),reveals=await p.evaluate(()=>pubReveals);
+ console.log("PUBLIC_QUESTION_READER",JSON.stringify({width,mode,before,parked,chosen,after,reveals}));
+ if(mode==="newer focus")assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ else if(mode==="refocus"||changed||mode==="wheel return final")assert.ok(await position.evaluate(el=>el===document.activeElement));
+ else assert.ok(await older.evaluate(el=>el===document.activeElement));
+ if(mode.startsWith("wheel")||mode.startsWith("raw")||["clipped origin","key","touch","changed restart motion"].includes(mode)){
+   assert.ok(reveals.every(r=>r==="by"),JSON.stringify(reveals));assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
+ }else if(mode.includes("stationary"))assert.ok(after.full,JSON.stringify(after));
+ assert.deepEqual(posts.slice(oldPosts),(changed?[2,1]:[2]).map(page=>({op:"public",body:{action:"questions",provider:"x",page}})));
+ assert.equal(reads.filter(op=>op==="resources").length,oldReads);
 });
 
 function memberChoices(member,revision=0,voice="",recall=6){
@@ -28924,4 +28976,238 @@ for(const mode of ["wheel away","wheel return","clipped origin","first blur"])te
   if(mode==="first blur")assert.ok(!await pages.evaluate(el=>el===document.activeElement));else assert.ok(await pages.evaluate(el=>el===document.activeElement));
   if(mode!=="first blur")assert.equal(await position(),Math.min(chosen,await chat.evaluate(el=>el.scrollHeight-el.clientHeight)));
   assert.deepEqual(await p.evaluate(()=>historyReveals),[]);assert.ok(await p.isVisible(".thumb img[src]"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["link","stale","retry","pages","member","directory"])test("Work task search · "+mode+" exact current list at "+width,async t=>{
+  const {p,handlers,card,reads,posts,kept}=await taskChat(t,width);
+  const next={...card,key:"peer:32",title:"Compare withdrawal receipt appendix"};
+  card.title="Verify signed withdrawal receipt";
+  const base=handlers.worklog,pages=[],pending=Promise.withResolvers(),started=Promise.withResolvers();let failed=false;
+  t.after(()=>pending.resolve({items:[],member:"eng",search:"old query",before:"",names:{},now}));
+  handlers.worklog=(member,cursor,job,q)=>{
+    if(q.has("item"))return base(member,cursor,job,q);
+    const search=q.get("search")||"",data=base(member,"",job,q);
+    pages.push([data.member,search,cursor||""]);
+    if(search==="old query"){started.resolve();return pending.promise;}
+    if(search==="withdrawal receipt"&&mode==="retry"&&!failed){failed=true;return {status:503,error:"Synthetic unavailable"};}
+    if(search==="withdrawal receipt")return {...data,search,items:cursor?[next]:[card],before:mode==="pages"&&!cursor?"bound:older":""};
+    if(search)return {...data,search,items:[],before:""};
+    return {...data,items:[{...card,key:"peer:101",title:"Unrelated newest assignment"}],before:"older"};
+  };
+  let scope=p.locator("#side-work");
+  if(mode==="directory"){
+    p.once("dialog",d=>d.accept());await p.click("#close");
+    await p.click('[data-view="activity"]');await p.click("#task-directory > summary");scope=p.locator("#directory-work");
+  }else await p.click('[data-message="83"] .link-to-task');
+  const field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"}),old=scope.locator(".task-card[data-key='peer:101']");
+  await old.waitFor();await field.waitFor();
+  const initial=pages.length,identity=await field.elementHandle();
+  if(mode==="stale"){
+    await field.fill("old query");await field.press("Enter");await started.promise;
+  }
+  await field.fill("withdrawal receipt");
+  if(width===320&&mode==="link")await scope.getByRole("button",{name:"Search",exact:true}).click();
+  else await field.press("Enter");
+  if(mode==="retry"){
+    await scope.getByRole("button",{name:"Retry",exact:true}).waitFor();
+    assert.equal(await field.inputValue(),"withdrawal receipt");assert.ok(await identity.evaluate(el=>el.isConnected));
+    await scope.getByRole("button",{name:"Retry",exact:true}).click();
+  }
+  const target=scope.locator(".task-card[data-key='peer:31']");await target.waitFor();
+  assert.equal(await old.count(),0);assert.equal(await field.inputValue(),"withdrawal receipt");
+  assert.ok(await identity.evaluate(el=>el.isConnected));
+  if(mode==="stale"){
+    pending.resolve({items:[{...card,key:"peer:90",title:"Stale match"}],member:"eng",search:"old query",before:"",names:{},now});
+    await p.waitForTimeout(100);assert.equal(await scope.locator(".task-card[data-key='peer:90']").count(),0);
+  }
+  if(mode==="pages"){
+    await scope.getByRole("button",{name:"Earlier tasks",exact:true}).click();await scope.locator(".task-card[data-key='peer:32']").waitFor();
+    await scope.getByRole("button",{name:"Newer",exact:true}).click();await target.waitFor();
+    assert.deepEqual(pages.slice(initial).map(row=>row.slice(1)),[["withdrawal receipt",""],["withdrawal receipt","bound:older"],["withdrawal receipt",""]]);
+    await field.fill("");await field.press("Enter");await old.waitFor();assert.equal(pages.at(-1)[2],"");
+    await field.fill("no matches");await field.press("Enter");await scope.getByText(/No matching tasks/).waitFor();
+  }
+  if(mode==="member"){
+    await scope.getByRole("button",{name:"Everyone",exact:true}).click();await target.waitFor();
+    assert.equal(pages.at(-1)[0],"");assert.equal(pages.at(-1)[1],"withdrawal receipt");assert.equal(pages.at(-1)[2],"");
+  }
+  if(mode==="link"){
+    assert.equal(pages.length,initial+1,"A known title needs one list read, not older-page browsing.");
+    assert.deepEqual(posts,[]);
+    handlers["task-link"]=body=>({...body,linked:true});
+    if(width===320)await target.tap();
+    else{await field.focus();await field.press("ArrowDown");assert.ok(await target.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");}
+    await scope.locator(".task-title").waitFor();
+    assert.equal(posts.length,1);assert.equal(posts[0].op,"task-link");
+    assert.equal(posts[0].body.key,"peer:31");assert.equal(posts[0].body.stamp,"stable");assert.equal(posts[0].body.event,83);
+  }else if(mode==="directory"){
+    await field.focus();await field.press("ArrowDown");assert.ok(await target.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");await scope.locator(".task-title").waitFor();
+    await scope.getByRole("button",{name:/‹ Tasks/}).click();await target.waitFor();assert.equal(await field.inputValue(),"withdrawal receipt");
+  }else assert.deepEqual(posts,[]);
+  if(mode!=="directory")await kept();
+});
+
+for(const width of [320,1180])test("Work task search · pending input and passive reader preserve exact draft at "+width,async t=>{
+  const {p,handlers,card,posts}=await taskChat(t,width),base=handlers.worklog;
+  p.once("dialog",d=>d.accept());await p.click("#close");await p.click('[data-view="activity"]');await p.click("#task-directory > summary");
+  const scope=p.locator("#directory-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});
+  await scope.locator(".task-card").waitFor();const input=await field.elementHandle(),held=Promise.withResolvers(),started=Promise.withResolvers();let wait=true,queries=[];
+  t.after(()=>held.resolve({...base("","",null,new URLSearchParams()),search:"signed receipt"}));
+  handlers.worklog=(member,cursor,job,q)=>{
+    const data=base(member,cursor,job,q);if(q.has("item"))return data;
+    const search=q.get("search")||"";queries.push(search);
+    if(wait){started.resolve();return held.promise;}
+    return {...data,search,items:[{...card,title:"Current refreshed receipt"}]};
+  };
+  await field.fill("signed receipt");await field.press("Enter");await started.promise;
+  await field.fill("new search draft");await field.evaluate(el=>el.setSelectionRange(4,9));
+  held.resolve({...base("","",null,new URLSearchParams()),search:"signed receipt"});
+  await scope.locator(".task-card").waitFor();
+  const unchanged=async()=>assert.deepEqual(await input.evaluate(el=>({attached:el.isConnected,focus:el===document.activeElement,value:el.value,range:[el.selectionStart,el.selectionEnd]})),
+    {attached:true,focus:true,value:"new search draft",range:[4,9]});
+  await unchanged();wait=false;
+  await p.clock.fastForward(15000);await scope.getByText("Current refreshed receipt",{exact:true}).waitFor();
+  await unchanged();assert.deepEqual(queries,["signed receipt","signed receipt"]);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,240],[568,300]])test("Work task search · compact enlarged exact ID at "+width+"x"+height,async t=>{
+  const {p,handlers,card,kept,posts}=await taskChat(t,width===568?390:width),base=handlers.worklog;
+  handlers.worklog=(member,cursor,job,q)=>{
+    const data=base(member,cursor,job,q);return q.has("search")?{...data,search:q.get("search"),items:[card]}:data;
+  };
+  await p.setViewportSize({width,height});await p.click('[data-message="83"] .link-to-task');
+  const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});
+  await scope.locator(".task-card").waitFor();await scope.evaluate(el=>{
+    for(const [node,size] of [...el.querySelectorAll(".task-search,.task-search *")].map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]))node.style.setProperty("font-size",size*2+"px","important");
+  });
+  await field.fill("peer:31");
+  assert.ok(await scope.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  const search=scope.getByRole("button",{name:"Search",exact:true});
+  await search.focus();await p.keyboard.press("Enter");
+  await scope.locator(".task-card[data-key='peer:31']").waitFor();
+  assert.equal(await field.inputValue(),"peer:31");assert.deepEqual(posts,[]);await kept();
+});
+
+for(const width of [320,1180])test("Work task search · wheel reader preserves focused draft at "+width,async t=>{
+ const {p,handlers,card,kept,posts}=await taskChat(t,width),base=handlers.worklog;
+ let changed=false;handlers.worklog=(member,cursor,job,q)=>{
+   const data=base(member,cursor,job,q);if(q.has("item"))return data;
+   return {...data,items:Array.from({length:16},(_,i)=>({...card,key:"peer:"+(100+i),title:i===0&&changed?"New title in first row":"Review assignment "+i}))};
+ };
+ await p.setViewportSize({width,height:340});await p.click("#open-work");
+ const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});await scope.locator(".task-card").first().waitFor();
+ await field.fill("unsent query");await field.focus();await field.evaluate(el=>el.setSelectionRange(2,6));
+ const start=await scope.evaluate(el=>el.scrollTop),b=await scope.boundingBox();
+ await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,500);await p.waitForFunction(y=>document.querySelector("#side-work").scrollTop>y,start);await p.waitForTimeout(180);
+ const chosen=await scope.evaluate(el=>({scroll:el.scrollTop,focus:document.activeElement.matches(".task-search input")}));
+ changed=true;await p.clock.fastForward(15000);await scope.getByText("New title in first row",{exact:true}).waitFor();
+ const after=await scope.evaluate(el=>({scroll:el.scrollTop,focus:document.activeElement.matches(".task-search input")}));
+ console.log("WORK_SEARCH_SCROLL_PROBE",JSON.stringify({width,chosen,after}));assert.deepEqual(after,chosen);assert.equal(await field.inputValue(),"unsent query");assert.deepEqual(posts,[]);await kept();
+});
+
+for(const width of [320,1180])for(const mode of ["duplicate","historical only","read history"])test("Work task search · exact enabled keyboard choice "+mode+" at "+width,async t=>{
+  const {p,handlers,card,posts,kept}=await taskChat(t,width),base=handlers.worklog;
+  const first={...card,key:"peer:30",historical:true},second={...card,key:"peer:32"};
+  handlers.worklog=(member,cursor,job,q)=>{
+    const data=base(member,cursor,job,q);
+    if(q.has("item"))return {...data,card:q.get("item")===first.key?first:q.get("item")===second.key?second:card};
+    if(q.has("search"))return {...data,search:q.get("search"),items:mode==="historical only"?[first]:[first,card,second],before:""};
+    return data;
+  };
+  handlers["task-link"]=body=>({...body,linked:true});
+  if(mode==="read history")await p.click("#open-work");
+  else await p.click('[data-message="83"] .link-to-task');
+  const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});
+  await scope.locator(".task-card").first().waitFor();await field.fill("wallet");await field.press("Enter");
+  const historical=scope.locator('.task-card[data-key="peer:30"]'),current=scope.locator('.task-card[data-key="peer:31"]'),other=scope.locator('.task-card[data-key="peer:32"]');
+  await historical.waitFor();
+  if(mode!=="read history")assert.ok(await historical.isDisabled());else assert.ok(await historical.isEnabled());
+  await field.focus();await field.press("ArrowDown");
+  console.log("TASK_SEARCH_KEYBOARD",JSON.stringify({width,mode,focused:await scope.evaluate(el=>document.activeElement.dataset.key||document.activeElement.tagName),labels:await scope.locator(".task-card").allInnerTexts()}));
+  assert.match(await historical.innerText(),/peer:30/);
+  if(mode==="historical only"){
+    assert.ok(await field.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+  }else if(mode==="read history"){
+    assert.ok(await historical.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");
+    await scope.getByText(/Previous coordination/).waitFor();assert.deepEqual(posts,[]);
+  }else{
+    assert.ok(await current.evaluate(el=>el===document.activeElement));
+    assert.match(await current.innerText(),/peer:31/);assert.match(await other.innerText(),/peer:32/);
+    assert.equal(await scope.getByRole("button",{name:/peer:31/}).count(),1);assert.equal(await scope.getByRole("button",{name:/peer:32/}).count(),1);
+    await p.keyboard.press("Tab");assert.ok(await other.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");await scope.locator(".task-title").waitFor();
+    assert.equal(posts.length,1);assert.equal(posts[0].op,"task-link");
+    assert.equal(posts[0].body.key,second.key);assert.equal(posts[0].body.stamp,second.stamp);assert.equal(posts[0].body.event,83);
+  }
+  await kept();
+});
+
+for(const [width,height] of [[320,340],[568,300]])test("Work task search · long exact keys remain distinct enlarged at "+width+"x"+height,async t=>{
+  const {p,handlers,card,posts,kept}=await taskChat(t,width===568?390:width),base=handlers.worklog;
+  const ids=["peer:1234567890123456781","peer:1234567890123456782"],rows=ids.map(key=>({...card,key,title:"Verify current curriculum reference and source receipt"}));
+  handlers.worklog=(member,cursor,job,q)=>{
+    const data=base(member,cursor,job,q);
+    if(q.has("item"))return {...data,card:rows.find(r=>r.key===q.get("item"))||card};
+    return q.has("search")?{...data,search:q.get("search"),items:rows,before:""}:data;
+  };
+  handlers["task-link"]=body=>({...body,linked:true});
+  await p.setViewportSize({width,height});await p.click('[data-message="83"] .link-to-task');
+  const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});await scope.locator(".task-card").first().waitFor();
+  await field.fill("curriculum");await field.press("Enter");
+  const first=scope.locator('[data-key="'+ids[0]+'"]'),second=scope.locator('[data-key="'+ids[1]+'"]');await second.waitFor();
+  await scope.evaluate(el=>{for(const [node,size] of [...el.querySelectorAll(".task-card,.task-card *")].map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]))node.style.setProperty("font-size",size*2+"px","important");});
+  assert.ok(await scope.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.equal(await scope.getByRole("button",{name:new RegExp(ids[0])}).count(),1);assert.equal(await scope.getByRole("button",{name:new RegExp(ids[1])}).count(),1);
+  await field.focus();await field.press("ArrowDown");assert.ok(await first.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Tab");assert.ok(await second.evaluate(el=>el===document.activeElement));
+  const suffix=()=>second.evaluate(el=>{const label=el.querySelector(".task-byline span").firstChild,range=document.createRange();range.setStart(label,label.length-2);range.setEnd(label,label.length);
+    const r=range.getBoundingClientRect(),b=el.closest("#side-work").getBoundingClientRect(),top=Math.max(0,b.top),bottom=Math.min(innerHeight,b.bottom);
+    return {hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),top:r.top,bottom:r.bottom,clipTop:top,clipBottom:bottom};});
+  let glyph=await suffix();
+  if(!glyph.hit||glyph.top<glyph.clipTop||glyph.bottom>glyph.clipBottom){const b=await scope.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,glyph.top<glyph.clipTop?Math.floor(glyph.top-glyph.clipTop)-5:Math.ceil(glyph.bottom-glyph.clipBottom)+5);await p.waitForTimeout(200);glyph=await suffix();}
+  assert.ok(glyph.hit&&glyph.top>=glyph.clipTop&&glyph.bottom<=glyph.clipBottom,JSON.stringify(glyph));
+  await p.keyboard.press("Enter");await scope.locator(".task-title").waitFor();assert.equal(posts.length,1);assert.equal(posts[0].body.key,ids[1]);assert.equal(posts[0].body.stamp,card.stamp);await kept();
+});
+
+for(const width of [320,1180])for(const mode of ["direct","channel","changed channel","quote","mention","attachment","decision"])test("Inbox navigation · exact draft guard "+mode+" at "+width,async t=>{
+  const {p,start,handlers,posts,rail,aster,channel}=await chatDesk(t,width);
+  const group=mode==="changed channel"||mode==="mention",toChannel=mode==="channel",decision=mode==="decision";
+  const thread=toChannel?"group:7":decision?"decision:10":"dm:eng",source=group?channel:aster;
+  const blocked=["quote","mention","attachment","decision"].includes(mode);
+  handlers.inbox=()=>({unread:1,latest:[{thread,id:99,kind:toChannel?"mention":decision?"decision":"dm",sender:"eng",title:toChannel?"Wallet beta":decision?"Review the evidence":"",count:1}]});
+  handlers.seen=body=>body;
+  if(mode==="attachment"){
+    handlers.snapshot().members[0].independent=true;
+    const read=handlers.messages;handlers.messages=member=>({...read(member),media_previews:member==="coordinator"});
+  }
+  await start();await p.click(source);await p.waitForSelector("#messages article");
+  if(mode==="quote")await p.locator("#messages article .reply-action").first().click();
+  if(mode==="attachment"){await pasteMedia(p,false);await p.waitForSelector(".thumb img[src]");}
+  const draft=mode==="mention"?"@Sam review the current evidence":"Keep this exact unfinished draft.";
+  await p.fill("#draft",draft);await p.locator("#draft").evaluate(el=>el.setSelectionRange(5,16));
+  await rail();await p.click("#rail-inbox");
+  const row=p.locator('#inbox-items [data-thread="'+thread+'"]');
+  if(width===320)await row.tap();else{await row.focus();await p.keyboard.press("Enter");}
+  if(blocked){
+    assert.match(await p.textContent("#inbox-hint"),/Finish the current conversation/);
+    assert.equal(await p.textContent("#person"),group?"Wallet beta":"Aster");
+    await p.click("#inbox-close");
+    if(width===320&&await p.isVisible("#rail-close"))await p.click("#rail-close");
+    assert.equal(await p.inputValue("#draft"),draft);
+    if(mode==="quote")assert.ok(await p.isVisible("#quote"));
+    if(mode==="attachment")assert.ok(await p.isVisible("#attachments"));
+  }else{
+    await p.waitForSelector("#messages:has-text('"+(toChannel?"Test on Android":"Hello from eng")+"')");
+    assert.ok(await p.isHidden("#chat-inbox"));assert.equal(await p.inputValue("#draft"),"");
+    if(mode==="changed channel"){const g=handlers.conversation("group:7").group;g.revision++;g.members.push("coordinator");}
+    // Return by the ordinary rail. The parked draft belongs to the original
+    // exact thread, not the just-opened recipient or a replacement audience.
+    await rail();await p.click(source);await p.waitForSelector("#messages:has-text('"+(group?"Test on Android":"Hello from coordinator")+"')");
+    assert.deepEqual(await p.locator("#draft").evaluate(el=>({value:el.value,range:[el.selectionStart,el.selectionEnd]})),{value:draft,range:[5,16]});
+    if(mode==="changed channel"){
+      await p.waitForSelector("#audience:visible");assert.ok(await p.isDisabled("#post"));assert.match(await p.textContent("#receipt"),/Membership changed/);
+    }
+  }
+  assert.deepEqual(posts,[]);
 });

@@ -188,14 +188,13 @@ class EmptyArchives(TestCase):
             self.assertEqual((current["last"],current["count"],current["archived"]),(event,1,True))
 
     def test_empty_archive_cleanup_never_claims_an_unrelated_poll_or_reminder(self):
-        from studio import org_agenda
         self.f.update("UPDATE org_control SET started_at=?", self.f.now)
         self.empty()
         title="How many people have a connected inbox?"
         actor="community-spanish"
         with self.db(True) as db:
-            org_agenda.apply(db,store.member(db,actor),self.f.now,
-                dict(action="new",id=0,title=title,minutes=90,repeat_minutes=0))
+            db.execute("""INSERT INTO org_agenda(member_id,title,due_at,repeat_minutes)
+                VALUES(?,?,?,0)""",(actor,title,self.f.now+5400))
         self.f.now+=13
         active=self.rooms.room(title="Check",body=title)
         self.f.stop()

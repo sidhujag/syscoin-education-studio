@@ -25508,3 +25508,41 @@ test("Shared download · coarse paired tile controls stay hittable at 320",async
  assert.equal(count(),1);assert.ok(posts.every(r=>r.op==="media"));
  assert.ok(await p.locator("#side-shared").evaluate(el=>el.scrollWidth<=el.clientWidth));
 });
+async function duplicateMentionFixture(t,width,height,surface){
+ const scope=await channelFixture(t,width),{p,enter,state}=scope;
+ const ids=["human-"+"a".repeat(31)+"1","human-"+"a".repeat(31)+"2"],name="Cristina Alexandra Fernández de la Vega";
+ state.group.people=ids.map(id=>({id,name}));
+ await enter();
+ if(surface==="discussion"){await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");}
+ await p.setViewportSize({width,height});
+ const input=p.locator(surface==="discussion"?"#discussion-draft":"#draft"),menu=p.locator(surface==="discussion"?"#discussion-mentions":"#mentions");
+ await input.fill("@Cristina");await menu.waitFor();await pauseAfterSetup(p);
+ return {...scope,ids,name,input,menu,options:menu.getByRole("option")};
+}
+async function mentionGeometry(menu){return menu.evaluate(el=>{
+ const m=el.getBoundingClientRect(),input=document.querySelector('[aria-controls="'+el.id+'"]');
+ return {menu:{top:m.top,bottom:m.bottom,left:m.left,right:m.right,client:el.clientHeight,scroll:el.scrollTop,scrollHeight:el.scrollHeight,width:el.clientWidth,scrollWidth:el.scrollWidth,x:el.scrollLeft},inputFocus:input===document.activeElement,selection:input?.selectionStart,value:input?.value,rows:[...el.querySelectorAll('[role="option"]')].map(b=>{const r=b.getBoundingClientRect(),range=document.createRange(),n=b.lastChild;range.setStart(n,n.length-3);range.setEnd(n,n.length);const g=range.getBoundingClientRect(),first=document.createRange();first.setStart(n,0);first.setEnd(n,3);const a=first.getBoundingClientRect();return {first:{top:a.top,bottom:a.bottom,left:a.left,right:a.right,hit:b.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2))},text:b.textContent,selected:b.getAttribute("aria-selected"),top:r.top,bottom:r.bottom,height:r.height,width:b.clientWidth,scrollWidth:b.scrollWidth,glyph:{top:g.top,bottom:g.bottom,left:g.left,right:g.right},hit:b.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))};})};
+});}
+for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340]])for(const surface of ["channel","discussion"])test("Pass23 same-name mention exact keyboard ID readable "+surface+" "+width+"x"+height,async t=>{
+ const {p,input,menu,options,ids,name,posts,reads}=await duplicateMentionFixture(t,width,height,surface);const count=reads.length;
+ assert.equal(await options.count(),2);
+ await menu.evaluate(el=>{for(const b of el.querySelectorAll("button"))b.style.setProperty("font-size",parseFloat(getComputedStyle(b).fontSize)*2+"px","important");});
+ const readable=(g,i,first=false)=>{const r=g.rows[i],m=g.menu,a=first?r.first:{...r.glyph,hit:r.hit};return a.hit&&a.top>=Math.max(0,m.top)&&a.bottom<=Math.min(height,m.bottom)&&a.left>=Math.max(0,m.left)&&a.right<=Math.min(width,m.right);};
+ let problems=[];
+ for(let i=0;i<2;i++){
+   if(i)await input.press("ArrowDown");else await input.press("ArrowDown").then(()=>input.press("ArrowUp"));
+   let g=await mentionGeometry(menu);const initial=g;assert.equal(g.rows[i].selected,"true");
+   for(let j=0;j<8&&!readable(g,i);j++){await input.press("PageDown");g=await mentionGeometry(menu);}
+   console.log("PASS23 MENTION ID",JSON.stringify({width,height,surface,i,initial,g,readable:readable(g,i)}));
+   assert.equal(g.rows[i].selected,"true");assert.ok(g.inputFocus);assert.equal(g.value,"@Cristina");if(!readable(g,i)||g.menu.scrollWidth>g.menu.width||g.rows[i].scrollWidth>g.rows[i].width)problems.push(i);
+   const current=await input.getAttribute("aria-activedescendant");assert.equal(current,await options.nth(i).getAttribute("id"));assert.ok(g.rows[i].text.endsWith(ids[i]));
+   for(let j=0;j<8&&!readable(g,i,true);j++){await input.press("PageUp");g=await mentionGeometry(menu);}
+   assert.ok(readable(g,i,true),"PageUp must reveal the highlighted name without another selection");
+   for(let j=0;j<8&&!readable(g,i);j++){await input.press("PageDown");g=await mentionGeometry(menu);}
+   assert.ok(readable(g,i)&&g.inputFocus&&g.value==="@Cristina"&&g.selection===9);assert.equal(await input.getAttribute("aria-activedescendant"),current);
+ }
+ assert.deepEqual(posts,[]);assert.deepEqual(problems,[],"Both current exact recipient ID suffixes must be readable with keyboard before choosing in the same draft");
+ await input.press("Enter");await menu.waitFor({state:"hidden"});assert.equal(await input.inputValue(),"@"+name+" ");
+ assert.ok(await input.evaluate(e=>document.activeElement===e));assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+ await input.fill("Keep this @Cristina");await menu.waitFor();const before=await input.inputValue();await input.press("ArrowDown");await input.press("Escape");await menu.waitFor({state:"hidden"});assert.equal(await input.inputValue(),before);assert.deepEqual(posts,[]);
+});

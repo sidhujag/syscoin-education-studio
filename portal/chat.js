@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue, graphemePrefix, showProgress, rememberPosition } from "./ui.js";
+import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue, graphemePrefix, showProgress, rememberPosition, pageListOption } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
 // This belongs to the appointment, including independent workers whose
@@ -301,6 +301,10 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
     if(e.key==="Escape"){e.stopPropagation();e.preventDefault();dismiss();return true;}
     if(["ArrowDown","ArrowUp"].includes(e.key)){
       e.preventDefault();highlight(choice+(e.key==="ArrowDown"?1:-1));return true;
+    }
+    if(!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&["PageDown","PageUp"].includes(e.key)&&
+       menu.children[choice]?.getBoundingClientRect().height>menu.clientHeight){
+      e.preventDefault();pageListOption(menu,menu.children[choice],e.key==="PageDown"?1:-1);return true;
     }
     if(!e.shiftKey&&(e.key==="Enter"||e.key==="Tab"&&!e.ctrlKey&&!e.altKey&&!e.metaKey)){
       e.preventDefault();menu.children[choice].click();return true;

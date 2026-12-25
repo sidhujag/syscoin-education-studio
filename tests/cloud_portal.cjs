@@ -8005,8 +8005,173 @@ test("Storyboard keeps a completed review after the owner navigates away",async 
   const finish=await request;
   await p.click("[data-view=team]");await p.waitForSelector("#team");
   finish();await p.getByText("Clear hold").waitFor({state:"attached"});
-  await p.click("[data-view=activity]");await p.getByText(/On hold · original/).waitFor();
+  await p.click("[data-view=activity]");await p.getByText("On hold · Declared rights: Original",{exact:true}).waitFor();
   assert.equal(posts.length,1);
+});
+
+for(const [width,height,scale,compact] of [
+  [320,760,1,false],[1180,760,1,false],
+  [320,340,1,true],[568,320,1,true],[320,340,2,true],
+  [320,220,2,true],[568,320,2,true],[1180,340,2,true]
+])test(compact?"Pass38 passive storyboard caption selector is legible at "+width+"x"+height+" text="+scale:
+  "Pass30 passive storyboard transcript distinguishes recorded claims and original captions at "+width,async t=>{
+  const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+  user.briefing=true;
+  await p.setViewportSize({width,height});
+  const frames=[
+    {scene:"studio",caption:"An unclassified illustration",source:1},
+    {scene:"workshop",caption:"Read the educational example",stage:"educational",source:2},
+    {scene:"outdoors",caption:"An example for a test network",stage:"testnet"},
+    {scene:"conversation",caption:"A declared release example",stage:"released",source:2}
+  ];
+  const es=["Ilustración sin clasificar","Lee el ejemplo <i>educativo</i>","Un ejemplo de prueba","Un ejemplo declarado"];
+  const sources=[{title:"Reference notes",url:"https://example.invalid/reference"},{title:"Reading sample",url:"https://example.invalid/reading"}];
+  const cards=[
+    {id:3,title:"Caption reading",story:{language:"en",rights:"original",frames,subtitles:{es,"pt-BR":["A","B","C","D"]}},
+      languages:["en","es","pt-BR"],issues:["Frame 1 needs a claim stage.","Frame 3 needs a matching source number."]},
+    {id:4,title:"Unspecified reading",story:{frames:frames.slice(0,2),subtitles:{es:es.slice(0,2)}},
+      languages:["und","es"],issues:["The creator must identify the rights to this work.","Identify the caption language."]},
+    {id:5,title:"Unknown rights reading",story:{language:"en",rights:"unknown",frames:frames.slice(0,2)},
+      languages:["en"],issues:["The creator must identify the rights to this work."]},
+    {id:6,title:"Owner reviewed reading",story:{language:"en",rights:"licensed",license_source:1,frames:[
+      {...frames[0],stage:"educational"},frames[1]]},languages:["en"],review:"owner",issues:[]},
+    {id:7,title:"Manager reviewed reading",story:{language:"en",rights:"original",frames:[
+      {...frames[0],stage:"educational"},{...frames[1],stage:"proposed"}]},languages:["en"],review:"manager",issues:[]},
+    {id:8,title:"Held reading",story:{language:"en",rights:"original",frames:frames.slice(0,2)},
+      languages:["en"],review:"held",issues:["Frame 1 needs a claim stage."]}
+  ].map(c=>{
+    const media={project_id:c.id,work_id:10+c.id,author:"eng",pin:String(c.id).repeat(64),review_id:c.review?1:0,
+      languages:c.languages,issues:c.issues,review:c.review||"pending"};
+    const item={id:c.id,category:"Project",lead_id:"eng",title:c.title,status:"active",updated_at:now,media_revision:[media.pin,media.review_id]};
+    return {item,detail:{...item,manager_id:"coordinator",work:{id:media.work_id,version:1,title:"Public reading",body:"Read the captions.",kind:"storyboard",
+      media,story:c.story,sources}}};
+  });
+  handlers.briefing=(_a,_b,_c,params)=>params.get("item")?cards.find(c=>"project:"+c.item.id===params.get("item")).detail:
+    {items:cards.map(c=>c.item),threads:[],retired:[]};
+  await open("/#activity");
+  const found=[];
+  for(const {item,detail} of cards){
+    const article=p.locator("#initiatives .initiative").filter({has:p.getByText(item.title,{exact:true})});
+    await article.locator("summary").first().click();
+    const panel=article.locator(".storyboard");await panel.waitFor();
+    const labels=await panel.locator(":scope > small.needed").innerText();
+    const metadata=await panel.locator("ol li small").allTextContents();
+    const language=panel.getByLabel("Caption language"),choices=await language.locator("option").allTextContents();
+    if(scale!==1)await panel.evaluate((el,scale)=>{
+      const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+      nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+    },scale);
+    const fit=await language.evaluate(el=>{
+      const probe=el.cloneNode(true);
+      probe.style.cssText="position:absolute;width:max-content;max-width:none;visibility:hidden;pointer-events:none;";
+      probe.style.setProperty("font-size",getComputedStyle(el).fontSize,"important");
+      el.after(probe);
+      const actual=el.getBoundingClientRect().width,intrinsic=probe.getBoundingClientRect().width,font=getComputedStyle(el).fontSize;
+      probe.remove();return {actual,intrinsic,font};
+    });
+    assert.ok(fit.actual>=fit.intrinsic-1,JSON.stringify({width,height,scale,choices,fit}));
+    assert.equal(fit.font,14*scale+"px");
+    const languageOptions=await language.evaluate(el=>Array.from(el.options,option=>({
+      value:option.value,label:option.label,name:option.getAttribute("aria-label"),group:option.parentElement.label
+    })));
+    assert.deepEqual(languageOptions,detail.work.media.languages.map((tag,index)=>({
+      value:tag,label:tag==="und"?"Unspecified":tag.toUpperCase(),name:choices[index],group:index===0?"Original caption":"Translated captions"
+    })));
+    const kind=panel.locator(".caption-language small");
+    assert.equal(await language.inputValue(),detail.work.media.languages[0]);
+    assert.equal(await kind.textContent(),"Original caption");
+    assert.equal(await language.getAttribute("aria-describedby"),await kind.getAttribute("id"));
+    const assertLegible=async(expectedTag,expectedKind)=>{
+      assert.equal(await language.inputValue(),expectedTag);
+      assert.equal(await kind.textContent(),expectedKind);
+      const geometry=await language.evaluate(el=>{
+        const label=document.getElementById(el.getAttribute("aria-describedby")),box=el.getBoundingClientRect();
+        const probe=el.cloneNode(true);
+        probe.style.cssText="position:absolute;width:max-content;max-width:none;visibility:hidden;pointer-events:none;";
+        probe.style.setProperty("font-size",getComputedStyle(el).fontSize,"important");
+        el.after(probe);
+        const intrinsic=probe.getBoundingClientRect().width;probe.remove();
+        const range=document.createRange();range.selectNodeContents(label);
+        const lines=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+        const visible=r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;
+        const hit=(target,r)=>target.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));
+        // A native field can leave a padding/border sliver offscreen after
+        // the local transcript changes height. Require the complete padded
+        // reading region (including the native arrow), intrinsic width and hit,
+        // rather than an arbitrary border-pixel tolerance.
+        const style=getComputedStyle(el),px=name=>parseFloat(style[name]);
+        const readable={left:box.left,right:box.right,
+          top:box.top+px("borderTopWidth")+px("paddingTop"),
+          bottom:box.bottom-px("borderBottomWidth")-px("paddingBottom")};
+        return {label:el.selectedOptions[0].label,actual:box.width,intrinsic,
+          focus:document.activeElement===el&&el.matches(":focus-visible"),field:visible(readable)&&hit(el,readable),readable,
+          kind:lines.length>0&&lines.every(r=>visible(r)&&hit(label,r)),
+          kindRect:label.getBoundingClientRect().toJSON(),box:box.toJSON(),viewport:innerHeight,
+          rootOverflow:document.documentElement.scrollWidth-innerWidth};
+      });
+      assert.equal(geometry.label,expectedTag==="und"?"Unspecified":expectedTag.toUpperCase());
+      assert.ok(geometry.actual>=geometry.intrinsic-1&&geometry.focus&&geometry.field&&geometry.kind&&geometry.rootOverflow===0,
+        JSON.stringify({width,height,scale,expectedTag,expectedKind,geometry}));
+      if(process.env.STUDIO_TEST_SHOTS&&scale===2&&expectedTag==="pt-BR"){
+        await p.screenshot({path:require("node:path").join(process.env.STUDIO_TEST_SHOTS,"caption-"+width+"x"+height+"-text2.png")});
+      }
+    };
+    if(compact&&detail.work.story.subtitles){
+      // Genuine Tab from an inert citation, then native typeahead. Some
+      // platforms handle the arrow menu outside the headless browser.
+      await panel.locator("a").last().focus();await p.keyboard.press("Tab");
+      await assertLegible(detail.work.media.languages[0],"Original caption");
+      const chooseTag=async tag=>{
+        await p.waitForTimeout(1100); // native typeahead's previous prefix must expire
+        await p.keyboard.type(tag==="und"?"unspecified":tag);
+      };
+      for(const tag of detail.work.media.languages.slice(1)){
+        await chooseTag(tag);await assertLegible(tag,"Translated caption");
+        assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.subtitles[tag]);
+        assert.deepEqual(await panel.locator("ol li small").allTextContents(),metadata);
+      }
+      await chooseTag(detail.work.media.languages[0]);await assertLegible(detail.work.media.languages[0],"Original caption");
+    }
+    assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.frames.map(f=>f.caption));
+    if(detail.work.story.subtitles?.es){
+      await language.selectOption("es");
+      assert.deepEqual(await panel.locator("ol li p").allTextContents(),detail.work.story.subtitles.es);
+      assert.deepEqual(await panel.locator("ol li small").allTextContents(),metadata);
+      assert.equal(await panel.locator("ol i").count(),0);
+    }
+    assert.equal(await panel.locator("img,video,canvas").count(),0);
+    assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    found.push({labels,metadata,choices});
+  }
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("storyboard"));
+  assert.deepEqual(found,[
+    {labels:"Awaiting review · Declared rights: Original",metadata:[
+      "Scene: Studio · Claim stage not specified · Source [1]",
+      "Scene: Workshop · Declared claim stage: Educational · Source [2]",
+      "Scene: Outdoors · Declared claim stage: Testnet",
+      "Scene: Conversation · Declared claim stage: Released · Source [2]"],
+      choices:["EN · Original","ES · Translation","PT-BR · Translation"]},
+    {labels:"Awaiting review · Rights not declared",metadata:[
+      "Scene: Studio · Claim stage not specified · Source [1]",
+      "Scene: Workshop · Declared claim stage: Educational · Source [2]"],
+      choices:["Original · Unspecified","ES · Translation"]},
+    {labels:"Awaiting review · Declared rights: Unknown",metadata:[
+      "Scene: Studio · Claim stage not specified · Source [1]",
+      "Scene: Workshop · Declared claim stage: Educational · Source [2]"],
+      choices:["EN · Original"]},
+    {labels:"Owner reviewed · Declared rights: Licensed",metadata:[
+      "Scene: Studio · Declared claim stage: Educational · Source [1]",
+      "Scene: Workshop · Declared claim stage: Educational · Source [2]"],
+      choices:["EN · Original"]},
+    {labels:"Manager reviewed · Declared rights: Original",metadata:[
+      "Scene: Studio · Declared claim stage: Educational · Source [1]",
+      "Scene: Workshop · Declared claim stage: Proposed · Source [2]"],
+      choices:["EN · Original"]},
+    {labels:"On hold · Declared rights: Original",metadata:[
+      "Scene: Studio · Claim stage not specified · Source [1]",
+      "Scene: Workshop · Declared claim stage: Educational · Source [2]"],
+      choices:["EN · Original"]}
+  ]);
 });
 
 for(const width of [320,1180])test("Storyboard captions, review, revising and stale approvals at "+width,async t=>{
@@ -8180,7 +8345,7 @@ for(const width of [320,1180])test("Storyboard hold clearance and reassigned cor
   let question;
   p.once("dialog",d=>{question=d.message();return d.accept();});
   await p.getByText("Hold for correction").click();
-  await p.getByText(/On hold · original/).waitFor();
+  await p.getByText("On hold · Declared rights: Original",{exact:true}).waitFor();
   assert.match(question,/Work #9 in every project/);
   assert.equal(await p.getByText("Review rights and claims").count(),0);
   p.once("dialog",d=>d.dismiss());
@@ -8188,7 +8353,7 @@ for(const width of [320,1180])test("Storyboard hold clearance and reassigned cor
   assert.equal(posts.length,1);
   p.once("dialog",d=>{question=d.message();return d.accept();});
   await p.getByText("Clear hold").click();
-  await p.getByText(/Awaiting review · original/).waitFor();
+  await p.getByText("Awaiting review · Declared rights: Original",{exact:true}).waitFor();
   assert.match(question,/Each project will need a new review/);
   await p.getByText("Review rights and claims").waitFor();
   await p.getByText("Ask for revision").click();
@@ -24217,6 +24382,72 @@ for(const [width,height,scale] of [
    assert.ok(await card.evaluate(el=>el===document.activeElement),"Passive label reading preserves the focused card");
  }
  assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});
+
+for(const width of [320,1180])test("Team hierarchy · exact current assigned task opens directly and returns to the same control at "+width,async t=>{
+ const {p,open,posts,handlers}=await chatDesk(t,width);
+ await open();const member=p.locator('#branches [data-member="eng"]');await member.waitFor();
+ assert.equal(await p.locator("#team-hierarchy").getAttribute("aria-pressed"),"true");
+ const branch=member.locator("xpath=ancestor::div[contains(@class,'report-branch')][1]");
+ const initial=await branch.evaluate(el=>({height:el.getBoundingClientRect().height,text:el.innerText}));
+ if(process.env.STUDIO_TEST_GEOMETRY)console.log("HIERARCHY_DIRECT",JSON.stringify({width,initial}));
+ if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:require("node:path").join(process.env.STUDIO_TEST_SHOTS,"team-direct-task-"+width+".png")});
+ const task=p.getByRole("button",{name:"Assigned to Sam · Check the wallet upgrade",exact:true});
+ assert.equal(await task.count(),1,"The visible assignment has no direct action in the default hierarchy");
+ await task.focus();await task.press("Enter");
+ await p.waitForSelector("#side-work .task-title:has-text('Check the wallet upgrade')");
+ assert.equal(await p.textContent("#person"),"Sam");
+ assert.ok(await p.locator("#detail").evaluate(el=>el.scrollWidth<=el.clientWidth));
+ await p.click("#close");await task.waitFor();assert.ok(await task.evaluate(e=>e===document.activeElement));
+ assert.equal(await p.locator("#team-hierarchy").getAttribute("aria-pressed"),"true");
+ await p.click("#team-people");await task.waitFor();assert.equal(await task.count(),1);
+ await task.press("Enter");await p.waitForSelector("#side-work .task-title:has-text('Check the wallet upgrade')");
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team hierarchy · direct task return follows the current member when assignment changes at "+width,async t=>{
+ const {p,open,posts,handlers}=await chatDesk(t,width);
+ await open();const task=p.getByRole("button",{name:"Assigned to Sam · Check the wallet upgrade",exact:true});
+ await task.waitFor();await task.focus();await task.press("Enter");
+ await p.waitForSelector("#side-work .task-title:has-text('Check the wallet upgrade')");
+ const member=handlers.snapshot().members.find(m=>m.id==="eng");member.assignment={...member.assignment,key:"peer:new",title:"Read the newly assigned task"};
+ await p.clock.fastForward(5200);
+ await p.waitForFunction(()=>document.querySelector('#branches [data-task-key="peer:new"]'));
+ await p.click("#close");
+ assert.ok(await p.locator('#branches [data-member="eng"]').evaluate(e=>e===document.activeElement));
+ assert.equal(await task.count(),0);
+ assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Team hierarchy · passive viewer reads assignment without owner task controls at "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width});
+ const member=handlers.snapshot().members.find(m=>m.id==="eng");member.assignment={key:"peer:31",title:"Review exact compatibility",at:now-120,active:true};
+ await open();await p.locator('#branches [data-member="eng"] .person-task').waitFor();
+ assert.match(await p.locator('#branches [data-member="eng"] .person-task').innerText(),/Review exact compatibility/);
+ assert.equal(await p.locator("#branches .task-jump").count(),0);
+ assert.ok(!reads.includes("worklog"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team hierarchy · direct long assignment remains readable at enlarged text "+width,async t=>{
+ const {p,open,posts,handlers}=await chatDesk(t,width);
+ const member=handlers.snapshot().members.find(m=>m.id==="eng");
+ member.assignment.title="Review independent internationalization compatibility — 研究方法の検証";
+ await p.setViewportSize({width,height:568});await open();
+ const task=p.getByRole("button",{name:"Assigned to Sam · "+member.assignment.title,exact:true});await task.waitFor();
+ const row=task.locator("xpath=..");await row.evaluate(el=>{
+   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+   nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));
+ });
+ await task.scrollIntoViewIfNeeded();await task.focus();
+ const info=await task.evaluate(el=>{
+   const r=el.getBoundingClientRect(),pane=el.closest(".directory-contact");
+   return {width:r.width,height:r.height,coarse:matchMedia("(any-pointer:coarse)").matches,
+     overflow:[el,pane,...el.querySelectorAll("span")].some(x=>x.scrollWidth>x.clientWidth+1),
+     root:document.documentElement.scrollWidth,viewport:innerWidth,
+     hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),focus:document.activeElement===el};
+ });
+ assert.ok(!info.overflow&&info.root===info.viewport&&info.hit&&info.focus,JSON.stringify(info));
+ if(info.coarse)assert.ok(info.height>=44&&info.width>=44,JSON.stringify(info));
+ assert.match(await task.innerText(),/研究方法の検証/);assert.deepEqual(posts,[]);
 });
 
 async function passiveKnowledgeFilters(t,width,height,scale){

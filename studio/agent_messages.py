@@ -735,5 +735,14 @@ def consume_observations(agent,ids,*,retain=True):
         args=(*scope,agent_store.encode(ids))
         if db.execute("SELECT count(*) FROM arrival_observations WHERE "+where,args).fetchone()[0]!=len(ids):
             raise ValueError("Choose observations from this placement.")
+        if not retain:
+            from . import agent_memory,agent_observation_turn as attention
+            roots=[]
+            for event,payload in db.execute("SELECT event,payload FROM arrival_observations WHERE "+where,args):
+                if payload:
+                    original=json.loads(payload)
+                    source="studio_callbacks" if original.get("coordination",{}).get("type")=="card.response" else "studio_chat"
+                    roots.append(attention.qualify(source,event,scope,original))
+            agent_memory.forget_observations(db,roots)
         db.execute("UPDATE arrival_observations SET pending=0"+("" if retain else ",payload=NULL")+" WHERE "+where,args)
         return dict(pending=_pending(db,scope),retained=retain)

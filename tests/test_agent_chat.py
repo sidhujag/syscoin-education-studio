@@ -577,6 +577,41 @@ class Scenarios:
         self.assertNotIn(first,{e["id"] for e in self.cam.events(after=0)["events"]})
         self.assertNotIn(second,{e["id"] for e in self.cam.events(after=0)["events"]})
 
+    def test_current_channel_reads_do_not_load_unrelated_closed_archive(self):
+        from studio import org_chat_cleanup
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        view=self.ada.chat.get(room)
+        for i in range(8):
+            self.ada.chat.post(view,f"Please check item {i}.",operation=f"archive-scope-{i}",
+                               mentions=[self.ids["Bob"]])
+        # Capture actual signed replies before unrelated deletion history.
+        expected=self.bob.chat.get(room)
+        expected_list=self.bob.chat.list()
+        expected_replay=self.bob.events(after=0,limit=20)
+        old=self.ada.chat.create("Former empty channel",operation="archive-scope-old")["group_id"]
+        with self.team.db() as db:
+            org_chat_cleanup._trash(db,self.team.now,"history",[old],[],{})
+            start=db.execute("SELECT max(id) FROM org_chat_groups").fetchone()[0]
+            count=12000
+            db.executemany("INSERT INTO org_chat_groups VALUES(?,'Old archive','owner',?,2)",
+                ((start+i+1,self.team.now-100) for i in range(count)))
+            db.executemany("INSERT INTO org_closed_chats VALUES(?,'history')",
+                ((start+i+1,) for i in range(count)))
+            # Even an inconsistent remaining membership cannot resurrect a
+            # deleted room. The exact closed check must win over that edge.
+            db.execute("INSERT INTO org_chat_members VALUES(?,?,0,0)",(old,self.ids["Bob"]))
+        with patch.object(org_chat_cleanup,"rooms",side_effect=AssertionError("Unbounded archive read")):
+            self.assertEqual(self.bob.chat.get(room),expected)
+            self.assertEqual(self.bob.chat.list(),expected_list)
+            self.assertEqual(self.bob.events(after=0,limit=20),expected_replay)
+            with self.assertRaises((ValueError,PermissionError)):
+                self.bob.chat.get(old)
+        with self.team.db() as db:
+            self.assertTrue(org_chat_cleanup.closed(db,old))
+            self.assertFalse(org_chat_cleanup.closed(db,room))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_closed_chats").fetchone()[0],count+1)
+
     def test_explicit_attention_is_private_to_exact_recipient_stay_and_retry_safe(self):
         room=self.create()
         self.join(room,self.ada,self.bob)
@@ -756,6 +791,15 @@ class Scenarios:
                         placed=org_agent_history._placement(db,self.team.now,row["actor"])
                         self.assertTrue(cards.signed_visible(db,self.team.now,row["actor"],destination["thread"],[row["event"]],placed))
                         fresh.append(single)
+                if actor=="owner":
+                    from studio import org_apps
+                    from studio.agent_store import digest
+                    hub=org_apps.Hub().read()
+                    view=cards._View(db,self.team.now,hub,actor)
+                    latest=next((row["seq"] for row in cards._rows(db,"1",(),"ORDER BY c.seq DESC")
+                                 if view.card(row)),0)
+                    self.assertEqual(cards.stamp(db,self.team.now,hub,actor,None),
+                                     digest([hub.policy(db,self.team.now,actor),latest]))
                 self.assertEqual(page["items"],fresh[:12])
                 return page
         owner=read("owner")

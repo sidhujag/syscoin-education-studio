@@ -1,6 +1,7 @@
 """Offline selective sharing and lost provider acknowledgments, with a real Studio store."""
 from concurrent.futures import ThreadPoolExecutor
 from importlib.util import find_spec
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -571,3 +572,96 @@ class Connector(TestCase):
             self.a.share("memory", self.a.remember("For a different audience"))
         self.assertFalse(self.a.connect(self.host))
         self.assertFalse(self.b.search("audience"))
+
+
+class OfflineWithdrawal(TestCase):
+    """The other store can disappear while the independent personal worker stays open."""
+    def journey(self, *, postgres):
+        root=Path(self.enterContext(TemporaryDirectory()))
+        path=root/"team"
+        seeded_roster.init(path,NOW)
+        if postgres:
+            from studio.agent_postgres import Postgres
+            from studio.pg_store import Pool
+            from studio.pg_workspace import Workspace
+            from tests.pg_fixture import pg_pool
+            personal=self.enterContext(pg_pool())
+            remote=self.enterContext(pg_pool())
+            key=os.urandom(32)
+            with remote.connection() as db:
+                shared_schema=db.execute("SELECT current_schema()").fetchone()[0]
+            with personal.connection() as db:
+                local_schema=db.execute("SELECT current_schema()").fetchone()[0]
+            with patch("studio.pg_workspace._initial_image",return_value=path.read_bytes()):
+                workspace=Workspace(remote,None)
+            a=Agent.create(Postgres(personal,"author",key),"Author")
+            b=Agent.create(Postgres(personal,"reader",key),"Reader")
+            def reopen(agent,slot):
+                pool=Pool(personal.fixture_dsn,schema=local_schema)
+                self.addCleanup(pool.close)
+                return Agent(Postgres(pool,slot,key))
+            offline=remote.close
+            def reconnect():
+                pool=Pool(remote.fixture_dsn,schema=shared_schema)
+                self.addCleanup(pool.close)
+                return Workspace(pool,None)
+        else:
+            workspace=path
+            a=Agent.create(root/"author","Author")
+            b=Agent.create(root/"reader","Reader")
+            def reopen(agent,slot):
+                return Agent(agent.path)
+            def offline():
+                path.rename(root/"offline")
+            def reconnect():
+                (root/"offline").rename(path)
+                return path
+        def host(space):
+            return Studio(space,"auxpow",clock=lambda:NOW)
+        def reader(space):
+            return Studio(space,"engineering",clock=lambda:NOW)
+        source,target=host(workspace),reader(workspace)
+        source.authorize(a,kinds=["memory"],expires=NOW+3600)
+        target.authorize(b,kinds=["read"],expires=NOW+3600)
+        a.connect(source)
+        b.connect(target)
+        shared=a.share("memory",a.remember("Shared release clue"))
+        self.assertEqual(a.sync(),[dict(operation=shared,state="shared")])
+        queued=a.share("memory",a.remember("Queued release clue"))
+        self.assertEqual(len(b.search("release clue")),1)
+        offline()
+        for op in (shared,queued):
+            self.assertFalse(a.withdraw(op))
+        cold=reopen(a,"author")
+        self.assertEqual({r["operation"]:r["state"] for r in cold.inspect()["selected"]},
+                         {shared:"withdrawing",queued:"withdrawing"})
+        goal=cold.goal("Check local work",text="Local work continues.")
+        self.assertEqual(cold.run(goal=goal)["state"],"completed")
+        workspace=reconnect()
+        source,target=host(workspace),reader(workspace)
+        with patch.object(source,"send",side_effect=AssertionError("Do not reshare")):
+            self.assertEqual(cold.connect(source),[dict(operation=shared,state="withdrawn"),
+                                                  dict(operation=queued,state="withdrawn")])
+            self.assertFalse(cold.sync())
+            self.assertTrue(cold.withdraw(shared))
+            self.assertTrue(cold.withdraw(queued))
+        b=reopen(b,"reader")
+        b.connect(target)
+        self.assertFalse(b.search("release clue"))
+        with org_store.database(workspace) as db:
+            receipts={r[0]:(r[1],r[2]) for r in db.execute("SELECT operation,state,material FROM org_portable_operations")}
+            self.assertEqual(receipts,{shared:("withdrawn",""),queued:("withdrawn","")})
+        self.assertEqual({r["text"] for r in cold.inspect()["memories"]},
+                         {"Shared release clue","Queued release clue"})
+        denied=cold.share("memory",cold.remember("New release clue"))
+        source.revoke(cold)
+        with self.assertRaises(Unavailable):
+            cold.withdraw(denied)
+        self.assertEqual({r["operation"]:r["state"] for r in cold.inspect()["selected"]}[denied],"withdrawing")
+
+    def test_missing_workspace_file_leaves_local_withdrawal_pending(self):
+        self.journey(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_closed_workspace_pool_leaves_local_withdrawal_pending(self):
+        self.journey(postgres=True)

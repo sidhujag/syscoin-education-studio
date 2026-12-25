@@ -61,8 +61,9 @@ Select one listed action and target. Set the expiry, daily limit, maximum per op
 | Action | Required operator setup | Scope and additional checks |
 | --- | --- | --- |
 | Draft pull request | A registered hosted repository matching its full configured commit pin, an approved draft policy and the installation adapter | The selected repository only. Studio itself is excluded. The worker binds assignment, policy, grant revision and tested change before submission. No merge or deployment permission follows. |
-| Testnet RPC rollout | An enabled, unexpired [operator plan](operations.md) for a primary and standby | The ordered pair, registrations, chain and group revision are bound. Enrolled servers need recent healthy reports. A busy or unresolved pair is unavailable. The controller checks live health, cost and rollback conditions independently. |
 | Read, write or compute | A [registered service connection](service-connections.md) | One permission covers the listed category on that connection version. Each call must fit the per-action limit and remaining allowance. |
+
+Historical [RPC rollout records](operations.md) can still be inspected and unresolved costs reconciled. Studio does not offer new rollout grants or launch centrally hosted operations.
 
 ### Historical email contacts
 

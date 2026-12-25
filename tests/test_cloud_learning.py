@@ -254,10 +254,12 @@ class Integrations(Fixture):
             self.assertNotIn(text,json.dumps(board))
 
     def test_old_rpc_manifest_cannot_admit_new_central_rollout_and_prior_grant_can_be_revoked(self):
-        from studio import org_operations
         os.environ["STUDIO_RPC_ROLLOUTS"]=json.dumps(dict(enabled=True,plans=[asdict(PLAN)]))
         with self.write() as db:
-            target,=org_operations.targets(db,NOW)
+            # Explicit historical approval. No retired rollout menu is needed to seed it.
+            target=dict(action="rpc_rollout",
+                        target="testnet-rpc-a+testnet-rpc-b@3:032542c49e39f44974151933e5d758f267bb27e4d55ceb88640d06763a20365f",
+                        minimum_micros=PLAN.max_cost_micros,label="Prior rollout")
             old=org_grants.manage(db,NOW,payload(operation="rpc_rollout",target=target["target"],
                 max_micros=PLAN.max_cost_micros,limit_micros=PLAN.max_cost_micros),[target])
         board=self.read()

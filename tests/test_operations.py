@@ -50,3 +50,11 @@ class HistoricalOperations(TestCase):
             store.retire(db,f.now,store.member(db,"visual"),"Changed team",False)
         self.assertFalse(self.notice())
         self.assertEqual(f.read()[2],(70,0,1))
+
+
+class PostgresHistoricalOperations(HistoricalOperations):
+    def setUp(self):
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        super().setUp()
+        self.f.use_workspace(pool)

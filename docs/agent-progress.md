@@ -70,10 +70,6 @@ public read and a failed parser retry. At `9576b47` the independent replays pass
 69, 47, 122 and 101 cases. The separate optional model decision path still needed
 corrections for fresh examples, clarification and receipt recovery.
 
-The [team trial](team-pilot.md) finished across a coordinator restart and seven
-assignments. The first parser failed. The alternate passed independent checks.
-The bound was 54/96 calls per day. At 32 calls, registration stayed inconclusive.
-The signed synthetic follow-up retired both recommendations on withdrawal.
 The standalone wheel worked in a clean environment without Studio. Three of six
 requests to a real local Qwen model selected and ran a newly generated parser.
 
@@ -81,8 +77,6 @@ The [forced worker restart](agent-postgres.md) used a real local Qwen decision
 with Studio offline and encrypted PostgreSQL on loopback. The next worker
 completed the parser and returned one answer after reconnecting. The draft
 correction adapter and optional first decision are integrated at `9e08c74`.
-The team pilot now requires current acceptance before launch. A paused agent,
-an unanswered confirmation and an early final reply all held the assignment.
 
 ## Integrated rehearsal
 

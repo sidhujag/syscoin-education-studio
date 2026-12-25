@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import json
 
 from studio import org_lab, org_roster as roster, org_work as work
-from studio import org_personality, org_agenda, org_direction, org_chat
+from studio import org_agenda, org_direction, org_chat
 from studio.org_direction import CHARTER, PURPOSE
 from studio.org_store import DAY, settings
 from studio.org_brain import _object, _choice, _contacts
@@ -57,7 +57,7 @@ def _perspective_schema():
 def schema(manager, reads):
     from studio import org_affect
     text = {"type":"string"}
-    spec = _object(title=text, report=text, focus=org_affect.focus_schema(), outlook=org_personality.schema(),
+    spec = _object(title=text, report=text, focus=org_affect.focus_schema(), outlook=text,
         memory=_perspective_schema(),
         signal=_choice("progress","waiting","blocked","owner"), revisit_minutes=org_agenda.schema(),
         messages={"type":"array","items":_object(to=text, subject=text, body=text)},
@@ -134,7 +134,6 @@ def revision_choices(db, actor, context, spec):
 def _personal(db, who, context, now, index, trace, *, browse=False, include_history=True):
     from studio import org_spoken
     context["agenda"] = org_agenda.describe(db,who["id"],now)
-    context["you"]["traits"] = org_personality.active(db,who["id"])
     if trace is None:
         trace = []
     if context["you"].get("focus"):

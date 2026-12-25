@@ -4879,6 +4879,73 @@ for(const width of [320,1180]){
   });
 }
 
+for(const width of [320,1180])for(const scale of [1,2])for(const mode of ["empty recovery","newer focus","retained rows"])test("Pass62 Review archive local status "+width+" text="+scale+" "+mode,async t=>{
+ const {p,open,user,data,job,handlers,requests,posts}=await engineering(t,{width});
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);
+ user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ await open("/#activity");await p.waitForSelector("#work-tools");
+ if(scale===2){
+  await p.emulateMedia({forcedColors:"active"});
+  await p.evaluate(()=>{const nodes=[...document.querySelectorAll("#engineering h2,#engineering p")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ }
+ const first=Promise.withResolvers(),started=Promise.withResolvers(),original=handlers.engineering;
+ let phase="held";handlers.engineering=(...args)=>{original(...args);if(phase==="held"){started.resolve();return first.promise;}if(phase==="failed")return {status:503,error:"Synthetic archive unavailable"};return data;};t.after(()=>first.resolve(data));
+ await p.locator("#work-archive > summary").press("Enter");await p.locator("#engineering-tab").press("Enter");await started.promise;
+ const snapshot=()=>p.evaluate(()=>{const area=document.getElementById("engineering"),setup=document.getElementById("setup"),heading=document.getElementById("review-empty"),r=area.getBoundingClientRect(),active=document.activeElement;
+  return {visible:area.getClientRects().length>0,setup:!setup.hidden,board:!document.getElementById("engineering-board").hidden,heading:heading.textContent,local:area.innerText,area:[r.top,r.bottom],notice:document.getElementById("workspace-notice").innerText,
+    active:active.id||active.tagName,headingFocus:active===heading,overflow:document.documentElement.scrollWidth>innerWidth};});
+ const loading=await snapshot();assert.equal(requests.length,1);
+ const outside=p.locator("#workspace-work"),row=p.locator("#job-list button:first-child"),heading=p.locator("#review-empty");
+ async function nativeTabTo(target){
+  for(let i=0;i<12;i++){if(await target.evaluate(e=>e===document.activeElement))return;await p.keyboard.press("Tab");}
+  assert.ok(await target.evaluate(e=>e===document.activeElement));
+ }
+ async function poll(next,wait){
+  const n=requests.length;phase=next;await p.clock.fastForward(5100);await wait();assert.equal(requests.length,n+1);
+ }
+ if(mode==="newer focus")await nativeTabTo(outside);
+ phase="failed";first.resolve({status:503,error:"Synthetic archive unavailable"});
+ await p.getByText(/Connection interrupted/).waitFor();const initialFailure=await snapshot();
+ data.jobs=[];await poll("empty",()=>p.getByRole("heading",{name:"Nothing to review yet",exact:true}).waitFor());const empty=await snapshot();
+ if(mode==="newer focus"){
+   assert.ok(await outside.evaluate(e=>e===document.activeElement));
+   console.log("PASS62_ARCHIVE_EMPTY",JSON.stringify({width,scale,mode,loading,initialFailure,empty}));
+ }else{
+   data.jobs=[job];await poll("records",()=>row.waitFor());await nativeTabTo(row);
+   const originalRow=await row.elementHandle();
+   await poll("failed",()=>p.getByText(/Connection interrupted/).waitFor());const staleRecords=await snapshot();
+   assert.ok(staleRecords.board&&!staleRecords.setup&&await originalRow.evaluate(e=>e.isConnected&&e===document.activeElement));
+   await poll("records",()=>p.getByText(/Connection interrupted/).waitFor({state:"hidden"}));assert.ok(await originalRow.evaluate(e=>e.isConnected&&e===document.activeElement));
+   if(mode==="retained rows"){
+     // Reenter a previously populated archive. Its old rows must remain
+     // hidden until a fresh read, and its checking heading must not be hidden.
+     await outside.press("Enter");await p.waitForSelector("#activity:visible");
+     const again=Promise.withResolvers(),againStarted=Promise.withResolvers();handlers.engineering=(...args)=>{original(...args);againStarted.resolve();return again.promise;};t.after(()=>again.resolve(data));
+     const n=requests.length;await p.locator("#engineering-tab").press("Enter");await againStarted.promise;
+     const reentry=await snapshot();assert.ok(reentry.setup&&!reentry.board&&await heading.isVisible()&&reentry.local.includes("Checking reviews"),JSON.stringify(reentry));
+     again.resolve({status:503,error:"Synthetic archive unavailable"});await p.getByText(/Connection interrupted/).waitFor();
+     const reentryFailed=await snapshot();assert.ok(reentryFailed.setup&&!reentryFailed.board&&reentryFailed.local.includes("Could not check"),JSON.stringify(reentryFailed));
+     assert.equal(requests.length,n+1);
+     console.log("PASS62_ARCHIVE_EMPTY",JSON.stringify({width,scale,mode,loading,initialFailure,empty,staleRecords,reentry,reentryFailed}));
+   }else{
+     data.jobs=[];await poll("empty",()=>p.getByRole("heading",{name:"Nothing to review yet",exact:true}).waitFor());
+     assert.ok(await heading.evaluate(e=>e===document.activeElement));
+     const sameHeading=await heading.elementHandle(),before=await snapshot();
+     await poll("failed",()=>p.getByText(/Connection interrupted/).waitFor());const staleEmpty=await snapshot();
+     assert.ok(await sameHeading.evaluate(e=>e.isConnected&&e===document.activeElement));
+     data.jobs=[job];await poll("records",()=>row.waitFor());const recovered=await snapshot();
+     assert.ok(await p.locator("#engineering-board h2").evaluate(e=>e===document.activeElement));
+     console.log("PASS62_ARCHIVE_EMPTY",JSON.stringify({width,scale,mode,loading,initialFailure,empty,staleRecords,before,staleEmpty,recovered}));
+     assert.match(staleEmpty.local,/Could not check/);assert.doesNotMatch(staleEmpty.local,/Nothing to review yet/);
+   }
+ }
+ assert.ok([loading,initialFailure,empty].every(s=>s.visible&&!s.overflow));
+ assert.match(loading.local,/Checking reviews/);assert.doesNotMatch(loading.local,/Nothing to review yet/);
+ assert.match(initialFailure.local,/Could not check earlier work/);assert.doesNotMatch(initialFailure.local,/Nothing to review yet/);
+ assert.match(empty.local,/Nothing to review yet/);assert.doesNotMatch(empty.local,/Could not check/);
+ assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["removed","changed"])for(const position of ["offscreen","clipped"])test("Review keyboard · passive "+mode+" record preserves deliberately "+position+" scroll at "+width,async t=>{
   const {p,open,data,job,requests,posts}=await engineering(t,{width});
   await p.setViewportSize({width,height:420});

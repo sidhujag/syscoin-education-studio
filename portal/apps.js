@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,matchesMember,memberRole} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,matchesMember,memberRole,calendarDate} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -42,6 +42,7 @@ const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCas
 const id=()=>crypto.randomUUID();
 const identity=app=>({app:app.id,revision:app.revision});
 const when=time=>time?new Date(time*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}):"";
+const timestamp=value=>Number.isSafeInteger(value)&&value>0&&value<8640000000000;
 const receiptRef=r=>r.request_id?"#"+r.request_id.slice(-8):"";
 const logo=name=>node("span","ap-mark",Array.from(name.trim()||"A")[0].toUpperCase());
 const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
@@ -181,12 +182,17 @@ function resultBody(result,choose){
       if(typeof fields[key]!=="string")continue;
       if(fields[key].trim()){
         if(key==="key"&&duplicate)continue;
-        details[key]=fields[key];
+        // A field report carries its topic in the reference's source field.
+        // Rename only the displayed detail; the original receipt stays intact.
+        details[key==="source"&&item.scope==="Field report"?"topic":key]=fields[key];
       }
       delete fields[key];
     }
     if(times.has("timestamp")&&Number.isSafeInteger(fields.timestamp)){
-      details.timestamp=fields.timestamp;
+      // Public starter guide dates are UTC-midnight sort keys, not an
+      // observation instant. Keep the recorded calendar day in both views.
+      details.timestamp=item.scope==="Public guide"&&timestamp(fields.timestamp)?
+        calendarDate(fields.timestamp,true):fields.timestamp;
       delete fields.timestamp;
     }
     // render() accounts for the remaining fields and the disclosure.
@@ -281,7 +287,7 @@ function resultBody(result,choose){
            /^[a-f0-9]{64}$/i.test(item)&&Object.values(a.arguments).includes(item)))continue;
       if(!depth&&choose&&key==="before"&&typeof item==="string"&&(!item||actions.some(a=>a.arguments.before===item)))continue;
       const detail=node("dd");
-      const time=(!depth||depth===2&&inArray)&&times.has(key)&&Number.isSafeInteger(item)&&item>0&&item<8640000000000;
+      const time=(!depth||depth===2&&inArray)&&times.has(key)&&timestamp(item);
       detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null));
       const plain=key==="items"&&detail.firstElementChild?.classList.contains("ap-articles");
       values.append(node("dt",plain?"ap-articles-label":"",label(key)),detail);
@@ -1308,7 +1314,7 @@ export function createApps(host){
       main.append(node("span","ap-kind",sourceLabel({...item,kind})),heading(item.title),
         node("p","ap-reading",item.body));
       if(item.example)main.append(node("p","ap-reading",item.example));
-      if(item.source)main.append(hint(item.source));
+      if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
       return;
     }

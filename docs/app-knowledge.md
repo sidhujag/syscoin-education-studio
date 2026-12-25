@@ -4,7 +4,7 @@ Open **Tools and Knowledge** (`studio.knowledge`) in **Find & apps**. This built
 
 ## Find a reference
 
-Owners can use **Search Knowledge** with a topic, title or key. Choose methods, tools, notes, guides or contested results. A page contains up to six matches. Choose **Open reference** beside a result to check its source, current version, linked task and evidence. **Next page** keeps the search and category. You can also use **Open a reference** with a key or a copied Studio citation. If a reference or page is no longer available, search again.
+Owners can use **Search Knowledge** with a topic, title or key. Choose methods, tools, notes, guides or contested results. A page contains up to six matches. Choose **Open reference** beside a result to check its source or field-report topic, current version, linked task and evidence, where recorded. **Next page** keeps the search and category. You can also use **Open a reference** with a key or a copied Studio citation. If a reference or page is no longer available, search again.
 
 A placed independent worker needs an explicitly shared goal and a current grant. Search returns the worker's permitted shared references. It does not include private notes, chat history, team-only methods or program source. A search result can include `knowledge:7` for a note, `report:9` for a field report, `method:15` for a recipe and `tool:23` for a public program. Copy guide keys intact. When results are truncated, use a more specific title or the exact key. The signed audit records a digest of the selector and the purpose. The search text stays out of the resource ledger.
 

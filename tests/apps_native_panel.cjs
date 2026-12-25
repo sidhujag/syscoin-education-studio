@@ -8,8 +8,8 @@ let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
 
-async function mount(t,width=390,height=844,guest=false){
-  const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
+async function mount(t,width=390,height=844,guest=false,timezoneId){
+  const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block",timezoneId});
   p.setDefaultTimeout(3000);
   const errors=[];
   p.on("pageerror",e=>errors.push(e.message));
@@ -1464,6 +1464,55 @@ for(const width of [320,390,880,1320])test("Titled results lead with readable co
   await text(p,"Private detail").waitFor();
   assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{}, {ref:items[1].key}]);
 });
+for(const width of [320,1180])test("Public guide review dates stay on the recorded UTC day in native lists and details at "+width,async t=>{
+  const p=await mount(t,width,width===320?568:844,false,"America/Los_Angeles");
+  await p.evaluate(()=>{
+    const {app,read}=fx,stamp=1797465600; // 2026-12-17 UTC midnight (a date, not an observation time).
+    read.inputSchema.properties.ref={type:"string"};
+    const starter={key:"starter:"+"a".repeat(24),kind:"guide",title:"Starter instructions",
+      summary:"Read the original instructions.",byline:"Starter library",scope:"Public guide",timestamp:stamp,
+      source:"https://manual.example.invalid/starter",task_key:"",status:"reference",published:false};
+    const member={...starter,key:"guide:42:1",title:"Member instructions",byline:"Lab",scope:"Studio"};
+    fx.items=[starter,member];
+    fx.detail={...starter,body:starter.summary,checked:"2026-12-17",version:"Example",revision:0,example:"",
+      evidence:[],checks:0,uses:0,local_checks:0,local_uses:0};
+    fx.hook=d=>{
+      if(d.action!=="call"||d.tool!==read.name)return;
+      const record={app:app.id,revision:app.revision,request_id:d.request_id,native:true,present:false,
+        effect:read.effect,version:read.version,tool:d.tool,updated:1800000000,state:"succeeded",timestamps:["timestamp"]};
+      if(d.arguments.ref===starter.key)return {item:{...record,data:fx.detail,summary:starter.title+" · reference"}};
+      const actions=fx.items.map(({key,title},i)=>({tool:{name:read.name,title:read.title,version:read.version,
+        effect:read.effect,fresh:false},label:"Read article",target:title+" · "+key,arguments:{ref:key},row:i,group:"items"}));
+      return {item:{...record,data:{items:fx.items},summary:"Two guides",actions}};
+    };
+    fx.open();
+  });
+  const expected=await p.evaluate(()=>{
+    const date=new Date(fx.items[0].timestamp*1000),format={month:"short",day:"numeric",year:"numeric"};
+    return {utc:date.toLocaleDateString(undefined,{...format,timeZone:"UTC"}),
+      localDate:date.toLocaleDateString(undefined,format),timed:date.toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"})};
+  });
+  assert.notEqual(expected.utc,expected.localDate);
+  await text(p,"Check availability").click();await click(p,"View privately");
+  const rows=p.locator(".ap-records>li"),timestamp=row=>row.locator("dt").filter({hasText:/^Timestamp$/}).locator("xpath=following-sibling::dd[1]");
+  await rows.nth(1).waitFor();
+  for(const row of [rows.first(),rows.nth(1)]){
+    await row.locator("summary").focus();await p.keyboard.press("Enter");
+  }
+  const first=await timestamp(rows.first()).innerText(),second=await timestamp(rows.nth(1)).innerText();
+  assert.equal(first,expected.utc,JSON.stringify({first,second,expected}));
+  assert.equal(second,expected.timed);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),{items:await p.evaluate(()=>fx.items)});
+  await rows.first().getByRole("button",{name:/^Read article/}).click();
+  const article=p.locator(".ap-article");await article.waitFor();
+  await article.locator("summary").focus();await p.keyboard.press("Enter");
+  assert.equal(await timestamp(article).innerText(),expected.utc);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),await p.evaluate(()=>fx.detail));
+  assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{}, {ref:"starter:"+"a".repeat(24)}]);
+  await check(p,"guide-review-date-"+width);
+});
 test("Titled results distinguish two entries with the same name before choosing",async t=>{
   const p=await publications(t,390,true);
   const rows=p.locator(".ap-records>li");
@@ -1591,6 +1640,35 @@ test("Duplicate titles have distinct Details names and unrelated results stay co
   await check(p,"distinct-keys");
 });
 
+for(const width of [320,1180])for(const full of [false,true])test("Native reference "+(full?"article":"list")+" · field report topic is inert at "+width,async t=>{
+  const p=await mount(t,width,844);
+  const url="https://example.invalid/lesson-topic";
+  const report={title:"Field observation",summary:"A local observation.",key:"report:7",
+    kind:"note",scope:"Field report",source:url,status:"reference",byline:"Studio"};
+  const note={...report,title:"Shared note",scope:"Studio",key:"knowledge:2"};
+  const data=full?{...report,body:report.summary}:{items:[report,note]};
+  await readReply(p,data);
+  const rows=full?p.locator(".ap-article"):p.locator(".ap-articles>li");
+  const row=rows.nth(0),toggle=row.getByLabel("Details · "+report.title,{exact:true});
+  await toggle.focus();await toggle.press("Enter");
+  const topic=row.locator("dt").filter({hasText:/^Topic$/});
+  await topic.waitFor();
+  assert.equal(await topic.evaluate(el=>el.nextElementSibling.innerText),url);
+  assert.equal(await row.locator("dt").filter({hasText:/^Source$/}).count(),0);
+  assert.equal(await row.locator("a").count(),0);
+  if(!full){
+    const other=rows.nth(1);
+    await other.getByLabel("Details · "+note.title,{exact:true}).click();
+    const source=other.locator("dt").filter({hasText:/^Source$/});
+    await source.waitFor();
+    assert.equal(await source.evaluate(el=>el.nextElementSibling.innerText),url);
+    assert.equal(await other.locator("dt").filter({hasText:/^Topic$/}).count(),0);
+    assert.equal(await other.locator("a").count(),0);
+  }
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
+  assert.equal((await calls(p,"call")).length,1);
+});
 for(const status of ["reference","untested","contested"])test("Article evidence stays visible for "+status,async t=>{
   const p=await mount(t,390,690);
   const data={title:"Orchard schedule",summary:"Plant the west field.",body:"Plant the west field.",

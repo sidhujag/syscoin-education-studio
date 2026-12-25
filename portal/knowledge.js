@@ -1,9 +1,8 @@
-import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon } from "./ui.js";
+import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
-const date=(t,guide)=>t?new Date(t*1000).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric",timeZone:guide?"UTC":undefined}):"";
 
 const icons={
   check:"m5 12 4 4 10-10",question:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4 2.8c-.9.4-1 1-1 2.2m0 3h.01",
@@ -44,7 +43,7 @@ function badge(item){
 }
 function facts(item){
   const official=item.scope==="Public guide";
-  const box=node("span","kb-meta",line(item.byline,date(item.timestamp,official)));
+  const box=node("span","kb-meta",line(item.byline,calendarDate(item.timestamp,official)));
   if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
   return box;
 }
@@ -201,7 +200,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const reference=item=>item.citation||line(item.key,item.title,revision(item)).replaceAll("@","＠");
   function source(item){
     const box=node("div","kb-source");
-    if(item.source)box.append(citation(item.source,"Open source")||node("span","","Source · "+item.source));
+    if(item.source)box.append(item.scope==="Field report"?node("span","","Topic · "+item.source):
+      citation(item.source,"Open source")||node("span","","Source · "+item.source));
     if(item.checked)box.append(node("span","kb-meta","Checked "+item.checked));
     return box;
   }
@@ -321,7 +321,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       control.prepend(icon(symbol));row.append(control);
     }
     if(item.status!=="reference")action("Evidence","down","evidence");
-    action(item.task_key||item.source?"Source":"Details","source","source");
+    action(item.scope==="Field report"?(item.source?"Topic":"Details"):
+      item.task_key||item.source?"Source":"Details","source","source");
     action(session?"Cite":"Copy","cite",session?"cite":"copy");
     return entry;
   }

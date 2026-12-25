@@ -1295,6 +1295,12 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail :is(#emoji-tray,#mentions){bottom:54px;max-height:clamp(82px,30cqh,144px);overflow:auto}
  #detail #emoji-tray{padding-block:4px}
  #detail #emoji-tray button{padding-block:4px}
+ /* Keep each thread log readable and let the whole short pane reach its
+    warning. The outer scrollport keeps mention suggestions above the form. */
+ #detail[data-side=discussion] #chat-side{overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+ #detail[data-side=discussion] #side-discussion{grid-template-rows:minmax(min(100%,2em),1fr) auto auto}
+ #detail[data-side=discussion] .discussion-list{overscroll-behavior-y:auto}
+ #detail[data-side=discussion] #chat-side .side-size{left:0}
  #detail .discussion-compose{padding-top:6px}
  #detail .discussion-status:empty{padding-block:0 max(6px,env(safe-area-inset-bottom))}
 }

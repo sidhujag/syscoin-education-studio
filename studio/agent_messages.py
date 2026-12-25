@@ -18,16 +18,24 @@ def poll(agent, transport, *, groups_after=None, media_previews=None, observe=Fa
     data = {} if groups_after is None else {"groups_after": groups_after}
     if media_previews is not None:
         data["media_previews"] = media_previews
-    reply = agent_arrival.call(agent, "poll", data, transport)
-    if groups_after is not None and any(item["kind"] != "group" for item in reply["result"]["messages"]):
-        raise ValueError("Expected only addressed group posts.")
-    with agent.store(write=True) as db:
+    def received(db, message, reply):
+        # Preserve an authenticated loss of placement even when no inbox
+        # remains available. The caller rejects it after that update commits.
+        if reply["state"] != "placed":
+            return
         link = agent_arrival._link(db)
-        if (link["id"], link["member"]) != (reply["id"], reply["member"]):
+        if (link["state"] != "placed"
+                or (link["workspace"],link["reference"],link["id"],link["member"])
+                != (message["workspace"],message["reference"],reply["id"],reply["member"])):
             raise ValueError("The placement changed. Check current messages.")
+        if groups_after is not None and any(item["kind"] != "group" for item in reply["result"]["messages"]):
+            raise ValueError("Expected only addressed group posts.")
         _remember(db, link["reference"], reply["result"]["messages"])
         if observe:
             observe_inbox(agent,db,link,reply["result"])
+    reply = agent_arrival.call(agent, "poll", data, transport, received=received)
+    if reply["state"] != "placed":
+        raise ValueError("The placement changed. Check current messages.")
     return reply
 
 

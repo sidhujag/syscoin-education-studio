@@ -13346,6 +13346,34 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["stationar
  }
 });
 
+
+for(const [width,height,nextWidth,nextHeight,mode,scale=1] of [[320,340,1180,240,"stationary"],[1180,340,320,240,"stationary"],[320,340,320,340,"stationary"],[320,340,320,340,"newer invalid"],[320,340,320,340,"newer refusal"],[1180,340,1180,340,"newer invalid"],[1180,340,1180,340,"newer refusal"],[320,340,568,300,"stationary",2],[320,340,320,340,"wheel clipped"],[1180,340,1180,340,"raw clipped"],[320,340,320,340,"wheel return"],[320,340,320,340,"wheel visible"],[320,340,320,340,"raw visible"]])test("Research preview newer reason controls · "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight+" text="+scale,async t=>{
+ const {p,posts,pane,reason,geometry,begin,complete,wheel}=await researchPreviewReaderFixture(t,width,height);
+ if(scale===2)await pane.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await begin("stationary");await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
+ await p.keyboard.press("Tab");assert.ok(await reason.evaluate(el=>el===document.activeElement));
+ const initial=await geometry();assert.ok(initial.hit&&initial.full,JSON.stringify(initial));
+ const box=await pane.boundingBox();
+ if(mode==="wheel clipped")await wheel(-10000);
+ if(mode==="raw clipped"){await pane.evaluate(el=>el.scrollTop=0);await p.waitForTimeout(150);}
+ if(mode==="wheel return"){
+   await wheel(-120);const y=(await geometry()).y;await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,initial.y-y);
+   await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop===y,initial.y);await p.waitForTimeout(150);
+ }
+ if(mode==="wheel visible"){
+   assert.ok(initial.y<initial.max);await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,initial.max-initial.y);
+   await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop>y,initial.y);await p.waitForTimeout(150);
+ }
+ if(mode==="raw visible"){assert.ok(initial.y<initial.max);await pane.evaluate(el=>el.scrollTop=el.scrollHeight);await p.waitForTimeout(150);}
+ const before=await geometry(),clipped=mode.endsWith("clipped");assert.ok(clipped?!before.hit:before.hit&&before.full,JSON.stringify(before));
+ await pane.evaluate(el=>{window.reasonWitnessReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this))reasonWitnessReveals.push(this.name||this.textContent.slice(0,40));return native.apply(this,args);};});
+ await complete(mode.startsWith("newer")?mode:"stationary");const after=await geometry(),reveals=await p.evaluate(()=>reasonWitnessReveals);
+ console.log("RESEARCH_NEWER_REASON_CONTROLS",JSON.stringify({width,height,nextWidth,nextHeight,mode,scale,initial,before,after,reveals}));
+ assert.ok(await reason.evaluate(el=>el===document.activeElement));assert.deepEqual(reveals,[]);assert.equal(posts.length,1);
+ if(clipped)assert.equal(after.y,Math.min(before.y,after.max),JSON.stringify({before,after}));
+ else assert.ok(after.hit&&after.full&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+});
+
 for(const [width,height,nextWidth,nextHeight,mode="stationary"] of [[320,340,568,300],[1180,340,320,240],[1180,340,1180,240],[320,340,1180,240],
  ...["wheel before","wheel after","raw before","raw after","resize return","newer"].map(mode=>[320,340,1180,240,mode]),[320,340,568,300,"boundary after"]])
 test("Research preview keyboard reader · resize "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
@@ -13545,7 +13573,9 @@ test("Research preview keyboard reader · pending native resize "+mode+" "+width
  const result=await complete("stationary"),after=await geometry(),shown=await resultPlacement(result);
  console.log("RESEARCH_PENDING_RESIZE",JSON.stringify({width,nextWidth,scale,mode,initial,parked,rotated,chosen,after,shown,revealsAtChoice,reveals:await p.evaluate(()=>pendingCheckReveals)}));
  if(mode==="tab"){
-   assert.ok(await newer.evaluate(el=>el===document.activeElement));assert.equal(after.y,Math.min(chosen.y,after.max));
+   assert.ok(await newer.evaluate(el=>el===document.activeElement));
+   // The inserted result must not clip the newer visible Reason field.
+   assert.ok(chosen.full&&after.full&&after.hit&&Math.abs(after.top-chosen.top)<=1,JSON.stringify({chosen,after}));
    assert.equal(await p.evaluate(()=>pendingCheckReveals.length),revealsAtChoice);
  }else if(["wheel before","wheel after","raw before","raw after","offscreen"].includes(mode)){
    assert.ok(await check.evaluate(el=>el===document.activeElement));

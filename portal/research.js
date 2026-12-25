@@ -209,7 +209,7 @@ function runPreview({api,form,fields,evidence,item,decision,registry,current,cha
     Object.assign(draft,{member_id:item.author,scope_id:item.scope_id,scope_revision:item.scope_revision});
     if(!evidence.apply(draft))return;
     const job=request=new AbortController(),owner=document.activeElement,pane=fields.closest(".review-body");
-    let follow=owner!==check||elementPlacement(check)?.full,reveal=false;
+    let follow=owner!==check||elementPlacement(check)?.full,reveal=false,newer=null;
     // Keep keyboard focus on the control. The request guard also covers
     // repeated Enter/Space events until this check ends or the draft changes.
     check.setAttribute("aria-disabled","true");
@@ -237,7 +237,15 @@ function runPreview({api,form,fields,evidence,item,decision,registry,current,cha
     pane.addEventListener("scroll",()=>{if(layout()===size&&pane.scrollTop!==scroll)remember();},options);
     const stop=()=>{guard.abort();reader.close();};
     job.signal.addEventListener("abort",stop,{once:true});
-    const canReveal=()=>{remember();return follow&&document.activeElement===owner;};
+    const canReveal=()=>{
+      remember();
+      const active=document.activeElement;
+      if(active!==owner&&fields.contains(active)&&active.matches("input,select,textarea")){
+        const place=elementPlacement(active);
+        if(place?.full)newer={target:active,top:place.rect.top};
+      }
+      return follow&&active===owner;
+    };
     try{
       const reading=await api("research-preview",draft,"",false,job.signal);
       if(request!==job||!current())return;
@@ -281,6 +289,13 @@ function runPreview({api,form,fields,evidence,item,decision,registry,current,cha
         if(result.getBoundingClientRect().bottom-delta<=place.clip.bottom)
           pane.scrollBy({top:delta,behavior:"instant"});
       }
+    }else if(newer&&current()&&document.activeElement===newer.target){
+      // A late result can insert above a newer focused field. Compensate
+      // only if the insertion clips that previously visible field; keep
+      // its chosen reading position rather than revealing an older action.
+      const place=elementPlacement(newer.target);
+      if(place&&!place.full)
+        pane.scrollBy({top:place.rect.top-newer.top,behavior:"instant"});
     }
   });
   let request,stale=false;

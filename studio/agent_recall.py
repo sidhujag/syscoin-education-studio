@@ -177,6 +177,8 @@ def observation_text(item):
         line+="\n"+agent_store.encode(values)
     if "card_data" in body:
         line+="\n"+agent_store.encode(body["card_data"])
+        if body.get("card_actions"):
+            line+="\n"+agent_store.encode(body["card_actions"])
     elif body.get("attachment"):
         line+="\n"+agent_store.encode(body["attachment"])
     return line if line and _safe("observation",line) else ""

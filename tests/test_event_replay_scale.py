@@ -32,6 +32,102 @@ class ReplayScaleCases:
         db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
                        ((first+i+1, "dm:"+peer) for i in range(count)))
 
+    def seed_rooms(self, db, f, count, *, closed):
+        """Retained room metadata, including an ordinary bulk archive batch."""
+        from studio import org_store
+        first = db.execute("SELECT max(id) FROM org_chat_groups").fetchone()[0]
+        prefix = "Closed archive" if closed else "Other workshop"
+        db.executemany("""INSERT INTO org_chat_groups(id,title,creator,created_at,revision)
+            VALUES(?,?,'coordinator',?,?)""",((first+i+1,f"{prefix} {i}",
+            f.team.now-86400,2 if closed else 1) for i in range(count)))
+        if closed:
+            ids = list(range(first+1,first+count+1))
+            db.execute("INSERT INTO org_chat_trash VALUES(?,?,?,0,?)",
+                ("archive-probe",f.team.now,count,org_store.compact(dict(archives=ids,messages=[],members=[]))))
+            db.executemany("INSERT INTO org_closed_chats VALUES(?,'archive-probe')",((i,) for i in ids))
+        else:
+            db.executemany("INSERT INTO org_chat_members VALUES(?,'coordinator',0,0)",
+                           ((first+i+1,) for i in range(count)))
+
+    def test_exact_room_metadata_skips_unrelated_and_closed_history(self):
+        from studio import org_chat_cleanup, org_store, org_task_threads
+        f=self.fixture()
+        room=f.room(["coordinator",f.member])
+        group=f.post(room,"Current shared packaging report.")
+        dm=f.dm("Current private packaging question.")
+        peer=f.lead.post(f.member,"Packaging peer update.",operation="current-peer")["result"]["event"]
+        other=f.act("create_group",title="Other workshop",members=["coordinator"])["group_id"]
+        hidden=f.post(other,"Other private packaging group.")
+        closed=f.act("create_group",title="Closed workshop",members=["coordinator",f.member])["group_id"]
+        prior=f.post(closed,"Earlier closed packaging group.")
+        with f.team.db() as db:
+            org_chat_cleanup._trash(db,f.team.now,"closed-room-fixture",[closed],[prior],dict(archives=[closed]))
+
+        def sample():
+            with org_store.database(f.team.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                who=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(f.member,)).fetchone()
+                readers = (
+                    lambda:org_agent_history.events(db,f.team.now,who,dict(after=0,limit=20)),
+                    lambda:org_agent_history.page(db,f.team.now,f.member,"Packaging",group=str(room),wire=True),
+                    lambda:org_agent_history.page(db,f.team.now,f.member,"Packaging",direct_only=True,wire=True),
+                    lambda:org_task_threads._messages(db,f.team.now,f.member,[group,dm,peer,hidden,prior],history=True,wire=True),
+                )
+                for read in readers:
+                    read()
+                return [instruction_count(db,read) for read in readers]
+
+        initial=sample()
+        self.assertEqual([e["id"] for e in initial[0][0]["events"]],[group,dm,peer])
+        self.assertEqual([e["id"] for e in initial[1][0]["items"]],[group])
+        self.assertEqual(set(initial[3][0]),{group,dm,peer})
+        with f.team.db() as db:
+            self.seed_rooms(db,f,12000,closed=True)
+            self.seed_rooms(db,f,12000,closed=False)
+        current=sample()
+        self.assertEqual([x[0] for x in current],[x[0] for x in initial])
+        for (_,before),(_,after) in zip(initial,current):
+            self.assertLessEqual(after,before+40)
+        self.assertEqual(f.client.events(after=0),initial[0][0])
+        self.assertEqual(f.client.history("Packaging",group=str(room)),initial[1][0])
+        f.act("remove_group",group_id=room,revision=1,members=[f.member])
+        self.assertEqual([e["id"] for e in f.client.events(after=0)["events"]],[dm,peer])
+        self.assertEqual(f.client.history("Packaging",group=str(room))["items"],[])
+        f.act("add_group",group_id=room,revision=2,members=[f.member])
+        newest=f.post(room,"Packaging new stay.",revision=3)
+        self.assertEqual([e["id"] for e in f.client.events(after=0)["events"]],[dm,peer,newest])
+        self.assertEqual([e["id"] for e in f.client.history("Packaging",group=str(room))["items"]],[newest])
+
+    def test_dense_new_room_subject_projection_seeks_exact_group(self):
+        from studio import org_chat_cleanup, org_store
+        f=self.fixture()
+
+        def dense(title):
+            room=f.act("create_group",title=title,members=["coordinator",f.member])["group_id"]
+            ids=[f.post(room,f"Packaging ordinary update {i}.") for i in range(22)]
+            with org_store.database(f.team.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                def read():
+                    return org_agent_history.page(db,f.team.now,f.member,"Packaging",group=str(room),limit=20,wire=True)
+                read()
+                page,work=instruction_count(db,read)
+                self.assertEqual([r["id"] for r in page["items"]],ids[2:][::-1])
+                self.assertEqual(page["before"],ids[2])
+                older=org_agent_history.page(db,f.team.now,f.member,"Packaging",group=str(room),limit=20,
+                                             before=page["before"],wire=True)
+                self.assertEqual([r["id"] for r in older["items"]],ids[:2][::-1])
+                return work
+
+        ordinary=dense("First active workshop")
+        old=f.act("create_group",title="Earlier closed",members=["coordinator",f.member])["group_id"]
+        with f.team.db() as db:
+            org_chat_cleanup._trash(db,f.team.now,"early-empty-trash",[old],[],dict(archives=[old]))
+            self.seed_rooms(db,f,12000,closed=True)
+            self.seed_rooms(db,f,12000,closed=False)
+        # A newer room's title is not at the front of the historical table.
+        # Each selected post must resolve it by its exact ID, not scan rooms.
+        self.assertLessEqual(dense("New active workshop"),ordinary+100)
+
     def test_quiet_replay_and_dense_own_history_use_scoped_indexes(self):
         f = self.fixture()
         start = f.dm("My original question?")
@@ -58,6 +154,55 @@ class ReplayScaleCases:
             self.assertGreater(newest["items"][-1]["id"],first["items"][0]["id"])
             self.assertLess(dense,own*2+100)
         self.assertEqual(len(f.client.events()["events"]),20)
+
+    def test_signed_replay_cursor_bounds_old_unanswered_group_routes(self):
+        from studio import org_replies, org_chat_sources
+        f = self.fixture()
+        room = f.room(["coordinator", f.member])
+        f.post(room,"Initial conversation.")
+        with f.team.db() as db:
+            base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            count=10000
+            db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
+                VALUES(?,'owner','group','Workshop','Synthetic addressed group.',?)""",
+                ((base+i+1,f.team.now) for i in range(count+3)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                ((base+i+1,"group:"+str(room)) for i in range(count+3)))
+            org_replies._save(db,base+1,f.member,room,None)
+            db.executemany("INSERT INTO org_chat_routes(event,member,room) VALUES(?,?,?)",
+                ((base+i+1,f.member,room) for i in range(1,count+3)))
+            # A newer route is linked to an amended source before the cursor.
+            # The cursor only filters candidate roots, not their ancestry.
+            org_chat_sources.add(db,f.team.now,"owner",base+2,base+1)
+            db.execute("UPDATE org_chat_routes SET question=? WHERE event=? AND member=?",
+                       (base+1,base+count+2,f.member))
+            db.execute("UPDATE org_chat_routes SET answer=event WHERE event=? AND member=?",
+                       (base+count+3,f.member))
+            who=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(f.member,)).fetchone()
+            after=base+count
+            def replay():
+                return org_agent_history.events(db,f.team.now,who,dict(after=after,limit=20))
+            pending=org_replies.pending
+            # Reproduce the previous complete pending scan in the same
+            # transaction, including its full visibility and lineage checks.
+            def without_cursor(*args,**kwargs):
+                kwargs.pop("after",None)
+                return pending(*args,**kwargs)
+            with patch.object(org_replies,"pending",side_effect=without_cursor):
+                before,baseline=instruction_count(db,replay)
+            current,window=instruction_count(db,replay)
+            self.assertEqual(current,before) # Includes the signed cursor bytes.
+            self.assertLess(window,baseline//5)
+            selected=pending(db,f.team.now,actor=f.member,after=after)
+            self.assertEqual([r["event"] for r in selected],[base+count+1])
+            self.assertEqual([dict(row) for row in selected],
+                [dict(row) for row in pending(db,f.team.now,actor=f.member) if row["event"]>after])
+            self.assertGreater(len(pending(db,f.team.now,actor=f.member)),count-5)
+        page=f.client.events(after=after,limit=1)
+        self.assertEqual(page["events"],current["events"][:1])
+        self.assertTrue(page["more"])
+        rest=f.client.events(cursor=page["cursor"],limit=20)
+        self.assertEqual(page["events"]+rest["events"],current["events"])
 
     def test_exact_historical_names_remain_after_unrelated_archive_growth(self):
         from studio import org_store, org_task_threads

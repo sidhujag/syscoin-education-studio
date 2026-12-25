@@ -14,9 +14,9 @@ before(async()=>{
 // explicitly instead of letting a stuck Chromium shutdown block the gate.
 after(async()=>{if(server)await server.kill();});
 
-async function mount(t,width){
+async function mount(t,width,timezoneId){
   const page=await browser.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
-    offline:true,serviceWorkers:"block"});
+    offline:true,serviceWorkers:"block",timezoneId});
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
   page.setDefaultTimeout(3200);
@@ -621,6 +621,66 @@ for(const width of [320,1180])test("Independent participant public Tasks removal
  assert.ok(await outside.evaluate(e=>e===document.activeElement));assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
 });
 
+
+for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
+  [320,240,2],[568,220,2]])test("Public member detail · enlarged identity leaves a readable public task pane at "+width+"x"+height+" text="+scale,async t=>{
+  const p=await mount(t,width);await p.setViewportSize({width,height});
+  const name="Alexandra María Rivera Fernández de la Educación",role="Scientific documentation and educational reference reviewer";
+  await p.evaluate(async({name,role})=>{
+    Object.assign(fixture.info.members.find(m=>m.id==="ana"),{name,role});
+    fixture.info.tasks=[{key:"peer:3",title:"Read the public educational notes",state:"working",workers:["ana"],links:[]}];
+    await home.refresh();
+  },{name,role});
+  await menu(p,width);await p.locator('[data-anchor="member:ana"]').press("Enter");
+  const pane=p.locator(".ph-side"),title=pane.locator(".ph-heading h2"),body=pane.locator(".ph-content"),
+    task=body.getByText("Read the public educational notes",{exact:true}),back=pane.getByRole("button",{name:"Back",exact:true});
+  await task.waitFor({state:"attached"});
+  if(scale===2)await pane.evaluate(box=>{
+    const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
+  });
+  assert.equal(await title.textContent(),name);assert.equal(await pane.locator(".ph-heading small").textContent(),"Agent · "+role);
+  const taskButton=body.locator(".ph-task");await taskButton.focus();
+  const actual=await task.evaluate(el=>{
+    const body=el.closest(".ph-content"),panel=body.closest(".ph-panel"),space=panel.closest(".ph-space"),
+      button=el.closest(".ph-task"),text=el.firstChild;
+    const bounds=container=>{const r=container.getBoundingClientRect(),top=r.top+container.clientTop;
+      return {top,bottom:top+container.clientHeight};};
+    const visible=()=>{const b=bounds(body),p=bounds(panel),s=space.getBoundingClientRect();
+      return {top:Math.max(0,b.top,p.top,s.top),bottom:Math.min(innerHeight,b.bottom,p.bottom,s.bottom)};};
+    const unreadable=[];
+    for(const m of text.data.matchAll(/\S+/g)){
+      const range=document.createRange();range.setStart(text,m.index);range.setEnd(text,m.index+m[0].length);
+      const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height);
+      for(let i=0;i<pieces().length;i++){
+        for(const container of [body,panel]){
+          const r=pieces()[i],b=bounds(container),delta=r.top<b.top?Math.floor(r.top-b.top):r.bottom>b.bottom?Math.ceil(r.bottom-b.bottom):0;
+          if(delta)container.scrollBy({top:delta,behavior:"instant"});
+        }
+        // The participant workspace may itself be taller than a very short
+        // viewport. Reveal that viewport edge through the ordinary page scroll.
+        const r=pieces()[i],delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+        if(delta)scrollBy({top:delta,behavior:"instant"});
+        const after=pieces()[i],b=visible();
+        if(after.top<b.top-.5||after.bottom>b.bottom+.5)unreadable.push({word:m[0],glyphHeight:after.height,visibleHeight:b.bottom-b.top,top:after.top,bottom:after.bottom,clip:b});
+      }
+    }
+    const r=button.getBoundingClientRect(),b=visible(),top=Math.max(r.top,b.top),bottom=Math.min(r.bottom,b.bottom);
+    return {focused:button===document.activeElement,hit:bottom>top&&button.contains(document.elementFromPoint((r.left+r.right)/2,(top+bottom)/2)),
+      unreadable,bodyClient:body.clientHeight,bodyScroll:body.scrollHeight,bodyWidth:body.clientWidth,bodyX:body.scrollWidth,doc:document.documentElement.scrollWidth};
+  });
+  assert.ok(actual.focused&&actual.hit&&actual.unreadable.length===0&&actual.bodyX<=actual.bodyWidth&&actual.doc<=width,JSON.stringify(actual));
+  // Return from the public record without activating any task, link or write.
+  await back.focus();
+  const backHit=await back.evaluate(el=>{
+    const r=el.getBoundingClientRect(),panel=el.closest(".ph-panel").getBoundingClientRect();
+    return el===document.activeElement&&r.top>=Math.max(0,panel.top)-.5&&r.bottom<=Math.min(innerHeight,panel.bottom)+.5&&
+      el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  });
+  assert.ok(backHit);
+  assert.ok(await p.evaluate(()=>fixture.calls.every(r=>["channel-list","channel-read"].includes(r.op))));
+});
+
 test("Mobile viewer navigation, channel people and explicit zero states",async t=>{
   const p=await mount(t,320);
   await p.evaluate(()=>{
@@ -956,6 +1016,54 @@ for(const width of [320,1180])for(const mode of ["tasks","person"])test("Pass116
  assert.ok(await p.evaluate(()=>fixture.calls.every(r=>["channel-list","channel-read"].includes(r.op))));
 });
 
+for(const [width,zone,offset,hours] of [[320,"UTC",0,[12,13]],[1280,"UTC",0,[12,13]],
+  [320,"America/Los_Angeles",-8,[12,23]],[1280,"Asia/Tokyo",9,[1,13]]])test(
+  "Pass34 passive participant history separates same weekday and date in different years at "+width+" "+zone,async t=>{
+  const p=await mount(t,width,zone),at=(year,day,hour)=>Date.UTC(year,0,day,hour-offset)/1000;
+  const samples=[
+    {id:101,member_id:"ana",created_at:at(2018,1,hours[0]),body:"Earlier educational note."},
+    {id:102,member_id:"kai",created_at:at(2018,1,hours[1]),body:"Same earlier date."},
+    {id:103,member_id:"ana",created_at:at(2024,1,hours[0]),body:"A separate later learning note."},
+    {id:104,member_id:"kai",created_at:at(2024,1,hours[1]),body:"Same later date."},
+    {id:105,member_id:"ana",created_at:at(2024,2,hours[0]),body:"The following day."}
+  ];
+  if(offset)assert.notEqual(new Date(samples[0].created_at*1000).getUTCDate(),new Date(samples[1].created_at*1000).getUTCDate());
+  await p.evaluate(async rows=>{
+    fixture.messages[1]=rows.map(row=>({...row,kind:"group"}));
+    const group=fixture.info.channels.find(c=>c.id===1);
+    group.latest=rows.at(-1).id;group.updated_at=rows.at(-1).created_at;
+    fixture.calls.length=0;await home.refresh("chat");
+  },samples);
+  const feed=p.locator(".ph-main .ph-feed");
+  await feed.getByText(samples.at(-1).body,{exact:true}).waitFor();
+  const reading=()=>feed.evaluate(el=>[...el.children].map(row=>row.matches(".ph-day")?
+    {day:row.textContent}:{id:Number(row.dataset.message),time:row.querySelector("time").dateTime}));
+  const report=await reading();
+  const labels=await p.evaluate(rows=>{
+    const format=new Intl.DateTimeFormat([],{weekday:"short",month:"short",day:"numeric",year:"numeric"});
+    return [0,2,4].map(index=>format.format(rows[index].created_at*1000));
+  },samples);
+  const times=samples.map(row=>({id:row.id,time:new Date(row.created_at*1000).toISOString()}));
+  assert.deepEqual(report.filter(row=>row.id),times);
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(r=>r.op)),["channel-list","channel-read"]);
+  await fits(p);
+  const author=feed.locator('[data-message="101"] .ph-author');
+  await author.focus();const retained=await author.elementHandle();
+  assert.ok(await retained.evaluate(el=>el===document.activeElement));
+  await p.evaluate(async()=>{
+    fixture.messages[1].at(-1).body="An updated following-day note.";
+    fixture.info.channels.find(c=>c.id===1).updated_at++;
+    await home.refresh("chat");
+  });
+  await feed.getByText("An updated following-day note.",{exact:true}).waitFor();
+  assert.ok(await retained.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.deepEqual(await reading(),report);
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(r=>r.op)),["channel-list","channel-read","channel-list","channel-read"]);
+  // Same local calendar dates share a heading even across a UTC date boundary.
+  // Equal weekday/month/day strings in different years must stay distinct.
+  assert.deepEqual(report,[{day:labels[0]},times[0],times[1],{day:labels[1]},times[2],times[3],{day:labels[2]},times[4]]);
+});
+
 test("Refreshing a 200-post feed retains unchanged rows and refreshes the changed discussion",async t=>{
   const p=await mount(t,1280);
   await p.evaluate(async()=>{
@@ -1249,6 +1357,23 @@ test("A slow guest preview clears on dismissal without losing the draft",async t
   await toggle.click();await p.evaluate(()=>fixture.finishPreview());await fits(p);
   assert.equal(await p.locator(".ph-frame .still-loading,.ph-frame img").count(),0);
   assert.equal(await urls(p),0);assert.equal(await draft.inputValue(),"An unsent idea");
+});
+
+for(const width of [320,1180])test("Public task detail never renders private commitment attribution at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   fixture.info.tasks[0].commitments=[{member:"ana",state:"changes",reviewer:"kai",at:1800000040,
+     body:"Nonpublic reviewer note"}];
+   await home.refresh();
+ });
+ await menu(p,width);await p.locator(".ph-list .ph-nav").filter({hasText:"Tasks"}).click();
+ await p.locator(".ph-main .ph-task").first().click();
+ const detail=p.locator(".ph-side");
+ await detail.getByText("Working on this",{exact:true}).waitFor();
+ assert.match(await detail.innerText(),/Ana Cruz/);
+ assert.doesNotMatch(await detail.innerText(),/Reviewed by|Handoff from|Nonpublic reviewer note|Participation/);
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"||c.op==="channel-read")));
+ await fits(p);
 });
 
 for(const width of [320,1180])test("Participant workspace · filtered directory Older read retains keyboard context at "+width,async t=>{

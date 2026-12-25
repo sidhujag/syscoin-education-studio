@@ -145,7 +145,7 @@ def _chat(db, now, key):
         yield peer
     elif peer and kind=="handoff" and thread==org_chat.pair(sender,peer):
         from . import org_arrival_mail
-        if unread and org_arrival_mail.contact_mode(db,peer,sender)=="normal":
+        if unread and not org_arrival_mail.contact_quiet(db,peer,sender,key):
             yield peer
     elif kind=="group" and thread.startswith("group:"):
         room = int(thread[6:])

@@ -2,7 +2,7 @@
 import json
 import os
 import re
-from . import agent_arrival as wire, org_store as store
+from . import agent_arrival as wire, client_live, org_store as store
 from .agent_store import digest, encode, identifier
 
 POLL=30
@@ -68,7 +68,7 @@ def declare(db,caller,target,data):
         if (not isinstance(pair,dict) or not {"appearance_digest","appearance_revision"}<=pair.keys()
                 or client_live.profiles(encode({"assigned":pair}))!={"assigned":pair}):
             raise ValueError("Use public rendering identities only.")
-    if len({digest(pair) for pair in data["inventory"]})!=len(data["inventory"]):
+    if len({client_live.media_id(pair) for pair in data["inventory"]})!=len(data["inventory"]):
         raise ValueError("Choose distinct inventory identities.")
     same=(current["policy"],current["inventory"])==(data["policy"],data["inventory"])
     if same and data["previous"]==current["revision"]-1 and current["revision"]:
@@ -232,14 +232,14 @@ def _reserved_media(db,target):
 
 
 def _media_conflict(db,target,pair):
-    return bool(pair and any(pair.get(k) and pair[k]==other.get(k)
+    return bool(pair and any(client_live.provider(pair)==client_live.provider(other) and pair.get(k) and pair[k]==other.get(k)
                             for other in _reserved_media(db,target) for k in ("avatar_id","voice_id")))
 
 
 def options(db,now,founder,target,candidate=None):
     if _duplicate(db,target,candidate):
         return []
-    used={pair["voice_id"] for pair in _reserved_media(db,target)}
+    used={pair["voice_id"] for pair in _reserved_media(db,target) if client_live.provider(pair)=="anam"}
     declared=declaration(db,target)
     grant=declared["policy"]
     if not grant or not _compatible(db,grant,target,founder) or now>=grant["expires"] or _spent(db,target,grant["id"])>=grant["limit"]:

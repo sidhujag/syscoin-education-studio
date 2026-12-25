@@ -231,11 +231,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   const revision=item=>item.revision?"Revision "+item.revision:item.version;
   const reference=item=>item.citation||line(item.key,item.title,revision(item)).replaceAll("@","＠");
-  function source(item){
+  function source(item,showChecked=true){
     const box=node("div","kb-source");
     if(item.source)box.append(item.scope==="Field report"?node("span","","Topic · "+item.source):
       citation(item.source,"Open source")||node("span","","Source · "+item.source));
-    if(item.checked)box.append(node("span","kb-meta","Checked "+item.checked));
+    if(showChecked&&item.checked)box.append(node("span","kb-meta","Checked "+item.checked));
     return box;
   }
   function jump(item,feedback,from){
@@ -273,7 +273,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     act("Copy reference",copy);
     detail.replaceChildren(intro,actions,feedback,node("p","kb-text",item.body||item.summary));
     if(item.example)detail.append(node("pre","kb-example",item.example));
-    if(item.source||item.checked)detail.append(source(item));
+    // For a public guide the introductory UTC date is the source check date.
+    const showSourceDate=item.scope!=="Public guide";
+    if(item.source||(showSourceDate&&item.checked))detail.append(source(item,showSourceDate));
     if(item.status!=="reference")detail.append(evidence(item));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);

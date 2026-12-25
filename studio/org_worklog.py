@@ -36,12 +36,15 @@ def _order(card):
     return card["updated"], card["key"]
 
 
-def _candidates(scope, before, *, public):
+def _candidates(scope, before, *, public, search="", historical=False):
     """Bound each visible timestamp. A newer private output can only increase the estimate."""
     # Owner Work also merges projects and other work, so its tie is the
     # complete string key. Participant pages tie on the numeric peer ID.
     key = "e.id" if public else "'peer:'||e.id"
     audience = "AND e.audience='studio' AND e.state!='closed'" if public else ""
+    # Member-filtered owner history includes withdrawn roots retained by
+    # exact succession attribution. The complete Board still decides visibility.
+    states = "" if historical else "AND e.state IN ('open','claimed','closed')"
     history = "0"
     if access.installed(scope.db, "org_peer_task_events"):
         history = "coalesce((SELECT max(at) FROM org_peer_task_events WHERE target=e.id),0)"
@@ -50,6 +53,10 @@ def _candidates(scope, before, *, public):
     if before:
         params["at"], params["key"] = before
         cursor = f"AND (max(e.created,e.changed),{key})<(:at,:key)"
+    if search:
+        from .org_agent_library import title_query
+        params["search"] = title_query(scope.db,search)
+        cursor += " AND instr(studio_title_key(json_extract(e.details,'$.title')),:search)>0"
     # Rank only outputs belonging to roots inside the cursor. The existing
     # target index makes this an exact seek instead of materializing every
     # contribution in the shared goal before excluding younger roots.
@@ -68,11 +75,11 @@ def _candidates(scope, before, *, public):
     rows = scope.db.execute(f"""{prefix} SELECT e.id,e.actor,e.seat,e.state,
         max(e.created,e.changed,{history},{outputs}) AS updated,{key} AS sort_key
         FROM org_peer_entries e {join} WHERE e.goal=:goal AND e.kind='opportunity'
-        AND e.state IN ('open','claimed','closed') {audience} {cursor}
+        {states} {audience} {cursor}
         ORDER BY updated DESC,sort_key DESC""", params)
     for ref, actor, seat, state, stamp, sort_key in rows:
         # A transfer invalidates open work. Only owner pages retain history.
-        if (state == "closed" or scope.current(actor, seat) or not public and (
+        if (state == "closed" or state in ("open","claimed") and scope.current(actor, seat) or not public and (
                 scope.historical(actor, seat) or scope.retired_root_history(actor,seat))):
             yield ref, (stamp, sort_key)
 
@@ -296,9 +303,53 @@ class View:
                 return board, items
         return self.board, cards(self.board)
 
-    def page(self, member="", before=None):
+    def _search(self, member, before, search):
+        """Keep current title search bounded to candidate task branches."""
+        from .org_agent_library import title_key
+        from . import org_shared_work, org_expenses
+        query = title_key(search)
+        if not query:
+            raise ValueError("Choose a task title.")
+        if _KEY.fullmatch(query):
+            if before:
+                raise ValueError("Refresh the task search.")
+            card=self.card(query)
+            shown=[card] if card and (not member or member in (card["creator"],card["supervisor"],*card["assignees"])) else []
+            return dict(now=self.now,member=member,search=search,items=shown,names=self._names(shown),before="")
+        shared = org_shared_work.access(self.db)
+        pin = digest(["work-title", member, query, org_expenses.objective_id(shared["goal"]), shared["epoch"]])+":"
+        if before and (not isinstance(before,str) or not before.startswith(pin) or len(before)==len(pin)):
+            raise ValueError("Refresh the task search.")
+        cursor = _cursor(before[len(pin):] if before else None)
+        limit = _PAGE+1
+        items = [self._stamp(c) for c in org_activity.cards(self.db,self.now,member,
+                                                           before=cursor,limit=limit,search=query)]
+        if self._scope:
+            rows = _candidates(self._scope,cursor,public=False,search=query,historical=bool(member))
+            while batch := list(islice(rows,2*limit)):
+                board = org_peers.Board(self._scope,opportunities=[key for key,_ in batch])
+                for entry in board.records.values():
+                    card = self._peer(entry,board)
+                    if (card and (not cursor or _order(card)<cursor)
+                            and (not member or member in (card["creator"],card["supervisor"],*card["assignees"]))
+                            and org_activity.title_matches(card,query)):
+                        items.append(self._stamp(card,board))
+                items = sorted(items,key=_order,reverse=True)[:limit]
+                # Candidate timestamps bound each unseen card's actual order.
+                if len(items)==limit and _order(items[-1])>=batch[-1][1]:
+                    break
+        shown=sorted(items,key=_order,reverse=True)[:_PAGE]
+        next_cursor=pin+"%s:%s" % _order(shown[-1]) if len(items)>_PAGE else ""
+        return dict(now=self.now,member=member,search=search,items=shown,names=self._names(shown),before=next_cursor)
+
+    def page(self, member="", before=None, search=""):
         if member:
             org_activity.member(self.db, member)
+        search = store.clean(search,100,"task title",optional=True)
+        if search:
+            if not self.owner:
+                raise ValueError("Choose an authorized task list.")
+            return self._search(member,before,search)
         cursor = _cursor(before)
         cards = list(self._legacy(member, cursor))
         if member or not self.owner:
@@ -386,7 +437,7 @@ class View:
         if "item" in data and set(data) <= {"item", "before", "linked_before", "outputs_before"}:
             return self.detail(data["item"], data.get("before",0), data.get("linked_before",0),
                                data.get("outputs_before",0))
-        if set(data) <= {"member", "before"} and isinstance(data.get("member", ""), str):
+        if set(data) <= ({"member", "before", "search"} if self.owner else {"member", "before"}) and isinstance(data.get("member", ""), str):
             return self.page(**data)
         raise ValueError("Choose a task or an assignment list.")
 

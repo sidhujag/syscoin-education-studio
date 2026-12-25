@@ -864,6 +864,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-back,.task-refresh,.task-unlink{font-weight:500;padding:6px;background:transparent;border:none;color:var(--muted)}
 .task-refresh{margin-left:auto}
 .task-back,.task-open{color:var(--mint)}
+.task-search{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.task-search input{flex:1 1 10rem;min-width:0;width:auto}
+.task-search :is(input,button){min-height:44px}
 .task-filter{margin:2px 0 14px}
 .task-filter button{border:1px solid var(--hair);color:var(--muted);border-radius:24px;padding:6px 12px}
 .task-filter [aria-pressed=true]{color:var(--fg);background:#28503f;border-color:#42755f}

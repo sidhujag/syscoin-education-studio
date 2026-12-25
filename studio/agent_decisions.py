@@ -6,7 +6,7 @@ from uuid import uuid4
 from . import agent_discovery, agent_inference as ai, agent_local, agent_practice, agent_relay, agent_wasm
 from . import agent_authoring, agent_models, agent_tools, client_expenses, source_ref
 from .client_connector import WorkspaceOffline
-from .agent_store import database, digest, encode, identifier, local_only, next_goal, text
+from .agent_store import _reservations, database, digest, encode, identifier, local_only, next_goal, text
 
 
 @dataclass(frozen=True)
@@ -490,8 +490,10 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         if scheduled and not prior and not choice["structured"]:
             # The ordinary driver reserves separately. Fence the handoff
             # before a pause or restart can replace this local selection.
-            preference = ai.preference(db,agent.actor,objective) if automatic and replan else None
-            if preference and preference["policy"] == "measured" and preference["route"] in agent_models.LOCAL:
+            preference = ai.preference(db,agent.actor,objective) if replan else None
+            if (preference and preference["policy"] == "measured" and preference["route"] in agent_models.LOCAL
+                    and (automatic or not (_reservations(db) and db.execute(
+                        "SELECT 1 FROM reserved_goals WHERE goal=?",(goal,)).fetchone()))):
                 # A preview of a measured preference is not an explicit
                 # override of its current evidence or original allowance.
                 return handoff(effort=requested_effort,routing=True,local_preference=True)

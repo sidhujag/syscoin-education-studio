@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_decisions, agent_inference as ai, agent_local, agent_models, client_expenses
+from studio import agent_decisions, agent_inference as ai, agent_local, agent_models, agent_store, client_expenses
 from studio.agent import Agent
 from tests import test_agent_inference as fixture
 
@@ -30,7 +30,7 @@ class Checks:
             self.assertEqual(ai.choose(db,self.a.actor,objective=OBJECTIVE)["route"],SECOND)
         return self.a.goal(QUESTION, text=BRIEF)
 
-    def change_at_handoff(self, goal, change, *, route=""):
+    def change_at_handoff(self, goal, change, *, route="", named=False):
         ordinary = agent_local.run
         def during(*args, **kwargs):
             self.assertEqual(kwargs["goal"],goal)
@@ -43,20 +43,20 @@ class Checks:
             return ordinary(*args, **kwargs)
         with patch.object(agent_decisions.agent_local,"run",side_effect=during), \
                 patch.object(agent_models,"complete",wraps=agent_models.complete) as model:
-            result = Agent(self.a.path).run(decide=True, route=route)
+            result = Agent(self.a.path).run(decide=True, goal=goal if named else "", route=route)
         return result, model
 
     def count(self):
         with self.a.store() as db:
             return db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0]
 
-    def test_withdrawn_check_is_reconsidered_before_reservation(self):
+    def _withdrawn(self, *, named):
         goal = self.prepare()
         def withdraw(cold):
             self.assertTrue(cold.withdraw_evaluation(CHECK["check_id"]))
             with cold.store() as db:
                 self.assertEqual(ai.choose(db,cold.actor,objective=OBJECTIVE)["route"],FIRST)
-        result, call = self.change_at_handoff(goal, withdraw)
+        result, call = self.change_at_handoff(goal, withdraw, named=named)
         self.assertEqual((result["state"],result["receipt"]["route"]),("completed",FIRST))
         call.assert_called_once()
         self.assertEqual(call.call_args.args[0], FIRST)
@@ -66,7 +66,13 @@ class Checks:
             self.assertTrue(all(not row["checked"] for row in ai.measurements(db,self.a.actor,OBJECTIVE)))
         self.assertEqual(self.count(),3)
 
-    def test_tightened_anchor_allowance_cannot_be_bypassed(self):
+    def test_withdrawn_check_is_reconsidered_before_reservation(self):
+        self._withdrawn(named=False)
+
+    def test_named_goal_without_route_reconsiders_withdrawn_check(self):
+        self._withdrawn(named=True)
+
+    def _tightened(self, *, named):
         goal = self.prepare()
         def limit(cold):
             with cold.store(write=True) as db:
@@ -74,7 +80,7 @@ class Checks:
                 choice = ai.choose(db,cold.actor,objective=OBJECTIVE,context="private",input_bound=100)
                 self.assertFalse(choice["available"])
                 self.assertIn("allowance",choice["reason"])
-        result, call = self.change_at_handoff(goal,limit)
+        result, call = self.change_at_handoff(goal,limit,named=named)
         self.assertEqual(result["state"],"held")
         call.assert_not_called()
         self.assertEqual(self.count(),2)
@@ -82,6 +88,25 @@ class Checks:
         # grant. A fresh explicit operator choice is not the old preference.
         self.assertEqual(Agent(self.a.path).run(goal=goal,route=SECOND)["receipt"]["route"],SECOND)
         self.assertEqual(self.count(),3)
+
+    def test_tightened_anchor_allowance_cannot_be_bypassed(self):
+        self._tightened(named=False)
+
+    def test_named_goal_without_route_obeys_tightened_anchor(self):
+        self._tightened(named=True)
+
+    def test_reserved_named_work_retains_the_original_route_handoff(self):
+        goal = self.prepare()
+        with self.a.store(write=True) as db:
+            agent_store.reserve_goal(db,goal)
+        # Reserved work belongs to its own coordinator and did not become
+        # eligible for the ordinary queue or the new preference handoff.
+        self.assertEqual(Agent(self.a.path).run(decide=True)["state"],"idle")
+        handoff=agent_decisions._decide(Agent(self.a.path),goal,"","",None,True,scheduled=True)
+        self.assertEqual(handoff.route,SECOND)
+        self.assertFalse(handoff.local_preference)
+        self.assertTrue(handoff.preclaim)
+        self.assertEqual(self.count(),2)
 
     def test_explicit_override_does_not_become_a_measured_preference(self):
         goal = self.prepare()

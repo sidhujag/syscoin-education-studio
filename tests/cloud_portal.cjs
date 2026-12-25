@@ -29521,3 +29521,48 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+// Exact report/invoice IDs are Unicode code points on the owner API; HTML's
+// maxlength counts UTF-16 units and must not turn a valid ID into a different one.
+const aggregateIdeographs=count=>Array.from({length:count},(_,i)=>String.fromCodePoint(0x20000+i)).join("");
+for(const width of [320,1180])test("Learning aggregate references keep exact supplementary letters · "+width,async t=>{
+  const {p,inspect,click,posts}=await learningPage(t,width,"activity");
+  await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice");
+  const report="cohort-"+aggregateIdeographs(48)+"-01",invoice="invoice-"+aggregateIdeographs(89)+"-02";
+  assert.equal(Array.from(invoice).length,100);assert.ok(report.length>100&&invoice.length>100);
+  await p.fill("[name=numerator]","5");await p.fill("[name=denominator]","6");
+  await p.fill("[name=source_ref]",report);await p.fill("[name=cost]","1.25");
+  await p.fill("[name=expense_ref]",invoice);await p.fill("[name=allocation]","0.500001");
+  const submit='#experiments button:text-is("Record observation")';
+  assert.ok(await p.isEnabled(submit));
+  const entered={report:await p.inputValue("[name=source_ref]"),invoice:await p.inputValue("[name=expense_ref]")};
+  let question;p.once("dialog",d=>{question=d.message();return d.accept();});
+  await click(submit);await p.getByText(/Observation recorded/).waitFor();
+  assert.deepEqual(entered,{report,invoice});
+  assert.equal(posts.length,1);
+  assert.deepEqual(posts[0].body,{action:"observe",id:7,revision:2,numerator:5,denominator:6,source_ref:report,cost_micros:1250000,expense_ref:invoice,allocation_micros:500001,request_id:posts[0].body.request_id});
+  assert.ok(question.includes(report)&&question.includes(invoice));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+for(const width of [320,1180])test("Learning aggregate references reject excess code points without altering the draft · "+width,async t=>{
+  const {p,inspect,posts}=await learningPage(t,width,"activity");
+  await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice");
+  await p.fill("[name=numerator]","5");await p.fill("[name=denominator]","6");await p.fill("[name=cost]","1.25");
+  const report="cohort-"+aggregateIdeographs(94),good=report.slice(0,-2);
+  const submit='#experiments button:text-is("Record observation")';
+  await p.fill("[name=source_ref]",report);
+  assert.equal(Array.from(report).length,101);
+  assert.equal(await p.inputValue("[name=source_ref]"),report);
+  assert.ok(await p.isDisabled(submit));
+  await p.fill("[name=source_ref]",good);assert.ok(await p.isEnabled(submit));
+  await p.fill("[name=expense_ref]",report);
+  assert.equal(await p.inputValue("[name=expense_ref]"),report);assert.ok(await p.isDisabled(submit));
+  await p.fill("[name=expense_ref]",good);assert.ok(await p.isEnabled(submit));
+  const ascii="report-"+"x".repeat(93);
+  await p.fill("[name=source_ref]",ascii);assert.ok(await p.isEnabled(submit));
+  await p.fill("[name=source_ref]",ascii+"x");assert.ok(await p.isDisabled(submit));
+  await p.fill("[name=source_ref]","report-17");assert.ok(await p.isEnabled(submit));
+  await p.fill("[name=expense_ref]","https://example.invalid");assert.ok(await p.isDisabled(submit));
+  await p.fill("[name=expense_ref]","");assert.ok(await p.isEnabled(submit));
+  assert.deepEqual(posts,[]);
+});

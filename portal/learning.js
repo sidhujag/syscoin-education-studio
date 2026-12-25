@@ -101,18 +101,27 @@ function editor(title,save,commit,build){
   area.append(submit);form.append(area);box.append(form);valid();
   return box;
 }
+// Aggregate references are exact report/invoice identities. The backend
+// counts Unicode code points; native maxlength counts UTF-16 units and
+// can silently truncate a valid reference into a different one.
+function aggregateField(area,name,title){
+  const input=field(area,name,title);
+  input.removeAttribute("maxlength");
+  return input;
+}
+const validReference=value=>/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://");
 function referenceField(area,name="source_ref"){
-  const ref=field(area,name,"Report reference");
-  ref.placeholder="e.g. onboarding-es-07";ref.maxLength=100;
+  const ref=aggregateField(area,name,"Report reference");
+  ref.placeholder="e.g. onboarding-es-07";
   return ()=>{
     const value=ref.value.trim();
-    return /^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://")?value:null;
+    return validReference(value)?value:null;
   };
 }
 function expenseFields(area){
   const shared=detail("Shared invoice or allocation");
-  const ref=field(shared,"expense_ref","Invoice reference (optional)");
-  ref.maxLength=100;ref.required=false;
+  const ref=aggregateField(shared,"expense_ref","Invoice reference (optional)");
+  ref.required=false;
   const share=field(shared,"allocation","This study’s share in USD (optional)","usd");share.required=false;
   shared.append(note("Enter the full invoice as cost. Use one invoice reference across reports. "+
     "Leave the share blank to count the invoice once across metrics. If splitting, specify a share on every report. "+
@@ -121,7 +130,7 @@ function expenseFields(area){
   return amount=>{
     const expense_ref=ref.value.trim(),allocation_micros=micros(share);
     if(!expense_ref&&allocation_micros==null)return {};
-    if(!/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(expense_ref)||expense_ref.includes("://")||
+    if(!validReference(expense_ref)||
        (allocation_micros!=null&&(!Number.isSafeInteger(allocation_micros)||amount==null||allocation_micros>amount)))return;
     return allocation_micros==null?{expense_ref}:{expense_ref,allocation_micros};
   };

@@ -247,9 +247,12 @@ def _audience(original,source):
         return "mailbox"
     if source in _CALL_CHANNELS:
         return "private_call" if source=="studio_calls" else "meeting"
-    if original.get("coordination",{}).get("type") in ("card.response","work.lease"):
-        # Signed receipt audience is the exact author/holder placement,
-        # not a public message in the room or board that originated it.
+    kind=original.get("coordination",{}).get("type")
+    if kind=="channel.mention":
+        return "targeted"  # The separate notification is not the room post.
+    if kind in ("card.response","work.lease","channel.invited","channel.invitation_state"):
+        # These signed receipts are for exact recipient placements, not the
+        # whole room or board named by the source object.
         return "direct"
     thread=original.get("thread","")
     return "group" if thread.startswith("group:") else "direct" if thread.startswith(("dm:","pair:")) else "studio"

@@ -168,6 +168,78 @@ class InboxAtomic:
             self.assertEqual(agent_messages.deliver(agent, event, "Reviewed", team.transport,
                 source=new["source"])["result"], receipt["result"])
 
+    def test_typed_channel_notification_audience_is_not_the_room_post(self):
+        from studio import agent_chat, agent_observation_turn as attention, agent_recall
+        with peer_workspace(postgres=self.postgres) as team:
+            sender,target=team.agents
+            member=team.members[1]
+            chat=agent_chat.Client(sender,team.transport)
+            peer=agent_chat.Client(target,team.transport)
+            room=chat.create("Synthetic room",operation="create")["group_id"]
+
+            def events(agent):
+                return agent_messages.events(agent,team.transport,after=0)["events"]
+
+            def invite(actor,operation):
+                contact=next(r for r in chat.contacts()["items"] if r["id"]==actor)
+                return chat.invite(chat.get(room),contact,operation=operation)["invitation"]
+
+            def accept(client,key,operation):
+                client.accept(next(r for r in client.invitations()["items"] if r["id"]==key),operation=operation)
+
+            def capture(agent):
+                self.assertEqual(agent_messages.catch_up(agent,team.transport),"caught_up")
+
+            def verify(agent,key,audience):
+                agent=Agent(agent.path)
+                with agent.store() as db:
+                    row,=[i for i in attention.iter_observations(db,agent,["studio_chat"],retained=None)
+                          if i["source_id"]==key]
+                    self.assertEqual(row["body"]["audience"],audience)
+                    record=agent_recall.exact_record(db,row["id"],agent)
+                    self.assertEqual(record["audience"],audience)
+                    self.assertEqual(attention.open_observation(db,agent,attention.pin_item(row))["body"],row["body"])
+                    selector=dict(query="",cursor="",open=[row["id"]])
+                    page,pin=agent_recall.capture_page(db,agent,selector)
+                    self.assertEqual(agent_recall.restore_page(db,agent,selector,pin),page)
+                    raw=json.loads(attention._row(db,agent,row)["payload"])
+                    self.assertEqual(row["id"],attention.qualify(row["source"],key,row["scope"],raw))
+                    stamp=agent_messages.event_body_stamp(row["scope"],raw)
+                self.assertEqual(agent_messages.event_stamps(agent,team.transport,[key]),{key:stamp})
+
+            invitation=invite(member,"invite-first")
+            self.assertIn(invitation,{r["id"] for r in events(target)})
+            self.assertNotIn(invitation,{r["id"] for r in events(sender)})
+            self.assertNotIn(invitation,{r["id"] for r in team.founder.events(after=0)["events"]})
+            capture(target)
+            verify(target,invitation,"direct")
+
+            peer.decline(invitation,operation="decline")
+            terminal=next(r["id"] for r in events(target)
+                          if r.get("coordination",{}).get("type")=="channel.invitation_state")
+            self.assertIn(terminal,{r["id"] for r in events(sender)})
+            self.assertNotIn(terminal,{r["id"] for r in team.founder.events(after=0)["events"]})
+            for agent in (sender,target):
+                capture(agent)
+                verify(agent,terminal,"direct")
+
+            accept(peer,invite(member,"invite-again"),"join-target")
+            founder=team.founder.status()["member"]
+            accept(team.founder.chat,invite(founder,"invite-control"),"join-control")
+            post=chat.post(chat.get(room),"Visible synthetic group report.",operation="mention",mentions=[member])
+            observed=events(target)
+            mention=next(r["id"] for r in observed if r.get("coordination",{}).get("type")=="channel.mention")
+            membership=next(r["id"] for r in observed if r.get("coordination",{}).get("type")=="channel.membership")
+            other={r["id"] for r in team.founder.events(after=0)["events"]}
+            self.assertIn(post["event_id"],{r["id"] for r in observed})
+            self.assertIn(post["event_id"],other)
+            self.assertNotIn(mention,other)
+            self.assertNotIn(mention,{r["id"] for r in events(sender)})
+            capture(target)
+            verify(target,mention,"targeted")
+            verify(target,post["event_id"],"group")
+            verify(target,membership,"group")
+
     def test_older_inbox_return_cannot_overwrite_newer_exact_source(self):
         with peer_workspace(postgres=self.postgres) as team:
             agent = team.agents[0]

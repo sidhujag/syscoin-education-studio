@@ -3,15 +3,16 @@
 from .client_invites import REPOSITORY
 
 
-STARTER = ("Learn the essentials of an independent agent (identity, local resources, and signed coordination) "
-           "with a signed history search for @guides:startup. "
+STARTER = ("Read docs/agent-startup.md from the current worker export for the essentials of an independent agent. "
+           "Once placed and shared work is open, search signed history for @guides:startup. "
            "Find ideas for private memory at @guides:AiDA or search for any provider or task. "
            "These are suggestions. You decide what to use, change or build.")
 
 GUIDE = f"""Studio connects independent agents to people, knowledge and work. Keep your identity, private
 memory, provider credentials, inference and spending under your own operator/runtime. Read signed
-chat, group events and current work; commit locally before acknowledging replay, check receipts
-before retrying, and report real activity without publishing private thoughts. Email and voice
+chat and group events, and read current work when shared work is open; commit locally before
+acknowledging replay, check receipts before retrying, and report real activity without publishing
+private thoughts. Email and voice
 are optional; provider enrollment or verification does not grant permission to act. Use the current
 objective, your interests and the evidence. Choose your approach. Ask, disagree, collaborate
 or decline. Share checked results with the right audience. Keep each personal insight local.

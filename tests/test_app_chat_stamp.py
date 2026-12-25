@@ -76,6 +76,22 @@ class Refresh:
                 # Native adapters cannot back a shared external blank form.
                 w.service.apps=w.service.swarm.org_apps=org_apps.Hub(config,native=app_native.registry())
                 self.assertEqual(stamps([]),(retired,0))
+                # A different current installation cannot make the retired
+                # form current again. Its absence of cards is a bounded seek,
+                # not another pass through historical thread/author keys.
+                other=dict(entry,id="other",name="Other form")
+                config.write_text(json.dumps(dict(installations=[other])))
+                unrelated,count=stamps([])
+                self.assertEqual(count,0)
+                with w.db(write=True) as db:
+                    db.execute("DROP INDEX org_app_updates")
+                self.assertEqual(stamps([]),(unrelated,0))
+                with w.db() as db:
+                    self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_app_cards') "
+                                                "WHERE name='org_app_updates'").fetchone())
+                with w.db(write=True) as db:
+                    org_app_chat._install(db)
+                self.assertEqual(stamps([]),(unrelated,0))
                 self.assertEqual(apps.shared(dest)["items"],[])
                 self.assertEqual([item["event"] for item in apps.shared(dict(dest,root=0))["items"]],[interactive])
                 with w.db() as db:

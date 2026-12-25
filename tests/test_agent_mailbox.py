@@ -517,13 +517,23 @@ class Mailbox(TestCase):
         self.assertEqual(len(self.sent),2)
 
     def test_same_address_recovery_cannot_rebind_original_permission_history(self):
+        self._recovery_cannot_rebind_original_permission_history([INBOX])
+
+    def test_address_rename_and_return_cannot_rebind_original_permission_history(self):
+        self._recovery_cannot_rebind_original_permission_history(["renamed@agentmail.to",INBOX])
+
+    def _recovery_cannot_rebind_original_permission_history(self, addresses):
         self.configure(daily=3)
         self.lost=True
         text="An outgoing synthetic spruce report."
         self.assertEqual(self.send(text=text)["state"],"unknown")
         with self.agent.store() as db:
             original=local._policy(db)["permission"]
-        self.configure(replace=True,daily=3)
+        for address in addresses:
+            self.address=address
+            self.f.now+=1
+            self.configure(address=address,replace=True,daily=3)
+        self.assertEqual(self.address,INBOX)
         with self.agent.store() as db:
             self.assertNotEqual(local._policy(db)["permission"],original)
         self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=["sent"],to=[CONTACT],subject="Build",

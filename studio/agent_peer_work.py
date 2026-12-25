@@ -196,7 +196,7 @@ def report(agent, operation):
                 from . import agent_peer_choice
                 entry = agent_peer_choice.attempt(receipt,run["case"])
                 entry["state"] = receipt["state"]
-                if not progress.get("choosing") and row["state"]=="ready" and receipt["state"]=="completed":
+                if row["state"]=="ready" and receipt["state"]=="completed":
                     # Still recoverable. Count the call without prematurely
                     # treating the answer as an evaluated attempt.
                     applying.append(entry)
@@ -325,15 +325,33 @@ class Study:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_outbox'").fetchone():
                 return {}
             pins = self._pins(db)
-            saved = list(db.execute("""SELECT operation,json_extract(result,'$.id'),
-                    json_extract(payload,'$.item.target'),json_extract(payload,'$.item.receipt')
-                    FROM peer_outbox WHERE workspace=? AND reference=?
-                    AND json_extract(payload,'$.grant')=? AND json_extract(payload,'$.item.result')='pass'""",
-                    (*self.binding["link"],self.binding["grant"])))
+            pairs = [[target,pins[target]] for target,entry in latest.items() if entry and target in pins]
+            if not pairs:
+                return {}
+            fields = """SELECT operation,json_extract(result,'$.id'),
+                    json_extract(payload,'$.item.target'),json_extract(payload,'$.item.receipt')"""
+            where = """WHERE workspace=? AND reference=?
+                    AND json_extract(payload,'$.grant')=? AND json_extract(payload,'$.item.result')='pass'"""
+            scope = (*self.binding["link"],self.binding["grant"])
+            index = agent_peers._PASS_INDEX
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",(index,)).fetchone():
+                # Reopen only exact pairs already supported by the current
+                # signed board and private validation. Seek each pair without
+                # scanning other historical outbox receipts under this grant.
+                rows = db.execute(f"""{fields} FROM json_each(?) p
+                    CROSS JOIN peer_outbox o INDEXED BY {index} {where}
+                    AND json_extract(payload,'$.item.target')=json_extract(p.value,'$[0]')
+                    AND json_extract(payload,'$.item.receipt')=json_extract(p.value,'$[1]')
+                    ORDER BY o.rowid""",(encode(pairs),*scope))
+            else:
+                rows = db.execute(f"{fields} FROM peer_outbox {where}",scope)
+            # Keep the exact current or unresolved receipt only; even one
+            # eligible pair can have a large acknowledged archive.
+            saved = [(operation,entry,target,proof) for operation,entry,target,proof in rows
+                     if latest.get(target) and pins.get(target)==proof
+                     and (entry is None or entry==latest[target])]
         current = {}
         for operation,entry,target,proof in saved:
-            if not latest.get(target) or pins.get(target)!=proof:
-                continue
             if entry is None:
                 # An earlier worker may have lost the acknowledgement. Read
                 # the exact receipt outside the local lock, never resubmit it.
@@ -462,16 +480,16 @@ class Study:
             calls=receipt.get("calls",1),executions=receipt.get("executions",int(bool(receipt.get("module_sha256")))),
             cost_micros=receipt.get("cost_micros"),receipt=receipt.get("receipt_id") or receipt.get("usage_ref")))
 
-    def skip_unaffordable_revision(self, db, remaining):
-        """Skip only authoring if its regression suite exceeds this approval."""
-        required = agent_tools.author_batches(db,self.agent.actor,self.spec["topic"],
+    def revision_budget(self, db, remaining):
+        """Check the batch allowance; return the suite only for this writer."""
+        required, checked = agent_tools.author_batches(db,self.agent.actor,self.spec["topic"],
                                               dict(input="string",output="string"),self.now)
         if required <= remaining:
-            return False
+            return False, checked
         self.progress.update(authored=[],revision_hold=(
             f"Testing the revision and prior examples needed {required} batches. "
             f"The study had {remaining} left."))
-        return True
+        return True, None
 
     def create(self, remaining):
         with self.agent.store(write=True) as db:
@@ -479,14 +497,15 @@ class Study:
             # A single revision can require many historical test batches.
             # Hold the same write transaction through authoring so that the
             # parent cannot advance between the estimate and execution.
-            if self.skip_unaffordable_revision(db,remaining):
+            held, checked = self.revision_budget(db,remaining)
+            if held:
                 p = self.progress
                 calls = self.spec["calls"] > sum(a["kind"]=="model" for a in p["attempts"])
                 ready = calls if self.spec.get("choose") else bool(self.client or (calls and _ordinary(p)))
                 return self.save(db,"ready" if ready else "held",p["revision_hold"])
-            receipt = methods.create(db,self.agent.actor,self.spec["examples"],
+            receipt = methods._create(db,self.agent.actor,self.spec["examples"],
                 name=self.spec["topic"],purpose=self.spec["topic"],objective=self.goal,
-                request_id=self._id("create"),now=self.now)
+                request_id=self._id("create"),now=self.now,checked_history=checked)
             self.track("create",receipt)
             if receipt["ok"] and not receipt.get("draft_for"):
                 self.progress["authored"] = [receipt["id"],receipt["version"]]
@@ -638,7 +657,7 @@ class Study:
             # or block the next independent read. Shared actions still sync.
             with self.agent.store(write=True) as db:
                 self.current(db)
-                if self.skip_unaffordable_revision(db,tools):
+                if self.revision_budget(db,tools)[0]:
                     return self.save(db,reason=p["revision_hold"])
         publishable = (self.client and p["authored"] and not p["posted"] and not p.get("private_only")
                        and any(a["kind"]=="own" and a["ok"] for a in attempts))

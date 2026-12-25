@@ -162,7 +162,7 @@
 <h3 id="goal-heading">Goal &amp; direction</h3>
 <p id="first-joined" role="status" hidden>Your coordinator has joined. Shared work is paused.</p>
 <label for="shared-goal">Shared goal</label>
-<textarea id="shared-goal" rows="3" maxlength="1200" required aria-describedby="shared-hint"></textarea>
+<textarea id="shared-goal" rows="3" required aria-describedby="shared-hint"></textarea>
 <p id="shared-hint"></p>
 <div class="buttons">
 <button type="submit" class="primary" id="shared-save" disabled>Open shared work</button>
@@ -570,7 +570,7 @@
 </div>
 <section id="chat" hidden>
 <div class="sr"><h3 id="chat-label">Private messages</h3><span id="chat-badge">Owner only</span></div>
-<div class="row" id="pages" hidden>
+<div class="row" id="pages" role="group" aria-label="Message history pages" tabindex="-1" hidden>
 <button id="older" type="button" aria-label="Earlier messages">Earlier</button>
 <button id="newer" type="button" hidden>Newer</button>
 <button id="latest" type="button" hidden>Back to latest</button>
@@ -583,7 +583,6 @@
 <form id="send">
 <div id="quote" class="quote" hidden></div>
 <div id="attachments" hidden></div>
-<div id="emoji-tray" role="group" aria-label="Choose an emoji" hidden></div>
 <div id="mentions" role="listbox" aria-label="Mention a channel member" hidden></div>
 <button type="button" id="follow-up" aria-keyshortcuts="Tab" title="Click or press Tab to edit this suggestion" hidden></button>
 <div class="composer-bar">
@@ -594,6 +593,7 @@
 <button type="button" class="icon" id="emoji" aria-expanded="false" aria-controls="emoji-tray" aria-label="Emoji" title="Emoji">
 <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5q3.5 4.5 7 0M9 9.4v.4M15 9.4v.4"/></svg>
 </button>
+<div id="emoji-tray" role="group" aria-label="Choose an emoji" hidden></div>
 <button class="primary" id="post" type="submit" title="Send">Send</button>
 </div>
 </form>

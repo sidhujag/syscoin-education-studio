@@ -103,7 +103,7 @@ def read(db, now, who, applicant, msg, lookup, *, intent=None, vector=None, chec
         page = view.read({k:v for k,v in lookup.items() if k!="action"})
     elif action == "conversations" and (set(lookup) == {"action","query"}
             or set(lookup) == {"action","thread"} and lookup["thread"]):
-        page = dialogue.read(db, actor, now, lookup)
+        page = dialogue.read(db, actor, now, lookup, scope=scope)
     elif action == "resources" and set(lookup)=={"action"}:
         # Bind the original question, placement and goal. Each resource adapter
         # checks its own revision and permission again at the point of use.

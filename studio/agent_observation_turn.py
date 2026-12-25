@@ -179,13 +179,13 @@ def _shared_source(source, *, recent=False):
     return card if source=="studio_callbacks" else "NOT ("+card+")"
 
 
-def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,speech_only=False,exclude_ticket=None,count_only=False):
+def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,speech_only=False,exclude_ticket=None,count_only=False,exists_only=False):
     from . import agent_messages as events
     if source=="personal_mail":
         from . import agent_mailbox
         rows=agent_mailbox._observations(db,agent,pending=pending is True,event=exact,
-                    retained=pending is False,all_rows=True,recent=recent,chronological=pending is True,count_only=count_only)
-        if count_only:
+                    retained=pending is False,all_rows=True,recent=recent,chronological=pending is True,count_only=count_only,exists_only=exists_only)
+        if count_only or exists_only:
             yield rows
             return
         for row in rows:
@@ -195,8 +195,8 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
         from . import agent_call_memory as calls
         rows=calls._select(db,agent,_CALL_CHANNELS[source],pending_only=pending is True,key=exact,
                             recent=recent,retained_only=pending is False,speech_only=speech_only,
-                            exclude_ticket=exclude_ticket,all_pending=True,count_only=count_only)
-        if count_only:
+                            exclude_ticket=exclude_ticket,all_pending=True,count_only=count_only,exists_only=exists_only)
+        if count_only or exists_only:
             yield rows
             return
         for row in rows:
@@ -221,6 +221,9 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
         if source!=_STUDIO_PENDING:
             where+=" AND "+_shared_source(source,recent=bool(indexed))
         where=" FROM arrival_observations WHERE workspace=? AND reference=? AND member=?"+where
+        if exists_only:
+            yield bool(db.execute("SELECT 1"+where+" LIMIT 1",args).fetchone())
+            return
         if count_only:
             yield db.execute("SELECT count(*)"+where,args).fetchone()[0]
             return
@@ -336,6 +339,12 @@ def _pending_items(db,agent,config):
     from heapq import merge
     streams=(_source_items(db,agent,binding,source) for source,binding in _pending_sources(db,agent,config))
     return merge(*streams,key=_chronological)
+
+
+def _pending_exists(db,agent,config):
+    """No history scan is needed to allocate an empty current source queue."""
+    return any(next(_source_rows(db,agent,binding,source,exists_only=True),False)
+               for source in sources(config) if (binding:=_source_scope(db,agent,source)))
 
 
 def _pending_count(db,agent,config):
@@ -723,7 +732,7 @@ def _plan(db,agent,route,generation,*,automatic=False):
     if route not in active or base["route"] not in active:
         return None
     placement=scope(db)
-    if not placement:
+    if not placement or not _pending_exists(db,agent,base):
         return None
     # An unresolved allocation for this exact current standing placement
     # must settle first. Old retired seats do not block.

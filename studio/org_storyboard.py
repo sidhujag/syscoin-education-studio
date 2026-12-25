@@ -287,6 +287,9 @@ def readiness(db,now,project_id,work_id,pin,*,allow_manager=False):
 
 def _decide(db,now,info,actor,decision):
     db.execute(_SCHEMA)
+    # Both review lookups start from one work, not the whole retained archive.
+    if not db.execute("SELECT 1 FROM pragma_index_list('org_story_reviews') WHERE name='org_story_review_work'").fetchone():
+        db.execute("CREATE INDEX org_story_review_work ON org_story_reviews(work)")
     db.execute("""INSERT INTO org_story_reviews(project,work,pin,actor,decision,created_at)
                    VALUES(?,?,?,?,?,?)""",(info["project_id"],info["work_id"],info["pin"],actor,decision,now))
 

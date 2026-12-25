@@ -1,11 +1,12 @@
 """Built-in offline ranking matches canonical text without rewriting evidence."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_local, agent_models
+from studio import agent_inference, agent_local, agent_models, agent_store, source_ref
 from studio.agent import Agent
 
 
@@ -48,6 +49,75 @@ class CanonicalRanking:
                     with patch.object(agent_models, "complete", side_effect=AssertionError("No replay.")):
                         self.assertEqual(Agent(self.path("worker")).run(goal=goal), result)
         self.assertEqual(self.receipts(a), expected)
+
+    def test_logical_source_lines_keep_the_original_excerpt(self):
+        a = self.agent
+        evidence = "🔧 Linking failure in Cafe\u0301"
+        for route in agent_models.LOCAL:
+            for separator in ("\n", "\r\n", "\r", "\u0085", "\u2028", "\u2029"):
+                with self.subTest(route=route, separator=repr(separator)):
+                    brief = separator.join(("Compilation passed", evidence, "Packaging pending"))
+                    # The same accepted source already has three literal lines.
+                    self.assertEqual(source_ref.read(brief, source_ref.line(brief,2)), evidence)
+                    goal = a.goal("Where is the linking failure?", text=brief, local_only=True)
+                    answer = Agent(self.path("worker")).run(goal=goal, route=route, effort="low")
+                    self.assertEqual((answer["state"], answer["text"]), ("completed", evidence))
+                    with patch.object(agent_models,"complete",side_effect=AssertionError("No replay.")):
+                        self.assertEqual(Agent(self.path("worker")).run(goal=goal),answer)
+
+    def test_direct_query_breadth_and_serialized_observation_keep_logical_boundaries(self):
+        a = self.agent
+        for route in agent_models.LOCAL:
+            def infer(prompt, key, effort="low"):
+                with agent_store.database(self.path("worker"),detached=True) as db:
+                    return agent_inference.infer(db,a.actor,prompt,objective="logical-lines",
+                        request_id=route+":"+key,now=agent_local.now(),route=route,effort=effort)
+            for i, separator in enumerate(("\n","\r\n","\r","\u0085","\u2028","\u2029")):
+                with self.subTest(route=route,separator=repr(separator)):
+                    evidence = "Linking failure in Cafe\u0301"
+                    prompt = separator.join(("Where is the linking failure?","Compilation passed",evidence))
+                    key = f"query-{i}"
+                    answer = infer(prompt,key)
+                    self.assertEqual((answer["state"],answer["text"]),("completed",evidence))
+                    with patch.object(agent_models,"complete",side_effect=AssertionError("No replay.")):
+                        self.assertEqual(infer(prompt,key),answer)
+            lines = ["check Alpha","check Beta","check Gamma","check Delta"]
+            prompt = "\u2028".join(["check",*lines])
+            for effort,count in (("low",1),("medium",2),("high",4)):
+                self.assertEqual(infer(prompt,"breadth-"+effort,effort)["text"],"\n".join(lines[:count]))
+            # Serialized lists remain one observation. A separator in a string
+            # value must not split that value or reform the original JSON.
+            body = json.dumps(["Compilation passed. Linking failed.","Note\u2028continued"],ensure_ascii=False)
+            self.assertEqual(infer("Linking failure\r"+body,"observation")["text"],body)
+            sentences = "Linking\rCompilation passed. Linking failed.\rPackaging pending."
+            self.assertEqual(infer(sentences,"sentence")["text"],
+                "Linking failed." if route=="local:extractive" else "Compilation passed. Linking failed.")
+
+    def test_logical_line_result_recovers_without_ranking_again(self):
+        a = self.agent
+        evidence = "Linking failure in Cafe\u0301"
+        brief = "Compilation passed\r"+evidence+"\rPackaging pending"
+        for route in agent_models.LOCAL:
+            old = a.goal("Where is the linking failure?",text=brief,local_only=True)
+            # An earlier runtime could deliver the whole record. Keep that
+            # already committed outcome instead of silently re-ranking it.
+            with patch.object(agent_models,"complete",return_value=(brief,(12,9))):
+                legacy = a.run(goal=old,route=route)
+            saved = self.receipts(a)
+            with patch.object(agent_models,"complete",side_effect=AssertionError("No replay.")):
+                self.assertEqual(Agent(self.path("worker")).run(goal=old),legacy)
+            self.assertEqual(self.receipts(a),saved)
+            fresh = a.goal("Where is the linking failure?",text=brief,local_only=True)
+            with patch.object(agent_local.Personal,"_save",side_effect=RuntimeError("Lost checkpoint")):
+                with self.assertRaisesRegex(RuntimeError,"Lost checkpoint"):
+                    Agent(self.path("worker")).run(goal=fresh,route=route)
+            sure = self.receipts(a)[-1]
+            self.assertEqual(sure[1:],(route,"completed",evidence,1,0))
+            with patch.object(agent_models,"complete",side_effect=AssertionError("No replay.")):
+                answer = Agent(self.path("worker")).run(goal=fresh)
+                self.assertEqual((answer["text"],answer["receipt"]["usage_ref"]),(evidence,sure[0]))
+                self.assertEqual(Agent(self.path("worker")).run(goal=fresh),answer)
+            self.assertEqual(self.receipts(a),[*saved,sure])
 
     def test_cold_receipt_preserves_selected_memory_evidence_verbatim(self):
         a = self.agent

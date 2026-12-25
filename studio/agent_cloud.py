@@ -64,12 +64,12 @@ def _reset_mail(db, cursor, replies, generation):
     return generation
 
 
-def _observe_mail(agent, transport):
+def _observe_mail(agent, transport, *, expected=None):
     # This read-only catch-up is independent of a model turn. A failed
     # connection or unavailable older server cannot starve ordinary mail.
     from . import agent_messages
     try:
-        return agent_messages.catch_up(agent,transport)
+        return agent_messages.catch_up(agent,transport,expected=expected)
     except Exception:
         return "waiting"
 
@@ -349,7 +349,7 @@ class Fleet:
                 result[name] = _studio_turn(agent, None, transport, answer, participate=participate,
                     allow_paid_participation=allow_paid_participation, oversee_participation=oversee_participation,
                     **({"resources": True} if resources else {}))
-            except (OSError, ValueError, StoreError):
+            except (OSError, ValueError, StoreError, sqlite3.OperationalError):
                 result[name] = "check slot"
             except Exception as error:
                 # Injected HTTP clients can raise their own status exception.

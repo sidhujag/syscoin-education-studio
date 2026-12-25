@@ -64,6 +64,20 @@ def _outbox(db):
         PRIMARY KEY(workspace,reference,operation))""")
 
 
+_PASS_INDEX = "peer_outbox_current_pass"
+
+
+def _index_passes(db):
+    # Install only with a new local publication intent. A read-only replay
+    # from an older store can keep using the original receipt query.
+    if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+        AND name=? AND tbl_name='peer_outbox'""",(_PASS_INDEX,)).fetchone():
+        db.execute(f"""CREATE INDEX IF NOT EXISTS {_PASS_INDEX} ON peer_outbox(
+            workspace,reference,json_extract(payload,'$.grant'),
+            json_extract(payload,'$.item.target'),json_extract(payload,'$.item.receipt'))
+            WHERE json_extract(payload,'$.item.result')='pass'""")
+
+
 class Client(arrival.Connection):
     """One connection to an existing signed placement, independent of hosted turns.
 
@@ -223,6 +237,9 @@ class Client(arrival.Connection):
             else:
                 db.execute("INSERT INTO peer_outbox VALUES(?,?,?,?,?,?,NULL)",
                            (*self._key(operation),self.epoch,checksum,payload.decode()))
+                item=request.get("item")
+                if request["action"]=="publish" and isinstance(item,dict) and item.get("result")=="pass":
+                    _index_passes(db)
         if saved:
             return self.resume(operation)
         return self._finish(operation,self._send(request))

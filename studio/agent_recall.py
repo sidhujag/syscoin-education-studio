@@ -4,12 +4,15 @@ import binascii
 import heapq
 import json
 import re
+import unicodedata
 
 from . import agent_store, client_terms
 
 
 _BUDGET = 9000
 _FIELD = 1000
+_NOTE_STOPS = "。！？।॥؟"
+_NOTE_TERMINATORS = re.compile(rf"[{_NOTE_STOPS}]+")
 # Match explicit credential assignments, including those shorter than the
 # general text validator's minimum. A discussion of private work is allowed.
 _CREDENTIAL = re.compile(
@@ -305,12 +308,36 @@ def _terms(text):
     return set(client_terms._terms(text))
 
 
-def _snippet(text, terms):
+def _note_sentences(text):
+    """Keep each adjacent terminator and Unicode closing punctuation with its sentence."""
+    start = 0
+    for match in _NOTE_TERMINATORS.finditer(text):
+        end = match.end()
+        # ASCII neutral quotes are Po, unlike Unicode final/closing punctuation.
+        while end < len(text) and (text[end] in "\"'" or unicodedata.category(text[end]) in ("Pe", "Pf")):
+            end += 1
+        yield text[start:end]
+        start = end
+    if start < len(text):
+        yield text[start:]
+
+
+def _snippet(text, terms, *, direct_note=False):
     if len(text.encode()) <= _FIELD:
         return text
     # Keep qualifications, abbreviations, signs and quantities intact. Include
     # adjacent sentences, especially short amendments following a matched fact.
     parts = [s.strip() for line in text.splitlines() for s in client_terms._sentences(line) if s.strip()]
+    excerpt = _excerpt(parts, terms)
+    if direct_note and not excerpt and any(stop in text for stop in _NOTE_STOPS):
+        # Only recover a previously omitted, single-field note. Do not
+        # reinterpret an already visible excerpt or a multi-field receipt.
+        parts = [piece.strip() for part in parts for piece in _note_sentences(part) if piece.strip()]
+        excerpt = _excerpt(parts, terms)
+    return excerpt
+
+
+def _excerpt(parts, terms):
     if not parts:
         return ""
     i = max(range(len(parts)), key=lambda n: (len(_terms(parts[n]) & terms), n))
@@ -326,6 +353,10 @@ def _snippet(text, terms):
             break
         excerpt = span + " " + excerpt
     return excerpt
+
+
+def _snippets(source, fields, terms):
+    return tuple(_snippet(field, terms, direct_note=source in ("note", "transferred note")) for field in fields)
 
 
 def _record(key, source, at, parts, meta):
@@ -397,11 +428,15 @@ def exact_record(db,ident,agent=None,memo=None):
 
 # Additive derived labels are not source evidence. A page records which
 # presentation fields it originally used, independently of its source stamps.
-_PRESENTATION_LABELS=("direction","claimed_sender")
+_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance")
 
 
 def _presentation_fields(record):
-    return _PRESENTATION_LABELS if record.get("source")=="personal_mail" else _PRESENTATION_LABELS[:1]
+    if record.get("source")=="personal_mail":
+        return _PRESENTATION_LABELS[:2]
+    if record.get("source")=="reflection":
+        return ("direction","recalled_provenance")
+    return _PRESENTATION_LABELS[:1]
 
 
 def _record_stamp(record):
@@ -419,9 +454,17 @@ def record_pin(db,ident,agent=None,memo=None):
     try:
         if record:=exact_record(db,ident,agent,memo):
             memo[key]=_record_stamp(record)
+            memo["local-record-source",ident]=record["source"]
     except (ValueError,RecursionError):
         pass
     return memo[key]
+
+
+def record_source(db,ident,expected,memo=None):
+    """Return only the source kind of the same current exact local pin."""
+    memo={} if memo is None else memo
+    if expected and record_pin(db,ident,memo=memo)==expected:
+        return memo.get(("local-record-source",ident))
 
 
 def model_page(db,agent,selector):
@@ -507,7 +550,7 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
         terms=set(client_terms._terms(selector["query"]))
         by_id={}
         for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
-            parts=tuple(_snippet(field,terms) for field in fields)
+            parts=_snippets(source,fields,terms)
             if not any(parts):
                 raise ValueError("A selected local memory changed.")
             record=_record(key,source,at,parts,meta)
@@ -610,7 +653,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
             matched = set().union(attribution,*(_terms(field) & terms for field in fields)) if query else set()
             if query and not matched:
                 continue
-            parts = tuple(_snippet(field, terms) for field in fields)
+            parts = _snippets(source, fields, terms)
             # Rank only the evidence that actually fits. An indivisible line
             # cannot consume a slot and hide the next readable result.
             if query and parts != fields:

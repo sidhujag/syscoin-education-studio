@@ -1,10 +1,10 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, showProgress, memberRole, memberDisambiguators, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
+import { $, node, text, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
 // never reads a conversation or advances a message receipt.
-export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason}){
+export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason,identifyChannel,contact}){
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
   const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
@@ -26,7 +26,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   };
   const current=()=>modal.open&&allowed();
   function showChat(){if(current()&&phone.matches&&showList)toggleList(false);}
-  const library=knowledge({api,allowed,thread,addCitation,
+  const library=knowledge({api,allowed,thread,addCitation,contact,
     dock:done=>current()&&!!thread()&&!phone.matches&&tools.dockKnowledge(done),
     dismiss:()=>tools.closeKnowledge(),
     task:(key,back)=>tools.openTask(key,back),showChat
@@ -54,6 +54,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     button.firstElementChild.textContent=label;
     if(button===exit)button.querySelector("path").setAttribute("d",resume?"m9 5 7 7-7 7":"M6 6l12 12M18 6 6 18");
   }
+  function route(){
+    if(!modal.open)return;
+    labelExit($("close"));
+    labelExit(exit,!!thread()&&phone.matches&&showList);
+  }
   function layout(){
     const ready=current(),chat=!!thread(),narrow=phone.matches;
     if(ready)recheck();
@@ -72,7 +77,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     // returns to its existing composer without closing the dialog.
     const head=narrow&&open?listHead:boardHead;
     if(exit.parentElement!==head)head.append(exit);
-    labelExit(exit,chat&&narrow&&open);
+    route();
     $("rail-back").hidden=!narrow;
     // A hidden contact can keep focus for one frame. A quick Escape
     // belongs to the conversation that has just opened.
@@ -109,16 +114,19 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     }else{
       const mark=pathIcon("M10 3 6 21M18 3l-4 18M3 9h18M2 15h18");
       mark.setAttribute("width","19");mark.setAttribute("height","19");
-      b.append(mark);b.title=row.title;
+      b.append(mark);b.title=[detail?authoredDisplayName(row.title):row.title,detail].filter(Boolean).join(" · ");
     }
-    const name=node("span","rail-name",row.title);
+    const channelName=!person&&detail?authoredDisplayName(row.title):row.title;
+    const name=node("span","rail-name",channelName);
+    if(!person)name.dir="auto";
     if(detail){
       const copy=node("span","rail-contact-name");
-      copy.append(name,node("small","rail-contact-detail",detail));b.append(copy);
+      const identity=node("small","rail-contact-detail",detail);if(!person)identity.dir="ltr";
+      copy.append(name,identity);b.append(copy);
     }else b.append(name);
     const unread=counts.get(row.thread),count=unread>99?"99+":unread;
     if(unread)b.append(node("span","count",count));
-    if(detail||unread)b.ariaLabel=[row.title,detail,unread?count+" unread":""].filter(Boolean).join(", ");
+    if(detail||unread)b.ariaLabel=[!person&&detail?b.title:row.title,person?detail:"",unread?count+" unread":""].filter(Boolean).join(", ");
     b.onclick=event=>{
       if(!current()||!b.isConnected)return;
       if(thread()===row.thread){blocked(null);if(phone.matches)toggleList(false);return;}
@@ -160,7 +168,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     }
     $("rail-tasks").classList.toggle("current",!thread()&&$("rail-board").hasChildNodes());
   }
-  function draw(){
+  function draw(firstContact){
     if(!visible())return;
     const people=roster(),order=new Set([...(page?.recent||[]),...people.keys()]);
     const term=query.value.trim();
@@ -188,7 +196,13 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     more.hidden=!extra||!!term;
     more.setAttribute("aria-expanded",String(expanded));
     more.textContent=expanded?"Show fewer channels":"Show "+extra+" more";
-    const channels=(more.hidden||expanded?rooms:recent).map(c=>[{thread:"group:"+c.id,title:c.title}]);
+    const roomLabels=channelDisambiguators(rooms);
+    const selected=rooms.find(c=>thread()==="group:"+c.id);
+    if(selected&&roomLabels.has(selected.id))identifyChannel?.(selected,roomLabels.get(selected.id));
+    const channels=(more.hidden||expanded?rooms:recent).map(c=>{
+      const identity=roomLabels.get(c.id);
+      return [{thread:"group:"+c.id,title:c.title,identity},null,identity];
+    });
     drawRows($("rail-channels"),channels,page?(term?"No matching channels":"No channels yet"):
       failed?"Channels unavailable":"loading");
     $("rail-more").hidden=!page?.before||(!more.hidden&&!expanded);
@@ -201,6 +215,18 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     for(const b of rail.querySelectorAll("[data-thread]")){
       if(focus===b.dataset.thread&&b.getClientRects().length)restored=b;
       if(anchor&&anchor.dataset.thread===b.dataset.thread&&b.getClientRects().length)scroller.scrollTop+=b.getBoundingClientRect().top-y;
+    }
+    // An explicit local expansion continues at the newly revealed contact,
+    // not at the retired pager or beyond the whole new group of rows.
+    if(firstContact!==undefined&&active===$("rail-contacts")){
+      const next=$("rail-dms").children[firstContact];
+      if(list[firstContact]&&next?.getClientRects().length){
+        next.focus({preventScroll:true});
+        if(document.activeElement===next){
+          if(!inView(next))next.scrollIntoView({block:"nearest",behavior:"instant"});
+          return;
+        }
+      }
     }
     // If a member, channel or page action is gone, do not silently leave
     // keyboard focus on the body or move it to a different conversation.
@@ -269,7 +295,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   };
   $("rail-more").onclick=()=>{if(page?.before)load([...stack,page.before]);};
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));
-  $("rail-contacts").onclick=()=>{limit+=40;draw();};
+  $("rail-contacts").onclick=()=>{const first=limit;limit+=40;draw(first);};
   retry.onclick=()=>{if(!request&&failed)load(failed);};
   $("rail-home").onclick=()=>{if(current()&&!blocked(switchReason))team();};
   const shortcut=$("rail-shortcut"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
@@ -320,7 +346,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     modal.setAttribute("aria-labelledby","person");
   }
   return {
-    clear,recheck,showChat,reference:library.reference,
+    clear,recheck,showChat,route,reference:library.reference,watchContacts:library.watchContacts,
+    channelIdentity(id,title){
+      const rooms=page?.channels||[];
+      if(rooms.some(c=>c.id===id&&c.title===title))return channelDisambiguators(rooms).get(id);
+    },
     begin(fresh=false){
       labelExit($("close"));
       if(!allowed())return clear();
@@ -337,9 +367,10 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       for(const id of ["chat-count","rail-count"]){$(id).hidden=!total;text(id,total>99?"99+":total||"");}
       draw();
     },
-    update(){
+    update(reader){
       $("show-chats").hidden=$("open-knowledge").hidden=!allowed();
       if(!allowed())return clear();
+      library.updateContact(reader);
       if(!modal.open)return;
       layout();draw();
     },

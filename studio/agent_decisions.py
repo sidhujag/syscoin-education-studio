@@ -4,9 +4,9 @@ import json
 from uuid import uuid4
 
 from . import agent_discovery, agent_inference as ai, agent_local, agent_practice, agent_relay, agent_wasm
-from . import agent_authoring, agent_tools, client_expenses, source_ref
+from . import agent_authoring, agent_models, agent_tools, client_expenses, source_ref
 from .client_connector import WorkspaceOffline
-from .agent_store import database, digest, encode, identifier, local_only, next_goal, text
+from .agent_store import _reservations, database, digest, encode, identifier, local_only, next_goal, text
 
 
 @dataclass(frozen=True)
@@ -314,6 +314,7 @@ class _Ordinary:
     preclaim: str = ""
     checkpoint: tuple | None = None
     decision: dict | None = None
+    local_preference: bool = False
 
     def current(self, db, row):
         if self.preclaim:
@@ -346,7 +347,8 @@ def run(agent, *, goal, route, effort, steps):
     if isinstance(first, _Ordinary):
         result = agent_local.run(agent, goal=first.goal, route=first.route, effort=first.effort,
             steps=steps-1 if first.decision is not None else steps,
-            selection=first.current if first.ready_only else None, preclaim=first.preclaim)
+            selection=first.current if first.ready_only else None, preclaim=first.preclaim,
+            local_preference=first.local_preference)
         return dict(result,decision=first.decision) if first.decision is not None else result
     if first["state"] != "ready" or steps in (None, 1):
         return first
@@ -410,7 +412,7 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         if row["deadline"] > now:
             return hold("This goal is already active.", "busy")
 
-        def handoff(route="",effort="",*,routing=False):
+        def handoff(route="",effort="",*,routing=False,local_preference=False):
             state="routing" if routing else row["state"]
             if routing:
                 agent_local.routing(db,goal)
@@ -420,7 +422,7 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
                 # named choice can replace it.
                 db.execute("UPDATE goals SET lease=?,deadline=0 WHERE id=?",(lease,goal))
                 return _Ordinary(goal,route,effort,ready_only=True,preclaim=lease,
-                                 checkpoint=(state,row["phase"],row["step"]))
+                                 checkpoint=(state,row["phase"],row["step"]),local_preference=local_preference)
             return _Ordinary(goal,route,effort,ready_only=automatic)
 
         prior = ai.receipt(db, agent.actor, key)
@@ -470,23 +472,31 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         restricted = row["context"] != "private" or row["memories"] != "[]"
         if scheduled and restricted and row["state"] == "ready" and route == "" and not (prior or retry):
             return handoff(effort=effort)
+        # An outstanding call owns this step. A revoked route, new preference
+        # or changed offer cannot replace its unknown receipt with a fresh
+        # routing hold. Report that exact original result without selecting
+        # a destination for a request that must not be dispatched.
+        if prior and prior["state"] == "unknown":
+            db.execute("UPDATE goals SET state='unknown',reason=? WHERE id=?", (prior["reason"], goal))
+            return dict(hold(prior["reason"], "unknown"), receipt=agent_local.decision_usage(prior))
         replan = not route and not prior
         choice = ai.choose(db, agent.actor, objective=objective, route=route, effort=effort,
                            context="private", task="answer" if row["phase"] == "answer" else "plan",
                            for_decision=True, now=now, local_only=local_only(db, goal))
-        # An outstanding call owns this step. A new preference or changed
-        # offer cannot turn its missing receipt into a prompt validation error.
-        if prior and prior["state"] == "unknown":
-            db.execute("UPDATE goals SET state='unknown',reason=? WHERE id=?", (prior["reason"], goal))
-            if not choice["available"]:
-                return hold(choice["reason"])
-            return dict(hold(prior["reason"], "unknown"), receipt=agent_local.decision_usage(prior))
         if not choice["available"]:
             return unavailable(choice["reason"])
+        requested_effort = effort
         route, effort = choice["route"], choice["effort"]
         if scheduled and not prior and not choice["structured"]:
             # The ordinary driver reserves separately. Fence the handoff
             # before a pause or restart can replace this local selection.
+            preference = ai.preference(db,agent.actor,objective) if replan else None
+            if (preference and preference["policy"] == "measured" and preference["route"] in agent_models.LOCAL
+                    and (automatic or not (_reservations(db) and db.execute(
+                        "SELECT 1 FROM reserved_goals WHERE goal=?",(goal,)).fetchone()))):
+                # A preview of a measured preference is not an explicit
+                # override of its current evidence or original allowance.
+                return handoff(effort=requested_effort,routing=True,local_preference=True)
             return handoff(route,effort,routing=True)
         if not db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone():
             return unavailable("A restored goal can continue locally. Use a new goal for a new decision.")

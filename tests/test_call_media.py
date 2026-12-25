@@ -3,7 +3,7 @@ import json
 import os
 import time
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_live_sdk, call_media, cloud_voice as voice, org_portraits, org_store as store
@@ -23,6 +23,50 @@ def request(content=DECK, identity="view_1"):
 
 def output(data):
     return data["result"] if "result" in data else json.loads(next(e["item"]["output"] for e in data["events"] if "item" in e))
+
+
+class Projection(TestCase):
+    def test_current_camera_motion_matches_its_binding(self):
+        self._motion(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_current_camera_motion_matches_its_binding_postgres(self):
+        self._motion(postgres=True)
+
+    def _motion(self, *, postgres):
+        from studio import client_live, org_appearance
+        from tests import test_appearance
+        f=test_appearance.Appearance()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        if postgres:
+            f.team._large_chart_backend()
+        member=f.place()
+        pair={"avatar_id":"face-one","voice_id":"voice-one"}
+        chosen=f.client.propose(f.first,rights="self",previous=0,media=pair)
+        self.assertEqual(f.approve(chosen)["state"],"accepted")
+        approved=dict(pair,appearance_digest=chosen["sha256"],appearance_revision="1")
+        f.worker_voice()
+        f.declare(inventory=[approved])
+        f.worker_ready(chosen,approved)
+        self.assertEqual(f.aster.activate(chosen,application=f.application)["state"],"active")
+        with store.database(f.team.path) as db:
+            with patch.object(org_appearance,"persona",wraps=org_appearance.persona) as persona:
+                options=call_media.media_options(db,member)
+            self.assertEqual(options["motion"],{"stream":client_live.media_id(approved)})
+            self.assertEqual(options["portrait"],"a"+chosen["asset"])
+            persona.assert_called_once_with(db,member)
+            # Return the exact motion bound to this read, not a second source
+            # probe that could describe a different local renderer state.
+            with patch.object(org_appearance,"persona",side_effect=[approved,None]) as changing:
+                self.assertEqual(call_media.media_options(db,member),options)
+            changing.assert_called_once_with(db,member)
+            # Another independent read must qualify the now unavailable source.
+            with patch.object(org_appearance,"persona",return_value=None):
+                current=call_media.media_options(db,member)
+            self.assertIsNone(current["motion"])
+            self.assertNotEqual(current["binding"],options["binding"])
+            self.assertEqual(call_media.media_options(db,member),options)
 
 
 class Visuals(TestCase):

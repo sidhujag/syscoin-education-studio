@@ -15596,3 +15596,43 @@ for(const [width,height] of [[320,340],[1180,280]])test("Shared Links · visible
   assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=after.paneBottom,JSON.stringify({before,after}));
   assert.deepEqual(posts,[]);await kept();
 });
+
+for(const width of [320,1180])for(const removal of ["empty","failure"])test("Shared Links · passive "+removal+" read retains safe focused message jump at "+width,async t=>{
+  const {p,tab,state,posts,kept}=await passiveLinkIndex(t,width,"ready");
+  const jump=p.locator(".shelf-entry .shelf-jump");await jump.focus();assert.ok(await jump.evaluate(el=>el===document.activeElement));
+  state.mode=removal;await p.clock.fastForward(16000);
+  await jump.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await focusedShelfControl(p);
+  assert.match(await p.innerText(".shelf-status"),removal==="empty"?/No links yet/:/Couldn’t load links/);
+  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(posts,[]);await kept();
+  assert.ok((removal==="empty"?after.category==="links":after.cls==="shelf-retry")&&after.visible,JSON.stringify(after));
+});
+for(const [width,height] of [[320,340],[1180,280]])for(const position of ["visible","clipped"])test("Shared Links · removed message jump preserves "+position+" reader intent at "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true});
+  const selector='.shelf-entry[data-event="74"] .shelf-jump',jump=p.locator(selector);await jump.focus();
+  if(position==="clipped")await jump.evaluate(el=>{
+    const box=document.querySelector("#side-shared"),r=el.getBoundingClientRect(),b=box.getBoundingClientRect();
+    box.scrollTop+=r.top-b.top+r.height/2;
+  });
+  const before=await shelfGeometry(p,selector);assert.ok(before.focused&&before.scroll>50&&(position==="clipped"?
+    before.top<before.paneTop&&before.bottom>before.paneTop:before.top>=before.paneTop&&before.bottom<=before.paneBottom),JSON.stringify(before));
+  state.rows=state.rows.filter(r=>r.id!==74);
+  await p.clock.fastForward(16000);await jump.waitFor({state:"detached"});await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  const after=await shelfGeometry(p,'.shelf-tab[data-category="links"]');
+  assert.ok(after.focused&&(position==="clipped"?after.scroll===before.scroll&&after.bottom<after.paneTop:
+    after.top>=after.paneTop&&after.bottom<=after.paneBottom),JSON.stringify({before,after}));
+  assert.deepEqual(posts,[]);await kept();
+});
+for(const width of [320,1180])test("Shared Links · unchanged message jump and deliberate newer focus are retained at "+width,async t=>{
+  const {p,state,page,posts,kept}=await passiveLinkIndex(t,width,"ready");
+  const jump=p.locator(".shelf-entry .shelf-jump");await jump.focus();const original=await jump.elementHandle();
+  const update=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="thread_files");
+  await p.clock.fastForward(16000);await update;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+  const read=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  await p.clock.fastForward(16000);await read.started.promise;
+  const outside=p.locator("#side-close");await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  state.held=null;read.response.resolve(page("dm:eng",[]));await jump.waitFor({state:"detached"});
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);await kept();
+});

@@ -205,7 +205,7 @@ export function threadFiles({root,api,name,jump}){
       }
     }
     const active=document.activeElement;
-    if(category==="links"&&active.matches(".shelf-link")&&
+    if(category==="links"&&active.matches(".shelf-link,.shelf-entry .shelf-jump")&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkLinkFocus(active);
     for(const [id,row] of entries)if(!rows.has(id)){row.release?.();row.remove();}
     entries=rows;
@@ -219,7 +219,7 @@ export function threadFiles({root,api,name,jump}){
     if(!thread)return;
     const active=document.activeElement;
     const parked=category==="links"&&([older,newer,retry].includes(active)||
-      !keep&&list.contains(active)&&active.matches(".shelf-link"))?parkLinkFocus(active):null;
+      !keep&&list.contains(active)&&active.matches(".shelf-link,.shelf-entry .shelf-jump"))?parkLinkFocus(active):null;
     if(!keep){
       dispose();scope=new AbortController();
       pages=path;next=0;older.hidden=newer.hidden=true;

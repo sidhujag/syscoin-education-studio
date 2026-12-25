@@ -1,7 +1,7 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
 export const evidenceLabels = {contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
-  local:"Team reports only",untested:"No reported checks"};
+  local:"Operator independence unconfirmed",untested:"No reported checks"};
 export const evidenceLabel=({status,published})=>published&&status==="untested"?"Tests passed":evidenceLabels[status];
 // Tie feedback to this particular placeholder. A newer read, a view switch
 // or an error can replace it without an old timer changing the new status.
@@ -82,6 +82,7 @@ export function pathIcon(d){
 }
 export const line=(...items)=>items.filter(Boolean).join(" · ");
 export const countLabel=(n,noun)=>n+" "+noun+(n===1?"":"s");
+export const operatorGroupEvidence=(checks,uses)=>"Other operator groups: "+checks+" checked · "+uses+" used";
 export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
 export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];
 export function facts(rows,cls="learn-facts"){

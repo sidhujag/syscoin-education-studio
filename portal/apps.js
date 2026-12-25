@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,button as control,line,labelPair,pathIcon,matchesMember,memberRole} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,matchesMember,memberRole} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -1210,7 +1210,7 @@ export function createApps(host){
       result.dataset.returnKey=JSON.stringify([kind,id]);
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
       if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
-        node("small","",line(hit.checks+" independent checks",hit.uses+" independent uses")));
+        node("small","",operatorGroupEvidence(hit.checks,hit.uses)));
       if(kind!=="person"||!host.owner||!host.openPerson)return result;
       const info=status(),direct=button("Message",async()=>{
         if(!live(token)||!direct.isConnected||direct.disabled)return;
@@ -1319,7 +1319,7 @@ export function createApps(host){
       main.append(node("p","ap-reading",hit.description));
     if(kind==="person"&&host.owner&&host.openPerson){
       if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>
-        row(item.title,line(evidenceLabels[item.status],item.checks+" independent checks",item.uses+" independent uses"),
+        row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
           ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
       main.append(button("Published methods & tools",()=>push({kind:"directory",title:"Published by "+hit.title,author:id}),"ap-link"));
       action("Open profile",async()=>{

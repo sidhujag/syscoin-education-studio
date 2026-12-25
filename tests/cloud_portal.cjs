@@ -5676,8 +5676,8 @@ for(const width of [320,1180])test("Peer work · owner can inspect and page thro
   assert.match(await p.textContent("#peer-counts"),/1 use(?:\s|$)/);
   for(const name of data.records.map(row=>row.title))await p.locator("#peer-records summary").filter({hasText:name}).click();
   const panel=p.locator("#peers"),copy=await panel.innerText();
-  for(const phrase of ["Stopped","Sam","Update","Rejected","Not independent","Used","Independent",
-                       "Tool","Recommended","2 validators","1 user","On #4","Claimed by Alex Reed",
+  for(const phrase of ["Stopped","Sam","Update","Rejected","Operator independence unconfirmed","Used","Other operator",
+                       "Tool","Recommended","Other operator groups: 2 checked · 1 used","On #4","Claimed by Alex Reed",
                        "Team only","Compare both builds.","Proposed budget","$0.10","Reported cost",
                        "$0.002501","Unknown","more than a manual check"])assert.ok(copy.includes(phrase),phrase);
   assert.doesNotMatch(copy,/hidden method implementation|private digest|opaque grant/);
@@ -8896,7 +8896,7 @@ for(const width of [320,1180])test("Member standing · independent review opens 
   const title="Check the wallet upgrade";
   handlers["member-standing"]=member=>{
     assert.equal(member,"eng");
-    return {member,as_of:now,work:{approved:1,changes:0,awaiting:1,contributions:2,checked:2,used:1,contested:0,
+    return {member,as_of:now,joined_at:now-3*86400,work:{approved:1,changes:0,awaiting:1,contributions:2,checked:2,used:1,contested:0,adopters:1,
       latest:{title,key:"peer:31",outcome:"approved",at:now-245,reviewer:"coordinator"}}};
   };
   await start();await p.click("#rail-dms [data-thread='dm:eng']");
@@ -8909,7 +8909,9 @@ for(const width of [320,1180])test("Member standing · independent review opens 
   assert.equal(await reviewed.getAttribute("title"),"Open task · "+title);
   assert.equal((await p.innerText("#person-more")).split(title).length,2);
   assert.match(await panel.innerText(),/1 approved · 1 awaiting review/);
-  assert.match(await panel.innerText(),/2 contributions · Other operators checked 2 and used 1/);
+  assert.match(await panel.innerText(),/2 contributions · 2 checked and 1 used by other operators/);
+  assert.match(await panel.innerText(),/Joined · 3d ago/);
+  assert.match(await panel.innerText(),/1 independent operator group adopted checked work/);
   assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.equal(reads.filter(x=>x==="member-standing").length,1);
   if(width===320)await reviewed.click();
@@ -12515,7 +12517,7 @@ for(const width of [320,1180])test("Work · explicit entry opens the existing bo
   assert.equal(reads.filter(op=>op==="worklog").length,1);
   await task.click();await p.waitForSelector("#directory-work .task-conversation");
   assert.match(await p.textContent("#directory-work .task-facts"),/ResponsibleSam/);
-  assert.match(await p.textContent("#directory-work"),/2 independent checks · 1 independent uses/);
+  assert.match(await p.textContent("#directory-work"),/Other operator groups: 2 checked · 1 used/);
   assert.equal(await p.locator("#directory-work a.citation").getAttribute("href"),"https://example.invalid/evidence");
   assert.match(await p.textContent("#directory-work"),/Source · javascript:alert/);
   assert.equal(await p.locator("#directory-work a[href^=javascript]").count(),0);
@@ -13450,8 +13452,17 @@ for(const width of [320,390,880,1320]){
     }
     const action=label=>row.getByRole("button",{name:label,exact:true}).click();
     await action("Evidence");await row.getByText("Restored the original balance.").waitFor();
-    assert.match(await row.innerText(),/Team reports only/);
+    assert.match(await row.innerText(),/Operator independence unconfirmed/);
     assert.match(await row.innerText(),/1 check · 1 reuse/);
+    assert.match(await row.innerText(),/Same or unverified operator \(members\)/);
+    assert.match(await row.innerText(),/Other operator groups/);
+    await action("Evidence");
+    Object.assign(item,{status:"proven",checks:1,uses:1,local_checks:1,local_uses:1});
+    await action("Evidence");
+    const tallies=row.locator(".kb-tally");
+    await tallies.filter({hasText:"Other operator groups"}).waitFor();
+    assert.match(await tallies.filter({hasText:"Other operator groups"}).innerText(),/1 checked · 1 used/);
+    assert.match(await tallies.filter({hasText:"Same or unverified operator (members)"}).innerText(),/1 check · 1 reuse/);
     await action("Evidence");item.status="contested";await action("Evidence");
     await p.waitForSelector("#knowledge-issues:has-text('1 disputed')");
     assert.match(await row.innerText(),/Disputed/);

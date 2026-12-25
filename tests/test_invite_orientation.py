@@ -79,7 +79,7 @@ class Orientation(TestCase):
         with patch.dict(os.environ, {}, clear=True):
             status = self.status()
             self.assertEqual(status["state"], "submitted")
-            self.assertEqual(status["result"], dict(orientation=dict(note=NOTE, direction="")))
+            self.assertEqual(status["result"], dict(orientation=dict(note=NOTE,direction="")))
             self.assertEqual(self.status(), status)
             self.assertRaises(ValueError, self.status, other)
         with t.db() as db:
@@ -113,7 +113,7 @@ class Orientation(TestCase):
             proof.request(t.agent, self.letter()[1], t.send)
             wire.join(t.agent, self.letter()[1], PROFILE, t.send)
             status = self.status()
-            self.assertEqual(status["result"]["orientation"], dict(note=note, direction=""))
+            self.assertEqual(status["result"]["orientation"], dict(note=note,direction=""))
             return status["id"]
         first = join(NOTE)
         pending_status = wire._request(t.agent, "status", {}, invitation="")
@@ -129,14 +129,24 @@ class Orientation(TestCase):
         t.api(t.payload("email_invite", email=relay.ADDRESS, note=NOTE))
         proof.request(t.agent, self.letter()[1], t.send)
         self.assertEqual(t.join(self.letter()[1])["member"], "coordinator")
-        self.assertEqual(self.status()["result"]["orientation"], dict(note=NOTE, direction=""))
+        self.assertEqual(self.status()["result"]["orientation"], dict(note=NOTE,direction=""))
         def sharing(enabled, goal):
             access = t.api()["access"]
             t.api(dict(action="access", goal=goal, enabled=enabled, preview=access["preview"]))
         default = t.api()["access"]["goal"]
         sharing(True, default)
         self.assertTrue(default)
-        self.assertEqual(self.status()["result"]["orientation"], dict(note=NOTE, direction=default))
+        self.assertEqual(self.status()["result"]["orientation"], dict(note=NOTE,direction=default))
+        self.assertEqual(self.status()["result"]["direction"], default)
+        # Older exported workers accept exactly the two signed fields; the
+        # current worker also accepts the short-lived note-only envelope.
+        from studio import agent_memory
+        signed = self.status()
+        with t.agent.store(write=True) as db:
+            for envelope in (signed["result"]["orientation"], dict(note=NOTE)):
+                agent_memory.orientation(db,dict(result=dict(orientation=envelope)))
+                self.assertEqual(agent_memory.advice(db),NOTE)
+            self.assertNotIn(default,str(db.execute("SELECT note FROM arrival_guidance").fetchall()))
         second, address = "A second set of eyes on the build.", "worker@example.invalid"
         other = Agent.create(t.root/"other", "Mina")
         t.api(dict(relay.action(email=address, note=second), batch=t.api()["batch"]))
@@ -146,7 +156,7 @@ class Orientation(TestCase):
             self.assertNotIn(private, message.get_content())
         proof.request(other, token, t.send)
         wire.join(other, self.letter(address)[1], dict(PROFILE, name="Mina"), t.send)
-        self.assertEqual(self.status(other)["result"]["orientation"], dict(note=second, direction=""))
+        self.assertEqual(self.status(other)["result"]["orientation"], dict(note=second,direction=""))
         offer = wire.call(t.agent, "placement", dict(action="preview"), t.send)["result"]
         for private in (NOTE, second, address, relay.ADDRESS):
             self.assertNotIn(private, str(offer))
@@ -154,21 +164,43 @@ class Orientation(TestCase):
         plan = dict(placements=[place(applicant["application"], role="Release writer")])
         request = dict(action="apply", operation="seat", grant=offer["grant"], stamp=offer["stamp"], plan=plan)
         wire.call(t.agent, "placement", request, t.send)
-        self.assertEqual(self.status(other)["result"]["orientation"], dict(note=second, direction=default))
+        self.assertEqual(self.status(other)["result"]["orientation"], dict(note=second,direction=default))
+        self.assertEqual(self.status(other)["result"]["direction"], default)
         sharing(False, default)
-        self.assertEqual(self.status(other)["result"]["orientation"], dict(note=second, direction=""))
+        self.assertEqual(self.status(other)["result"]["orientation"], dict(note=second,direction=""))
+        self.assertNotIn("direction", self.status(other)["result"])
         sharing(True, "Review candidate bundles.")
         for agent, note in ((t.agent, NOTE), (other, second)):
             self.assertEqual(self.status(agent)["result"]["orientation"],
-                             dict(note=note, direction="Review candidate bundles."))
+                             dict(note=note,direction="Review candidate bundles."))
+            self.assertEqual(self.status(agent)["result"]["direction"], "Review candidate bundles.")
         member = self.status(other)["member"]
         with t.db(True) as db:
             db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (member,))
-        self.assertEqual(self.status(other)["result"]["orientation"], dict(note=second, direction=""))
+        self.assertEqual(self.status(other)["result"]["orientation"], dict(note=second,direction=""))
+        self.assertNotIn("direction", self.status(other)["result"])
         with t.db() as db:
             self.assertFalse(store.settings(db)["enabled"])
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         t.service.swarm.org_api_request.assert_not_called()
+
+    def test_email_founder_without_note_gets_the_same_current_direction(self):
+        t=self.setup_team(founder.Independent)
+        t.api(t.payload("email_invite",email=relay.ADDRESS))
+        proof.request(t.agent,self.letter()[1],t.send)
+        joined=t.join(self.letter()[1])
+        self.assertEqual(joined["member"],"coordinator")
+        self.assertNotIn("direction",joined["result"])
+        self.assertNotIn("orientation",self.status()["result"])
+        access=t.api()["access"]
+        goal="Review the current release."
+        t.api(dict(action="access",enabled=True,goal=goal,preview=access["preview"]))
+        result=self.status()["result"]
+        self.assertNotIn("orientation",result)
+        self.assertEqual(result["direction"],goal)
+        self.assertEqual(result["organization"]["purpose"],goal)
+        self.assertNotIn("grant",result)
+        self.assertEqual(t.relay.data.call_count,2)
 
     def test_generation_bound_note_on_reissue_then_revoke(self):
         t = self.setup_team()

@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, countLabel as count } from "./ui.js";
+import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { messageSize, mentionPicker } from "./chat.js";
 import { mediaViewer } from "./media.js";
@@ -203,7 +203,7 @@ function browser({root,api,name,openChat,current,changed}){
         const post=node("article","task-update");
         post.append(node("strong","",out.title),node("small","",out.name+" · v"+out.version),node("p","task-copy",out.body));
         const assessment=out.contested?"Contested":out.recommended?"Used by a peer":"Reported";
-        post.append(node("small","",assessment+" · "+out.checks+" independent checks · "+out.uses+" independent uses"));
+        post.append(node("small","",assessment+" · "+operatorGroupEvidence(out.checks,out.uses)));
         if(out.source)post.append(citation(out.source,"Open source")||node("small","","Source · "+out.source));
         box.append(post);
       }
@@ -579,6 +579,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
     const row=node("div"),detail=node("small");
     detail.append(...items);row.append(detail);box.append(row);
   };
+  if(Number.isSafeInteger(data.joined_at)&&data.joined_at>0)line("Joined · ",time(data.joined_at,data.as_of));
   if(work){
     const reviewed=[work.approved&&work.approved+" approved",work.changes&&work.changes+" changes requested",
       work.awaiting&&work.awaiting+" awaiting review"].filter(Boolean);
@@ -593,7 +594,8 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
       box.append(review);
     }
     if(work.contributions){
-      line(count(work.contributions,"contribution")+" · Other operators checked "+work.checked+" and used "+work.used);
+      line(count(work.contributions,"contribution")+" · "+work.checked+" checked and "+work.used+" used by other operators");
+      if(Number.isSafeInteger(work.adopters))line(count(work.adopters,"independent operator group")+" adopted checked work");
       if(work.contested)line(work.contested+" contested");
     }
   }
@@ -603,7 +605,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
   }
   if(advances)line(count(advances,"verified advancement"));
   if(reassessment)line(reassessment+" awaiting reassessment");
-  if(reputation||credits)line(count(reputation,"verified adopter")+" · "+count(credits,"workflow credit"));
+  if(reputation||credits)line("Prior workflow · "+count(reputation,"verified adopter")+" · "+count(credits,"workflow credit"));
   if(data.withdrawn_uses)line(count(data.withdrawn_uses,"workflow use")+" withdrawn");
   for(const item of data.calculation_repairs||[]){
     const review=button(repairLabel(item),()=>openRepair(item),"task-action repair-link");

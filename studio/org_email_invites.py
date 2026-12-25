@@ -3,7 +3,6 @@ from base64 import urlsafe_b64encode
 from hashlib import sha256
 from hmac import compare_digest, digest as mac
 from secrets import token_bytes, token_hex
-import unicodedata
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -12,7 +11,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from . import agent_arrival as wire, agent_email_invite, org_arrivals as arrivals
 from .agent_store import encode
-from .client_invites import Delivery, PROOF_TTL, TTL, _safe_text, normalize, orientation_note
+from .client_invites import Delivery, PROOF_TTL, TTL, normalize, orientation_note
 
 
 _SENDING = 120
@@ -74,7 +73,7 @@ def _note(db, cipher, row):
     return ""
 
 
-def orientation(db, now, batch, get_key):
+def orientation(db, batch, get_key):
     """Optional signed status detail for the verified recipient, never for the team roster."""
     def read(applicant, state):
         if applicant["batch"] != batch or not _notes(db):
@@ -94,17 +93,7 @@ def orientation(db, now, batch, get_key):
             note = _note(db, _keys(db, get_key())[0], row)
         except ValueError:
             return  # An unavailable note must not prevent recovery of signed status.
-        direction = ""
-        if state == "placed":
-            from . import org_peer_access, org_store
-            try:
-                scope = org_peer_access.Scope(db, now, applicant["member"])
-                if (scope._arrivals.get(scope.actor) == (applicant["identity"], applicant["reference"], "placed")
-                        and _safe_text(unicodedata.normalize("NFKC", scope.direction))):
-                    direction = scope.direction
-            except org_store.Conflict:
-                pass  # Paused sharing or a blind reading does not expose a goal.
-        return dict(orientation=dict(note=note, direction=direction))
+        return dict(orientation=dict(note=note))
     return read
 
 
@@ -335,7 +324,7 @@ def exchange(db, now, request, *, batch="", key, handler=None):
     """Only a delivered proof and a signature from its intended key can create the application."""
     if not is_email(db, request):
         return arrivals.exchange(db, now, request, handler=handler,
-                                 orientation=orientation(db, now, batch, lambda: key))
+                                 orientation=orientation(db, batch, lambda: key))
     fields, request_id, signer = arrivals._verified(db, request, token_action=request["action"])
     token = fields["invitation"]
     if not _installed(db) or wire._destination(token) != (fields["workspace"], fields["reference"]):

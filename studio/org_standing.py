@@ -1,13 +1,13 @@
 """Read one current member's review evidence for the owner's profile panel."""
 import re
 
-from . import org_economy, org_peer_access as access, org_peers, org_reviews, org_store as store
+from . import org_coord_events, org_economy, org_peer_access as access, org_peers, org_reviews, org_store as store
 
 
-def _work(db, now, member):
-    if not access.active(db) or not access.installed(db):
+def _work(scope, member):
+    if not scope or not access.installed(scope.db):
         return
-    scope = access.Scope(db, now, "owner", owner=True)
+    db = scope.db
     # A review needs either a written submission or a published contribution.
     # Load whole branches for those tasks only. The same projection as Work
     # checks the seats, audience, withdrawal, challenge and exact submission.
@@ -21,8 +21,8 @@ def _work(db, now, member):
         return
     board = org_peers.Board(scope, opportunities=sorted(roots))
     result = dict(approved=0, changes=0, awaiting=0, latest=None,
-                  contributions=0, checked=0, used=0, contested=0)
-    latest = 0
+                  contributions=0, checked=0, used=0, contested=0, adopters=0)
+    latest, adopters = 0, set()
     for row in board.records.values():
         if row["kind"] == "contribution" and row["actor"] == member and row["state"] == "active":
             # Match the independent coordinator's evidence. These are counts
@@ -31,6 +31,7 @@ def _work(db, now, member):
             result["checked"] += bool(row["checks"])
             result["used"] += bool(row["uses"])
             result["contested"] += row["contested"]
+            adopters.update(board.independent_adopters(row))
         if row["kind"] != "opportunity" or row["state"] not in ("open", "claimed", "closed"):
             continue
         task = row["task"]
@@ -48,6 +49,7 @@ def _work(db, now, member):
                     result["latest"] = dict(key=f'peer:{row["id"]}', title=row["title"],
                                             outcome=entry["state"], at=entry["at"],
                                             reviewer=entry["reviewer"])
+    result["adopters"] = len(adopters)
     return result
 
 
@@ -59,8 +61,8 @@ def view(db, member, now, *, before=None):
     if not person:
         raise store.Conflict("Choose a current member.")
 
-    # Reputation includes verified guide use. Only winning workflow adoptions
-    # earn credits. A profile does not need the spending or scheduling ledger.
+    # Retained workflow accounting is distinct from current signed peer work.
+    # Only winning workflow adoptions earned those credits.
     tasks, withdrawn = set(), 0
     if org_economy.installed(db):
         for task, removed in db.execute("SELECT task,withdrawn FROM org_contributions WHERE author=?", (member,)):
@@ -70,9 +72,12 @@ def view(db, member, now, *, before=None):
                 withdrawn += 1
     winners = org_economy._winners(db, tasks=tasks)
     adopters = org_economy._adopters(db, now, winners).get(member, ())
-    result = dict(member=member, as_of=now, work=_work(db, now, member),
+    scope = access.Scope(db, now, "owner", owner=True) if access.active(db) else None
+    result = dict(member=member, as_of=now, work=_work(scope, member),
                   reputation=len(adopters), credits=sum(r["author"] == member for r in winners.values()),
                   withdrawn_uses=withdrawn, assessment=None, advances=0, reassessment=0)
+    if scope and (placed := org_coord_events.placement(db, member, scope, capture=True)):
+        result["joined_at"] = placed["placed"]
     from . import org_repairs
     if repairs := org_repairs.cards(db, member, limit=7, before=before):
         result.update(calculation_repairs=repairs[:6], version=store.settings(db)["version"])

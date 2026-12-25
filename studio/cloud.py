@@ -223,6 +223,8 @@ class Service:
                 if exc.field:
                     problem["field"]=exc.field
                 return response(problem,400)
+            except org_research.SubjectRuleError as exc:
+                return response({"code":"research_subjects","error":str(exc),"field":exc.field},400)
         if op=="decision":
             if set(data)!={"request_id","version","event_id","revision","member_id","work_id","work_version","body"}:
                 raise ValueError("Choose a current decision and supply your answer.")

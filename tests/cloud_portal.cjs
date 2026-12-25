@@ -21230,6 +21230,71 @@ for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel acr
   assert.equal(reads.filter(op=>op==="briefing").length,count+(mode==="wheel across reports"?3:1));assert.deepEqual(posts,[]);
 });
 
+for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["same exact detail","changed revision","deliberately moved focus","removed project","wheel across reports","clipped"])test("Pass25 Project briefing · nested read-only draft launcher "+mode+" at "+width,async t=>{
+  const {p,user,handlers,open,posts,reads}=await portal(t,{width});
+  user.briefing=true;
+  const card={id:7,category:"Project",lead_id:"dev-1",title:"Checkout",status:"done",updated_at:now,revision:3};
+  const other={id:8,category:"Case",lead_id:"eng",title:"Other support",status:"active",updated_at:now,revision:1};
+  const item={manager_id:"eng",work:{id:11,version:2,title:"Receipt",body:"Matched twice."},unconfirmed_work:true,
+    reconfirmation:{stage:"submit",actor:"dev-1",notice:"Credit needs an explicit submission.",
+      draft:"Check Work #11 (v2) and explicitly attach it to Project #7 if appropriate."}};
+  const items=[card,other];let detailReads=0;
+  const motion=mode==="wheel across reports"||mode==="clipped";
+  if(motion)for(let i=0;i<4;i++)items.push({...other,id:40+i,title:"Additional context "+("ordinary notes ".repeat(8))+i});
+  handlers.briefing=(_a,_b,_c,q)=>{if(q.has("item")){detailReads++;return {...card,...item};}return {items,threads:[],retired:[]};};
+  await p.setViewportSize({width,height});await open("/#activity");
+  const project=p.locator('#initiatives [data-key="Project-7"]'),summary=project.locator("details > summary");
+  await summary.waitFor();await summary.focus();await p.keyboard.press("Enter");
+  const action=project.getByRole("button",{name:"Draft resubmission request"});await action.waitFor();
+  await p.keyboard.press("Tab");await action.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  const before=await initiativeActionGeometry(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+  const old=await action.elementHandle(),privateReads=reads.filter(op=>["messages","conversation","engineering"].includes(op));assert.equal(detailReads,1);
+  if(motion){
+    if(mode==="clipped")await action.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
+    else{
+      await p.evaluate(()=>{window.briefWheel=false;document.addEventListener("wheel",e=>window.briefWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+      const box=await action.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,70);
+      await p.waitForFunction(y=>scrollY>y+40,before.y);await p.waitForTimeout(250);assert.equal(await p.evaluate(()=>briefWheel),true);
+    }
+    const chosen=await initiativeActionGeometry(action);
+    assert.ok(chosen.focus&&(mode==="clipped"?chosen.top<0&&chosen.bottom>0:chosen.full&&chosen.hit&&chosen.y>before.y+40),JSON.stringify({before,chosen}));
+    await p.evaluate(()=>{window.briefReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="initiatives-title"||this.closest("#initiatives"))briefReveals.push(this.id||this.textContent);return native.apply(this,args);};});
+    if(mode==="wheel across reports"){
+      other.title="Other exact report changed";await passiveBriefingTick(p);await p.getByText(other.title,{exact:true}).waitFor();
+      const same=await initiativeActionGeometry(action);assert.ok(same.focus&&same.y===chosen.y,JSON.stringify({chosen,same}));
+    }
+    items.shift();await passiveBriefingTick(p);await project.waitFor({state:"detached"});
+    const after=await initiativeActionGeometry(p.locator("#initiatives-title")),max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);
+    assert.ok(after.focus&&Math.abs(after.y-Math.min(chosen.y,max))<=1,JSON.stringify({before,chosen,after,max}));
+    assert.deepEqual(await p.evaluate(()=>briefReveals),[]);assert.equal(detailReads,1);
+    assert.deepEqual(reads.filter(op=>["messages","conversation","engineering"].includes(op)),privateReads);assert.deepEqual(posts,[]);
+    console.log("PROJECT_DETAIL_MOTION",JSON.stringify({width,mode,before,chosen,after}));
+    return;
+  }
+  if(mode==="changed revision"){card.revision++;item.reconfirmation={stage:"review",actor:"eng",notice:"Current submission requires a manager review.",draft:"Review this new submission only."};}
+  else if(mode==="removed project")items.shift();
+  else other.title="Current support read";
+  if(mode==="deliberately moved focus")await p.locator("#work-back").focus();
+  await passiveBriefingTick(p);
+  if(mode==="changed revision")await project.getByRole("button",{name:"Draft review request"}).waitFor();
+  else if(mode==="removed project")await project.waitFor({state:"detached"});
+  else await p.getByText("Current support read",{exact:true}).waitFor();
+  const target=mode==="changed revision"?summary:mode==="removed project"?p.locator("#initiatives-title"):mode==="deliberately moved focus"?p.locator("#work-back"):action;
+  const after=await initiativeActionGeometry(target);
+  console.log("PROJECT_DETAIL_FOCUS",JSON.stringify({width,mode,before,after,detailReads,oldConnected:await old.evaluate(el=>el.isConnected)}));
+  assert.equal(detailReads,mode==="changed revision"?2:1);
+  assert.deepEqual(reads.filter(op=>["messages","conversation","engineering"].includes(op)),privateReads);assert.deepEqual(posts,[]);
+  assert.equal(await p.evaluate(()=>location.hash),"#activity");
+  assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({before,after}));
+  if(mode==="same exact detail")assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));
+  if(mode==="same exact detail"||mode==="changed revision"){
+    if(mode==="changed revision")await p.keyboard.press("Tab");
+    assert.ok(await project.getByRole("button",{name:mode==="same exact detail"?"Draft resubmission request":"Draft review request"}).evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");await p.getByText("Private note for "+item.reconfirmation.actor).waitFor();
+    assert.equal(await p.inputValue("#draft"),item.reconfirmation.draft);assert.deepEqual(posts,[]);
+  }
+});
+
 for(const width of [320,1180])test("Work passive · Work opening retry returns to safe visible context at "+width,async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,width);const base=handlers.briefing;
   handlers.briefing=()=>({status:503,error:"Unavailable"});await open();await p.click("#workspace-work");

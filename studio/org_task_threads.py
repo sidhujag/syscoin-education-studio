@@ -4,6 +4,7 @@ No conversation text or permissions are copied. Resolve both ends again on
 every read, including reverse lookups used to decorate a page of chat.
 """
 from collections import defaultdict
+from itertools import islice
 import re
 
 from . import org_chat as chat, org_chat_cleanup, org_coordination
@@ -399,23 +400,32 @@ def _records(db, now, actor, *, key=None, ids=None):
 
 def linked(db, now, actor, key, before=0):
     """Newest visible messages first. Zero means no earlier page."""
-    _task(key)
+    explicit = _task(key) in ("peer","case")
     store.integer(before,0,_MAX,"before")
-    records = _records(db,now,actor,key=key)
-    ids = sorted((i for i in records if not before or i<before),reverse=True)
+    if explicit:
+        rows = ()
+        if "org_task_threads" in _tables(db):
+            bound = " AND t.event<?" if before else ""
+            rows = db.execute("""SELECT t.event FROM org_task_threads t
+                JOIN org_chat_log l ON l.event_id=t.event AND l.thread=t.thread
+                WHERE t.task=?"""+bound+" ORDER BY t.event DESC",
+                (key,before) if before else (key,))
+        ids = (row[0] for row in rows)
+    else:
+        records = _records(db,now,actor,key=key)
+        ids = iter(sorted((i for i in records if not before or i<before),reverse=True))
     items = []
     def page(before):
         from . import org_chat_sources
         org_chat_sources.annotate(db,now,actor,items,task=True)
         return dict(items=items,before=before)
-    for start in range(0,len(ids),64):
-        batch = ids[start:start+64]
+    while batch := list(islice(ids,64)):
         visible = _messages(db,now,actor,batch)
         for event in batch:
             if event in visible:
                 if len(items)==PAGE:
                     return page(items[-1]["id"])
-                items.append(dict(visible[event],explicit=records[event][key]))
+                items.append(dict(visible[event],explicit=explicit or records[event][key]))
     return page(0)
 
 

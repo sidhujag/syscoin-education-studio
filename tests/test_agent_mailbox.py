@@ -1017,6 +1017,76 @@ class Mailbox(TestCase):
         with self.agent.store() as db:
             self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("accepted",None))
 
+    def _idle_committed_reply(self):
+        from studio.agent import Agent
+        from tests.test_agent_hiring import PARENT
+        self._commit_worker_reply()
+        cold=Agent(self.agent.path)
+        # A direct run exercises local goals without sending the committed
+        # mail. The next independent worker poll has just that reply to settle.
+        for _ in range(7):
+            self.assertEqual(cold.run()["state"],"completed")
+        self.assertEqual(cold.run()["state"],"idle")
+        self.assertFalse(self.sent)
+        return cold, self.f.f.fleet, PARENT
+
+    def test_idle_committed_reply_reports_withdrawal_not_completion(self):
+        from contextlib import nullcontext,redirect_stdout
+        from io import StringIO
+        import json
+        from studio import agent_arrival,agent_worker,agent_models
+        cold,fleet,name=self._idle_committed_reply()
+        cold.mailbox.stop()
+        output=StringIO()
+        with patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(fleet)), \
+                patch.object(agent_arrival,"https",return_value=self.f.f.send), \
+                patch.object(agent_models,"complete",side_effect=AssertionError("No new model.")),redirect_stdout(output):
+            self.assertEqual(agent_worker.main([name]),1)
+        self.assertEqual(json.loads(output.getvalue()),{"states":["held"]})
+        self.assertFalse(self.sent)
+        with cold.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("held",None))
+            self.assertFalse(db.execute("SELECT 1 FROM personal_mail_receipts").fetchone())
+
+    def test_idle_committed_reply_reports_known_refusal_not_completion(self):
+        from studio import agent_models
+        cold,fleet,name=self._idle_committed_reply()
+        # This exact provider refusal proves no send. The durable original
+        # receipt is terminal; nothing is retried on the next poll.
+        def refused():
+            raise client_mail.Refused("Synthetic provider refusal.")
+        self.change=refused
+        with patch.object(agent_models,"complete",side_effect=AssertionError("No new model.")):
+            self.assertEqual(fleet.tick([name],peers={name:self.f.f.send})[name],"held")
+            self.assertEqual(fleet.tick([name],peers={name:self.f.f.send})[name],"idle")
+        self.assertFalse(self.sent)
+        with cold.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("refused",None))
+            self.assertEqual(db.execute("SELECT state FROM personal_mail_receipts").fetchone()[0],"refused")
+
+    def test_idle_committed_reply_reports_positive_receipt_once(self):
+        from studio import agent_models
+        cold,fleet,name=self._idle_committed_reply()
+        with patch.object(agent_models,"complete",side_effect=AssertionError("No new model.")):
+            self.assertEqual(fleet.tick([name],peers={name:self.f.f.send})[name],"completed")
+            self.assertEqual(fleet.tick([name],peers={name:self.f.f.send})[name],"idle")
+        self.assertEqual(len(self.sent),1)
+        with cold.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("accepted",None))
+            self.assertEqual(db.execute("SELECT state FROM personal_mail_receipts").fetchone()[0],"accepted")
+
+    def test_idle_committed_reply_unknown_receipt_does_not_retry(self):
+        from studio import agent_models
+        cold,fleet,name=self._idle_committed_reply()
+        self.lost=True
+        with patch.object(agent_models,"complete",side_effect=AssertionError("No new model.")):
+            self.assertEqual(fleet.tick([name],peers={name:self.f.f.send})[name],"waiting")
+            self.assertEqual(fleet.tick([name],peers={name:self.f.f.send})[name],"idle")
+        self.assertEqual(len(self.sent),1)
+        with cold.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM personal_mail_replies").fetchone()[0],"unknown")
+            self.assertEqual(db.execute("SELECT state FROM personal_mail_receipts").fetchone()[0],"unknown")
+
     def test_cold_committed_reply_releases_only_its_unstarted_reservation(self):
         from studio.agent import Agent
         class WorkerExit(BaseException):
@@ -1557,6 +1627,11 @@ class PostgresSent(TestCase):
     configure=Mailbox.configure
     send=Mailbox.send
     _commit_worker_reply=Mailbox._commit_worker_reply
+    _idle_committed_reply=Mailbox._idle_committed_reply
+    test_idle_committed_reply_reports_withdrawal_not_completion=Mailbox.test_idle_committed_reply_reports_withdrawal_not_completion
+    test_idle_committed_reply_reports_known_refusal_not_completion=Mailbox.test_idle_committed_reply_reports_known_refusal_not_completion
+    test_idle_committed_reply_reports_positive_receipt_once=Mailbox.test_idle_committed_reply_reports_positive_receipt_once
+    test_idle_committed_reply_unknown_receipt_does_not_retry=Mailbox.test_idle_committed_reply_unknown_receipt_does_not_retry
     test_cold_reply_dispatch_seeks_active_states_after_real_approval=Mailbox.test_cold_reply_dispatch_seeks_active_states_after_real_approval
     test_accepted_own_mail_is_retained_not_a_new_reply_or_wake=Mailbox.test_accepted_own_mail_is_retained_not_a_new_reply_or_wake
     test_exact_recovery_captures_accepted_own_mail_once=Mailbox.test_exact_recovery_captures_accepted_own_mail_once

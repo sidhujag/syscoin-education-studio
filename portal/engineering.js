@@ -1,4 +1,4 @@
-import { $, node, text, button, line, labelPair } from "./ui.js";
+import { $, node, text, button, line, labelPair, elementPlacement } from "./ui.js";
 
 export function engineeringPanel({api,access,notice}){
   let board=null,beforeJob=null,opened=null;
@@ -69,13 +69,16 @@ export function engineeringPanel({api,access,notice}){
     // only reveals it when the previously focused pager was fully visible.
     if(park)focusHeading(reveal);
     const current=currentJob(),locked=access.busy()||!current;
+    // An already clipped download no longer owns the reader’s viewport.
+    // Retire its keyboard focus without undoing a newer reading position.
+    const revealClose=locked&&active.matches("#job-content button")&&elementPlacement(active)?.full;
     if(opened){
       const message=!board?"Couldn’t check this job. Reconnecting…":!current?changed:opened.message;
       if($("job-alert").textContent!==message)text("job-alert",message);
     }
     for(const b of $("job-content").querySelectorAll("button")){
       b.disabled=locked;
-      if(locked&&b===active&&$("job").open)$("close-job").focus();
+      if(locked&&b===active&&$("job").open)$("close-job").focus({preventScroll:!revealClose});
     }
   }
   // Keyboard selection and the visible reading position have different

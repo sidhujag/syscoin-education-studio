@@ -29513,3 +29513,40 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+
+for(const width of [320,1180])for(const mode of ["wheel away","partly clipped","raw clipped","stationary","newer disclosure"])test("Review historical download retirement respects modal reader "+mode+" at "+width,async t=>{
+ const {p,open,job,extra,handlers,requests,posts}=await engineering(t,{width});
+ extra.summary=Array.from({length:35},(_,i)=>"Historical explanation line "+i+" for the current exact review.").join("\n");
+ await p.setViewportSize({width,height:340});await open("/#engineering");
+ await p.focus("#job-list button");await p.keyboard.press("Enter");await p.waitForSelector("#download:enabled");
+ await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+ const modal=p.locator("#job"),downloads=[];p.on("download",file=>downloads.push(file));
+ const capture=()=>modal.evaluate(el=>{const r=el.getBoundingClientRect(),b=document.getElementById("download").getBoundingClientRect();
+   return {focus:document.activeElement.id||document.activeElement.tagName,y:el.scrollTop,port:[r.top,r.bottom],button:[b.top,b.bottom],
+     readTop:el.querySelector("#job-content > p").getBoundingClientRect().top};});
+ const initial=await capture();assert.equal(initial.focus,"download");assert.ok(initial.y>300&&initial.button[0]>=initial.port[0]&&initial.button[1]<=initial.port[1],JSON.stringify(initial));
+ await pauseAfterSetup(p);
+ const old=handlers.engineering,started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve(null));
+ handlers.engineering=(...args)=>{const result=old(...args);if(args[2])return result;started.resolve(result);return held.promise;};
+ const priorRequests=requests.length,tick=p.clock.fastForward(5100),result=await started.promise;
+ if(mode==="newer disclosure")await p.keyboard.press("Shift+Tab");
+ if(mode==="raw clipped")await modal.evaluate(el=>new Promise(resolve=>{el.addEventListener("scroll",()=>resolve(),{once:true});el.scrollTop-=250;}));
+ else if(mode!=="stationary"){
+   const start=await capture(),delta=mode==="partly clipped"?45:250;
+   await p.mouse.move(width/2,170);await p.mouse.wheel(0,-delta);
+   await p.waitForFunction(({y,delta})=>document.getElementById("job").scrollTop<=y-delta+1,{y:start.y,delta});
+ }
+ const before=await capture();
+ assert.equal(before.focus,mode==="newer disclosure"?"SUMMARY":"download");
+ if(["wheel away","raw clipped"].includes(mode))assert.ok(before.y>100&&before.button[0]>before.port[1],JSON.stringify(before));
+ if(mode==="partly clipped")assert.ok(before.button[0]<before.port[1]&&before.button[1]>before.port[1],JSON.stringify(before));
+ job.head="9".repeat(40);held.resolve(result);await tick;await p.waitForSelector("#download:disabled");
+ const after=await capture();
+ assert.equal(after.focus,mode==="newer disclosure"?"SUMMARY":"close-job");
+ if(mode==="stationary")assert.equal(after.y,0);
+ else assert.ok(after.y>100&&Math.abs(after.readTop-before.readTop)<=1,JSON.stringify({before,after}));
+ assert.match(await p.textContent("#job-alert"),/changed/);
+ assert.deepEqual(downloads,[]);assert.equal(requests.length,priorRequests+1);
+ assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);assert.deepEqual(posts,[]);
+});

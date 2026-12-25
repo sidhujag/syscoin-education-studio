@@ -1571,7 +1571,7 @@ for(const width of [320,1180])for(const root of [true,false])test("Draft-03 exte
   assert.deepEqual(await calls(p,"call"),[]);
 });
 
-for(const width of [320,1180])for(const shape of ["root allOf","root ref","root anyOf","root oneOf","root nested ref","root dynamic ref","root conditional","root dependent schema","root dependent required","root legacy dependency","draft03 dependency","root negation","root dynamic count","field allOf","field ref","field nested allOf","field nested ref","field nested dynamic ref","field recursive ref","optional composition"])test("Modern composed standard form · "+shape+" at "+width,async t=>{
+for(const width of [320,1180])for(const shape of ["root allOf","root ref","root anyOf","root oneOf","root nested ref","root dynamic ref","root conditional","root dependent schema","root dependent required","root legacy dependency","draft03 dependency","root negation","root dynamic count","root property names","root overlapping patterns","root enum","root const","draft03 enum","draft03 patterns","field allOf","field ref","field nested allOf","field nested ref","field nested dynamic ref","field recursive ref","optional composition"])test("Modern composed standard form · "+shape+" at "+width,async t=>{
  const p=await mount(t,width);
  await p.evaluate(shape=>{
    const schema={type:"object",properties:{stage:{type:"string",title:"Stage",enum:["Test","Release"]}}};
@@ -1588,6 +1588,12 @@ for(const width of [320,1180])for(const shape of ["root allOf","root ref","root 
    else if(shape==="draft03 dependency"){schema.$schema="http://json-schema.org/draft-03/schema";schema.dependencies={stage:{type:"object",properties:{build:{...build,required:true}}}};}
    else if(shape==="root negation")schema.not={not:{required:["build"]}};
    else if(shape==="root dynamic count"){schema.properties={};schema.minProperties=1;schema.patternProperties={"^sku_[0-9]+$":{type:"integer"}};schema.additionalProperties=false;}
+   else if(shape==="root property names"){schema.minProperties=1;schema.propertyNames={pattern:"^build$"};}
+   else if(shape==="root overlapping patterns"){schema.minProperties=1;schema.patternProperties={"^stage$":{type:"integer"},"^build$":build};}
+   else if(shape==="root enum")schema.enum=[{build:"735"}];
+   else if(shape==="root const")schema.const={build:"735"};
+   else if(shape==="draft03 enum"){schema.$schema="http://json-schema.org/draft-03/schema";schema.enum=[{build:"735"}];}
+   else if(shape==="draft03 patterns"){schema.$schema="http://json-schema.org/draft-03/schema";schema.patternProperties={"^stage$":{enum:["Other"]}};}
    else if(shape==="optional composition"){
      schema.required=["build"];schema.minProperties=2;schema.properties.build=build;
      schema.properties.optional={type:"string",title:"Optional extra",anyOf:[{allOf:[{enum:["known"]}]},{type:"string",enum:["other"]}]};

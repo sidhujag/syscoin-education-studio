@@ -370,7 +370,10 @@ function decimalKey(text){
 // Inherited constraints are resolved by the exact signed server contract,
 // not by guessing from the sibling fields of an unresolved schema.
 const referenceApplicators=["$ref","$dynamicRef","$recursiveRef","allOf"];
-const objectApplicators=["anyOf","oneOf","not","if","then","else","dependentSchemas","dependentRequired","dependencies"];
+// Object-wide branches, dynamic/overlapping names and whole-object
+// choices are outside the named-property editor's representable shapes.
+const objectApplicators=["anyOf","oneOf","not","if","then","else","dependentSchemas","dependentRequired","dependencies",
+  "propertyNames","patternProperties","enum","const"];
 const hasApplicator=(schema,keys)=>keys.some(key=>Object.hasOwn(schema,key));
 function composedInput(schema){
   const pending=[schema];
@@ -463,7 +466,7 @@ function requiredInputs(schema){
   // Draft-03 marks properties as required. References and inheritance can
   // supply different fields; let the SDK and Studio resolve those contracts.
   const unresolved=s=>s&&(Object.hasOwn(s,"$ref")||Object.hasOwn(s,"extends"));
-  if((schema.required!==undefined&&typeof schema.required!=="boolean")||unresolved(schema)||Object.hasOwn(schema,"dependencies")||
+  if((schema.required!==undefined&&typeof schema.required!=="boolean")||unresolved(schema)||hasApplicator(schema,["dependencies","patternProperties","enum"])||
      properties.some(([,s])=>unresolved(s)))return null;
   return properties.filter(([,s])=>s?.required===true).map(([key])=>key);
 }

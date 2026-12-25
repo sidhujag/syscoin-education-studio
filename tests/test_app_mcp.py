@@ -329,6 +329,37 @@ class Remote(unittest.TestCase):
                     self.assertEqual(self._invoke(version, other)["summary"], "OK")
                     self.assertEqual(self.calls[-1], ("lookup", other, prior[0] + 2))
 
+    def test_named_object_beyond_browser_editor_remains_available_to_exact_sdk(self):
+        for shape in ("property names", "overlapping patterns", "enum", "const", "draft03 enum", "draft03 patterns"):
+            with self.subTest(shape=shape):
+                schema = {"type": "object", "properties": {"stage": {"type": "string", "enum": ["Test", "Release"]}}}
+                if shape == "property names":
+                    schema.update({"minProperties": 1, "propertyNames": {"pattern": "^build$"}})
+                elif shape == "overlapping patterns":
+                    schema.update({"minProperties": 1, "patternProperties": {
+                        "^stage$": {"type": "integer"}, "^build$": {"type": "string"}}})
+                elif shape in ("enum", "const", "draft03 enum"):
+                    key = "const" if shape == "const" else "enum"
+                    schema[key] = {"build": "735"} if key == "const" else [{"build": "735"}]
+                    if shape == "draft03 enum":
+                        schema["$schema"] = "http://json-schema.org/draft-03/schema"
+                else:
+                    schema.update({"$schema": "http://json-schema.org/draft-03/schema",
+                                   "patternProperties": {"^stage$": {"enum": ["Other"]}}})
+                self.pages[0][0]["inputSchema"] = schema
+                version = self._version()
+                prior = len(self.calls), len(self.starts)
+                invalid = [{"stage": "Test"}, {"stage": "Release"}]
+                if shape != "draft03 patterns":
+                    invalid.append({})
+                for args in invalid:
+                    with self.assertRaises(app_mcp.Rejected):
+                        self._invoke(version, args)
+                self.assertEqual((len(self.calls), len(self.starts)), prior)
+                wanted = {"build": "735"}
+                self.assertEqual(self._invoke(version, wanted)["summary"], "OK")
+                self.assertEqual(self.calls[-1], ("lookup", wanted, prior[0] + 1))
+
     def test_dynamic_minimum_keys_remain_available_to_exact_sdk(self):
         self.pages[0][0]["inputSchema"] = {"type": "object", "minProperties": 1,
             "patternProperties": {"^sku_[0-9]+$": {"type": "integer"}}, "additionalProperties": False}

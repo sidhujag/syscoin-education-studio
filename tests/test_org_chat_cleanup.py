@@ -1,7 +1,7 @@
 """The retired inbox-poll cleanup cannot select current agent conversations."""
 from unittest import TestCase
 
-from studio import org_agenda, org_chat, org_chat_cleanup as cleanup
+from studio import org_chat, org_chat_cleanup as cleanup
 from studio import org_store as store
 from tests import historical_workspace_fixture as scripted
 
@@ -17,10 +17,9 @@ class InboxNoise(TestCase):
 
     def seed(self,db):
         f=self.f
-        who=store.member(db,"coordinator")
         for delta,title in ((-15,"Friday inbox coverage"),(1,self.title)):
-            org_agenda.apply(db,who,f.now+delta,
-                dict(action="new",id=0,title=title,minutes=90,repeat_minutes=1440))
+            db.execute("""INSERT INTO org_agenda(member_id,title,due_at,repeat_minutes)
+                VALUES('coordinator',?,?,1440)""",(title,f.now+delta+5400))
         def poll(actor):
             group=org_chat.change(db,f.now+1,dict(action="create_group",title=self.title,
                             members=["community","engineering"]),actor=actor)["group_id"]
@@ -89,6 +88,7 @@ class InboxNoise(TestCase):
             self.assertEqual(len(org_chat.history(db,f.now+7,"group:"+str(group))["items"]),1)
             self.assertEqual(len(org_chat.history(db,f.now+7,"group:"+str(other))["items"]),1)
             self.assertEqual(db.execute("SELECT count(*) FROM org_agenda").fetchone()[0],2)
+            self.assertEqual(dict(db.execute("SELECT * FROM org_agenda WHERE id=?",(row["id"],)).fetchone()),row)
             self.assertEqual(store.member(db,"coordinator")["focus"],self.title)
             self.assertIsNone(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=?",(note,)).fetchone()[0])
             self.assertEqual(before,[tuple(r) for r in db.execute("SELECT id,next_at FROM org_minds ORDER BY id")])

@@ -32,7 +32,7 @@ async function mount(t,width=390,height=844,guest=false,controlledClock=false){
   if(guest)rows.splice(1);
   rows.push({...hit,id:app.id,kind:"app",title:app.name,description:app.description},
     {...hit,id:"opaque-ID",kind:"operation",operation:tool.name,title:tool.name,description:"Find a release date."});
-  const state={rows,app,tool,...(controlledClock?{appRevision:1}:{})};
+  const state={rows,app,tool,members,...(controlledClock?{appRevision:1}:{})};
   const channel={id:3,title:"Releases",latest:2,revision:1,updated_at:now};
   const history=[{id:2,member_id:"sam",created_at:now,body:"Do not ship today."}];
   async function respond(op,u,data){
@@ -645,4 +645,83 @@ for(const width of [320,1180])test("Independent passive Find delayed appended Re
    assert.ok(after.y===0&&after.focus.includes('ap-row'),JSON.stringify(after));
  }finally{held.resolve({items:[],next:null});}
  assert.ok(!calls.some(d=>["call","resolve","describe","tools"].includes(d.action)));
+});
+
+for(const width of [320,1180])test("Find · contact a current contribution author and keep past contributors readable at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,calls,rows,shot}=await mount(t,width,width===320?640:800);
+  rows.push({id:"former",kind:"person",title:"Former public contributor",description:"Published contributor",
+    evidence:[{reference:"tool:former",title:"Older verified method",status:"checked",checks:2,uses:1,version:1}]});
+  await directory();await find();
+  await pick("Former public contributor").waitFor();
+  assert.equal(await button("Message Former public contributor").count(),0);
+  await shot("former-current");
+  await pick("Former public contributor").press("Enter");
+  await panel.getByText("This published contributor is not currently in the Team.",{exact:true}).waitFor();
+  assert.equal(await button("Open profile").count(),0);
+  assert.ok(await button("Published methods & tools").isVisible());
+  await button("Back").click();
+  for(const [title,key] of [["The first release","report:7"],["Starting a release","guide:5:2"]]){
+    rows.find(row=>row.id===key).author="sam";
+    await pick(title).press("Enter");await panel.getByText("Current text for "+key).waitFor();
+    assert.equal(await button("Message Sam Ray").count(),0);
+    await button("Back").click();
+  }
+  await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray");
+  assert.ok(await contact.isVisible());
+  assert.ok((await contact.boundingBox()).height>=44);
+  await shot("published-contact");
+  assert.ok(await button("Open in Knowledge").isVisible());
+  // Recheck the selected source and the exact current person, not a name.
+  const source=rows.find(row=>row.id==="tool:1"),before=calls.length;
+  source.author="coordinator";
+  await contact.press("Enter");
+  await panel.getByText("This result changed or is no longer available.",{exact:true}).waitFor();
+  assert.deepEqual(calls.slice(before),[{action:"knowledge",key:"tool:1"}]);
+  assert.ok(!await p.isVisible("#detail"));
+  source.author="sam";
+  const start=calls.length;
+  await contact.press("Enter");await p.waitForSelector("#messages article");
+  assert.equal(await p.innerText("#person"),"Sam Ray");
+  assert.deepEqual(calls.slice(start).filter(x=>["knowledge","discover"].includes(x.action)),[
+    {action:"knowledge",key:"tool:1"},{action:"discover",query:"sam",kinds:["person"],cursor:0}]);
+  assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
+});
+
+for(const width of [320,1180])test("Find · author contact preserves another exact chat draft and refuses stale identity at "+width,async t=>{
+  const {p,panel,find,pick,button,calls,rows,state}=await mount(t,width,width===320?760:856);
+  await p.locator('#root [data-member="coordinator"]').click();
+  const draft=p.locator("#draft");await draft.fill("Keep this private coordinator draft.");
+  await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+  await find();await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray");
+  const person=rows.find(r=>r.id==="sam"),oldName=person.title;
+  person.title="Renamed current record";
+  await contact.press("Enter");await panel.getByText("This result changed or is no longer available.",{exact:true}).waitFor();
+  assert.equal(await p.innerText("#person"),"Aster");assert.equal(await draft.inputValue(),"Keep this private coordinator draft.");
+  person.title=oldName;
+  await contact.press("Enter");await p.locator("#person:has-text('Sam Ray')").waitFor();
+  assert.equal(await draft.inputValue(),"");
+  await p.locator("#close").click();await p.locator('#root [data-member="coordinator"]').click();
+  await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this private coordinator draft.");
+  assert.doesNotMatch(JSON.stringify(calls),/private coordinator draft/);
+  assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
+});
+
+for(const width of [320,1180])test("Find · passive roster withdrawal removes only the stale contact action at "+width,async t=>{
+  const {p,panel,directory,find,pick,button,calls,state}=await mount(t,width,width===320?640:800,false,true);
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray");await contact.focus();
+  const before=calls.filter(c=>c.action==="knowledge"||c.action==="discover").length;
+  state.members.splice(state.members.findIndex(m=>m.id==="sam"),1);
+  await p.clock.fastForward(16000);
+  await panel.getByText("This contact changed. Refresh results.",{exact:true}).waitFor();
+  assert.ok(!await contact.isVisible());
+  assert.ok(await panel.getByText("This contact changed. Refresh results.",{exact:true}).evaluate(el=>el===document.activeElement));
+  assert.ok(await button("Open in Knowledge").isVisible());
+  assert.equal(calls.filter(c=>c.action==="knowledge"||c.action==="discover").length,before);
+  assert.ok(!await p.isVisible("#detail"));
+  assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
 });

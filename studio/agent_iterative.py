@@ -1205,7 +1205,10 @@ class Iterative(agent_local.Personal):
                 value = _input(row, cards, values, plan)
                 pin = plan["tool"]
                 record = agent_tools.execute(db, self.agent.actor, pin["id"], pin["version"], value,
-                    objective=self.objective, request_id=step.key, now=agent_local.now())
+                    objective=self.objective, request_id=step.key, now=agent_local.now(),
+                    defer_unavailable=True)
+            except agent_wasm.RunnerUnavailable as exc:
+                raise _Wait("held", str(exc)) from None
             except (ValueError, KeyError, TypeError):
                 raise _Wait("held", "The selected pure tool or exact input changed.") from None
         return ({"ok": True, "value": record["value"]} if record["ok"] else

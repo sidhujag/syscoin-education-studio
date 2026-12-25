@@ -176,24 +176,19 @@ class Agent:
 
     def recall(self, query):
         """Search one's own notes locally. Selecting them for a turn is a separate action."""
-        from heapq import nlargest
         from .client_terms import _terms
         terms = set(_terms(plain(query, 2000)))
         with self.store() as db:
             profile = json.loads(db.execute("SELECT preferences FROM person").fetchone()[0])
-            def matches():
-                for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
-                    # Expand the note only. A phrase in the query stays one concept.
-                    indexed = _terms(row["text"])
-                    score = len(terms.intersection(indexed))
-                    if score:
-                        yield score, row
-            limit = profile.get("recall", 6)
-            # Retain only the requested count, keeping newest-first ties.
-            # Older imported preferences retain their original slice meaning.
-            selected = (nlargest(limit,matches(),key=lambda pair:pair[0]) if type(limit) is int and limit >= 0
-                        else sorted(matches(),key=lambda pair:-pair[0])[:limit])
-            return [dict(item) for _, item in selected]
+            matches = []
+            for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
+                # Expand the note only. A phrase in the query stays one concept.
+                indexed = _terms(row["text"])
+                score = len(terms.intersection(indexed))
+                if score:
+                    matches.append((score, dict(row)))
+            matches.sort(key=lambda pair: -pair[0])
+            return [item for _, item in matches[:profile.get("recall", 6)]]
 
     def preferences(self, **changes):
         """Edit personal display preferences independently of provider grants."""

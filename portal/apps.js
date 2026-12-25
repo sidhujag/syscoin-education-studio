@@ -227,10 +227,21 @@ function resultBody(result,choose){
           body.append(tr);
         }
         table.append(head,body);
-        const scroll=div("table",table);
+        const scroll=div("table",table),tip=node("small","ap-table-hint","Scroll sideways to see more columns.");
         scroll.tabIndex=0;scroll.role="region";scroll.ariaLabel=table.ariaLabel+" scroll area";
-        return div("table-wrap"+(columns.length>=4?" ap-table-wide":""),scroll,
-          node("small","ap-table-hint","Scroll sideways to see more columns."));
+        tip.id="table-hint-"+id();tip.hidden=true;
+        const wrap=div("table-wrap",scroll,tip);
+        // Column count is not a measure of overflow. The panel can resize,
+        // use larger text, or be docked inside a narrower conversation.
+        const observer=new ResizeObserver(()=>{
+          if(!wrap.isConnected){observer.disconnect();return;}
+          const clipped=scroll.clientWidth>0&&scroll.scrollWidth>scroll.clientWidth+1;
+          tip.hidden=!clipped;
+          if(clipped)scroll.setAttribute("aria-describedby",tip.id);
+          else scroll.removeAttribute("aria-describedby");
+        });
+        observer.observe(scroll);observer.observe(table);
+        return wrap;
       }
     }
     if(array){

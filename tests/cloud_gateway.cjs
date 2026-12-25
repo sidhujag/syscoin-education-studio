@@ -267,6 +267,12 @@ test("Public and Meet builds stage only selected silent clips, never retired cam
   symlinkSync("intro.webm",path.join(cwd,"portal",last));
   assert.throws(()=>build("portal",options),/linked/);
   rmSync(path.join(cwd,"portal",last));
+  // Selected clips share the regular, unaliased source boundary.
+  linkSync(path.join(cwd,"portal/clips/intro.webm"),path.join(cwd,"portal",last));
+  for(const script of ["portal","meet_stage"])assert.throws(()=>build(script,options),/linked call asset/);
+  assert.ok(!readdirSync(path.join(cwd,"public")).includes("clips"));
+  assert.ok(!readdirSync(path.join(cwd,"ops/meet")).includes("stage-assets"));
+  rmSync(path.join(cwd,"portal",last));
   write("portal/"+last,"fixture");
   assert.throws(()=>build("meet_stage",options),/Expected a WebM/);
   truncateSync(path.join(cwd,"portal",last),8*1024*1024+1);

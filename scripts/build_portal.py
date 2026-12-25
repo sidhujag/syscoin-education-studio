@@ -2,12 +2,12 @@
 from pathlib import Path
 import os
 import shutil
-import stat
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import setup_org_models, stage_call_assets
+from scripts.stage_call_assets import plain_file
 from studio import cloud_snapshot
 
 ASSETS = {"index.html","app.js","chat.js","chat-nav.js","chat-size.js","knowledge.js","knowledge.css","oversight.js","hosting.js","public.js","research.js","community.js","inbox.js","learning.js","media.js","groups.js","ui.js","work.js","storyboard.js","voice.js","turn.js",
@@ -19,17 +19,6 @@ ASSETS = {"index.html","app.js","chat.js","chat-nav.js","chat-size.js","knowledg
 
 
 LICENSE_ASSET = "LICENSE.txt"
-
-
-def plain_file(path, *, missing_ok=False):
-    """A regular, unaliased file; never follow symbolic or hard links."""
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return missing_ok
-    except OSError:
-        return False
-    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
 
 
 def copy_asset(source, target):

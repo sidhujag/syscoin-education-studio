@@ -3,7 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import os
-from threading import Event
+from threading import Event, Thread
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
@@ -115,3 +115,97 @@ class SocketCustody(TestCase):
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
     def test_old_active_socket_cannot_retire_replacement_postgres(self): self.exercise("active_reissue",True)
+
+    def queued(self, change, postgres=False):
+        f = fixtures.PostgresSent() if postgres else fixtures.Mailbox()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.configure()
+        original = agent_mailbox.socket_settings(f.agent)
+        started, release, done, connected, finished = (Event() for _ in range(5))
+        attempts = []
+        listen = agent_stream.Connections._listen_mailbox
+
+        async def delayed(conn, slot, settings, *args):
+            try:
+                started.set()
+                while not release.is_set():
+                    await asyncio.sleep(.01)
+                await listen(conn,slot,settings,*args)
+            finally:
+                finished.set()
+
+        @asynccontextmanager
+        async def connect(key):
+            attempts.append(key == original.key)
+            connected.set()
+            raise OSError("Synthetic provider.")
+            yield
+
+        with (patch.object(agent_stream.Connections,"_listen_mailbox",delayed),
+              patch.object(agent_stream,"_connect_mailbox",side_effect=connect),
+              patch.object(agent_stream,"_MAIL_ADMISSION_TIMEOUT",.2 if change=="timeout" else 10,create=True),
+              agent_stream.Connections(lambda *_:None) as conn):
+            def sync():
+                try:
+                    conn.mailboxes(f.f.f.fleet,[PARENT])
+                finally:
+                    done.set()
+            worker=Thread(target=sync)
+            worker.start()
+            try:
+                self.assertTrue(started.wait(3))
+                if change in ("stop","reissue"):
+                    f.agent.mailbox.stop()
+                    with self.assertRaises(ValueError):
+                        agent_mailbox.socket_settings(f.agent)
+                if change=="reissue":
+                    f.configure()
+                    fresh=agent_mailbox.socket_settings(f.agent)
+                    self.assertEqual(fresh.key,original.key)
+                    self.assertNotEqual(fresh.permission,original.permission)
+                if change=="cancel":
+                    conn.mailboxes(f.f.f.fleet,[])
+                if change=="timeout":
+                    self.assertTrue(done.wait(3))
+                    self.assertTrue(finished.wait(3))
+                release.set()
+                self.assertTrue(done.wait(5))
+                self.assertTrue(finished.wait(5))
+                if change is None:
+                    self.assertTrue(connected.is_set())
+                    self.assertEqual(attempts,[True])
+                else:
+                    self.assertFalse(connected.is_set())
+                    self.assertEqual(attempts,[])
+                if change in ("reissue","timeout"):
+                    conn.mailboxes(f.f.f.fleet,[PARENT])
+                    self.assertTrue(connected.wait(3))
+                    self.assertEqual(attempts,[True])
+            finally:
+                release.set()
+                worker.join(5)
+            self.assertFalse(worker.is_alive())
+        self.assertFalse(f.sent)
+
+    def test_first_queued_stop(self): self.queued("stop")
+    def test_first_queued_same_key_reissue(self): self.queued("reissue")
+    def test_first_queued_cancel(self): self.queued("cancel")
+    def test_first_queued_current(self): self.queued(None)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_first_queued_stop_postgres(self): self.queued("stop",True)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_first_queued_same_key_reissue_postgres(self): self.queued("reissue",True)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_first_queued_cancel_postgres(self): self.queued("cancel",True)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_first_queued_current_postgres(self): self.queued(None,True)
+
+    def test_first_queued_timeout(self): self.queued("timeout")
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
+    def test_first_queued_timeout_postgres(self): self.queued("timeout",True)

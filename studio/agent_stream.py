@@ -14,6 +14,7 @@ from . import agent_arrival as wire, agent_store, client_ring, client_stream as 
 _TIMEOUT = 20
 _RETRY = 1.0
 _MAIL_AGE = 2.0
+_MAIL_ADMISSION_TIMEOUT = 10
 _LOCK = threading.Lock()
 _READY = {}  # Fully authenticated sessions only. No private key or database handle.
 _QUIET = logging.Logger("studio.operator.stream", logging.CRITICAL + 1)
@@ -365,39 +366,67 @@ class Connections:
         """Use the same I/O thread for optional agent-owned provider hints."""
         from .agent import Agent
         from . import agent_mailbox
-        links={}
+        links,handles={},{}
         for slot in dict.fromkeys(slots):
             try:
-                links[slot]=agent_mailbox.socket_settings(Agent(fleet.slot(slot)))
+                handle=fleet.slot(slot)
+                links[slot]=agent_mailbox.socket_settings(Agent(handle))
+                handles[slot]=handle
             except Exception:
                 continue
-        asyncio.run_coroutine_threadsafe(self._sync_mailboxes(links),self._loop).result()
+        try:
+            asyncio.run_coroutine_threadsafe(self._sync_mailboxes(
+                links,lambda slot:agent_mailbox.socket_settings(Agent(handles[slot]))),self._loop).result()
+        finally:
+            handles.clear()
 
-    async def _sync_mailboxes(self,links):
+    async def _sync_mailboxes(self,links,read=None):
         for slot,(settings,task) in list(self._mailboxes.items()):
             if links.get(slot)!=settings:
                 task.cancel()
                 del self._mailboxes[slot]
+        admissions={}
         for slot,settings in links.items():
             if slot not in self._mailboxes:
-                task=asyncio.create_task(self._listen_mailbox(slot,settings))
+                # The calling sweep keeps its pool open only through admission.
+                # No active listener retains the fleet or a reconnect callback.
+                ready=asyncio.Event()
+                task=asyncio.create_task(self._listen_mailbox(slot,settings,read,ready))
                 self._mailboxes[slot]=(settings,task)
                 self._tasks.add(task)
-                task.add_done_callback(self._tasks.discard)
+                task.add_done_callback(partial(self._mailbox_finished,slot,settings,ready))
+                admissions[task]=ready
+        if admissions:
+            try:
+                async with asyncio.timeout(_MAIL_ADMISSION_TIMEOUT):
+                    await asyncio.gather(*(ready.wait() for ready in admissions.values()))
+            except TimeoutError:
+                pass
+            finally:
+                for task,ready in admissions.items():
+                    if not ready.is_set():
+                        task.cancel()
 
-    async def _listen_mailbox(self,slot,settings):
-        current=(settings,asyncio.current_task())
+    def _mailbox_finished(self,slot,settings,ready,task):
+        self._tasks.discard(task)
+        ready.set()
+        # A new handshake needs a fresh local snapshot. Cancellation before
+        # admission or delayed cleanup must not retire a replacement.
+        if self._mailboxes.get(slot)==(settings,task):
+            del self._mailboxes[slot]
+
+    async def _listen_mailbox(self,slot,settings,read,ready):
         try:
+            try:
+                if read is None or await asyncio.to_thread(read,slot)!=settings:
+                    return
+            finally:
+                read=None
+                ready.set()
             async with _connect_mailbox(settings.key) as socket:
                 await _mailbox_read(socket,settings.inbox,lambda:self.wake(slot,"personal-mail"))
         except Exception:
             pass  # No provider errors, mail bodies, or keys go to logs.
-        finally:
-            # A new provider handshake needs a fresh local mailbox snapshot.
-            # The next ordinary sweep reopens eligible sockets and polls mail.
-            # A cancelled old task must not retire its replacement.
-            if self._mailboxes.get(slot)==current:
-                del self._mailboxes[slot]
 
     def activate(self, links):
         """Replace the set of signed placements without keeping a database open."""

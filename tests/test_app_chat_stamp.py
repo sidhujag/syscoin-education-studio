@@ -251,9 +251,9 @@ class Refresh:
 
                 # A cold pre-index workspace still reads exactly the same
                 # cards. The next real publication installs the sparse index.
-                def indexed(db):
+                def indexed(db, name="org_app_form_refresh"):
                     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
-                                           ("org_app_form_refresh",)).fetchone())
+                                           (name,)).fetchone())
 
                 def work(room=rooms[1]):
                     with w.db() as db:
@@ -311,18 +311,60 @@ class Refresh:
                     self.assertFalse(indexed(db))
                 if not self.postgres:
                     self.assertGreater(old_work,large_work+100)
-                post(rooms[0],REQ,"snapshot")
+                previous_event = post(rooms[0],REQ,"snapshot")["event"]
                 with w.db() as db:
                     self.assertTrue(indexed(db))
                 # The publication was in a different room.
                 self.assertEqual(work()[0],after)
+
+                # Recover the exact existing publication behind newer cards of
+                # another source, without reading those unrelated results.
+                def publication():
+                    with w.db() as db:
+                        steps = []
+                        if not self.postgres:
+                            db.set_progress_handler(lambda: steps.append(1) or 0,100)
+                        try:
+                            value = org_app_chat.dispatch(db,w.now,service.apps.read(),"owner",
+                                dict(action="preview",source=REQ,destination=destination(rooms[0]),**target))
+                        finally:
+                            if not self.postgres:
+                                db.set_progress_handler(None,0)
+                        return value,len(steps)
+
+                small_form = work(rooms[0])[1]
+                previous, small_publication = publication()
+                self.assertEqual(previous["previous"]["mode"],"snapshot")
+                retain(rooms[0],new["event"],32 if self.postgres else 12000)
+                found, large_publication = publication()
+                self.assertEqual(found,previous)
+                if not self.postgres:
+                    self.assertLess(large_publication,small_publication+100)
+                with w.db(write=True) as db:
+                    db.execute("DROP INDEX org_app_publication")
+                    db.execute("SAVEPOINT publication_upgrade")
+                    org_app_chat._install(db)
+                    self.assertTrue(indexed(db,"org_app_publication"))
+                    db.execute("ROLLBACK TO publication_upgrade")
+                    db.execute("RELEASE publication_upgrade")
+                    self.assertFalse(indexed(db,"org_app_publication"))
+                self.assertEqual(publication()[0],previous)
+                with w.db() as db:
+                    self.assertFalse(indexed(db,"org_app_publication"))
+                    before_posts = db.execute("SELECT count(*) FROM org_app_posts").fetchone()[0]
+                # The first real write (even receipt recovery) upgrades the
+                # index, without publishing or consuming another receipt.
+                recovered = api(dict(action="share",source=REQ,destination=destination(rooms[0]),**target,
+                    mode=previous["previous"]["mode"],stamp=previous["stamp"],request_id=previous["previous"]["request_id"]))["item"]
+                self.assertEqual(recovered["event"],previous_event)
+                with w.db() as db:
+                    self.assertTrue(indexed(db,"org_app_publication"))
+                    self.assertEqual(db.execute("SELECT count(*) FROM org_app_posts").fetchone()[0],before_posts)
+                post(rooms[0],REQ,"snapshot")
                 if not self.postgres:
                     # Thousands of ordinary repeats of a still-current form
                     # must cost only one exact visible witness; Disable skips
                     # the pair, not every card, even behind a newer result.
-                    small_form = work(rooms[0])[1]
-                    retain(rooms[0],new["event"],12000)
-                    post(rooms[0],REQ,"snapshot")
                     current_form, large_form = work(rooms[0])
                     self.assertLess(large_form,small_form+30)
                     api(dict(action="preferences",enabled=False,**target))

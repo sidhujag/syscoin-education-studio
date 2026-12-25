@@ -174,6 +174,10 @@ def view(db, now):
     # the same accounting as the per-grant limit check (no daily count here).
     amounts={key:(spent,held) for key,spent,held in db.execute(f"""SELECT grant_id,{_AMOUNTS}
         FROM org_grant_claims GROUP BY grant_id""")}
+    # The owner projection is read-only. Reuse an actor's validated path only
+    # within this transaction; direct claim/authorization lookups stay fresh.
+    paths = {}
+    snapshot = db.in_transaction
     for row in db.execute("SELECT * FROM org_grants ORDER BY id DESC"):
         item = dict(row)
         if row["id"] in pauses:
@@ -191,7 +195,17 @@ def view(db, now):
                 member = db.execute("SELECT member FROM org_grant_members WHERE grant_id=?", (item["id"],)).fetchone()
                 if member:
                     operator = member[0]
-            valid = find(db, now, operator, item["action"], item["target"])
+            action, target = item["action"], item["target"]
+            if snapshot and type(now) is int and action in ACTIONS and isinstance(target, str):
+                if operator not in paths:
+                    try:
+                        paths[operator] = _path(db, operator)
+                    except ValueError:
+                        paths[operator] = None
+                path = paths[operator]
+                valid = _find_on_path(db, now, operator, action, target, path) if path is not None else None
+            else:
+                valid = find(db, now, operator, action, target)
             if not valid or valid["id"] != item["id"]:
                 item["status"] = "paused"
         item["spent_micros"], item["held_micros"] = amounts.get(item["id"],(0,0))

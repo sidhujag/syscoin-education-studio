@@ -520,6 +520,80 @@ class Updates(TestCase):
         self.check()
 
 
+class CpuTerminalUpdates(TestCase):
+    def _completion(self, *, postgres):
+        if postgres:
+            from tests.pg_fixture import pg_pool
+            self.enterContext(seeded_roster.workspace())
+            workspace = pg_workspace.Workspace(self.enterContext(pg_pool()),None)
+        else:
+            pool = _Pool()
+            self.addCleanup(pool.db.close)
+            workspace = _Workspace(pool)
+        with patch.object(org_updates.time,"time",return_value=cpu.NOW+1), \
+             patch.object(cloud_updates,"publish") as publish:
+            with store.database(workspace,write=True) as db:
+                signer = cpu.prepare(db,cpu.NOW)
+                cpu.sample(db,cpu.NOW)
+                cpu.authorize(db,cpu.NOW)
+                first = signer.submit(db,cpu.NOW)["id"]
+
+            def start(now=cpu.NOW):
+                with store.database(workspace,write=True) as db:
+                    job = org_peer_compute.claim(db,now,cpu.SLOT,1,cpu.IMAGE,deployment="fixture")
+                    self.assertTrue(org_peer_compute.preflight(db,now,cpu.SLOT,1,job,deployment="fixture"))
+                publish.reset_mock()
+                return job
+
+            def status():
+                with store.database(workspace,write=True) as db:
+                    return signer.call(db,cpu.NOW+1,action="status")
+
+            def complete(job, expected):
+                publish.reset_mock()
+                with store.database(workspace,write=True) as db:
+                    self.assertTrue(org_peer_compute.finish(db,cpu.NOW+2,cpu.SLOT,1,job,"[1]"))
+                self.assertEqual([c.args[2:] for c in publish.call_args_list],[("work",expected)])
+                publish.reset_mock()
+                with store.database(workspace,write=True) as db:
+                    self.assertFalse(org_peer_compute.finish(db,cpu.NOW+3,cpu.SLOT,1,job,"[1]"))
+                publish.assert_not_called()
+
+            complete(start(),{"auxpow":"work"})
+            self.assertEqual([(r["id"],r["state"]) for r in status()["jobs"]],[(first,"completed")])
+            with store.database(workspace,write=True) as db:
+                second = signer.submit(db,cpu.NOW+1,operation="terminal-after-move")["id"]
+            job = start(cpu.NOW+1)
+            # Both the move and ABA restore rotate the original exact seat.
+            # The old admitted dispatch still settles for the audit, but the
+            # new seat cannot see the original grant/job in signed inventory.
+            for parent in ("engineering-team","protocol"):
+                with store.database(workspace,write=True) as db:
+                    db.execute("UPDATE org_members SET parent_id=? WHERE id='auxpow'",(parent,))
+                self.assertEqual(status(),dict(grants=[],jobs=[]))
+            complete(job,{})
+            self.assertEqual(status(),dict(grants=[],jobs=[]))
+            with store.database(workspace) as db:
+                receipt=org_peer_compute.inspect(db,cpu.NOW+3,second)
+                self.assertEqual((receipt["state"],receipt["output"],receipt["grant_state"]),
+                                 ("completed","[1]","stale"))
+            publish.reset_mock()
+            # Ordinary unrelated conversation invalidation never constructs
+            # a CPU permission view just because a terminal receipt exists.
+            with patch.object(org_peer_compute,"_View",side_effect=AssertionError("Unrelated CPU read")):
+                with store.database(workspace,write=True) as db:
+                    store.event(db,cpu.NOW+3,"owner","message","Question","Current question",
+                                peer="auxpow",notify=True)
+            self.assertEqual([c.args[2:] for c in publish.call_args_list],[("chat",{"auxpow":"chat"})])
+
+    def test_terminal_receipt_only_wakes_exact_current_cpu_binding(self):
+        self._completion(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL.")
+    def test_terminal_receipt_only_wakes_exact_current_cpu_binding_postgres(self):
+        self._completion(postgres=True)
+
+
 class SignedServiceUpdates(TestCase):
     def test_result_wakes_only_caller_once_dispatch_and_reads_do_not(self):
         service = test_peer_services.SignedServices()

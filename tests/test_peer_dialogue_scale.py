@@ -203,6 +203,94 @@ class Scale:
         self.assertEqual(older["before"],0)
 
 
+    def test_current_human_author_names_are_resolved_once_per_search(self):
+        from unittest.mock import patch
+        from studio import org_people, org_people_chat, org_replies
+        f = self.f
+        room = f.create()
+        thread = f"group:{room}"
+
+        def revision(db):
+            return db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+
+        def add(db, name, email):
+            return org_people.change(db,f.team.now,dict(action="add",group_id=room,revision=revision(db),
+                name=name,email=email),owner="owner@example.org")["id"]
+
+        def post(db, actor, index, message):
+            return org_people_chat.post(db,f.team.now,actor,dict(group_id=room,revision=revision(db),
+                request_id=f"human-report-{index}",body=message))["event_id"]
+
+        with f.team.db() as db:
+            first=add(db,"Pat Person","pat@example.org")
+            second=add(db,"Ren Lane","ren@example.org")
+            earlier=post(db,first,"earlier","Cedar reading before the coordinator joined.")
+        f.join(room,f.ada,f.lead,"current-lead")
+        expected={}
+        with f.team.db() as db:
+            for i in range(120):
+                actor,name=(first,"Pat Person") if i%3 else (second,"Ren Lane")
+                body=f"{'Cedar result' if i%11==0 else 'Packaging progress'} {i}."
+                event=post(db,actor,i,body)
+                expected[event]=(actor,name,body)
+        latest=f.ada.chat.post(f.ada.chat.get(room),"Current signed agent observation.",operation="agent-observation")["event_id"]
+        expected[latest]=(f.ids["Ada"],"Ada","Current signed agent observation.")
+
+        def read(**options):
+            with store.database(f.team.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                statements=[]
+                db.set_trace_callback(statements.append)
+                try:
+                    with patch.object(org_people,"names",wraps=org_people.names) as names, \
+                         patch.object(org_replies,"visible_parent",wraps=org_replies.visible_parent) as ancestry:
+                        page=dialogue.read(db,"coordinator",f.team.now,dict(action="conversations",thread=thread,**options))
+                finally:
+                    db.set_trace_callback(None)
+                work=sum("SELECT id,name FROM org_people" in q for q in statements)
+                checks={call.args[3] for call in ancestry.call_args_list}
+                # Ancestry itself can resolve a complete author set; count only
+                # this reader's single-author display lookup, not its guards.
+                direct=sum(type(call.args[1]) is list for call in names.call_args_list)
+                self.assertGreaterEqual(work,direct)
+            self.assertEqual(page,f.lead.work.conversations(thread=thread,**options))
+            self.assertNotIn(earlier,[i["id"] for i in page["items"]])
+            print("HUMAN_DISPLAY_READ",options,"display",direct,"name_sql",work,flush=True)
+            return page,direct,checks
+
+        small,work,checks=read()
+        self.assertEqual([item["id"] for item in small["items"]],sorted(expected,reverse=True)[:8])
+        self.assertTrue({i["id"] for i in small["items"]}<=checks)
+        absent,miss,checks=read(query="unspecified distinct phrase")
+        self.assertEqual(absent["items"],[])
+        self.assertFalse(checks)
+        first_page,one,checks=read(query="Cedar result")
+        next_page,two,older_checks=read(query="Cedar result",before=first_page["before"])
+        rows=first_page["items"]+next_page["items"]
+        wanted=[i for i in sorted(expected,reverse=True) if "Cedar result" in expected[i][2]]
+        self.assertEqual([item["id"] for item in rows],wanted)
+        self.assertTrue(set(wanted)<=checks|older_checks)
+        for item in small["items"]+rows:
+            self.assertEqual((item["sender"],item["name"],item["text"]),expected[item["id"]])
+        self.assertEqual(next_page["before"],0)
+        print("HUMAN_DISPLAY_LOOKUPS",work,miss,one,two,flush=True)
+        self.assertLessEqual(max(work,miss,one,two),2)
+
+        with f.team.db() as db:
+            org_people.change(db,f.team.now,dict(action="remove",group_id=room,revision=revision(db),
+                id=first),owner="owner@example.org")
+            renamed=add(db,"Pat Reader","pat@example.org")
+            new=post(db,renamed,"renamed","Cedar result from a new stay.")
+        self.assertNotEqual(first,renamed)
+        current,work,checks=read(query="Cedar result")
+        self.assertEqual((current["items"][0]["id"],current["items"][0]["name"]),(new,"Pat Reader"))
+        self.assertTrue(any(item["sender"]==first and item["name"]=="Pat Person" for item in current["items"]))
+        self.assertTrue({i["id"] for i in current["items"]}<=checks)
+        self.assertLessEqual(work,3)
+        with store.database(f.team.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+
 class SQLite(Scale,TestCase):
     fixture = channels.Channels
 

@@ -1113,7 +1113,7 @@ export function createApps(host){
       notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
     }
     function retryRead(append,event){
-      if(v.kind!=="directory"||document.activeElement!==event.currentTarget)return load(append);
+      if(!["directory","shared"].includes(v.kind)||document.activeElement!==event.currentTarget)return load(append);
       const r=event.currentTarget.getBoundingClientRect(),b=body.getBoundingClientRect();
       const park={scroll:body.scrollTop,reveal:r.top>=Math.max(0,b.top+body.clientTop)&&
         r.bottom<=Math.min(innerHeight,b.top+body.clientTop+body.clientHeight),guard:new AbortController()};

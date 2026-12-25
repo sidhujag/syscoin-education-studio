@@ -789,6 +789,35 @@ for(const width of [320,1180])test("Public receipts · unchanged server poll pre
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Pass26 passive public receipts · unrelated historical totals retain selected receipt text at "+width,async t=>{
+  const {p,inventory,posts,reads}=await resourcesPage(t,{width});
+  inventory.servers.sequencer.configured=true;
+  const account=projectAccount({provider:"x",state:"disconnected",writable:0});
+  Object.assign(account.outcomes,{accepted:3,questions:2,operations:5,fee_ceiling:123000});
+  const channel={provider:"folder",destination:"Sample educational folder",handle:"Education",account_state:"ready",account_id:"42",
+    revision:1,operator:"eng",id:1,mode:"media",author:"eng",state:"verified",counters:{}};
+  inventory.public={accounts:[account],posts:[],questions:[],channels:[channel]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  await p.click("#project-totals > summary");
+  const row=p.locator("#project-receipts details"),body=row.locator("p").first();
+  await row.locator("summary").click();
+  const old=await row.elementHandle();
+  const selected=await body.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();});
+  assert.match(selected,/Sample educational folder/);
+  const read=async()=>{
+    const before=reads.filter(op=>op==="resources").length;
+    await p.clock.fastForward(31000);await p.waitForSelector("#resource-refresh:enabled");
+    assert.equal(reads.filter(op=>op==="resources").length,before+1);
+  };
+  account.outcomes.accepted=4;await read();
+  assert.match(await p.locator("#project-measures p").first().textContent(),/4 accepted posts/);
+  assert.ok(await old.evaluate(el=>el.isConnected&&el.open));
+  assert.equal(await p.evaluate(()=>getSelection().toString()),selected);
+  channel.destination="Updated educational folder";await read();
+  assert.ok(!await old.evaluate(el=>el.isConnected));assert.match(await row.innerText(),/Updated educational folder/);
+  assert.ok(await row.evaluate(el=>el.open));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Public receipts · changed source, labels and identity replace read-only receipt DOM at "+width,async t=>{
   const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width});
   inventory.servers.sequencer.configured=true;
@@ -15594,6 +15623,7 @@ for(const width of [320,1180])test("Pass19 passive public guide metadata names U
   const detail=box.locator("#knowledge-detail");await detail.getByText(guide.title,{exact:true}).waitFor();
   assert.match(await detail.locator(".kb-intro").innerText(),/Version 2026-12/);
   assert.match(await detail.locator(".kb-intro").innerText(),/Checked Dec 24, 2026/);
+  assert.equal((await detail.innerText()).match(/\bChecked\b/g)?.length,1);
   assert.equal(await detail.getByRole("link",{name:/Open source/}).getAttribute("href"),guide.source);
   await p.locator("#knowledge-back").press("Enter");
   await card(unknown).press("Enter");await detail.getByText(unknown.title,{exact:true}).waitFor();

@@ -1934,3 +1934,45 @@ for(const width of [320,1180])test("Open native member matches track current ros
   assert.equal(await input.inputValue(),"member-002");
   assert.deepEqual(await calls(p,"call"),[]);
 });
+
+for(const width of [320,1180])test("Independent passive Shared app metadata · failed list retry retains reader focus at "+width,async t=>{
+  const p=await mount(t,width,680);
+  await p.evaluate(()=>{
+    fx.hook=d=>{if(d.action==="shared")throw Object.assign(Error("Unavailable"),{status:503});};
+    fx.panel.open();
+  });
+  await click(p,"Shared");const retry=button(p,"Try again");await retry.waitFor();
+  await p.evaluate(()=>{fx.hook=d=>d.action==="shared"?{items:[],next:null}:undefined;});
+  await retry.focus();await p.keyboard.press("Enter");await text(p,"No app results have been shared here.").waitFor();
+  const search=p.getByLabel("Search shared items");
+  assert.ok(await search.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.outerHTML.slice(0,120)));
+  assert.deepEqual((await calls(p,"shared")).length,2);
+  assert.ok((await p.evaluate(()=>fx.calls)).every(d=>["catalog","shared"].includes(d.action)));
+});
+
+for(const width of [320,1180])test("Independent passive Shared app metadata · repeated failure and newer focus during retry at "+width,async t=>{
+  const p=await mount(t,width,680);
+  await p.evaluate(()=>{fx.hook=d=>{if(d.action==="shared")throw Error("Unavailable");};fx.panel.open();});
+  await click(p,"Shared");const retry=button(p,"Try again");await retry.waitFor();
+  await retry.focus();await p.keyboard.press("Enter");await retry.waitFor();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  await p.evaluate(()=>{fx.hook=d=>d.action==="shared"?new Promise(resolve=>fx.finishShared=resolve):undefined;});
+  await p.keyboard.press("Enter");await p.waitForFunction(()=>!!fx.finishShared);
+  const search=p.getByLabel("Search shared items");await search.focus();
+  await p.evaluate(()=>fx.finishShared({items:[],next:null}));
+  await text(p,"No app results have been shared here.").waitFor();
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.equal((await calls(p,"shared")).length,3);
+  assert.ok((await p.evaluate(()=>fx.calls)).every(d=>["catalog","shared"].includes(d.action)));
+});
+
+for(const width of [320,1180])test("Independent passive Shared app metadata · recovered row focus without opening at "+width,async t=>{
+  const p=await mount(t,width,680);
+  await p.evaluate(()=>{fx.hook=d=>{if(d.action==="shared")throw Error("Unavailable");};fx.panel.open();});
+  await click(p,"Shared");const retry=button(p,"Try again");await retry.waitFor();
+  await p.evaluate(()=>{fx.hook=d=>d.action==="shared"?{items:[{event:8,mode:"snapshot",name:"Local report",summary:"Recovered summary",author:"Reader",audience:"Team"}],next:null}:undefined;});
+  await retry.focus();await p.keyboard.press("Enter");const row=text(p,"Recovered summary");await row.waitFor();
+  assert.ok(await row.evaluate(el=>el.closest("button")===document.activeElement));
+  assert.equal((await calls(p,"shared")).length,2);
+  assert.ok((await p.evaluate(()=>fx.calls)).every(d=>["catalog","shared"].includes(d.action)));
+});

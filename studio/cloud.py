@@ -489,11 +489,16 @@ class Service:
             return response(cloud_view.snapshot(self.swarm,owner=user.role=="owner"))
         if op in ("community","contribute"):
             from . import org_community
+            authorize = None
             if op=="contribute" and user.role=="owner" and data.get("action") in ("invite","answer","approve_exchange"):
-                if not auth.validate(session,fresh=True):
-                    return error(428, "Confirm your Google sign-in to share this invitation or reply.")
+                authorize = lambda: auth.validate(session,fresh=True)==user
             try:
-                return response(org_community.route(self,user,data if op=="contribute" else None))
+                if authorize and not authorize():
+                    raise cloud_identity.Denied()
+                return response(org_community.route(self,user,data if op=="contribute" else None,
+                                                     authorize=authorize))
+            except cloud_identity.Denied:
+                return error(428, "Confirm your Google sign-in to share this invitation or reply.")
             except PermissionError:
                 return error(403, "This action needs an individual invitation and the right role.")
         if user.role != "owner":

@@ -393,7 +393,7 @@ def _view(db, now, user, owner, viewers):
     return result
 
 
-def route(service, user, data=None, *, now=None):
+def route(service, user, data=None, *, now=None, authorize=None):
     """Read or change only the signed-in human's invitations in a workspace transaction."""
     import time
     now = int(time.time()) if now is None else now
@@ -402,6 +402,7 @@ def route(service, user, data=None, *, now=None):
     if owner and user.email != cloud_identity._email(service.config.owner):
         raise PermissionError()
     with store.database(service.swarm.db_path,write=data is not None) as db:
+        changed = False
         if data is not None:
             if not installed(db):
                 if not owner or data.get("action")!="invite":
@@ -417,6 +418,12 @@ def route(service, user, data=None, *, now=None):
             if prior and prior[0]!=digest:
                 raise store.Conflict("The request changed.")
             if not prior:
+                if authorize and not authorize():
+                    raise cloud_identity.Denied()
                 _change(db,now,data,user,owner,viewers)
                 db.execute("INSERT INTO org_community_changes VALUES(?,?)",(identity,digest))
-        return _view(db,now,user,owner,viewers)
+                changed = True
+        result = _view(db,now,user,owner,viewers)
+        if changed and authorize and not authorize():
+            raise cloud_identity.Denied()
+        return result

@@ -167,7 +167,10 @@ def _query_words(terms):
     # Include concepts that can contribute a related-concept weight as well.
     concepts = terms | {term for term, related in knowledge._RELATED.items()
                         if terms.intersection(related)}
-    words = {client_terms._words(term)[0] for term in concepts}
+    # Ordinary terms are already normalized by the tokenizer. Don't fold
+    # them a second time: compatibility decomposition can introduce a new
+    # uppercase token (℉ -> F) *after* casefolding the original field.
+    words = set(concepts)
     words.update(phrase[0] for phrase, term in client_terms._ALIASES.items() if term in concepts)
     return words
 

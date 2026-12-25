@@ -34,7 +34,8 @@ class PublicScore(TestCase):
         rng = Random(623)
         samples = [" ".join(phrase) for phrase in client_terms._ALIASES]
         samples += ["Proof https://intranet.local/hidden of work", "compiler omitted",
-                    "Código y documentación", "Ｃａｆｅ́", "a" * 80, "proof\0of work", ""]
+                    "Código y documentación", "Ｃａｆｅ́", "℉", "℃", "㏋", "𝕸", "ᴬ", "🄰",
+                    "a" * 80, "proof\0of work", ""]
         # Exercise every known alias as a query, then mix repeated locations,
         # overlapping aliases, related concepts and redaction separators.
         for query in (*samples, "merge mining finality recovery", "compiler docs"):

@@ -34,6 +34,7 @@ _WATCH = {
     "arrivals": ("id", "state member"),
     # Owner refresh only, with no member wake or renewal feedback loop.
     "presence_reports": ("applicant", "state"),
+    "arrival_appearance": ("applicant", "state"),
     "members": ("id", "active parent_id sector role rank name"),
     "control": ("id", "enabled goal staffing"),
     "shared_work": ("id", "enabled"),
@@ -71,10 +72,14 @@ def watch(db):
             db.execute(f"SELECT {','.join([key,*changes])} FROM main.org_{name} LIMIT 0")
         except sqlite3.OperationalError:
             continue
-        actions = [("INSERT", "NEW", "")]
+        active_appearance = name=="arrival_appearance"
+        actions = [("INSERT", "NEW", "WHEN NEW.state='active'" if active_appearance else "")]
         if changes:
             when = " OR ".join(f"OLD.{c} IS NOT NEW.{c}" for c in changes)
-            if name=="grants":
+            if active_appearance:
+                # Private proposals/reviews do not change the active roster face.
+                when = f"({when}) AND NEW.state='active'"
+            elif name=="grants":
                 # Revoking an already paused approval changes only its audit
                 # state, not the signed current resource inventory.
                 when = f"({when}) AND (OLD.status='active' OR NEW.status='active')"
@@ -112,7 +117,8 @@ def _changed(db, watched):
         # Optional tables are created by the first operation using them.
         # Only *new* tables can contain unobserved rows, all from this edit.
         for name in _tables(db)-tables:
-            for key, in db.execute(f"SELECT {_WATCH[name][0]} FROM org_{name}"):
+            current = " WHERE state='active'" if name=="arrival_appearance" else ""
+            for key, in db.execute(f"SELECT {_WATCH[name][0]} FROM org_{name}{current}"):
                 result[name].add(key)
     # General hosted approvals are not signed outside resource permissions.
     # Only the direct binding installed in the same transaction can change

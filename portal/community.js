@@ -32,9 +32,9 @@ export function communityPanel(api){
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
   readInfo.dataset.communityRead="true";
   const refreshControl=()=>panel.querySelector("[data-community-refresh]");
-  function restoreFocus(target){
-    if(document.activeElement!==document.body||!target?.getClientRects().length||target.disabled)return;
-    target.focus({preventScroll:true});target.scrollIntoView({block:"nearest",behavior:"instant"});
+  function restoreFocus(target,from=document.body,reveal=true){
+    if(document.activeElement!==from||!target?.getClientRects().length||target.disabled)return;
+    target.focus({preventScroll:true});if(reveal)target.scrollIntoView({block:"nearest",behavior:"instant"});
   }
   function clear(){
     account=null;seq++;busy=false;last="";retry=null;checked=0;
@@ -48,6 +48,18 @@ export function communityPanel(api){
     busy=!passive;
     const signature=JSON.stringify(payload);
     if(payload&&retry?.signature!==signature)retry={signature,request:{...payload,request_id:crypto.randomUUID()}};
+    // An explicit read makes the whole panel inert. Park only the focused
+    // read launcher on its visible outer disclosure, then return on settle
+    // if the reader has not used another control or closed the disclosure.
+    const parking=root.querySelector(":scope > summary");
+    const park=!payload&&!passive&&document.activeElement===refreshControl();
+    let follow=park;
+    const abandon=()=>{follow=false;};
+    const moved=e=>{if(e.target!==parking)abandon();};
+    if(park){
+      parking.focus({preventScroll:true});parking.scrollIntoView({block:"nearest",behavior:"instant"});
+      document.addEventListener("focusin",moved);parking.addEventListener("click",abandon);
+    }
     panel.inert=busy;
     try{
       const data=payload?await api("contribute",retry.request):await api("community");
@@ -59,12 +71,16 @@ export function communityPanel(api){
       // Both successful read and contribution responses contain the fresh
       // projects view. Clear only the obsolete read warning. If its
       // confirmation was the focused control, return to the read launcher.
+      const redraw=payload||tag!==last||!passive;
       const restoreRead=readInfo.contains(document.activeElement);
+      const restoreRefresh=!payload&&passive&&redraw&&document.activeElement===refreshControl();
+      const bounds=restoreRefresh&&document.activeElement.getBoundingClientRect();
       readInfo.replaceChildren();readInfo.remove();
-      if(payload||tag!==last||!passive){
+      if(redraw){
         last=tag;draw(data,payload);
       }
       if(restoreRead)restoreFocus(refreshControl());
+      else if(restoreRefresh)restoreFocus(refreshControl(),document.body,bounds.top>=0&&bounds.bottom<=innerHeight);
     }catch(e){
       if(call!==seq||!account)return;
       const feedback=payload?info:readInfo;
@@ -87,7 +103,11 @@ export function communityPanel(api){
       if(!feedback.isConnected)panel.prepend(feedback);
       if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
-      if(seq===call){busy=false;panel.inert=false;}
+      if(park){document.removeEventListener("focusin",moved);parking.removeEventListener("click",abandon);}
+      if(seq===call){
+        busy=false;panel.inert=false;
+        if(follow&&root.open)restoreFocus(refreshControl(),parking);
+      }
     }
   }
   function invitation(project,projects,now){

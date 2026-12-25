@@ -47,8 +47,12 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     if(summary?.matches("#project-receipts details[data-channel-receipt] > summary"))
       return {key:summary.parentElement.dataset.channelReceipt,bounds:summary.getBoundingClientRect()};
   }
-  function showReceiptFocus(target,same=false,bounds=null){
-    if(document.activeElement!==document.body||!target?.getClientRects().length)return;
+  function showReceiptFocus(target,same=false,bounds=null,from=null){
+    const active=document.activeElement;
+    // A summary may remain active until the browser processes its hidden
+    // ancestor. Permit only that exact hidden prior element, not newer focus.
+    if(active!==document.body&&(!from||active!==from||active.getClientRects().length))return;
+    if(!target?.getClientRects().length)return;
     target.focus({preventScroll:true});
     if(same&&bounds.bottom>0&&bounds.top<innerHeight&&scrollY)scrollBy(0,target.getBoundingClientRect().top-bounds.top);
     const after=target.getBoundingClientRect();
@@ -56,7 +60,8 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       target.scrollIntoView({block:"nearest",behavior:"instant"});
   }
   function reset(){
-    const follow=visible()&&focusedChannel();
+    const previous=document.activeElement;
+    const follow=visible()&&(focusedChannel()||previous===section.querySelector(":scope > summary"));
     ++epoch;uncertain=false;state=history=readOnlyMark=null;
     section.open=false;
     section.hidden=true;
@@ -64,7 +69,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     $("project-receipts").replaceChildren();
     $("project-totals").open=false;$("project-measures").replaceChildren();
     text("project-current","");text("project-result","");text("project-next","");
-    if(follow)showReceiptFocus($("resources").querySelector(":scope > summary"));
+    if(follow)showReceiptFocus($("resources").querySelector(":scope > summary"),false,null,previous);
   }
   function lock(value=locked){
     locked=value;

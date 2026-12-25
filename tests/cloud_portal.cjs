@@ -15458,3 +15458,69 @@ for(const width of [320,1180])test("Public receipts · delayed changed receipt r
  const outside=p.locator("#resources > summary");await outside.focus();channel.destination="Updated local evidence";handlers.resources=()=>inventory;pending.resolve(inventory);await tick;
  await p.locator("#project-receipts").getByText(/Updated local evidence/).waitFor();assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
 });
+
+async function communityRefreshFixture(t,width){
+ const page=await portal(t,{width}),{p,open,user,handlers}=page;user.community=true;
+ const projects=[],fresh=()=>({owner:true,can_invite:true,now,projects});handlers.community=fresh;
+ await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});await refresh.waitFor();
+ return {...page,projects,fresh,panel,refresh};
+}
+for(const width of [320,1180])for(const failure of [false,true])test("Community focus · explicit keyboard Refresh survives delayed "+(failure?"failure":"success")+" at "+width,async t=>{
+ const {p,refresh,handlers,fresh,panel,posts,reads}=await communityRefreshFixture(t,width);
+ const calls=reads.filter(op=>op==="community").length;
+ const before=await refresh.elementHandle(),pending=Promise.withResolvers(),started=Promise.withResolvers();
+ handlers.community=()=>{started.resolve();return pending.promise;};await refresh.focus();await p.keyboard.press("Enter");await started.promise;
+ assert.ok(await panel.evaluate(el=>el.inert));
+ assert.ok(await p.locator("#community > summary").evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight));
+ pending.resolve(failure?{status:503,error:"Unavailable"}:fresh());
+ if(failure)await panel.getByText(/Could not refresh projects/).waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ if(!failure)assert.ok(!await before.evaluate(el=>el.isConnected));
+ assert.ok(await refresh.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight),await p.evaluate(()=>document.activeElement.tagName));
+ assert.equal(reads.filter(op=>op==="community").length,calls+1);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Community focus · passive unrelated project update preserves focused Refresh at "+width,async t=>{
+ const {p,refresh,projects,panel,posts}=await communityRefreshFixture(t,width);await refresh.focus();const old=await refresh.elementHandle();
+ await pauseAfterSetup(p);projects.push({id:"other",kind:"general",label:"Unrelated cohort",brief:"Ordinary feedback.",start:now-5,initial_end:now+50,end:now+100,members:[],evidence:[]});
+ await p.clock.fastForward(23000);await panel.getByText("Unrelated cohort",{exact:true}).waitFor();assert.ok(!await old.evaluate(el=>el.isConnected));
+ assert.ok(await refresh.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.tagName));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Public receipts · focused project heading returns to Resources when final receipt disappears at "+width,async t=>{
+ const {p,inventory,posts}=await resourcesPage(t,{width});inventory.servers.sequencer.configured=true;
+ const channel={provider:"folder",destination:"Local folder 1234",handle:"Education",account_state:"ready",account_id:"42",revision:1,operator:"eng",id:1,mode:"media",author:"eng",state:"verified",counters:{}};
+ inventory.public={accounts:[],posts:[],questions:[],channels:[channel]};await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+ const row=p.locator("#project-receipts details > summary");await row.click();await row.focus();
+ inventory.public.channels=[{...channel,account_id:"43",revision:2}];await p.clock.fastForward(31000);await p.waitForSelector("#resource-refresh:enabled");
+ const project=p.locator("#project-accounts > summary");assert.ok(await project.evaluate(el=>el===document.activeElement));
+ inventory.public.channels=[];await p.clock.fastForward(31000);await p.waitForSelector("#project-accounts",{state:"hidden"});
+ const resources=p.locator("#resources > summary");assert.ok(await resources.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight),await p.evaluate(()=>document.activeElement.tagName));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Community focus · delayed explicit Refresh respects deliberate outside move on success and failure at "+width,async t=>{
+ const {p,refresh,handlers,fresh,panel,posts}=await communityRefreshFixture(t,width),outside=p.locator("#workspace-work"),heading=p.locator("#community > summary");
+ for(const failure of [false,true]){
+   const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return pending.promise;};
+   await refresh.focus();await p.keyboard.press("Enter");await started.promise;await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+   // A deliberate move back to the parking disclosure is still a newer focus.
+   if(failure)await heading.focus();
+   pending.resolve(failure?{status:503,error:"Unavailable"}:fresh());await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+   assert.ok(await (failure?heading:outside).evaluate(el=>el===document.activeElement));
+ }
+ assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Community focus · delayed passive redraw preserves deliberately moved focus at "+width,async t=>{
+ const {p,refresh,handlers,projects,fresh,panel,posts}=await communityRefreshFixture(t,width);await refresh.focus();await pauseAfterSetup(p);
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.community=()=>{started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(23000);await started.promise;const outside=p.locator("#workspace-work");await outside.focus();
+ projects.push({id:"other",kind:"general",label:"Unrelated cohort",brief:"Ordinary feedback.",start:now-5,initial_end:now+50,end:now+100,members:[],evidence:[]});
+ handlers.community=fresh;pending.resolve(fresh());await tick;await panel.getByText("Unrelated cohort",{exact:true}).waitFor();assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Public receipts · delayed final removal preserves newer outside focus at "+width,async t=>{
+ const {p,inventory,handlers,posts}=await resourcesPage(t,{width});inventory.servers.sequencer.configured=true;
+ const channel={provider:"folder",destination:"Local folder",handle:"Education",account_state:"ready",account_id:"42",revision:1,operator:"eng",id:1,mode:"media",author:"eng",state:"verified",counters:{}};
+ inventory.public={accounts:[],posts:[],questions:[],channels:[channel]};await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+ const project=p.locator("#project-accounts > summary");await project.focus();const pending=Promise.withResolvers(),started=Promise.withResolvers();handlers.resources=()=>{started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(31000);await started.promise;const outside=p.locator("#workspace-work");await outside.focus();inventory.public.channels=[];handlers.resources=()=>inventory;pending.resolve(inventory);await tick;
+ await p.waitForSelector("#project-accounts",{state:"hidden"});assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
+});

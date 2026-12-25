@@ -896,8 +896,8 @@ for(const [width,scale] of [
  assert.ok(info.options.every(o=>o.width+20<=info.available),JSON.stringify(info));
  assert.ok(info.focused&&info.hit&&info.visible&&info.select.h>=44&&info.rootWidth===width);
  assert.ok(info.icon.y>=info.input.y&&info.icon.y+info.icon.h<=info.input.y+info.input.h,"Search icon remains within the search field");
- // Native keyboard choice switches to the next local read category.
- await filter.press("ArrowDown");
+ // Native typeahead selects Lessons without relying on platform-specific arrow navigation.
+ await p.keyboard.press("l");
  await panel.getByText("Type a word or name to search lessons.",{exact:true}).waitFor();
  assert.equal(await filter.inputValue(),"lessons");
  assert.ok(await filter.evaluate(el=>el===document.activeElement));

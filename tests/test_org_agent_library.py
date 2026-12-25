@@ -880,3 +880,57 @@ class HybridCoverage(TestCase):
         signed=client.knowledge(query=query,**args)["notes"]
         self.assertEqual([r["id"] for r in signed[:3]],[meaning,high,common[-1]])
         self.assertNotIn(hidden,{r["id"] for r in signed})
+
+
+    def test_hybrid_missing_word_representative_uses_weighted_order(self):
+        self._representative(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_hybrid_missing_word_representative_uses_weighted_order_postgres(self):
+        self._representative(postgres=True)
+
+    def _representative(self, *, postgres):
+        from studio.agent_resources import Client
+        from tests.test_pg_vectors import Encoder
+        if postgres:
+            self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        query="atlas delta"
+        with w.db(write=True) as db:
+            def note(title, body, source="Public log", kind="note"):
+                return knowledge.remember(db,sector="engineering",kind=kind,title=title,
+                                          body=body,source=source,now=w.now,shared=True)
+            high=note("Delta finding","The distinctive finding.")
+            low=note("Routine finding","Routine body.",source="Atlas delta public log")
+            common=[note(f"Atlas weekly {i}","Generic content.",kind="core") for i in range(12)]
+            meaning=note("Mountain inspection","The alpine observation was useful.")
+        index=org_semantic.Index(Encoder())
+        index.families=("note",)
+        self.assertEqual(index.update(w.workspace,100),15)
+        vector=index.query(query)
+        w.service.swarm.org_index=index
+        client=Client(f.a.agent,w.transport)
+        args=dict(grant=client.catalog()["resources"]["knowledge"],purpose="Compare authorized findings.")
+        with w.db() as db:
+            if postgres:
+                self.assertIsNotNone(db.vectors)
+            text=knowledge.search(db,query,only_scope="shared",limit=10)
+            self.assertEqual(text[0]["id"],low)
+            owner=knowledge.search(db,query,only_scope="shared",limit=10,vector=vector)
+        signed=client.knowledge(query=query,**args)["notes"]
+        expected=[meaning,*reversed(common[-8:]),high]
+        self.assertEqual([r["id"] for r in owner],expected)
+        self.assertEqual([r["id"] for r in signed],expected)
+        self.assertEqual(owner[-1]["score"],12)
+        # A configured vector with no current semantic hits must not switch
+        # the ordinary literal page to weighted hybrid ranking.
+        from struct import pack
+        opposite=(vector[0],pack("<ff",-1,0).ljust(1536,b"\0"))
+        with w.db() as db:
+            self.assertEqual(knowledge.search(db,query,only_scope="shared",limit=10,vector=opposite),text)
+        with patch.object(index,"query",return_value=opposite):
+            signed_text=client.knowledge(query=query,**args)["notes"]
+        self.assertEqual([r["id"] for r in signed_text],[r["id"] for r in text])

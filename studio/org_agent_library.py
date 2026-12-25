@@ -224,7 +224,7 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
     words = _query_words(terms)
     count = limit + 1
     by_title, by_score = [], []
-    best_terms = {}
+    best_terms, best_weighted = {}, {}
     hybrid = False
 
     def keep(heap, entry):
@@ -245,12 +245,15 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
         title_rank, score_rank = ranks(item, exact, score, hits, semantic)
         entry = (title_rank, item, hits)
         keep(by_title, entry)
+        weighted = (score_rank, item, hits)
         if vector:
-            keep(by_score, (score_rank, item, hits))
+            keep(by_score, weighted)
         if limit > 1 and len(terms) > 1:
             for term in hits:
                 if term not in best_terms or title_rank > best_terms[term][0]:
                     best_terms[term] = entry
+                if vector and (term not in best_weighted or score_rank > best_weighted[term][0]):
+                    best_weighted[term] = weighted
 
     def improves(heap, rank):
         return len(heap) < count or rank > heap[0][0]
@@ -288,7 +291,9 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
                 # result unless it improves representation of a query word.
                 # Every candidate retained for that purpose is screened too.
                 represents = limit > 1 and len(terms) > 1 and any(
-                    term not in best_terms or title_rank > best_terms[term][0] for term in hits)
+                    term not in best_terms or title_rank > best_terms[term][0]
+                    or vector and (term not in best_weighted or score_rank > best_weighted[term][0])
+                    for term in hits)
                 if not represents and not improves(by_title, title_rank) and not (vector and improves(by_score, score_rank)):
                     continue
             if not (item := _item(row, _NOTE)):
@@ -313,7 +318,9 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
     if hybrid and by_title and (best := max(by_title))[0][0]:
         exact = (best[1],best[2])
         ordered = [exact] + [entry for entry in ordered if entry[0]["id"] != exact[0]["id"]]
-    candidates = [(item,hits) for _,item,hits in sorted(best_terms.values(),reverse=True)]
+    # Use the same rank for omitted-word representatives as the active page.
+    representatives = best_weighted if hybrid else best_terms
+    candidates = [(item,hits) for _,item,hits in sorted(representatives.values(),reverse=True)]
     page = knowledge.covered_page(ordered,candidates,limit,
                                   exact=lambda item: title_key(item["title"]) == topic)
     yield from (item for item,_ in page)

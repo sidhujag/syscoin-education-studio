@@ -942,6 +942,12 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         _require(await asyncio.to_thread(grant.current))
         live=await stack.enter_async_context(agent_anam.connect(
             grant.api_key,grant.media,account=grant.anam_account,speaker=speaker))
+        # The renderer SDK can return a session before its separate ready
+        # event. No response in that startup interval may skip local consent.
+        def opening_context(_query,ids):
+            _require(not ids and grant.current())
+            return "",set()
+        live.private_input_context=opening_context
         async with asyncio.timeout(10):
             await grant.confirm(receive,send)
             await dispatch()

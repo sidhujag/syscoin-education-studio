@@ -89,8 +89,8 @@ class RendererBoundary(IsolatedAsyncioTestCase):
                 relay.renderer_context=("Synthetic previously checked context.",set(),{}, {})
             self.replies.append(["Must never start another response."])
             await self.hear("A new synthetic utterance after withdrawal.","after")
+            await until(lambda:self.live.closing)
             self.assertEqual(len(self.requests),1)
-            self.assertTrue(self.live.closing)
             self.assertEqual(len(self.session.speech),1)
             self.assertNotIn("A new synthetic utterance after withdrawal.",str(self.requests))
         speaker=SimpleNamespace(send=AsyncMock(),view=AsyncMock(return_value=None),
@@ -109,6 +109,49 @@ class RendererBoundary(IsolatedAsyncioTestCase):
               patch.object(agent_live.Grant,"source_snapshot",side_effect=AssertionError("No remote source check for empty context.")),
               patch.object(agent_live.Grant,"observer_current",side_effect=AssertionError("No remote observer check for empty context."))):
             await agent_live_sdk._avatar(grant,config,packet,set(),inbox.get,send,dispatch,native=None)
+
+    async def test_provider_utterance_before_ready_keeps_current_startup_consent(self):
+        f=self.f
+        config=profile()
+        packet=dict(type="session.start",session=config)
+        record=f.record(channel="Meet",content=agent_store.digest(packet))
+        grant=agent_live.reserve(f.f.fleet,f.cfg,record,packet=packet)
+        # Installed SDK returns a Session separately from the ready callback.
+        self.session.client.connect_async=AsyncMock(return_value=self.session)
+        inbox=asyncio.Queue()
+        async def send(data):
+            if data["type"]=="dispatch":
+                with f.f.db() as db:
+                    proof=agent_arrival._signed(org_arrivals._signer(db),client_live.DISPATCH,
+                        dict(binding=agent_store.digest(grant._record),nonce=data["nonce"]))
+                await inbox.put(dict(type="dispatch",authorization=proof))
+        @asynccontextmanager
+        async def connected(*args,**kwargs):
+            yield self.live
+        async def dispatch():
+            grant.dispatch()
+        with patch.object(agent_anam,"connect",connected):
+            task=asyncio.create_task(agent_live_sdk._avatar(grant,config,packet,set(),inbox.get,send,dispatch,native=None))
+            try:
+                await until(lambda:self.live.session is not None)
+                self.assertIsNone(self.live.session_id)
+                self.assertFalse(self.live.ready.is_set())
+                self.assertTrue(callable(self.live.private_input_context))
+                self.agent.pause()
+                self.assertFalse(grant.current())
+                self.replies.append(["Do not make a startup response."])
+                await self.hear("Synthetic startup provider USER event.","startup")
+                await until(lambda:self.live.closing)
+                with self.assertRaises(RuntimeError):
+                    await task
+                self.assertFalse(self.requests)
+                self.assertFalse(self.session.speech)
+                [call]=f.rows()
+                self.assertEqual(call["state"],"unknown")  # renderer start may have occurred
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task,return_exceptions=True)
 
     async def preconnect(self,renderer):
         from studio import agent_camera,client_turn

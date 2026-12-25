@@ -1,7 +1,8 @@
 """On-demand profile projection from real local workers, grants and isolated tools."""
 import json
+import os
 from tests import historical_hosted_receipts as archived
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from tests.tool_signatures import sign_release
@@ -129,21 +130,52 @@ class ReadOnlyProfile(TestCase):
                 org_grants.manage(db, grants.NOW, dict(id=key, revision=1, action="revoke"), [])
             self.assertFalse(self.read(swarm, "auxpow")["permissions"])
 
-    def test_held_turn_has_an_action_but_no_answer_or_reason_and_remains_held(self):
-        f = self.fixture(web.PortalRequests)
-        s = f.service.swarm
-        with store.database(s.db_path, write=True) as db:
-            org_dispatch.install(db)
+    def _held_turn(self, swarm, actor, other):
+        # Seed the retained centrally hosted receipt, not a new dispatch.
+        # The current read and cleanup paths do not create or upgrade it.
+        with store.database(swarm.db_path, write=True) as db:
+            db.execute("""CREATE TABLE org_pending_sends(
+                member_id TEXT PRIMARY KEY REFERENCES org_members(id),
+                turn_id INTEGER NOT NULL UNIQUE REFERENCES org_turns(id),
+                follows_lookup INTEGER NOT NULL, lookup INTEGER NOT NULL DEFAULT 0)""")
             key = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,
-                sent_at,finished_at,result,charged) VALUES('rpc',1,10,30,'test-chat','expired',11,31,'Private input',1)""").lastrowid
+                sent_at,finished_at,result,charged) VALUES(?,1,10,30,'test-chat','expired',11,31,'Private input',1)""",
+                (actor,)).lastrowid
             db.execute("INSERT INTO org_reasoning VALUES(?,?,?)", (key, "low", "Private reasoning"))
-            org_dispatch.bind(db,"rpc",key)
-        data = self.read(s, "rpc")
+            db.execute("INSERT INTO org_pending_sends VALUES(?,?,0,0)",(actor,key))
+        data = self.read(swarm, actor)
         self.assertIn("unconfirmed", str(data["attention"]))
         self.assertNotIn("Private", str(data))
-        self.assertFalse(self.read(s, "marketing")["attention"])
-        with store.database(s.db_path) as db:
-            self.assertEqual(org_dispatch.blocked(db), {"rpc"})
+        self.assertFalse(self.read(swarm, other)["attention"])
+        with store.database(swarm.db_path) as db:
+            db.execute("PRAGMA query_only=ON")
+            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_pending_sends")],[(actor,key,0,0)])
+            self.assertEqual(org_dispatch.answers(db,grants.NOW),0)
+        # The older retained layout has no lookup column. Read it as-is,
+        # without resurrecting the hosted migration on a current request.
+        with store.database(swarm.db_path,write=True) as db:
+            db.execute("ALTER TABLE org_pending_sends DROP COLUMN lookup")
+        self.assertEqual(self.read(swarm,actor),data)
+        with store.database(swarm.db_path) as db:
+            db.execute("PRAGMA query_only=ON")
+            self.assertFalse(db.execute("SELECT 1 FROM pragma_table_info('org_pending_sends') WHERE name='lookup'").fetchone())
+            self.assertEqual(org_dispatch.answers(db,grants.NOW),0)
+        with store.database(swarm.db_path,write=True) as db:
+            org_dispatch.settle(db,key,grants.NOW,completed=True)
+            self.assertTrue(db.execute("SELECT 1 FROM org_pending_sends WHERE turn_id=?",(key,)).fetchone())
+            org_dispatch.retire(db,actor)
+            self.assertFalse(db.execute("SELECT 1 FROM org_pending_sends WHERE turn_id=?",(key,)).fetchone())
+            self.assertEqual(db.execute("SELECT charged FROM org_turns WHERE id=?",(key,)).fetchone()[0],1)
+
+    def test_held_turn_has_an_action_but_no_answer_or_reason_and_remains_held(self):
+        s=self.fixture(web.PortalRequests).service.swarm
+        self._held_turn(s,"rpc","marketing")
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL.")
+    def test_retained_held_turn_postgres(self):
+        from tests import test_vercel_http as hosted
+        f=self.fixture(hosted.VercelHTTP)
+        self._held_turn(f.service.swarm,f.engineering,f.marketing)
 
     def test_unknown_registration_and_pending_decision_give_actions_without_private_text(self):
         s = self.fixture(web.PortalRequests).service.swarm

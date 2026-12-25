@@ -218,6 +218,10 @@ class Board:
                 fingerprint=d.get("fingerprint",""), result=d.get("result",""),
                 source=d.get("source",""), format=d.get("format",""), recommended=False,
                 replaces=d.get("replaces",0), fork=d.get("fork",0), version=d.get("version",1))
+            if scope.owner:
+                # The owner may read a retained record from a former seat.
+                # This boolean is not a grant or a reusable seat identifier.
+                self.records[item]["current_author"] = present
             if historical:
                 self.records[item]["historical"] = True
                 self.records[item]["original_state"] = row["state"]

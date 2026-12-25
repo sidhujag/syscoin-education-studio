@@ -54,10 +54,14 @@ def read(db, now):
         marks = {(src,key):(phase,json.loads(detail)) for src,key,phase,detail in
                  db.execute("SELECT source,ref,phase,detail FROM org_activity_now")}
     if org_spoken.installed(db):
+        # Seek each actor's unexpired calls through org_calls_active instead of
+        # scanning archived receipts on every owner refresh. Retired actors'
+        # IDs remain in org_members, and call order stays stable.
         for call in db.execute("""SELECT id,actor,channel,status,last_ping FROM org_calls
-                   WHERE status IN ('opening','live') AND expires>? AND
+                   WHERE actor IN (SELECT id FROM org_members) AND expires>?
+                   AND status IN ('opening','live') AND
                    ((status='opening' AND start>?-CASE WHEN room='' THEN 120 ELSE 320 END)
-                    OR (status='live' AND coalesce(last_ping,start)>?))""",(now,now,now-45)):
+                    OR (status='live' AND coalesce(last_ping,start)>?)) ORDER BY id""",(now,now,now-45)):
             marker = marks.get(("call",call["id"]))
             speaking_now = marker and marker[0] and marker[1].get("at",0)>now-6
             label = "Connecting" if call["status"]=="opening" else "In Meet" if call["channel"]=="Meet" else "On a call"

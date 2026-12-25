@@ -125,6 +125,45 @@ class IndependentVoice(TestCase):
         self.assertEqual((binding.actor,binding.route),(ACTOR,cloud_operator_live.WORKER))
         self.service.vault.for_sector.assert_not_called()
 
+    def test_owner_call_presence_skips_expired_history(self):
+        from studio import cloud_presence, cloud_view
+        self.private()
+        self.browser(speaking=True)
+        now=self.team.now
+        with self.team.db() as db:
+            def presence(at):
+                steps=[]
+                db.set_progress_handler(lambda:steps.append(1) or 0,100)
+                try: labels=cloud_presence.read(db,at)
+                finally: db.set_progress_handler(None,0)
+                return labels,len(steps)
+            before,small=presence(now)
+            self.assertEqual(before,{ACTOR:[{"label":"Speaking"}]})
+            db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<12000)
+                INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,finished,deployment)
+                SELECT 'old_call_'||i,c.actor,c.channel,c.sector,?-60-i*120,?-i*120,'ended',c.revision,
+                ?-i*120,c.deployment FROM n CROSS JOIN org_calls c WHERE c.ticket=?""",(now,now,now,PRIVATE))
+            # Expired and stale live calls, plus a still-opening Meet call,
+            # must retain their original eligibility and ordering.
+            for suffix,channel,status,start,expiry,ping,room in (
+                ("expired","Studio call","live",now-40,now,now,""),
+                ("stale","Studio call","live",now-90,now+60,now-45,""),
+                ("opening","Meet","opening",now-319,now+60,None,"meeting"),
+            ):
+                db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,
+                    revision,room,last_ping,deployment) SELECT ?,actor,?,sector,?,?,?,revision,?,?,deployment
+                    FROM org_calls WHERE ticket=?""",(suffix,channel,start,expiry,status,room,ping,PRIVATE))
+            labels,large=presence(now)
+            self.assertEqual(labels,{ACTOR:[{"label":"Speaking"},{"label":"Connecting"}]})
+            self.assertLess(large,small+100)
+            self.assertEqual(presence(now+7)[0],{ACTOR:[{"label":"On a call"}]})
+        owner=cloud_view.snapshot(self.service.swarm,now,owner=True)["members"][0]
+        viewer=cloud_view.snapshot(self.service.swarm,now)["members"][0]
+        self.assertEqual(owner["live"],labels[ACTOR])
+        self.assertTrue(owner["working"])
+        self.assertFalse(viewer["working"])
+        self.assertNotIn("live",viewer)
+
     def test_cli_defaults_to_status_and_first_placement_does_not_reset_a_withdrawal(self):
         def run(*flags):
             with patch.object(agent_arrival,"https",return_value=self.team.exchange), redirect_stdout(StringIO()) as out:

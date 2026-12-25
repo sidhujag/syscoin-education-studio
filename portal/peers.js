@@ -1,11 +1,9 @@
-import { $, node, showProgress, evidenceLabels } from "./ui.js";
+import { $, node, showProgress, evidenceLabels, button, countLabel as count, localTimestamp as stamp } from "./ui.js";
 import { dollars } from "./learning.js";
 
-const stamp=at=>new Date(at*1000).toLocaleString();
 const results={pass:"Check passed",fail:"Check failed",used:"Used",rejected:"Rejected",stopped:"Stopped using"};
 const methods={tool:"Tool",recipe:"Recipe",note:"Note"};
 const states={open:"Open",claimed:"Claimed",closed:"Closed",pending:"Awaiting independent tests",checked:"Tests passed",rejected:"Changes requested",withdrawn:"Withdrawn",superseded:"Superseded",held:"Held"};
-const count=(n,label)=>n+" "+label+(n===1?"":"s");
 
 function record(item,library){
   const method=item.kind==="contribution",evidence=item.kind==="evidence",need=item.kind==="opportunity";
@@ -48,10 +46,7 @@ function record(item,library){
       fact("Independent operators",count(item.checks,"validator")+" · "+count(item.uses,"user"));
     fact("Assessment",item.reason);
     if(library&&item.state==="active"&&item.audience==="studio"&&methods[item.format]){
-      const reference=node("button","quiet","View evidence");
-      reference.type="button";
-      reference.onclick=()=>library((item.format==="recipe"?"method":item.format)+":"+item.id);
-      entry.append(reference);
+      entry.append(button("View evidence",()=>library((item.format==="recipe"?"method":item.format)+":"+item.id),"quiet"));
     }
   }
   if(evidence)fact("Reported cost",dollars(item.cost_micros));
@@ -225,8 +220,7 @@ export function peerPanel({api,owner,library}){
       totals.textContent=[open+" open",active+" active",checked+" checked by peers",count(uses,"use")].join(" · ");
       if(attention||flagged){
         const label=attention+(attention===1?" needs":" need")+" attention";
-        const toggle=node("button",flagged?"quiet":"peer-flag",flagged?"Show all records":label);
-        toggle.type="button";toggle.onclick=()=>read([],!flagged);
+        const toggle=button(flagged?"Show all records":label,()=>read([],!flagged),flagged?"quiet":"peer-flag");
         if(flagged)totals.append(" · "+label);
         totals.append(" ",toggle);
       }

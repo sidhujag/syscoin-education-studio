@@ -1,4 +1,4 @@
-import { $, node, waitTime, showProgress, button, facts } from "./ui.js";
+import { $, node, waitTime, showProgress, button, facts, localTimestamp as date } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -7,7 +7,6 @@ export const operations={
   email_reply:"Reply to an inquiry",email_send:"Email an opted-in contact"
 };
 const email=action=>action==="email_reply"||action==="email_send";
-const date=seconds=>new Date(seconds*1000).toLocaleString();
 export function dollars(micros){
   if(micros==null)return "Unknown";
   const digits=String(micros).padStart(7,"0");

@@ -1,4 +1,4 @@
-import { $, node } from "./ui.js";
+import { $, node, button, localTimestamp as stamp } from "./ui.js";
 import { dollars, operations } from "./learning.js";
 
 const names={...operations,private_patch:"Prepare a private patch",ordinary:"Model calls",helper:"Child calls",
@@ -10,7 +10,6 @@ const state={active:"Granted",daily_limit:"Daily limit reached",budget_limit:"Bu
 const decision={next:"Next turn",objective:"Objective",measured:"Based on checks",submit:"Submitted",
   checked:"Checked",rejected:"Tests failed",reject:"Requested changes",endorse:"Signed off",
   approve:"Approved for Studio",rollback:"Rolled back",withdraw:"Withdrew"};
-const stamp=t=>new Date(t*1000).toLocaleString();
 const money=n=>n==null?"Price unknown":dollars(n);
 
 function line(heading,...fields){
@@ -99,8 +98,7 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
   title.tabIndex=-1;title.autofocus=true;
   const content=node("div"),status=node("p","learn-message"),buttons=node("div","buttons");
   const form=node("form"),fields=node("fieldset"),submit=node("button","primary","Check repair");
-  const close=node("button","","Close");
-  close.type="button";close.onclick=()=>dialog.close();
+  const close=button("Close",()=>dialog.close());
   status.setAttribute("role","status");
   const body=node("div","review-body");
   body.addEventListener("focusin",e=>{
@@ -175,9 +173,7 @@ export function reviewRepair({api,item,version,active,refresh,closed,saved}){
       }
     }
     if(replace&&!saved){
-      const revise=node("button","","Revise examples");
-      revise.type="button";
-      revise.onclick=()=>{revise.remove();edit();expected.focus();};
+      const revise=button("Revise examples",()=>{revise.remove();edit();expected.focus();});
       content.append(revise);
     }else edit();
     form.onsubmit=async e=>{

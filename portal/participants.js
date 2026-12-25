@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {mentionDraft} from "./chat.js";
-import {avatarHue,avatarInitials,node,rememberPosition,showProgress,pathIcon,button as baseButton} from "./ui.js";
+import {avatarHue,avatarInitials,node,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -31,7 +31,6 @@ function status(){
   const el=node("div","ph-notice");el.setAttribute("role","status");
   return el;
 }
-function count(n,unit){return n+" "+unit+(n===1?"":"s");}
 function normalize(text){return text.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();}
 function time(seconds){
   const date=new Date(seconds*1000),el=node("time");

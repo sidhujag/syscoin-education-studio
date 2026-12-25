@@ -32,10 +32,10 @@ def _members(db, now):
                   AND NOT EXISTS (SELECT 1 FROM org_reasoning WHERE turn_id=t.id
                       AND reason IN ('Live spoken reply','Spoken public lookup','Engineering issue','Private reply'))
             ) AS working,
-            last.created_at AS last_at,last.id AS last_event
-        FROM {org_roster.active_source(db,"m")} LEFT JOIN org_events last ON last.id=(
-            SELECT e.id FROM org_events e WHERE e.member_id=m.id AND {_SHARED_EVENT}
-            ORDER BY e.id DESC LIMIT 1) WHERE m.active=1 ORDER BY m.rowid""", (now,))
+            (SELECT e.created_at FROM org_events e
+                WHERE e.member_id=m.id AND {_SHARED_EVENT}
+                ORDER BY e.id DESC LIMIT 1) AS last_at
+        FROM {org_roster.active_source(db,"m")} WHERE m.active=1 ORDER BY m.rowid""", (now,))
     from . import org_sessions, org_compute
     working = set()
     if org_sessions.policy(db):
@@ -46,11 +46,7 @@ def _members(db, now):
     if org_compute.installed(db):
         working.update(r[0] for r in db.execute(
             "SELECT actor FROM org_compute WHERE epoch=(SELECT epoch FROM org_control WHERE enabled) AND state='running' AND deadline>?",(now,)))
-    members = [dict(row, working=bool(row["working"]) or row["id"] in working) for row in rows]
-    # No visible shared feed event can follow every active actor's exact
-    # last shared event. Reuse that bound without another source lookup.
-    upper=max((person.pop("last_event") or 0 for person in members),default=0)
-    return members,upper
+    return [dict(row, working=bool(row["working"]) or row["id"] in working) for row in rows]
 
 
 def snapshot(swarm, now=None, *, owner=False):
@@ -66,7 +62,7 @@ def snapshot(swarm, now=None, *, owner=False):
         calls = db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>?",
                            (now - org_store.DAY,)).fetchone()[0]
         pending = org_founder.pending(db)
-        members,upper = _members(db, now) if owner or not pending else ([],2**63-1)
+        members = _members(db, now) if owner or not pending else []
         org_portraits.members(db, members)
         from . import org_team_plan
         departments = org_team_plan.planned(db) if owner else []
@@ -123,11 +119,16 @@ def snapshot(swarm, now=None, *, owner=False):
             SELECT c.id,'Case #'||c.id AS title,c.status,c.lead_id,c.updated_at
             FROM org_cases c WHERE EXISTS (SELECT 1 FROM org_case_threads WHERE case_id=c.id)
             ORDER BY c.updated_at DESC,c.id DESC LIMIT 30""")]
-        activity = [dict(r) for r in db.execute(f"""
-            SELECT e.id,e.member_id,e.kind,e.created_at AS at
-            FROM org_events e JOIN org_members m ON m.id=e.member_id
-            WHERE m.active=1 AND e.id<=? AND {_SHARED_EVENT}
-            ORDER BY e.id DESC LIMIT 24""", (upper,))]
+        # Every active member's last_at uses the same exact visibility rule.
+        # With no current shared event there is no feed to scan. A pending
+        # founder's public roster is withheld, not evidence of an empty feed.
+        activity = []
+        if (pending and not owner) or any(p["last_at"] is not None for p in members):
+            activity = [dict(r) for r in db.execute(f"""
+                SELECT e.id,e.member_id,e.kind,e.created_at AS at
+                FROM org_events e JOIN org_members m ON m.id=e.member_id
+                WHERE m.active=1 AND {_SHARED_EVENT}
+                ORDER BY e.id DESC LIMIT 24""")]
     return dict(now=now, enabled=bool(control["enabled"]), version=control["version"],
                 **({"inbox":inbox, "owner_portrait":owner_portrait} if owner else {}),
                 **({"app_revision":app_revision} if app_revision is not None else {}),

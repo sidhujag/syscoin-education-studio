@@ -220,13 +220,22 @@ class Board:
                 uses.add(user)
         return checks, uses, objections
 
+    def _operator_groups(self, record, users):
+        # Distinct other operators, never the number of messages or agents
+        # hosted by the same operator.
+        return {self.scope.seat(u).operator for u in users
+                if self.scope.independent(record["actor"],u)}
+
+    def independent_adopters(self, record):
+        """Private aggregate input, not a result or an additional authority."""
+        if record["state"]!="active" or record["contested"] or not record["uses"]:
+            return set()
+        _,uses,_=self._validators(record)
+        return self._operator_groups(record,uses)
+
     def _signals(self, record):
         checks, uses, objections = self._validators(record)
-        # Number of distinct other operators, never the number of messages.
-        def groups(users):
-            return {self.scope.seat(u).operator for u in users
-                    if self.scope.independent(record["actor"],u)}
-        record.update(checks=len(groups(checks)), uses=len(groups(uses)),
+        record.update(checks=len(self._operator_groups(record,checks)), uses=len(self._operator_groups(record,uses)),
                       local_checks=len(checks), local_uses=len(uses), contested=bool(objections))
         if record["state"]!="active":
             return

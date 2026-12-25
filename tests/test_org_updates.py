@@ -68,6 +68,26 @@ class Updates(TestCase):
         mail.deliver(self.ada,msg["id"],"Yes.",self.p.exchange)
         self.check("chat", {self.b:"chat"})
 
+    def test_cross_team_dm_mute_and_block_are_recipient_only(self):
+        from studio import agent_chat
+        dan=agent_chat.Client(self.dan,self.p.exchange)
+        contact=next(c for c in dan.contacts()["items"] if c["id"]==self.b)
+        self.assertEqual(contact["relation"],"colleague")
+        self.check()
+        dan.preference(contact,"muted",operation="mute")
+        self.check()
+        mail.post(self.bob,self.d,"Quiet check-in",self.p.exchange,operation="quiet")
+        self.check("chat")  # owner log hint only, not recipient wake
+        dan.preference(contact,"blocked",operation="block")
+        self.check()
+        with self.assertRaises(ValueError):
+            mail.post(self.bob,self.d,"Denied check-in",self.p.exchange,operation="denied")
+        self.check()
+        dan.preference(contact,"normal",operation="normal")
+        self.check()
+        mail.post(self.bob,self.d,"Ordinary check-in",self.p.exchange,operation="ordinary")
+        self.check("chat",{self.d:"chat"})
+
     def test_group_membership_and_join_boundaries_apply_at_commit(self):
         p = self.p
         with p.db() as db:
@@ -244,7 +264,7 @@ class Updates(TestCase):
         former=agent_chat.Client(self.ada,self.p.exchange)
         replacement=agent_chat.Client(self.cam,self.p.exchange)
         self.assertIn(self.b,{c["id"] for c in former.contacts()["items"]})
-        self.assertNotIn(self.b,{c["id"] for c in replacement.contacts()["items"]})
+        self.assertEqual(next(c["relation"] for c in replacement.contacts()["items"] if c["id"]==self.b),"colleague")
         self.check()
         view=self.p.preview()
         plan=test_peer_tasks.chart(view["packet"])
@@ -254,13 +274,13 @@ class Updates(TestCase):
                                 operation="move-report",plan=plan))
         self.assertEqual(result["changed"],1)
         self.check("work",dict.fromkeys(("coordinator",self.a,self.b,self.c,self.d),"work"))
-        self.assertNotIn(self.b,{c["id"] for c in former.contacts()["items"]})
+        self.assertEqual(next(c["relation"] for c in former.contacts()["items"] if c["id"]==self.b),"colleague")
         self.assertIn(self.b,{c["id"] for c in replacement.contacts()["items"]})
         peer=agent_chat.Client(self.dan,self.p.exchange)
         self.assertIn(self.b,{c["id"] for c in peer.contacts()["items"]})
         self.check()
         self.assertEqual(agent_arrival.call(self.bob,"leave",{},self.p.exchange)["state"],"left")
-        self.check("work",dict.fromkeys(("coordinator",self.c,self.d),"work"))
+        self.check("work",dict.fromkeys(("coordinator",self.a,self.c,self.d),"work"))
         self.assertNotIn(self.b,{c["id"] for c in peer.contacts()["items"]})
         self.check()
 
@@ -288,7 +308,7 @@ class Updates(TestCase):
         self.assertEqual(result["changed"],2)  # the chart counts changed ancestry, too
         with self.p.db() as db:
             self.assertEqual(tuple(db.execute("SELECT parent_id,sector,rank,role FROM org_members WHERE id=?",(self.d,)).fetchone()),position)
-        self.check("work",dict.fromkeys(("coordinator",self.a,e,f,self.b,self.d),"work"))
+        self.check("work",dict.fromkeys(("coordinator",self.a,self.c,e,f,self.b,self.d),"work"))
         self.assertNotEqual(worker.sync()["grant"],grant)
         self.check()
         with self.p.db() as db:
@@ -299,27 +319,27 @@ class Updates(TestCase):
         self.check()
         grant=worker.sync()["grant"]
         with self.p.db() as db:
-            # Both changes commit, but the intermediate reporting line was
-            # never current to another client. Do not wake that supervisor.
+            # Both changes commit. The changed seat pin is visible to all
+            # current colleagues, not an intermediate reporting grant.
             db.execute("UPDATE org_members SET parent_id=? WHERE id=?",(f,self.b))
             db.execute("UPDATE org_members SET parent_id=? WHERE id=?",(e,self.b))
-        self.check("work",dict.fromkeys(("coordinator",self.a,e,self.b,self.d),"work"))
+        self.check("work",dict.fromkeys(("coordinator",self.a,self.c,e,f,self.b,self.d),"work"))
         self.assertNotEqual(worker.sync()["grant"],grant)
         self.check()
 
-    def test_sector_lead_display_change_refreshes_eligible_managers_not_other_staff(self):
+    def test_sector_lead_display_change_refreshes_current_colleagues(self):
         from studio import agent_chat
         cam=agent_chat.Client(self.cam,self.p.exchange)
         dan=agent_chat.Client(self.dan,self.p.exchange)
         self.assertIn(self.a,{c["id"] for c in cam.contacts()["items"]})
-        self.assertNotIn(self.a,{c["id"] for c in dan.contacts()["items"]})
+        self.assertEqual(next(c["relation"] for c in dan.contacts()["items"] if c["id"]==self.a),"colleague")
         self.check()
         view=self.p.preview()
         ids={r["name"]:r["application"] for r in view["packet"]["applications"]}
         result=self.p.call(dict(action="apply",stamp=view["stamp"],grant=view["grant"],operation="role-label",
             plan=dict(partial=True,placements=[place(ids["Ada"],sector="engineering",rank="manager",role="Review lead")])))
         self.assertEqual(result["changed"],1)
-        self.check("work",dict.fromkeys(("coordinator",self.a,self.b,self.c),"work"))
+        self.check("work",dict.fromkeys(("coordinator",self.a,self.b,self.c,self.d),"work"))
         contact=next(c for c in cam.contacts()["items"] if c["id"]==self.a)
         self.assertEqual(contact["role"],"Review lead")
         self.check()
@@ -361,7 +381,7 @@ class Updates(TestCase):
         self.publish.reset_mock()
         self.p.call(self.p.decision("next",policy=unchanged))
         member = agent_arrival.call(new,"status",{},self.p.exchange)["member"]
-        self.check("work", {"coordinator":"work", member:"work"})
+        self.check("work", dict.fromkeys(("coordinator",self.a,self.b,self.c,self.d,member),"work"))
 
     def test_cpu_terminal_result_and_status_reads(self):
         pool = _Pool()
@@ -408,7 +428,7 @@ class SignedServiceUpdates(TestCase):
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires the disposable loopback PostgreSQL fixture.")
 class Postgres(IsolatedAsyncioTestCase):
-    async def test_signed_manager_move_reaches_exact_current_reporting_parties(self):
+    async def test_signed_manager_move_reaches_current_colleagues(self):
         from tests.test_cloud_updates import get,service
         p=test_peer_placement.Placement()
         p.setUp()
@@ -432,10 +452,8 @@ class Postgres(IsolatedAsyncioTestCase):
             plan=dict(partial=True,placements=[place(ids["Bob"],ids["Cam"],"community",role="Writer")])
             result=p.call(dict(action="apply",stamp=view["stamp"],grant=view["grant"],operation="move-real",plan=plan))
             self.assertEqual(result["changed"],1)
-            for updates in (former,new,moved,peer,head):
+            for updates in (former,new,moved,peer,head,unrelated):
                 self.assertEqual(await get(updates),"work")
-            with self.assertRaises(TimeoutError):
-                await asyncio.wait_for(unrelated.get(),.05)
 
     @seeded_roster.workspace()
     async def test_transaction_bound_dm_reaches_only_owner_and_recipient(self):

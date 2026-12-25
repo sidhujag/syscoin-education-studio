@@ -33,7 +33,7 @@ _WATCH = {
     "arrivals": ("id", "state member"),
     # Owner refresh only, with no member wake or renewal feedback loop.
     "presence_reports": ("applicant", "state"),
-    "members": ("id", "active parent_id sector role rank"),
+    "members": ("id", "active parent_id sector role rank name"),
     "control": ("id", "enabled goal staffing"),
     "shared_work": ("id", "enabled"),
     "peer_entries": ("id", "state"),
@@ -133,18 +133,20 @@ def _visible_stays(db, now, room, parent, recipients):
 
 def _chat(db, now, key):
     from . import org_agent_chat, org_app_chat, org_chat
-    row = db.execute(f"""SELECT l.thread,e.member_id,e.peer_id,e.kind,e.reply_to
+    row = db.execute(f"""SELECT l.thread,e.member_id,e.peer_id,e.kind,e.reply_to,e.unread
         FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
         WHERE l.event_id=? AND NOT l.inferred AND e.work_id IS NULL
         {org_app_chat.request_filter(db,include_interactive=True)}
         AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)""", (key,)).fetchone()
     if not row:
         return
-    thread, sender, peer, kind, parent = row
+    thread, sender, peer, kind, parent, unread = row
     if sender=="owner" and peer and kind=="message" and thread=="dm:"+peer:
         yield peer
     elif peer and kind=="handoff" and thread==org_chat.pair(sender,peer):
-        yield peer
+        from . import org_arrival_mail
+        if unread and org_arrival_mail.contact_mode(db,peer,sender)=="normal":
+            yield peer
     elif kind=="group" and thread.startswith("group:"):
         room = int(thread[6:])
         recipients = db.execute("""SELECT member_id,joined_after FROM org_chat_members

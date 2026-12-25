@@ -276,20 +276,20 @@ def _has_dispositions(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_caption_dispositions'").fetchone()
 
 
-def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_only=False,speech_only=False,exclude_ticket=None,all_pending=False,count_only=False):
+def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_only=False,speech_only=False,exclude_ticket=None,all_pending=False,count_only=False,exists_only=False):
     """Reopen exact receipt-backed local observations, including received input."""
     from . import agent_live, agent_messages
     placement=agent_messages._scope(db)
     if (not placement or not agent_messages._active(db,agent,placement)
             or channel not in _CHANNELS or not db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='agent_private_captions'").fetchone()):
-        return 0 if count_only else ()
+        return False if exists_only else 0 if count_only else ()
     seat=agent_live._seat(db,agent)
     disposition=_has_dispositions(db)
     fields=("d.retained" if disposition else "NULL")+" AS retained"
     join=(" LEFT JOIN agent_caption_dispositions d ON d.ticket=o.ticket AND d.event=o.event" if disposition else "")
     if retained_only and not disposition:
-        return 0 if count_only else ()
+        return False if exists_only else 0 if count_only else ()
     conditions=(" AND d.retained IS NULL" if disposition and pending_only else
                 " AND d.retained=1" if retained_only else "")
     if speech_only:
@@ -306,6 +306,8 @@ def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_
     where=(" FROM agent_private_captions o JOIN agent_live_calls c ON c.ticket=o.ticket"+join+
         " WHERE c.channel=? AND o.scope=? AND o.body!='' AND c.session IS NOT NULL AND c.session!=''"+
         conditions+_receipt_filter(db))
+    if exists_only:
+        return bool(db.execute("SELECT 1"+where+" LIMIT 1",args).fetchone())
     if count_only:
         return db.execute("SELECT count(*)"+where,args).fetchone()[0]
     return db.execute("""SELECT o.rowid AS id,o.*,c.channel,c.binding,c.session,"""+fields+where+

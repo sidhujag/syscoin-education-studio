@@ -28524,3 +28524,84 @@ for(const width of [320,1180])test("Peer author contact · current receipt autho
  assert.equal(reads.filter(op=>op==="messages").length,n+3); // two explicit opens, active DM refresh only
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["role","same role","ordinary","former"])test("Inbox identity · "+mode+" exact thread at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
+  handlers.inbox=()=>({unread:0,latest:[]});
+  const members=handlers.snapshot().members,first=members.find(m=>m.id==="dev-1");
+  first.role="Independent worker";first.sector="Research";
+  if(mode==="role"||mode==="same role")members.push({...first,id:"dev-2",role:mode==="role"?"Reviewer":first.role});
+  const sender=mode==="former"?"former-1":mode==="ordinary"?"eng":"dev-2";
+  handlers.inbox=()=>({unread:2,latest:[{thread:"dm:dev-1",id:22,sender:"dev-1",count:1,kind:"dm"},{thread:"dm:"+sender,id:21,sender,count:1,kind:"dm"}]});
+  await open("/#activity");await p.click("#open-inbox");
+  const rows=p.locator("#inbox-items button[data-thread]"),target=rows.nth(1);await target.waitFor();
+  const expected=mode==="role"?["Alex Reed · Independent worker · Research","Alex Reed · Reviewer · Research"]:mode==="same role"?["Alex Reed · dev-1","Alex Reed · dev-2"]:["Alex Reed",mode==="former"?"Former member":"Sam"];
+  assert.deepEqual(await rows.locator("strong").allTextContents(),expected);
+  assert.deepEqual(await rows.locator(".copy small").allTextContents(),["Direct message","Direct message"]);
+  const before=reads.length;
+  if(mode!=="former"){
+    if(width===320)await target.click();else{await target.focus();await p.keyboard.press("Enter");}
+    await p.waitForSelector("#messages article");
+    assert.match(await p.innerText("#messages"),new RegExp("Private note for "+sender));
+    assert.equal(reads.slice(before).filter(op=>op==="messages").length>=1,true);
+  }
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["visible","clipped","outside"])test("Inbox identity · passive collision "+mode+" at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height:340});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  const members=handlers.snapshot().members,first=members.find(m=>m.id==="dev-1"),latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Review "+(i+1),sender:"eng",count:1,kind:"mention"}));
+  first.role="Independent worker";first.sector="Research";
+  latest[14]={thread:"dm:dev-1",id:86,sender:first.id,count:1,kind:"dm"};
+  handlers.inbox=()=>({unread:latest.length,latest});
+  await open("/#activity");await p.click("#open-inbox");
+  const list=p.locator("#inbox-items"),row=list.locator('[data-thread="dm:dev-1"]'),close=p.locator("#inbox-close");
+  const state=el=>{const r=el.getBoundingClientRect(),box=el.closest("#inbox-items"),b=box.getBoundingClientRect(),dialog=document.getElementById("chat-inbox"),d=dialog.getBoundingClientRect(),top=Math.max(0,b.top,d.top+dialog.clientTop),bottom=Math.min(innerHeight,b.bottom,d.bottom-dialog.clientTop);
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:top,clipBottom:bottom,y:box.scrollTop,outer:dialog.scrollTop,full:r.top>=top&&r.bottom<=bottom};};
+  await row.evaluate((el,mode)=>{const box=el.closest("#inbox-items"),b=box.getBoundingClientRect(),r=el.getBoundingClientRect();box.scrollTop+=mode==="clipped"?r.bottom-b.top-8:(r.top+r.bottom-b.top-b.bottom)/2;el.focus({preventScroll:true});},mode);
+  const before=await row.evaluate(state);
+  assert.ok(before.focus&&(mode==="clipped"?before.top<before.clipTop&&before.bottom>before.clipTop:before.full),JSON.stringify(before));
+  if(mode==="outside")await close.focus({preventScroll:true});
+  const original=await row.elementHandle(),count=reads.length;
+  members.push({...first,id:"dev-2"});await p.clock.fastForward(5500);
+  await row.locator("strong").getByText("Alex Reed · dev-1",{exact:true}).waitFor();
+  const after=await row.evaluate(state);
+  assert.equal(await original.evaluate(el=>el.isConnected),false);
+  if(mode==="outside")assert.ok(await close.evaluate(el=>el===document.activeElement));
+  else assert.ok(after.focus,JSON.stringify(after));
+  if(mode==="visible")assert.ok(after.full,JSON.stringify(after));
+  if(mode==="clipped")assert.equal(after.y,before.y);
+  assert.deepEqual(reads.slice(count),["session","snapshot","briefing"]);
+  assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,340],[568,300],[1180,340]])test("Inbox identity · long same-role labels readable at "+width+"x"+height,async t=>{
+  const {p,open,handlers,posts}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  handlers.inbox=()=>({unread:0,latest:[]});
+  const members=handlers.snapshot().members,first=members.find(m=>m.id==="dev-1"),ids=["education-curriculum-research-001","education-curriculum-research-002"];
+  const duplicate={...first,name:"Cristina Alexandra Fernández de la Vega",role:"Independent curriculum researcher for source validation",sector:"Research"};
+  for(const id of ids)members.push({...duplicate,id});
+  handlers.inbox=()=>({unread:2,latest:ids.map((sender,i)=>({thread:"dm:"+sender,id:22-i,sender,count:1,kind:"dm"}))});
+  await open("/#activity");await p.click("#open-inbox");
+  const dialog=p.locator("#chat-inbox"),rows=p.locator("#inbox-items button[data-thread]"),target=rows.nth(1);await target.waitFor();
+  await dialog.evaluate(el=>{for(const [node,size] of [...el.querySelectorAll("*")].map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]))node.style.setProperty("font-size",size*2+"px","important");});
+  assert.deepEqual(await rows.locator("strong").allTextContents(),ids.map(id=>duplicate.name+" · "+id));
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await target.evaluate(el=>{el.scrollIntoView({block:"start",behavior:"instant"});el.focus({preventScroll:true});});
+  const reader=await target.evaluate(el=>{const list=el.closest("#inbox-items"),r=list.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();
+    return {x:(r.left+r.right)/2,y:(Math.max(0,r.top,d.top)+Math.min(innerHeight,r.bottom,d.bottom))/2,scroll:list.scrollTop,max:list.scrollHeight-list.clientHeight};});
+  if(reader.scroll<reader.max){
+    await p.mouse.move(reader.x,reader.y);await p.mouse.wheel(0,reader.max-reader.scroll);
+    await p.waitForFunction(y=>document.querySelector("#inbox-items").scrollTop>y,reader.scroll);
+    await p.waitForTimeout(180);
+  }
+  const suffix=await target.evaluate(el=>{
+    const text=el.querySelector("strong").firstChild,range=document.createRange();range.setStart(text,text.length-3);range.setEnd(text,text.length);
+    const r=range.getBoundingClientRect(),list=el.closest("#inbox-items").getBoundingClientRect(),dialog=el.closest("dialog").getBoundingClientRect();
+    return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,clipTop:Math.max(0,list.top,dialog.top),clipBottom:Math.min(innerHeight,list.bottom,dialog.bottom),hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))};
+  });
+  assert.ok(suffix.focus&&suffix.hit&&suffix.top>=suffix.clipTop&&suffix.bottom<=suffix.clipBottom,JSON.stringify(suffix));
+  await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
+  assert.match(await p.innerText("#messages"),new RegExp("Private note for "+ids[1]));assert.deepEqual(posts,[]);
+});

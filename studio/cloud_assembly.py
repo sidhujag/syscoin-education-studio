@@ -88,9 +88,9 @@ def status(service):
         return _status(service,db,int(time.time()))
 
 
-def change(service,data,*,authorize):
+def change(service,data,*,authorize,authorize_commit=None):
     """Only the signed founder/team access, invitations and scoped resources."""
-    with controls(service.pool):
+    with controls(service.pool) as pg:
         with store.database(service.swarm.db_path,write=True) as db:
             now=int(time.time())
             if authorize() is not True:
@@ -101,7 +101,12 @@ def change(service,data,*,authorize):
             # All work below is local transactional state; SMTP runs later.
             if authorize() is not True:
                 raise PermissionError()
-            return result
+        # On the hosted store, serialization and block persistence have
+        # finished but controls still owns the outer PostgreSQL transaction.
+        # Serialize the exact owner session with that durable commit.
+        if authorize_commit is not None and authorize_commit(pg) is not True:
+            raise PermissionError()
+        return result
 
 
 def _change(service, db, now, data):

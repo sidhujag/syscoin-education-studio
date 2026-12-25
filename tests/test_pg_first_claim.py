@@ -1,10 +1,11 @@
 """First creation and signed founder claims on isolated loopback PostgreSQL schemas."""
 from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Barrier
+from threading import Barrier, Event
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -68,6 +69,89 @@ class FirstClaim(TestCase):
         self.portal, self.worker = self.client(), self.client()
         self.login()
         return self.api()
+
+    def _pending_invitation(self):
+        team = self.open_service()
+        return dict(action="invite", batch=team["batch"], founder=True,
+                    founder_revision=team["founder_revision"])
+
+    def test_assembly_final_confirmation_checks_freshness_after_persistence(self):
+        data = self._pending_invitation()
+        session = self.portal.cookies.get(cloud.SESSION)
+        principal = self.service.identity.validate(session, fresh=True)
+        revision = self.workspace.revision()
+        persist = pg_workspace._persist
+        # Simulate time passing during local persistence, without sleeping
+        # or making an identity/network call.
+        with patch.object(self.service.identity, "_clock", return_value=principal.fresh_until-1) as clock:
+            def elapsed(*args, **kwargs):
+                result = persist(*args, **kwargs)
+                clock.return_value = principal.fresh_until
+                return result
+            with patch.object(pg_workspace, "_persist", side_effect=elapsed):
+                self.api(data, status=428)
+        self.assertEqual(self.workspace.revision(), revision)
+        self.assertEqual(self.api()["founder_manual_expires"], 0)
+        self.assertEqual(pg_workspace.Workspace(self.cold_pool(), None).revision(), revision)
+        self.login()
+        self.assertIn("invitation", self.api(data))
+
+    def test_assembly_serializes_confirmation_with_session_end(self):
+        data = self._pending_invitation()
+        session = self.portal.cookies.get(cloud.SESSION)
+        identity = self.service.identity
+        other = cloud_identity.Identity(CLIENT, OWNER, (VIEWER,), pool=self.cold_pool())
+        revision = self.workspace.revision()
+        checked = identity.confirm_owner_commit
+        attempted = Event()
+        other_db = other._db
+
+        @contextmanager
+        def observe_end(*, write=False):
+            if write:
+                attempted.set()
+            with other_db(write=write) as db:
+                yield db
+
+        with ThreadPoolExecutor(max_workers=1) as workers, patch.object(other, "_db", observe_end):
+            pending = []
+            def confirm(token, expected, pg):
+                self.assertTrue(checked(token, expected, pg))
+                pending.append(workers.submit(other.logout, session))
+                self.assertTrue(attempted.wait(5))
+                self.assertFalse(pending[0].done())
+                # The same transaction owns the auth lock as well as the
+                # workspace row; a separate checkout cannot acquire it now.
+                with self.cold_pool().connection() as observer:
+                    self.assertFalse(observer.execute("""SELECT pg_try_advisory_xact_lock(
+                        hashtext(current_schema()::text), hashtext('studio_auth'))""").fetchone()[0])
+                return True
+            with patch.object(identity, "confirm_owner_commit", side_effect=confirm):
+                self.assertIn("invitation", self.api(data))
+            pending[0].result(5)
+        self.assertIsNone(identity.validate(session))
+        self.assertGreater(self.workspace.revision(), revision)
+        self.login()
+        self.assertGreater(self.api()["founder_manual_expires"], 0)
+
+    def test_assembly_does_not_commit_after_exact_session_ended(self):
+        data = self._pending_invitation()
+        session = self.portal.cookies.get(cloud.SESSION)
+        other = cloud_identity.Identity(CLIENT, OWNER, (VIEWER,), pool=self.cold_pool())
+        revision = self.workspace.revision()
+        persist = pg_workspace._persist
+        def finish_session(*args, **kwargs):
+            result = persist(*args, **kwargs)
+            other.logout(session)
+            return result
+        with patch.object(pg_workspace, "_persist", side_effect=finish_session):
+            self.api(data, status=428)
+        self.assertIsNone(self.service.identity.validate(session))
+        self.assertEqual(self.workspace.revision(), revision)
+        self.assertEqual(pg_workspace.Workspace(self.cold_pool(), None).revision(), revision)
+        self.login()
+        self.assertEqual(self.api()["founder_manual_expires"], 0)
+        self.assertIn("invitation", self.api(data))
 
     def test_concurrent_unset_first_start_creates_one_unclaimed_coordinator(self):
         pools = [self.cold_pool() for _ in range(4)]

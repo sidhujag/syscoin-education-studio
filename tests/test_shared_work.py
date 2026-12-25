@@ -280,6 +280,68 @@ class SharedWork(TestCase):
         self.assertNotEqual(self.board.sync()["grant"],grant)
         self.no_hosted()
 
+    def _check_goal_character_count(self, postgres):
+        with peer_workspace(GOAL, postgres=postgres) as team:
+            intro = "Review the exhibit captions for all readers, including the Japanese names 𠮷 and 𠮷野 and the reference symbols 🧭🔍. "
+            tail = "Keep the final annotated caption distinct."
+            goal = intro * 8 + "A" * (1200 - len(intro * 8 + tail)) + tail
+            self.assertEqual(len(goal), 1200)
+            self.assertGreater(len(goal.encode("utf-16-le")) // 2, 1200)
+            saved = team.share(True, "  " + goal + "  ")["access"]
+            self.assertEqual(saved["goal"], goal)
+            self.assertEqual(assembly.status(team.service)["access"], saved)
+            for invalid in (goal + "Z", "A" * 1201):
+                with self.assertRaises(store.TextLengthError):
+                    team.share(True, invalid)
+                self.assertEqual(assembly.status(team.service)["access"], saved)
+            still_saved = team.share(False, goal)["access"]
+            self.assertFalse(still_saved["enabled"])
+            self.assertEqual(still_saved["goal"], goal)
+            with team.db() as db:
+                self.assertEqual(store.settings(db)["goal"], goal)
+                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            ascii_goal = "A" * 1200
+            self.assertEqual(team.share(True, ascii_goal)["access"]["goal"], ascii_goal)
+
+    def test_owner_goal_character_count_local(self):
+        self._check_goal_character_count(False)
+
+    def test_owner_goal_character_count_postgres(self):
+        self._check_goal_character_count(True)
+
+    def _check_goal_whitespace_contract(self, postgres):
+        from studio.text_rules import CONTROLS
+        # The Python strip set has four more C0 separators than Unicode
+        # White_Space; the server rejects those before normalization.
+        padding = "\t\n\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+        allowed = {chr(c) for c in range(0x110000) if chr(c).isspace() and not CONTROLS.search(chr(c))}
+        self.assertEqual(set(padding), allowed)
+        with peer_workspace(GOAL, postgres=postgres) as team:
+            goal = "𠮷" + "A" * 1198 + "Z"
+            saved = team.share(True, padding + goal + padding)["access"]
+            self.assertEqual(saved["goal"].encode("utf-8"), goal.encode("utf-8"))
+            feff = "\ufeff" + "A" * 1198 + "\ufeff"
+            saved = team.share(True, feff)["access"]
+            self.assertEqual(saved["goal"].encode("utf-8"), feff.encode("utf-8"))
+            invalid = ["\u0085", "\ufeff" + goal, "\ud800" + goal]
+            invalid.extend(chr(c) + goal for c in range(0x80) if CONTROLS.search(chr(c)))
+            for raw in invalid:
+                with self.assertRaises(ValueError):
+                    team.share(True, raw)
+                self.assertEqual(assembly.status(team.service)["access"], saved)
+            paused = team.share(False, feff)["access"]
+            self.assertFalse(paused["enabled"])
+            self.assertEqual(paused["goal"], feff)
+            with team.db() as db:
+                self.assertEqual(store.settings(db)["goal"].encode("utf-8"), feff.encode("utf-8"))
+                self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    def test_owner_goal_whitespace_contract_local(self):
+        self._check_goal_whitespace_contract(False)
+
+    def test_owner_goal_whitespace_contract_postgres(self):
+        self._check_goal_whitespace_contract(True)
+
     def test_owner_switches_goals_without_reusing_peer_permissions(self):
         self.placed()
         grant=self.board.sync()["grant"]

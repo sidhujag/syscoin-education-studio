@@ -307,6 +307,123 @@ class Mailbox(TestCase):
         self.assertNotIn(KEY,str(self.agent.mailbox.status()))
         self.assertNotIn(KEY,str(self.agent.mailbox.receipt("first")))
 
+    def test_recent_mail_history_seeks_current_generation_and_installs_on_write(self):
+        from studio import agent_observation_turn as attention, agent_recall, agent_store
+        self.configure()
+        self.assertEqual(self.send()["state"],"accepted")
+        name="personal_mail_observations_recent"
+        def installed(db):
+            return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(name,)).fetchone())
+        base=self.f.now-1000
+        def read():
+            with self.agent.store() as db:
+                db.execute("PRAGMA query_only=ON")
+                ticks=[]
+                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
+                try:
+                    rows=attention.observations(db,self.agent,["personal_mail"],limit=12)
+                finally:
+                    db.set_progress_handler(None,0)
+                pins={r["id"]:agent_recall.record_pin(db,r["id"],self.agent) for r in rows}
+                pending=[r["id"] for r in local._observations(db,self.agent,pending=True,all_rows=True,chronological=True)]
+                retained=[r["id"] for r in local._observations(db,self.agent,retained=True,all_rows=True,recent=12)]
+                return rows,pins,pending,retained,len(ticks)
+        with self.agent.store(write=True) as db:
+            self.assertTrue(installed(db))
+            db.execute("DROP INDEX "+name)  # Existing indexless encrypted store.
+            policy=local._policy(db)
+            mailbox,generation=local._mailbox(policy),policy["permission"]
+            def row(i,mailbox=mailbox,generation=generation,*,withdrawn=False):
+                body=dict(at=base+i%121,redacted=False,sender=CONTACT,title="Café प्रश्न",
+                          text=f"Received fixture {i} 東京",direction="incoming")
+                if i%3:
+                    body["observed"]=base+i//4
+                return mailbox,f"fixture-{i}",generation,None if withdrawn else agent_store.encode(body),agent_store.digest(body),i%2
+            db.executemany("""INSERT INTO personal_mail_observations
+                (mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,?)""",
+                (row(i) for i in range(20)))
+        small=read()
+        with self.agent.store(write=True) as db:
+            db.executemany("""INSERT INTO personal_mail_observations
+                (mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,?)""",
+                (row(i,withdrawn=i%43==0) for i in range(20,12020)))
+            db.executemany("""INSERT INTO personal_mail_observations
+                (mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,?)""",
+                (row(12100+i,mailbox=mailbox if i%2 else "another-mailbox",
+                     generation="retired-generation") for i in range(100)))
+        wire=len(self.requests)
+        old=read()
+        self.assertEqual(len(self.requests),wire)
+        self.assertEqual(len(old[0]),12)
+        self.assertTrue(all(old[1].values()))
+        self.assertGreater(old[-1],1000)
+        with self.agent.store() as db:
+            self.assertFalse(installed(db))  # Read never installs or changes state.
+        # Real current poll writes the index too. A failed capture rolls both
+        # the schema change and source transaction back, with the same cursor.
+        self.f.now+=1
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+            labels=["received"],to=[INBOX],subject="Newest café",text="Current signed source.",
+            authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        with patch.object(local.Tools,"_suppress",side_effect=RuntimeError("local capture interrupted")):
+            with self.assertRaisesRegex(RuntimeError,"local capture interrupted"):
+                self.agent.mailbox.poll()
+        with self.agent.store() as db:
+            self.assertFalse(installed(db))
+        self.assertEqual(read()[:-1],old[:-1])
+        self.f.now+=121
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        new=read()
+        with self.agent.store() as db:
+            self.assertTrue(installed(db))
+            self.assertEqual(new[0][0]["body"]["text"],"Current signed source.")
+            self.assertEqual(new[0][1:],old[0][:-1])
+            self.assertEqual({key:value for key,value in new[1].items() if key in old[1]},
+                             {key:old[1][key] for key in new[1] if key in old[1]})
+        self.assertEqual(new[2][:-1],old[2])
+        self.assertEqual(new[2][-1],new[0][0]["source_id"])
+        self.assertEqual(new[3],old[3])
+        self.assertLess(new[-1],max(40,small[-1]*3))
+        self.assertLess(new[-1]*20,old[-1])
+        self.assertEqual(len(self.sent),1)
+        # Index and receipt selection cannot make the former permission
+        # visible after an authorized replacement.
+        self.configure(replace=True)
+        self.assertEqual(read()[0],[])
+        self.assertEqual(read()[1],{})
+
+    def test_installed_mail_recency_index_needs_no_repeated_writer_ddl(self):
+        from contextlib import contextmanager
+        self.configure()
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now+1,
+            labels=["received"],to=[INBOX],subject="Current source",text="Checked fixture.",
+            authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
+        with self.agent.store() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE type='index' "
+                                       "AND name='personal_mail_observations_recent'").fetchone())
+        original=self.agent.store
+        statements=[]
+        @contextmanager
+        def traced(*args,**kwargs):
+            with original(*args,**kwargs) as db:
+                db.set_trace_callback(statements.append)
+                try:
+                    yield db
+                finally:
+                    db.set_trace_callback(None)
+        with patch.object(self.agent,"store",traced):
+            self.f.now+=1
+            self.assertEqual(self.agent.mailbox.poll(),"observed")
+            self.f.now+=121
+            self.assertEqual(self.agent.mailbox.poll(),"idle")
+            self.configure(replace=True)
+        self.assertFalse([sql for sql in statements if sql.lstrip().upper().startswith("CREATE INDEX")
+                          and "personal_mail_observations_recent" in sql])
+        with self.agent.store() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE type='index' "
+                                       "AND name='personal_mail_observations_recent'").fetchone())
+            self.assertEqual(local._observations(db,self.agent,all_rows=True).fetchall(),[])
+
     def test_accepted_own_mail_is_retained_not_a_new_reply_or_wake(self):
         from studio import agent_recall
         self.configure()
@@ -1674,6 +1791,8 @@ class PostgresSent(TestCase):
     test_idle_committed_reply_reports_positive_receipt_once=Mailbox.test_idle_committed_reply_reports_positive_receipt_once
     test_idle_committed_reply_unknown_receipt_does_not_retry=Mailbox.test_idle_committed_reply_unknown_receipt_does_not_retry
     test_cold_reply_dispatch_seeks_active_states_after_real_approval=Mailbox.test_cold_reply_dispatch_seeks_active_states_after_real_approval
+    test_recent_mail_history_seeks_current_generation_and_installs_on_write=Mailbox.test_recent_mail_history_seeks_current_generation_and_installs_on_write
+    test_installed_mail_recency_index_needs_no_repeated_writer_ddl=Mailbox.test_installed_mail_recency_index_needs_no_repeated_writer_ddl
     test_accepted_own_mail_is_retained_not_a_new_reply_or_wake=Mailbox.test_accepted_own_mail_is_retained_not_a_new_reply_or_wake
     test_exact_recovery_captures_accepted_own_mail_once=Mailbox.test_exact_recovery_captures_accepted_own_mail_once
     test_accepted_worker_reply_retains_own_mail_before_draft_compaction=Mailbox.test_accepted_worker_reply_retains_own_mail_before_draft_compaction

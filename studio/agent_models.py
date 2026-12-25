@@ -7,6 +7,7 @@ import json
 import math
 import re
 from time import monotonic
+from unicodedata import category
 
 from . import model, text_rules
 
@@ -14,16 +15,34 @@ from . import model, text_rules
 LOCAL = ("local:extractive", "bm25:passages")
 EFFORTS = ("low", "medium", "high", "xhigh")
 _WORD = re.compile(r"[\w]+(?:[.-]\w+)*", re.UNICODE)
+_MARK_CANDIDATE = re.compile(r"[^\w\s\x00-\x7f]")
 
 
 def _words(line):
-    return _WORD.findall(text_rules.canonical_casefold(line))
+    line = text_rules.canonical_casefold(line)
+    if line.isascii():
+        return _WORD.findall(line)
+    # Python's \w excludes combining marks, even when NFC cannot compose
+    # them. Keep attached marks in their words without altering punctuation
+    # or the exact source spans selected by the existing word pattern.
+    masked = None
+    for hit in _MARK_CANDIDATE.finditer(line):
+        i = hit.start()
+        if i and category(hit[0]).startswith("M"):
+            previous = masked[i-1] if masked is not None else line[i-1]
+            if previous.isalnum() or previous == "_":
+                if masked is None:
+                    masked = list(line)
+                masked[i] = "_"
+    if masked is not None:
+        return [line[m.start():m.end()] for m in _WORD.finditer("".join(masked))]
+    return _WORD.findall(line)
 
 
 def _rank(route, prompt, effort):
     """A query on line one, material to rank on subsequent lines. Keep evidence verbatim."""
-    query, _, material = prompt.strip().partition("\n")
-    material = material.strip() or query
+    query, *rest = prompt.strip().splitlines(keepends=True)
+    material = "".join(rest).strip() or query
     # A tool's serialized list is one observation. Ranking sentences inside
     # its strings can produce incomplete JSON even when the tool succeeded.
     if material.startswith("[") and material.endswith("]") and "\n" not in material:
@@ -35,8 +54,11 @@ def _rank(route, prompt, effort):
             if isinstance(items, list) and all(isinstance(item, str) for item in items):
                 return material, (len(_words(prompt)), len(_words(material)))
     paragraphs = route == "bm25:passages"
-    lines = [s.strip() for s in re.split(r"\n+" if paragraphs else r"\n+|(?<=[.!?])\s+(?=[A-Z])", material)
-             if s.strip()]
+    # Match source_ref's logical lines without rewriting any selected text.
+    lines = material.splitlines()
+    if not paragraphs:
+        lines = [s for line in lines for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", line)]
+    lines = [s.strip() for s in lines if s.strip()]
     vectors = [Counter(_words(s)) for s in lines]
     df = Counter(word for vector in vectors for word in vector)
     n = len(vectors)
@@ -44,9 +66,10 @@ def _rank(route, prompt, effort):
     question = Counter(_words(query))
     if paragraphs:
         # Okapi BM25, k1=1.2, b=0.75. Longer passages get a smaller term-frequency bonus.
+        idf = {w: math.log1p((n - df[w] + 0.5)/(df[w] + 0.5)) for w in question if w in df}
         def score(v):
             length = 1.2 * (0.25 + 0.75 * v.total() / mean)
-            return sum(math.log1p((n - df[w] + 0.5)/(df[w] + 0.5)) * 2.2*v[w]/(v[w]+length)
+            return sum(idf[w] * 2.2*v[w]/(v[w]+length)
                        for w in v.keys() & question.keys())
     else:
         weights = {w: (1 + math.log((n+1)/(count+1)))**2 for w, count in df.items()}

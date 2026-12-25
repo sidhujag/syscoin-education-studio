@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {mentionDraft} from "./chat.js";
-import {avatarHue,avatarInitials,node,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {avatarHue,avatarInitials,node,channelDisambiguators,authoredDisplayName,rememberPosition,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -143,6 +143,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   let overview,main,detail,readNumber=0,epoch=0,menu=false,stack=[],directoryVersion;
   const owner={id:"owner",name:"Owner"};
   const channel=id=>overview?.channels.find(g=>g.id===id);
+  const channelKey=id=>channelDisambiguators(overview?.channels||[]).get(id);
+  const channelName=(g,labels=channelDisambiguators(overview?.channels||[]))=>{
+    const identity=labels.get(g.id);
+    return identity?[authoredDisplayName(g.title),identity].filter(Boolean).join(" · "):g.title;
+  };
   const member=id=>overview?.members.find(m=>m.id===id);
   const portraits=portraitPicker({api,refresh,members:()=>overview.members,person:id=>
     session()&&overview?.id===id?{id,name:overview.name,human:true,portrait:overview.portrait}:null});
@@ -366,10 +371,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function directory(){
     const q=normalize(input.value.trim()),match=(...texts)=>normalize(texts.join(" ")).includes(q);
     const channels=overview.channels.filter(g=>match(g.title)),members=overview.members.filter(p=>match(p.name,p.role));
+    const channelLabels=channelDisambiguators(overview.channels);
     const tasks=q?(overview.tasks||[]).filter(t=>match(t.title,t.state,taskState(t.state))):[];
     // Unmatched records cannot change a filtered list. Include the names of
     // workers on matching tasks even when those members are themselves hidden.
-    const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,g.title]),members,
+    const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,channelName(g,channelLabels)]),members,
       q?tasks.map(t=>[t,t.workers.map(id=>member(id)?.name)]):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
     if(current===directoryVersion)return;
     directoryVersion=current;
@@ -388,7 +394,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     section("Channels",channels.map(g=>{
       const b=button("ph-nav","",e=>choose(g.id===main.id?main:chat(g.id),e));
       b.dataset.anchor="channel:"+g.id;
-      b.prepend(node("span","ph-hash","#"),node("span","",g.title));
+      const name=node("span","",g.title),identity=channelLabels.get(g.id);
+      if(identity){
+        const authored=authoredDisplayName(g.title),marker=node("bdi","",identity);
+        marker.dir="ltr";
+        name.replaceChildren(...(authored?[node("bdi","",authored)," · "]:[]),marker);
+      }
+      b.prepend(node("span","ph-hash","#"),name);
       if(main.id===g.id)b.setAttribute("aria-current","page");
       return b;
     }));
@@ -557,12 +569,33 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
 
   function chat(id,thread=0){
-    const el=node("section","ph-panel"),feed=node("div","ph-feed"),note=status();
+    const el=node("section","ph-panel ph-chat"),feed=node("div","ph-feed"),note=status();
     const entry={el,id,thread,type:"chat",update,sync,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     let snapshot,appRevision,headerVersion,serial=0,items=[],before,loading,people={},drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
-    const title=(sub="")=>heading(thread?"Thread":"# "+channel(id).title,thread?"# "+channel(id).title:sub,!!thread);
+    const subtitle=(sub="")=>thread?"# "+channel(id).title:[channelKey(id),sub].filter(Boolean).join(" · ");
+    function identifyHeading(header){
+      const title=header.querySelector("h2"),identity=channelKey(id);
+      if(identity)title.ariaLabel=title.textContent+" · "+identity;
+      else title.removeAttribute("aria-label");
+      if(thread){
+        // The secondary channel title in a thread is also a chat heading.
+        // Isolate the exact ID from its long authored title, without making
+        // either one a new control or a reason for another read.
+        const caption=header.querySelector("small"),name=identity?authoredDisplayName(channel(id).title):channel(id).title;
+        let context=caption.querySelector(".ph-thread-title"),marker=caption.querySelector(".ph-thread-key");
+        if(!context){
+          caption.classList.add("ph-thread-context");
+          context=node("span","ph-thread-title");context.dir="auto";marker=node("span","ph-thread-key");marker.dir="ltr";caption.replaceChildren(context,marker);
+        }
+        if(context.textContent!=="# "+name)context.textContent="# "+name;
+        if(marker.textContent!==(identity||""))marker.textContent=identity||"";
+        marker.hidden=!identity;
+      }
+      return header;
+    }
+    const title=(sub="")=>identifyHeading(heading(thread?"Thread":"# "+channel(id).title,subtitle(sub),!!thread));
     el.append(title(),note,feed,write.el);
     write.el.hidden=true;
     function appTarget(){
@@ -685,6 +718,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if((loading&&loading.revision!==current.revision)||
          (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset();
       if(!el.getClientRects().length)return;
+      if(entry.room?.title===current.title){
+        const sub=el.querySelector(".ph-heading small");
+        const label=subtitle(count(1+entry.room.members.length+entry.room.people.length,"member")+" · Studio channel");
+        if(!thread&&sub&&sub.textContent!==label)sub.textContent=label;
+        identifyHeading(el.firstChild);
+      }
       const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
         current.portrait_revision,overview.portrait,overview.owner_portrait,overview.members.map(m=>[m.id,m.name,m.portrait])]);
       if(stamp!==snapshot)return read(0,stamp);
@@ -751,7 +790,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     choices.hidden=true;draft.rows=1;
     el.append(choices,note,box,node("small","ph-visibility","Visible to channel members"));
     box.append(mention,draft,counter,send);
-    let option=0,key;
+    let option=0,key,implicit;
     const agents=()=>panel.room.members.map(member).filter(Boolean);
     const mentions=mentionDraft(draft,()=>agents().map(a=>a.id),id=>member(id)?.name||"");
     function resize(){
@@ -768,7 +807,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       sync();
     }
-    function dismiss(){choices.hidden=true;choices.replaceChildren();option=0;}
+    function dismiss(){choices.hidden=true;choices.replaceChildren();option=0;implicit=null;}
     function reset(){
       dismiss();draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
     }
@@ -778,11 +817,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const match=draft.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{N}\p{M}'’._-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
       return {end,typed:match?.[1],query:normalize(match?.[1]||"")};
     }
+    // Typed suggestions own their original collapsed caret and token. The
+    // explicit mention button deliberately follows the current caret.
+    const ownsCaret=(origin,current=target())=>!origin||current&&origin.end===current.end&&origin.typed===current.typed;
+    const recheck=()=>{if(implicit&&!ownsCaret(implicit))dismiss();};
     const matches=(name,query)=>name.startsWith(query)||name.split(" ").some(s=>s.startsWith(query));
     function offer(explicit=false){
       dismiss();
       const offered=target();
       if(!offered||(!explicit&&offered.typed===undefined))return;
+      const origin=explicit?null:offered;
       for(const agent of agents()){
         const name=normalize(agent.name);
         if(!matches(name,offered.query))continue;
@@ -790,7 +834,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const pick=button("ph-pick","@"+agent.name+(duplicate?" · "+agent.id:""),()=>{
           // The caret can move without an input event while the picker is open.
           const current=target();
-          if(!current||!matches(name,current.query)||!agents().some(a=>a.id===agent.id&&a.name===agent.name))return dismiss();
+          if(!current||!ownsCaret(origin,current)||!matches(name,current.query)||!agents().some(a=>a.id===agent.id&&a.name===agent.name))return dismiss();
           const {end,typed}=current,rest=draft.value.slice(end);
           const start=typed===undefined?end:end-typed.length-1;
           const prefix=start===end&&end&&!/\s/.test(draft.value[end-1])?" ":"";
@@ -806,13 +850,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         choices.append(pick);
       }
       choices.hidden=!choices.childElementCount;
-      if(!choices.hidden)choices.firstChild.classList.add("ph-selected");
+      if(!choices.hidden){implicit=origin;choices.firstChild.classList.add("ph-selected");}
     }
+    draft.onclick=draft.onselect=recheck;
     draft.onbeforeinput=e=>mentions.before(e);
     draft.oninput=()=>{mentions.update();save();offer();};
     draft.onblur=e=>{if(!choices.contains(e.relatedTarget))dismiss();};
     draft.onkeydown=e=>{
       if(e.isComposing)return;
+      recheck();
+      if(implicit&&["ArrowLeft","ArrowRight","Home","End"].includes(e.key))dismiss();
       if(!choices.hidden){
         if(e.key==="Escape"){dismiss();return;}
         if(["ArrowUp","ArrowDown"].includes(e.key)){

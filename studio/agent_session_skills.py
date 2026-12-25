@@ -17,17 +17,24 @@ _ID = re.compile(r"[a-zA-Z0-9_-]{1,180}")
 _HELD = "Check this session's original skill and input."
 
 
-def _inventory(db, actor):
+def _inventory(db, actor, *, ids=None):
     if (not registry.installed(db) or registry._hosted(db)
             or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='person'").fetchone()
             or not db.execute("SELECT 1 FROM person WHERE actor=? AND NOT paused", (actor,)).fetchone()):
         return
-    private = set(map(tuple, db.execute("""SELECT v.tool,v.version FROM agent_tool_versions v
-        JOIN agent_tools t ON t.id=v.tool AND t.personal=v.version
-        WHERE t.author=? AND t.shared=0 AND v.state='private'
-        AND v.origin IN ('authored','examples-v1')""", (actor,))))
-    for card in registry.discover(db,actor):
-        if (card["id"],card["version"]) in private and not card["shared"] and not card["capabilities"]:
+    registry._actor(db, actor)
+    # The session exposes only current authored private versions. Recheck
+    # the original pinned IDs without loading unrelated later artifacts.
+    source, args = "agent_tools t", (actor,)
+    if ids is not None:
+        source = "json_each(?) selected CROSS JOIN agent_tools t ON t.id=selected.value"
+        args = (encode(list(dict.fromkeys(ids))), actor)
+    rows = db.execute(f"""SELECT t.*,v.* FROM {source} CROSS JOIN agent_tool_versions v
+        WHERE t.id=v.tool AND t.personal=v.version AND t.author=? AND t.shared=0
+        AND v.state='private' AND v.origin IN ('authored','examples-v1')
+        ORDER BY v.created DESC,v.version DESC,t.id""", args)
+    for card in registry._discover_rows(db, actor, rows, set(), False, None):
+        if not card["shared"] and not card["capabilities"]:
             yield card
 
 
@@ -72,7 +79,7 @@ def current(db, actor, skills, *, public=False):
     if public is not False or type(skills) is not list or len(skills)>_CATALOG:
         return False
     try:
-        live = {card["id"]:card for card in _inventory(db,actor)}
+        live = {card["id"]:card for card in _inventory(db,actor,ids=[item["id"] for item in skills])}
         for item in skills:
             card = live.pop(item["id"])
             if encode(_entry(card,set(item["topics"]))) != encode(item):

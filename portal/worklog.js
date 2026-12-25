@@ -30,6 +30,32 @@ function browser({root,api,name,openChat,current,changed,contact}){
   const display=(names,key)=>names?.[key]||name(key)||key;
   const embedded=root.id==="directory-work";
   const scroller=embedded?document.scrollingElement:root;
+  const searchBar=node("form","task-search"),taskQuery=node("input");
+  taskQuery.type="search";taskQuery.placeholder=taskQuery.ariaLabel="Search tasks by title or ID";
+  taskQuery.maxLength=100;taskQuery.autocomplete="off";
+  const searchSubmit=node("button","task-action","Search");searchSubmit.type="submit";
+  searchBar.append(taskQuery,searchSubmit);
+  searchBar.onsubmit=e=>{
+    e.preventDefault();
+    if(!page||page.item||page.message||linking||!current())return;
+    const search=taskQuery.value.trim();
+    if(!busy||search!==(page.search||"")||page.path.length)load(home(page.filter,search));
+  };
+  taskQuery.onkeydown=e=>{
+    if(e.key==="ArrowDown"&&!busy&&taskQuery.value.trim()===(page?.search||"")){
+      const first=root.querySelector(".task-card");
+      if(first){e.preventDefault();first.focus();}
+    }
+  };
+  // Keep the one list search field mounted through page reads. An older
+  // read or passive refresh must not replace a newer draft or its caret.
+  function render(...children){
+    if(page&&!page.item&&!page.message){
+      if(searchBar.parentElement!==root)root.prepend(searchBar);
+      for(const child of [...root.children])if(child!==searchBar)child.remove();
+      root.append(...children);
+    }else root.replaceChildren(...children);
+  }
   const outputKeys=new WeakMap();
   const offset=el=>el.getBoundingClientRect().top-(embedded?0:root.getBoundingClientRect().top);
   // Remember a position and an identifier, not the old list or its contents.
@@ -152,9 +178,9 @@ function browser({root,api,name,openChat,current,changed,contact}){
   function reset(){
     request?.abort();request=page=null;
     signature="";busy=linking=false;lastRead=0;selection=null;member="";
-    root.replaceChildren();root.removeAttribute("aria-busy");
+    taskQuery.value="";root.replaceChildren();root.removeAttribute("aria-busy");
   }
-  const home=(who=member)=>({filter:who,path:[]});
+  const home=(who=member,search="")=>({filter:who,path:[],...(search?{search}:{})});
   function controls(parent,previous,next,caption="Older",scope="path"){
     if(!previous&&!next)return;
     const bar=node("div","task-nav");
@@ -188,14 +214,14 @@ function browser({root,api,name,openChat,current,changed,contact}){
     box.append(row);
   }
   function list(box,data){
-    if(page.filter!==data.member)throw Error();
+    if(page.filter!==data.member||(page.search||"")!==(data.search||""))throw Error();
     heading(box,selection?"Choose a task":page.filter?display(data.names,page.filter):"All tasks");
     const filter=page.filter;
     if(member||selection){
       const bar=node("div","task-filter");
       if(member){
         for(const who of [member,""]){
-          const b=action(who?"This member":"Everyone",()=>load(home(who)),"filter:"+who);
+          const b=action(who?"This member":"Everyone",()=>load(home(who,page.search)),"filter:"+who);
           b.setAttribute("aria-pressed",String(who===filter));bar.append(b);
         }
       }
@@ -203,8 +229,8 @@ function browser({root,api,name,openChat,current,changed,contact}){
       box.append(bar);
     }
     if(selection)box.append(node("p","task-caption","Link message #"+selection.id+". Links keep existing chat access."));
-    if(!data.items.length)box.append(node("p","task-empty",filter&&!page.path.length&&!data.before?
-      "No assignments or submissions recorded yet.":"No tasks on this page."));
+    if(!data.items.length)box.append(node("p","task-empty",page.search?"No matching tasks. Try a shorter title or exact ID.":
+      filter&&!page.path.length&&!data.before?"No assignments or submissions recorded yet.":"No tasks on this page."));
     const grid=node("div","task-cards");
     for(const card of data.items){
       const item=button(null,()=>selection?link(card,selection,true,anchor(item),item):
@@ -395,14 +421,16 @@ function browser({root,api,name,openChat,current,changed,contact}){
     let origin=document.activeElement;
     // A direct task can replace its opener (for example, a profile review).
     // Move focus only if the user hasn't moved on during the request.
-    const focusPage=!!next.back||(!page&&!!next.item)||origin?.matches("button:focus-visible");
+    const focusPage=!!next.back||(!page&&!!next.item)||(!searchBar.contains(origin)&&origin?.matches("button:focus-visible"));
     const previous=page;
+    if(!next.item&&!next.message&&(!previous||previous.item||previous.message||previous.search!==next.search))
+      taskQuery.value=next.search||"";
     // Opening Work also loads its embedded task index. A first list read
     // is not a request to move the workspace viewport or keyboard focus.
     const firstIndex=embedded&&!previous&&!next.item&&!next.message&&!next.back;
     page=next;busy=true;
     if(!quiet){
-      root.replaceChildren(showProgress(node("p","task-caption"),"Loading…","Still loading…"));
+      render(showProgress(node("p","task-caption"),"Loading…","Still loading…"));
       signature="";
     }
     root.setAttribute("aria-busy","true");
@@ -417,7 +445,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
       const m=page.message;
       const data=await api(m?"conversation":"worklog",null,m?query({member:m.thread,before:m.id+1}):
         page.item?query({item:page.item,before:page.events?.at(-1),linked_before:page.links?.at(-1),
-          outputs_before:page.outputs?.at(-1)}):query({member:page.filter,before:page.path.at(-1)}),false,cycle.signal);
+          outputs_before:page.outputs?.at(-1)}):query({member:page.filter,before:page.path.at(-1),search:page.search}),false,cycle.signal);
       if(!valid())return;
       const {now:observed,...projection}=data,mark=JSON.stringify(projection);
       lastRead=Date.now();
@@ -438,23 +466,25 @@ function browser({root,api,name,openChat,current,changed,contact}){
       // Recover Retry, Tasks or Back without revealing deliberately offscreen
       // focus from the failed view. Explicit navigation keeps its usual reveal.
       const reveal=!active||!signature.startsWith("error:")||inView(focus);
-      root.replaceChildren(...(warning?[node("p","task-warning",warning)]:[]),box);
-      if(quiet&&!active){
-        root.scrollTop=top;
-      }else if(!firstIndex&&(quiet||focus===origin||focus===document.body))position(box,active||at,focusPage,reveal);
+      render(...(warning?[node("p","task-warning",warning)]:[]),box);
+      if(!searchBar.contains(document.activeElement)){
+        if(quiet&&!active)root.scrollTop=top;
+        else if(!firstIndex&&(quiet||focus===origin||focus===document.body))position(box,active||at,focusPage,reveal);
+      }
       signature=mark;
     }catch(e){
       if(valid()){
         const message=e.status?e.message:"Couldn’t refresh this view.",mark="error:"+message;
         if(quiet&&previous===page&&signature===mark)return;
         signature=mark;
-        const focus=document.activeElement,owned=quiet&&root.contains(focus),reveal=owned&&inView(focus);
+        const focus=document.activeElement,owned=quiet&&root.contains(focus)&&!searchBar.contains(focus),reveal=owned&&inView(focus);
         const retry=action("Retry",()=>load(next,false,at),"retry");
         const back=next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
         const actions=node("div","buttons task-error-actions");actions.append(retry,back);
-        root.replaceChildren(...(warning?[node("p","task-warning",warning)]:[]),node("p","task-caption",message),actions);
+        render(...(warning?[node("p","task-warning",warning)]:[]),node("p","task-caption",message),actions);
+        if(searchBar.contains(document.activeElement))return;
         if(owned)focusControl(focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);
-        else if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,focusPage);
+        else if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(actions,null,focusPage);
       }
     }finally{
       if(valid()){busy=false;root.removeAttribute("aria-busy");}

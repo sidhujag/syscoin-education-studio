@@ -16,6 +16,7 @@ _RANK = re.compile(r"\b(?:(?:team )?(?:lead(?:er)?|manager)|director|coordinator
 
 def _method_use(scope, author, adopters):
     """Group current use without sending operator identities to the reviewer."""
+    from .org_peer_access import UNQUALIFIED_OPERATORS
     origin = scope.seat(author)
     if not origin or origin.reader:
         return
@@ -27,7 +28,7 @@ def _method_use(scope, author, adopters):
             continue
         if scope.independent(author, member):
             others.add(seat.operator)
-        elif "unattributed" in (origin.operator, seat.operator):
+        elif UNQUALIFIED_OPERATORS.intersection((origin.operator, seat.operator)):
             unknown += 1
         else:
             local += 1

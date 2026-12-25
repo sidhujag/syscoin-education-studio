@@ -51,13 +51,13 @@ function evidence(item){
   const panel=node("section","kb-evidence");
   panel.append(node("h4","","Evidence"));
   if(item.published)panel.append(node("p","kb-meta","Release tests passed. The coordinator approved this revision."));
-  const tally=(name,a,b)=>{
+  const tally=(name,summary)=>{
     const row=node("div","kb-tally");
-    row.append(node("span","",name),node("strong","",a+" check"+(a===1?"":"s")+" · "+b+" reuse"+(b===1?"":"s")));
+    row.append(node("span","",name),node("strong","",summary));
     panel.append(row);
   };
-  tally("Other operators",item.checks,item.uses);
-  if(item.local_checks||item.local_uses)tally("Same or unverified operator",item.local_checks,item.local_uses);
+  tally("Other operator groups",item.checks+" checked · "+item.uses+" used");
+  if(item.local_checks||item.local_uses)tally("Same or unverified operator (members)",item.local_checks+" check"+(item.local_checks===1?"":"s")+" · "+item.local_uses+" reuse"+(item.local_uses===1?"":"s"));
   if(!item.evidence.length){
     panel.append(node("p","kb-meta","No public reports for this revision."));
   }

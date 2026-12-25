@@ -146,9 +146,10 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
               else HTTPConnection("127.0.0.1", port, timeout=timeout))
     with closing(client):
         client.set_debuglevel(0)
-        if accounts and provider == "anthropic":
-            from .agent_model_pool import connect
-            connect(client)
+        # A connection failure cannot have sent the generation request.
+        # Keep errors from request() or the response conservatively unknown.
+        from .agent_model_pool import connect
+        connect(client)
         client.request("POST", path, body=raw, headers=headers)
         with client.getresponse() as response:
             status = response.status

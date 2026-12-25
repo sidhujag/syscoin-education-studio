@@ -167,7 +167,7 @@ for(const width of [320,1180])test("Find · Team and profile reuse the same auth
   assert.ok(await panel.getByLabel("Find in Studio",{exact:true}).evaluate(el=>el===document.activeElement));
   await find();await pick("Sam Ray").click();
   await panel.getByText("Verified shared work").waitFor();
-  assert.match(await pick("Release helper").innerText(),/2 independent checks.*1 independent uses/);
+  assert.match(await pick("Release helper").innerText(),/Other operator groups: 2 checked · 1 used/);
   await pick("Release helper").click();
   await panel.getByText("Current text for tool:1").waitFor();
   await button("Back").click();await button("Published methods & tools").click();

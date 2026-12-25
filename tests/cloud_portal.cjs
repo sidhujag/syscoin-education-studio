@@ -1338,6 +1338,83 @@ for(const width of [320,1180])for(const mode of ["wheel","key"])test("Community 
   assert.ok(after.focus&&after.open&&after.top>=0&&after.bottom<=600,JSON.stringify({before,after}));
   assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const mixed of [false,true])test("Pass60 passive archived Community semantic language "+width+" mixed="+mixed,async t=>{
+  const {p,user,handlers,open,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+  const spanish={id:"reading-es",label:"Lectura pública",kind:"es-zksys",brief:"Material de lectura histórica.",start:now-1209600,initial_end:now-604800,end:now-10,members:[],evidence:[],archived:true};
+  const english={...spanish,id:"reading-en",label:"Public reading",kind:"general",brief:"Historical reading material."};
+  handlers.community=()=>({owner:false,can_invite:false,now,projects:mixed?[spanish,english]:[spanish]});
+  await p.emulateMedia({forcedColors:"active"});await pauseBeforeOpen(p,2);await open("/#activity");
+  const outer=p.locator("#community > summary");await outer.focus();await p.keyboard.press("Enter");
+  const panel=p.locator("#community-panel"),box=panel.locator('[data-project="reading-es"]'),summary=box.locator(":scope>summary");
+  await summary.waitFor();if(mixed){await summary.focus();await p.keyboard.press("Enter");}
+  const notice=box.getByText("Esta muestra o invitación cambió. Ya no se aceptan nuevos envíos.",{exact:true});await notice.waitFor();
+  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+  const tree=await box.ariaSnapshot();
+  assert.match(tree,/Lectura pública · zkSYS en español/);
+  assert.match(tree,/Esta muestra o invitación cambió\. Ya no se aceptan nuevos envíos\./);
+  const semantics=await notice.evaluate(e=>({es:e.matches(":lang(es)"),en:e.matches(":lang(en)"),
+    inherited:e.closest("[lang]")?.getAttribute("lang"),visible:e.getClientRects().length>0}));
+  const titleLang=await outer.evaluate(e=>e.matches(":lang(es)"));
+  const englishLang=mixed?await panel.locator('[data-project="reading-en"] > summary').evaluate(e=>e.matches(":lang(en)")):true;
+  assert.equal(reads.filter(x=>x==="community").length,1);assert.deepEqual(posts,[]);
+  assert.ok(semantics.visible&&semantics.es&&!semantics.en&&titleLang===!mixed&&englishLang,JSON.stringify({mixed,semantics,titleLang,englishLang,tree}));
+});
+
+for(const width of [320,1180])for(const owner of [false,true])test("Pass60 passive Community fixed warning language reset "+width+" owner="+owner,async t=>{
+  const f=await portal(t,{width,...(owner?{}:{role:"viewer"})}),{p,user,handlers,open,posts,reads}=f;user.community=true;
+  const project={id:"reading-language",label:"Lectura pública",kind:"es-zksys",brief:"Material histórico.",archived:true,start:now-1209600,initial_end:now-604800,end:now-10,members:[],evidence:[]};
+  let projects=[project];const response=()=>({owner,can_invite:false,now,projects});handlers.community=response;
+  await p.emulateMedia({forcedColors:"active"});await pauseBeforeOpen(p,2);await open("/#activity");
+  const outer=p.locator("#community > summary");await outer.focus();await p.keyboard.press("Enter");
+  const panel=p.locator("#community-panel"),box=panel.locator('[data-project="reading-language"]'),refresh=panel.locator("[data-community-refresh]");
+  await box.waitFor();if(owner){await box.locator(":scope>summary").focus();await p.keyboard.press("Enter");}
+  const original=owner?"This sample or invitation changed. New submissions are closed.":"Esta muestra o invitación cambió. Ya no se aceptan nuevos envíos.";
+  const notice=box.getByText(original,{exact:true});await notice.waitFor();
+  const initial={title:await outer.evaluate(e=>({es:e.matches(":lang(es)"),lang:e.getAttribute("lang")})),refresh:await refresh.evaluate(e=>({es:e.matches(":lang(es)"),lang:e.getAttribute("lang")})),notice:await notice.evaluate(e=>({es:e.matches(":lang(es)"),lang:e.getAttribute("lang")}))};
+  handlers.community=()=>({status:503,error:"Synthetic read unavailable"});await passiveCommunityPulse(p);
+  const status=panel.locator("[data-community-read]");await status.waitFor();
+  const message=owner?"Could not refresh projects. Try again.":"No se pudieron actualizar los proyectos. Inténtalo de nuevo.";
+  assert.equal(await status.textContent(),message);assert.match(await status.ariaSnapshot(),/status:/);
+  const warning=await status.evaluate(e=>({es:e.matches(":lang(es)"),lang:e.getAttribute("lang")}));
+  projects=[{...project,kind:"general",label:"Public reading",brief:"Historical material."}];
+  handlers.community=response;await passiveCommunityPulse(p);await status.waitFor({state:"detached"});
+  await panel.getByText("Public reading",{exact:true}).waitFor();
+  assert.equal(await outer.textContent(),"Community projects");assert.equal(await refresh.textContent(),"Refresh projects");
+  assert.equal(await outer.getAttribute("lang"),null);assert.equal(await refresh.getAttribute("lang"),null);
+  handlers.community=()=>({status:503,error:"Synthetic read unavailable"});await passiveCommunityPulse(p);await status.waitFor();
+  assert.equal(await status.textContent(),"Could not refresh projects. Try again.");assert.equal(await status.getAttribute("lang"),null);
+  assert.ok(await status.evaluate(e=>e.matches(":lang(en)")));
+  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+  assert.equal(reads.filter(x=>x==="community").length,4);assert.deepEqual(posts,[]);
+  assert.ok(Object.values(initial).every(x=>x.es===!owner&&x.lang===(owner?null:"es"))&&warning.es===!owner&&warning.lang===(owner?null:"es"),
+    JSON.stringify({owner,initial,warning}));
+});
+
+for(const width of [320,568,1180])for(const spanish of [false,true])test("Content60 passive public heading accessible language at "+width+" spanish="+spanish,async t=>{
+ const {p,panel,summary,reads,posts}=await passiveCommunityRead(t,width,true,spanish?"es-zksys":"general");
+ await p.emulateMedia({forcedColors:"active"});
+ const title=p.locator("#community > summary"),refresh=panel.locator("[data-community-refresh]");
+ const names=spanish?["Proyectos comunitarios","Actualizar proyectos"]:["Community projects","Refresh projects"];
+ const observed=[];for(const [i,control] of [title,refresh].entries()){
+   await control.evaluate(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important"));
+   await control.scrollIntoViewIfNeeded();
+   const actual=await control.evaluate(el=>{
+    const r=document.createRange();r.selectNodeContents(el);const lines=[...r.getClientRects()].filter(x=>x.width&&x.height);
+    return {text:el.textContent,lang:el.closest("[lang]")?.lang,english:el.matches(":lang(en)"),spanish:el.matches(":lang(es)"),
+      forced:matchMedia("(forced-colors: active)").matches,hit:lines.every(x=>x.left>=0&&x.right<=innerWidth&&x.top>=0&&x.bottom<=innerHeight&&el.contains(document.elementFromPoint(x.x+x.width/2,x.y+x.height/2)))};
+   });
+   const ax=await control.ariaSnapshot();
+   console.log("CONTENT60_LANGUAGE",JSON.stringify({width,spanish,actual,ax}));
+   assert.equal(actual.text,names[i]);assert.ok(actual.forced&&actual.hit);assert.ok(ax.includes(names[i]));
+   // Only generated UI controls have a known language. Do not infer
+   // language of any member or user-supplied reading material.
+   observed.push(actual);
+ }
+ assert.equal(reads.filter(op=>op==="community").length,1);assert.deepEqual(posts,[]);
+ assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+ assert.ok(observed.every(actual=>spanish?actual.spanish&&!actual.english:actual.english&&!actual.spanish),JSON.stringify(observed));
+});
+
 for(const width of [320,568,1180])for(const spanish of [false,true])test("Content53 passive Community read warning localized at "+width+" spanish="+spanish,async t=>{
  const {p,panel,summary,projects,handlers,reads,posts}=await passiveCommunityRead(t,width,true,spanish?"es-zksys":"general");
  await p.emulateMedia({forcedColors:"active"});

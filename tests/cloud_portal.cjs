@@ -17999,6 +17999,36 @@ for(const width of [320,1180])test("Storyboard keyboard preview, retry and moved
   assert.deepEqual(posts.map(r=>r.body.action),["export","export","export"]);
 });
 
+for(const width of [320,1180])test("Storyboard keyboard preview preserves deliberate reader scroll at "+width,async t=>{
+  const {p,open,posts,handlers}=await storyboardPage(t,width);
+  await p.setViewportSize({width,height:340});
+  const started=Promise.withResolvers(),settle=Promise.withResolvers();
+  const failed={status:503,error:"Temporarily unavailable"};
+  handlers.storyboard=body=>{assert.equal(body.action,"export");started.resolve();return settle.promise;};
+  await open("/#activity");await p.click(".initiative summary");
+  const preview=p.locator(".storyboard").getByRole("button",{name:"Preview",exact:true});
+  const metrics=()=>preview.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return {scroll:scrollY,focus:document.activeElement.tagName,preview:r.top,bottom:r.bottom};
+  });
+  await preview.focus();
+  const before=await metrics();assert.ok(before.focus==="BUTTON"&&before.preview>=0&&before.bottom<=340,JSON.stringify(before));
+  try{
+    await p.keyboard.press("Enter");await started.promise;
+    const pending=await metrics();assert.equal(pending.focus,"SMALL");
+    await p.mouse.move(width/2,170);await p.mouse.wheel(0,-500);
+    await p.waitForFunction(old=>scrollY<old-100,pending.scroll);
+    const deliberate=await metrics();
+    assert.ok(deliberate.focus==="SMALL"&&deliberate.preview>=340,JSON.stringify(deliberate));
+    settle.resolve(failed);
+    await p.getByText(failed.error,{exact:true}).waitFor();await p.waitForSelector(".storyboard button:enabled");
+    const after=await metrics();
+    assert.equal(after.scroll,deliberate.scroll,JSON.stringify({before,pending,deliberate,after}));
+    assert.ok(await preview.evaluate(el=>document.activeElement===el));
+    assert.deepEqual(posts.map(r=>r.body.action),["export"]);
+  }finally{settle.resolve(failed);}
+});
+
 for(const width of [320,1180])test("Storyboard keyboard review and expiry return to safe text at "+width,async t=>{
   const {p,open,posts,handlers,media}=await storyboardPage(t,width);
   handlers.storyboard=body=>body.action==="approve"?{...media,review:"owner",review_id:1}:{status:409,error:"Expired"};

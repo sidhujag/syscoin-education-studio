@@ -1,5 +1,5 @@
 // Generated scenes are passive images. Never insert a member's text as markup.
-import {node,citation} from "./ui.js";
+import {node,citation,elementPlacement} from "./ui.js";
 
 function image(svg){
   const el=new Image();
@@ -158,19 +158,29 @@ export function storyboardPanel(work,send,ask){
     busy=true;
     const prior=document.activeElement;
     const restore=panel.contains(prior)&&prior.matches("button,select");
+    let reveal=restore&&elementPlacement(prior)?.full;
+    const wheel=()=>{reveal=false;};
     notice.textContent="Checking this revision…";
     // Disabling the focused control otherwise drops keyboard focus to the
     // page body. Keep a local return point without following a reader who
     // moves to another control while the request is outstanding.
-    if(restore){notice.tabIndex=-1;notice.focus({preventScroll:true});}
+    if(restore){
+      notice.tabIndex=-1;notice.focus({preventScroll:true});
+      // A wheel while parked relinquishes only the reveal. Keep the logical
+      // keyboard return point without undoing the reader's chosen viewport.
+      document.addEventListener("wheel",wheel,{capture:true,passive:true,once:true});
+    }
     const ownsFocus=()=>restore&&document.activeElement===notice&&active();
+    const handoff=target=>{
+      target.focus({preventScroll:true});
+      if(reveal&&document.activeElement===target)target.scrollIntoView({block:"nearest",behavior:"instant"});
+    };
     const replace=next=>{
       const follow=ownsFocus();
       panel.replaceWith(next);
       if(follow&&next.getClientRects().length){
         const target=next.querySelector("strong")||next;
-        target.tabIndex=-1;target.focus({preventScroll:true});
-        target.scrollIntoView({block:"nearest",behavior:"instant"});
+        target.tabIndex=-1;handoff(target);
       }
     };
     for(const el of panel.querySelectorAll("button,select"))el.disabled=true;
@@ -180,22 +190,23 @@ export function storyboardPanel(work,send,ask){
         const link=node("a","story-renew","Confirm with Google");
         link.href="/signin.html?confirm=1#activity";
         renewal.replaceChildren(link,", then reopen this storyboard in Work to review it.");
-        if(ownsFocus())link.focus();
+        if(ownsFocus())handoff(link);
         notice.textContent="";
       }else if([401,403,409].includes(error.status)){
         const follow=ownsFocus(),expired=node("p","","This preview expired. Refresh Work.");
         panel.replaceChildren(expired);
-        if(follow){expired.tabIndex=-1;expired.focus({preventScroll:true});expired.scrollIntoView({block:"nearest",behavior:"instant"});}
+        if(follow){expired.tabIndex=-1;handoff(expired);}
       }
       else notice.textContent=error.message||"Reopen this storyboard and try again.";
     }finally{
       window.removeEventListener("hashchange",leave);
       document.removeEventListener("visibilitychange",leave);
+      document.removeEventListener("wheel",wheel,true);
       if(!active())notice.textContent="";
       busy=false;
       for(const el of panel.querySelectorAll("button,select"))el.disabled=false;
       if(ownsFocus()&&prior.isConnected&&prior.getClientRects().length){
-        prior.focus({preventScroll:true});prior.scrollIntoView({block:"nearest",behavior:"instant"});
+        handoff(prior);
       }
     }
   }

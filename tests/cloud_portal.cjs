@@ -7362,6 +7362,27 @@ for(const width of [320,1180])test("Pass20 passive Outcomes scroll · visible su
   assert.ok(await target.evaluate(el=>el.parentElement===window.outcomeOwned));
   assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
 });
+for(const width of [320,1180])test("Pass20 passive Outcomes scroll · visible summary after deliberate keyboard scroll at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await passiveOutcomePage(t,width);await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),target=outcomeSummary(section,20);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+  const before=await ownOutcome(p,target);
+  await target.evaluate(el=>{window.outcomeOwned=el.parentElement;});
+  await p.keyboard.press("ArrowUp");
+  await p.waitForFunction(y=>scrollY<=y-35,before.y);
+  await p.waitForTimeout(160);
+  const prior=await outcomeGeometry(target);
+  assert.ok(prior.focus&&prior.open&&prior.top>=0&&prior.bottom<=prior.height&&prior.y<before.y,JSON.stringify({before,prior}));
+  const outcomes=data.outcomes.filter((row,i)=>i!==20);outcomes.push(data.outcomes[20]);
+  late.resolve({...data,outcomes});await waitOutcomeRefresh(p);
+  const after=await outcomeGeometry(target);
+  assert.ok(after.focus&&after.open&&after.top>=after.height,JSON.stringify({prior,after}));
+  assert.equal(after.y,prior.y,JSON.stringify({prior,after}));
+  assert.ok(await target.evaluate(el=>el.parentElement===window.outcomeOwned));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(n=>n==="learning").length,beforeReads+1);
+});
 for(const width of [320,1180])for(const mode of ["failure","mixed","newer row"])test("Pass20 passive Outcomes current reader · "+mode+" at "+width,async t=>{
   const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
     board.studies=mode==="mixed"?[{...board.studies[1],id:7,status:"inconclusive",title:"Archived lesson"}]:[];
@@ -7420,6 +7441,63 @@ for(const width of [320,1180])test("Pass20 passive Outcomes selection · unchang
     detail:el.parentElement.querySelector("p")===window.outcomeDetail,open:el.parentElement.open,
     selection:window.getSelection().toString(),detached:window.outcomeDetach}));
   assert.deepEqual(after,{same:true,detail:true,open:true,selection,detached:0});
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="learning").length,beforeReads+1);
+});
+
+for(const width of [320,1180])test("Pass20 passive Outcomes selection · unchanged detail stays connected beside revised outcome at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+    board.studies=[];
+    board.actions=[];board.targets=[];board.grants=[];
+    board.outcomes=Array.from({length:40},(_,i)=>({title:outcomeTitle(i),status:"verified",source:"receipt",detail:"Read-only educational outcome "+i}));
+  });
+  await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),summary=outcomeSummary(section,20);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;await ownOutcome(p,summary);
+  const selection=await summary.evaluate(el=>{
+    const row=el.parentElement,detail=row.querySelector("p"),selected=window.getSelection(),range=document.createRange();
+    range.selectNodeContents(detail);selected.removeAllRanges();selected.addRange(range);
+    window.outcomeOwned=row;window.outcomeDetail=detail;window.outcomeDetach=0;
+    const observer=new MutationObserver(records=>{
+      for(const entry of records)for(const removed of entry.removedNodes)
+        if(removed===row||removed.contains?.(row))window.outcomeDetach++;
+    });
+    observer.observe(row.parentElement,{childList:true,subtree:true});window.outcomeObserver=observer;
+    return selected.toString();
+  });
+  assert.equal(selection,"Read-only educational outcome 20");
+  late.resolve({...data,outcomes:data.outcomes.map((row,i)=>i===0?{...row,detail:"Updated unrelated outcome"}:row)});await waitOutcomeRefresh(p);
+  await section.getByText("Updated unrelated outcome",{exact:true}).waitFor({state:"attached"});
+  const after=await summary.evaluate(el=>({same:el.parentElement===window.outcomeOwned,
+    detail:el.parentElement.querySelector("p")===window.outcomeDetail,open:el.parentElement.open,
+    selection:window.getSelection().toString(),detached:window.outcomeDetach}));
+  assert.deepEqual(after,{same:true,detail:true,open:true,selection,detached:0});
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="learning").length,beforeReads+1);
+});
+
+for(const width of [320,1180])for(const mode of ["newer selection","changed selected","new duplicate"])test("Pass20 passive Outcomes selection · "+mode+" does not restore older ranges at "+width,async t=>{
+  const {p,data,handlers,posts,reads}=await passiveOutcomePage(t,width);await p.setViewportSize({width,height:340});
+  const section=p.locator("#experiments"),first=outcomeSummary(section,20),second=outcomeSummary(section,25);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};
+  const beforeReads=reads.filter(n=>n==="learning").length;
+  await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;await ownOutcome(p,first);
+  const select=summary=>summary.evaluate(el=>{
+    const row=el.parentElement,detail=row.querySelector("p"),selection=window.getSelection(),range=document.createRange();
+    range.selectNodeContents(detail);selection.removeAllRanges();selection.addRange(range);window.selectedOutcome=row;
+    return selection.toString();
+  });
+  assert.equal(await select(first),"Read-only educational outcome 20");
+  let outcomes=[...data.outcomes];
+  if(mode==="newer selection"){
+    await ownOutcome(p,second);assert.equal(await select(second),"Read-only educational outcome 25");
+    outcomes=[...outcomes.slice(26),...outcomes.slice(0,26)];
+  }else if(mode==="changed selected")outcomes[20]={...outcomes[20],detail:"Revised selected outcome"};
+  else outcomes.push({...outcomes[20]});
+  late.resolve({...data,outcomes});await waitOutcomeRefresh(p);
+  const after=await p.evaluate(()=>({connected:window.selectedOutcome.isConnected,text:window.getSelection().toString()}));
+  if(mode==="newer selection")assert.deepEqual(after,{connected:true,text:"Read-only educational outcome 25"});
+  else assert.deepEqual(after,{connected:false,text:""});
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="learning").length,beforeReads+1);
 });
 

@@ -416,20 +416,43 @@ function staticOutcomes(body,data,plan){
     !data.objectives?.length&&!(data.costs&&Object.keys(data.costs).length)&&body.childElementCount===plan.rows.length+1&&
     body.firstElementChild?.tagName==="H3"&&body.firstElementChild.textContent==="Outcomes";
 }
-// Keep an unchanged ordered outcome block physically attached while replacing
-// its surrounding report. Moving a selected row even to a temporary fragment
-// collapses the browser's actual text selection.
-function refreshOutcomeNeighbors(body,plan,next){
-  const first=plan.rows[0];
-  const rows=[...next.children],start=rows.findIndex(row=>outcomeKeys.has(row));
-  const end=start+plan.rows.length;
-  if(start<0||end>rows.length||rows.slice(start,end).some((row,i)=>outcomeKeys.get(row)!==outcomeKeys.get(plan.rows[i]))||
-     rows.slice(end).some(row=>outcomeKeys.has(row))||plan.rows.some((row,i)=>row.parentElement!==body||
-       (i>0&&plan.rows[i-1].nextElementSibling!==row)))return false;
-  const keep=new Set(plan.rows);
+// Reconcile the report around exact retained outcome nodes. A unique row
+// owning the reader's current text selection stays physically connected,
+// even if another outcome changes or its position moves.
+function reconcileOutcomes(body,plan,next){
+  const fresh=[...next.children],outcomes=fresh.filter(row=>outcomeKeys.has(row));
+  if(outcomes.length!==plan.rows.length)return false;
+  const retained=plan.rows.filter(Boolean);
+  if(retained.some(row=>row.parentElement!==body)||new Set(retained).size!==retained.length||
+     plan.rows.some((row,i)=>row&&outcomeKeys.get(row)!==outcomeKeys.get(outcomes[i])))return false;
+  let index=0;
+  const desired=fresh.map(row=>outcomeKeys.has(row)?plan.rows[index++]||row:row);
+  const selection=document.getSelection();
+  let anchor=null;
+  if(selection?.rangeCount===1&&!selection.isCollapsed){
+    const selected=retained.find(row=>row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
+    if(selected){
+      const key=outcomeKeys.get(selected);
+      const unique=rows=>rows.filter(row=>outcomeKeys.get(row)===key).length===1;
+      if(unique([...body.children])&&unique(outcomes))anchor=selected;
+    }
+  }
+  // A selection is never reconstructed from text or an older snapshot.
+  // Keep the currently focused exact row attached when no selection owns it.
+  anchor||=retained.find(row=>row.contains(document.activeElement));
+  const keep=new Set(desired);
   for(const row of [...body.children])if(!keep.has(row))row.remove();
-  for(const row of rows.slice(0,start))body.insertBefore(row,first);
-  for(const row of rows.slice(end))body.append(row);
+  if(anchor){
+    const at=desired.indexOf(anchor);
+    let cursor=anchor;
+    for(let i=at-1;i>=0;i--){
+      const row=desired[i];if(row.nextSibling!==cursor)body.insertBefore(row,cursor);cursor=row;
+    }
+    cursor=anchor;
+    for(let i=at+1;i<desired.length;i++){
+      const row=desired[i];if(cursor.nextSibling!==row)body.insertBefore(row,cursor.nextSibling);cursor=row;
+    }
+  }else desired.forEach((row,i)=>{if(body.children[i]!==row)body.insertBefore(row,body.children[i]||null);});
   return true;
 }
 function studies(body,data,people,commit,now,ask,previousOutcomes=[]){
@@ -763,7 +786,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
       if(form&&!sharing)form.disabled=true;
     }
   }
-  function show(data,saved=null,wheelOwner=null){
+  function show(data,saved=null,scrollOwner=null){
     if(!valid(data))throw Error();
     // A file picker cannot be restored from text. Keep the existing editor
     // only while the server still offers exactly that independent attempt.
@@ -790,16 +813,16 @@ function section(box,draw,{api,expires,members,owner,ask}){
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
     const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight;
     const outcomeRect=focusedOutcome?focused.getBoundingClientRect():null;
-    const revealOutcome=focused!==wheelOwner&&outcomeRect&&outcomeRect.width>0&&outcomeRect.height>0&&outcomeRect.top>=0&&
+    const revealOutcome=focused!==scrollOwner&&outcomeRect&&outcomeRect.width>0&&outcomeRect.height>0&&outcomeRect.top>=0&&
       outcomeRect.bottom<=innerHeight&&outcomeRect.left>=0&&outcomeRect.right<=innerWidth;
     const outcomes=reading?outcomePlan(body,data.outcomes):null;
     stale=false;dirty=false;
     if(!staticOutcomes(body,data,outcomes)){
       let retained=false;
-      if(outcomes?.same&&outcomes.rows.length){
+      if(outcomes?.rows.some(Boolean)){
         const next=node("div");
         draw(next,data,people,commit,now,ask);
-        retained=refreshOutcomeNeighbors(body,outcomes,next);
+        retained=reconcileOutcomes(body,outcomes,next);
       }
       if(!retained){
         body.replaceChildren();
@@ -853,28 +876,44 @@ function section(box,draw,{api,expires,members,owner,ask}){
     if(!here()||loading||saving)return;
     if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
     const seq=++serial;
-    let wheelOwner=null;
-    const wheelGuard=new AbortController();
-    if(box.id==="experiments")window.addEventListener("wheel",event=>{
-      // A real reader scroll releases auto-reveal, even while the focused
-      // outcome still fits. A different focused outcome owns its own reveal.
+    let scrollOwner=null,keyScroll=null;
+    const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
+    const outcomeControl=()=>{
       const active=document.activeElement;
-      if(event.isTrusted&&(event.deltaX||event.deltaY)&&active?.tagName==="SUMMARY"&&
-         active.parentElement?.parentElement===body&&outcomeKeys.has(active.parentElement))wheelOwner=active;
-    },{capture:true,passive:true,signal:wheelGuard.signal});
+      return active?.tagName==="SUMMARY"&&active.parentElement?.parentElement===body&&
+        outcomeKeys.has(active.parentElement)?active:null;
+    };
+    const rememberKeyboard=()=>{
+      if(keyScroll&&outcomeControl()===keyScroll.control&&scrollY!==keyScroll.y)
+        scrollOwner=keyScroll.control;
+    };
+    if(box.id==="experiments"){
+      // A real reader scroll releases auto-reveal even while the focused
+      // outcome still fits. Keyboard intent requires actual viewport motion.
+      window.addEventListener("wheel",event=>{
+        const control=outcomeControl();
+        if(event.isTrusted&&(event.deltaX||event.deltaY)&&control)scrollOwner=control;
+      },options);
+      window.addEventListener("keydown",event=>{
+        const control=outcomeControl();
+        if(event.isTrusted&&control&&["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(event.key))
+          keyScroll={control,y:scrollY};
+      },options);
+      window.addEventListener("scroll",rememberKeyboard,options);
+    }
     loading=true;controls();showProgress(message,"Loading…","Still loading experiments…");
     try{
       const data=await api("learning");
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      show(data,null,wheelOwner);
+      rememberKeyboard();show(data,null,scrollOwner);
       message.textContent=pending?"Still awaiting confirmation. Check the list before retrying.":"";
     }catch{
       if(seq!==serial)return;
       stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
-      wheelGuard.abort();
+      scrollGuard.abort();
       if(seq===serial){loading=false;controls();}
     }
   }

@@ -224,7 +224,7 @@ $("detail").addEventListener("input",keepChatFocus);
 $("draft").addEventListener("input",()=>{if(plainDrafts.has(conversation()))draftTouched=true;});
 const switchingBusy="Finish the current operation before switching chats.";
 const conversation=()=>selected&&(thread||"dm:"+selected);
-const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>apps,
+const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabels,thread:conversation,apps:()=>apps,
   clearInspection(){inspection.clear();meetVideo.close();},
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
   posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
@@ -1415,6 +1415,16 @@ function groupStatus(group,paused){
 function checkingDelivery(group){
   return pendingPost?.uncertain&&pendingPost.payload.revision!==group?.revision;
 }
+// Keep the visible recipient review as exact as the existing roster labels.
+function audienceLabels(group,previous=audience){
+  const people=group?.people||[];
+  // The previous confirmed audience can still own the unsent root draft.
+  // Use its known human identities only to disambiguate current recipients.
+  const humans=new Map([...(previous?.id===group?.id?previous?.people||[]:[]),...people].map(p=>[p.id,p]));
+  const labels=humans.size?memberDisambiguators([...roster.values(),...humans.values()]):rosterLabels;
+  return [...(group?.members||[]).map(id=>({id,name:memberName(id)})),...people]
+    .map(p=>[p.name,labels.get(p.id)].filter(Boolean).join(" · "));
+}
 function drawAudience(list){
   if(!list.group?.id){
     text("description","");
@@ -1445,7 +1455,7 @@ function drawAudience(list){
   }
   const changed=audience&&(audience.revision!==next.revision||audience.id!==next.id);
   const review=checkingDelivery(next)||changed&&!!(chat.hasDraft()||pendingPost);
-  const recipients=next.members.map(memberName).concat((next.people||[]).map(p=>p.name));
+  const recipients=audienceLabels(next);
   // The owner is part of the audience, but never an additional recipient.
   const total=1+recipients.length;
   text("sector",total+(total===1?" member":" members"));

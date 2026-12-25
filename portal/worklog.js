@@ -561,7 +561,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
 
 // Keep the channel's draft, inline quote, reading position and delivery
 // receipt independent from those in the open thread.
-function discussionPanel({pane,api,name,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,focusMessage,seen,validate,decorate,removed,apps}){
+function discussionPanel({pane,api,name,recipientLabels,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,focusMessage,seen,validate,decorate,removed,apps}){
   const log=node("div","discussion-list"),form=node("form","discussion-compose"),input=node("textarea");
   const submit=node("button","primary","Reply"),status=node("p","discussion-status");
   log.setAttribute("role","log");log.ariaLabel="Thread replies";log.tabIndex=0;
@@ -571,12 +571,13 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   const menu=node("div","mention-menu");menu.id="discussion-mentions";menu.hidden=true;
   menu.setAttribute("role","listbox");menu.ariaLabel="Mention a channel member";
   form.append(input,submit,menu);pane.append(log,form,status);
-  let group,root,page,cursor,request,revision,pending,readAt,progress,sending=false,notice="";
-  const recipients=()=>[...(group?.members||[]).map(name),...(group?.people||[]).map(p=>p.name)];
+  // Keep the same reviewed revision pin with its known recipient labels.
+  let group,root,page,cursor,request,reviewed,pending,readAt,progress,sending=false,notice="";
+  const hasRecipients=()=>!!(group?.members?.length||group?.people?.length);
   const mentions=mentionPicker({input,menu,members:()=>[...(group?.members||[]),...(group?.people||[]).map(p=>p.id)],
     author:id=>group?.people?.find(p=>p.id===id)?.name||name(id),
     ready:()=>current()&&ready()&&!input.readOnly&&!pending&&group?.revision===page?.group.revision,
-    changed:()=>{revision=revision??group?.revision;notice="";controls();}});
+    changed:()=>{reviewed=reviewed??group;notice="";controls();}});
   function remove(box,event,id){
     for(const file of box.querySelectorAll('article[data-message="'+Number(event)+'"] .chat-file')){
       if(file.dataset.file===String(id)){file.release();file.remove();}
@@ -588,9 +589,9 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   const hasDraft=()=>!!(input.value||pending);
   function controls(){
     const checking=pending&&!sending;
-    const review=revision!=null&&revision!==group?.revision;
+    const review=reviewed!=null&&reviewed.revision!==group?.revision;
     const waiting=!ready()||!group||!page||page.group.revision!==group.revision;
-    const closed=page?.root.held||!recipients().length;
+    const closed=page?.root.held||!hasRecipients();
     input.readOnly=!!pending||waiting||closed;
     const size=messageSize(input.value);
     submit.disabled=!!sending||!checking&&(input.readOnly||size.over||!input.value.trim());
@@ -613,7 +614,7 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     log.replaceChildren();controls();
   }
   function reset(){
-    root=cursor=revision=pending=null;sending=false;input.value=notice="";mentions.clear();
+    root=cursor=reviewed=pending=null;sending=false;input.value=notice="";mentions.clear();
     suspend();
   }
   function canLeave(){
@@ -695,14 +696,14 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     if(root&&root!==id&&!canLeave())return;
     group=audience;
     if(!root||id!==root){
-      suspend();notice=input.value="";mentions.clear();pending=revision=cursor=null;root=id;
+      suspend();notice=input.value="";mentions.clear();pending=reviewed=cursor=null;root=id;
     }
     show();log.focus({preventScroll:true});
     load(focus&&info?.latest!==focus?focus+1:null,focus);
   }
   input.onbeforeinput=e=>mentions.before(e);
   input.oninput=()=>{
-    mentions.update();revision=input.value?revision??group?.revision:null;
+    mentions.update();reviewed=input.value?reviewed??group:null;
     notice="";controls();mentions.suggest();
   };
   input.onclick=mentions.suggest;
@@ -720,17 +721,17 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     if(!current()||busy()||sending||submit.disabled)return;
     const retry=!!pending;
     if(!retry){
-      if(!ready()||page?.group.revision!==group?.revision||!recipients().length||page.root.held)return;
-      if(revision!==group.revision){
-        if(confirm("Use these channel members?\n"+recipients().join(", "))){
-          revision=group.revision;notice="Members reviewed. Send when ready.";controls();
+      if(!ready()||page?.group.revision!==group?.revision||!hasRecipients()||page.root.held)return;
+      if(reviewed?.revision!==group.revision){
+        if(confirm("Use these channel members?\n"+recipientLabels(group,reviewed).join(", "))){
+          reviewed=group;notice="Members reviewed. Send when ready.";controls();
         }
         return;
       }
       if(!validate(input.value,msg=>{notice=msg;controls();input.focus();}))return;
       const selected=mentions.selected(msg=>{notice=msg;controls();input.focus();});
       if(selected===null)return;
-      pending={body:input.value,...(selected.length?{mentions:selected}:{}),reply_to:root,group_id:group.id,revision,version:version(),request_id:crypto.randomUUID()};
+      pending={body:input.value,...(selected.length?{mentions:selected}:{}),reply_to:root,group_id:group.id,revision:reviewed.revision,version:version(),request_id:crypto.randomUUID()};
     }
     // A lost response may follow a commit. Only an explicit retry can
     // replay that exact request, even when the channel has since changed.
@@ -755,7 +756,7 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
       return;
     }
     if(sent!==pending)return;
-    pending=revision=null;sending=false;input.value="";mentions.clear();notice="Reply saved.";controls();settled();
+    pending=reviewed=null;sending=false;input.value="";mentions.clear();notice="Reply saved.";controls();settled();
     if(!cursor&&page?.items.some(item=>item.id===saved.event_id))log.scrollTop=log.scrollHeight;
     else load(null,null,true);
     posted();
@@ -766,7 +767,7 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     appTarget(){
       if(!current()||!page||page.root.id!==root||!group||page.group.revision!==group.revision)return null;
       return {destination:{thread:thread(),root},label:"Thread in #"+group.title,
-        revision:group.revision,readOnly:!ready()||!!page.root.held||!recipients().length};
+        revision:group.revision,readOnly:!ready()||!!page.root.held||!hasRecipients()};
     },
     trigger:()=>$("messages").querySelector('button[data-root="'+root+'"]'),
     removed:(event,id)=>remove(log,event,id),
@@ -832,7 +833,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
   return box;
 }
 
-export function conversationTools({api,name,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
+export function conversationTools({api,name,recipientLabels,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
   version,busy,ready,renderPost,focusMessage,seen,validate,assignment,apps,workContact}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
@@ -932,7 +933,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
   const all=browser({...service,contact:workContact,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
   const board=browser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
-  const discussion=discussionPanel({pane:targets.discussion,api,name,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,apps,
+  const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion")});
   const {syncSize,restoreDock}=sizeChat({resize});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may

@@ -57,7 +57,9 @@ class Agent:
                               (self.identity, self.actor)).fetchone():
                 raise ValueError("The file belongs to a different agent.")
             if write:
+                from . import agent_activity
                 agent_store.install_queue(db)
+                agent_activity.install(db)
             yield db
 
     async def screen_request(self):

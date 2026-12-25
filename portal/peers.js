@@ -13,7 +13,7 @@ function record(item,library,authorContact){
     item.uses?(item.recommended?"Recommended · ":"")+evidenceLabels.proven:
     item.checks?evidenceLabels.checked:item.local_checks?evidenceLabels.local:item.published?"Tests passed":evidenceLabels.untested:"");
   const entry=node("details","learn-item"),head=node("summary");
-  head.append(node("strong","",item.title));
+  const title=node("strong","",item.title);title.dir="auto";head.append(title);
   const line=["#"+item.id,item.name,kind,label,item.target&&"On #"+item.target];
   if(item.review){
     line.push(count(item.review.reviews_left,"approval")+" left");

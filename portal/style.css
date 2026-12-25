@@ -84,6 +84,7 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 @media(forced-colors:active){
  /* System colors erase the ordinary selected fill. Keep a distinct
     non-color selection marker separate from the keyboard focus outline. */
+ #nav button[aria-current="page"],
  .roster-mode button[aria-pressed=true],
  .task-filter button[aria-pressed=true],
  :is(#participant-home,.ap-panel) .ap-btn.ap-segment[aria-pressed=true],

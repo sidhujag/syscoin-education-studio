@@ -100,7 +100,7 @@ export function pageListOption(list,option,direction){
 // Actual trusted reader motion, scoped to the currently focused control.
 // Works for the page or an independent scrollport. A gesture at its boundary
 // or programmatic layout movement does not release automatic reveal.
-export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled}){
+export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled,horizontal=false}){
   let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null;
   const confirm=event=>{
     const y=position();
@@ -124,8 +124,8 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     // The compositor may move before delivery of the passive input event.
     intent={row,dir,y:from,at:performance.now(),keyEvent:e.type==="keydown"?e:null};confirm();
   };
-  const direction={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
-  const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(e.deltaY));};
+  const direction=horizontal?{ArrowLeft:-1,Home:-1,ArrowRight:1,End:1}:{ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
+  const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(horizontal?(e.deltaX||(e.shiftKey?e.deltaY:0)):e.deltaY));};
   const key=e=>{
     // Home/End may be modified by Ctrl or Meta on the native platform.
     // Only actual scroll motion grants ownership; other shortcuts do not.
@@ -137,13 +137,14 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
       confirm();begin(e,direction[e.key]);
     }
   };
+  const coordinate=e=>horizontal?e.touches[0].clientX:e.touches[0].clientY;
   const startTouch=e=>{
     const row=focused();
-    touch=e.isTrusted&&e.touches.length===1&&row&&accepts(e,row)?{row,y:e.touches[0].clientY,scroll:viewport}:null;
+    touch=e.isTrusted&&e.touches.length===1&&row&&accepts(e,row)?{row,y:coordinate(e),scroll:viewport}:null;
   };
   const moveTouch=e=>{
     if(!e.isTrusted||!touch||e.touches.length!==1||focused()!==touch.row){touch=null;return;}
-    const y=e.touches[0].clientY;begin(e,Math.sign(touch.y-y),touch.scroll);touch.y=y;touch.scroll=position();
+    const y=coordinate(e);begin(e,Math.sign(touch.y-y),touch.scroll);touch.y=y;touch.scroll=position();
   };
   const endTouch=()=>{touch=null;};
   const active=()=>motion||intent?.row||touch?.row;

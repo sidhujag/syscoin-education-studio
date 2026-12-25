@@ -221,10 +221,26 @@ function focusedDecisionSummary(){
   const active=document.activeElement;
   return active.matches("#owner-wait > summary")?active:null;
 }
+function focusedWorkPager(){
+  const active=document.activeElement;
+  return active===$("project-back")||active===$("show-more")?active:null;
+}
 function watchWorkReader(){
   return initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,
-    focused:()=>focusedInitiativeAction()||focusedDecisionSummary(),
+    focused:()=>focusedInitiativeAction()||focusedDecisionSummary()||focusedWorkPager(),
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+}
+// A passive read can retire either page control. Capture its ownership
+// before reflow, and preserve deliberate reader motion even if it returns.
+export function captureWorkPager(){
+  const pager=focusedWorkPager();
+  if(!pager)return;
+  const moved=watchWorkReader().snapshot()===pager,reveal=visibleWorkRead(pager)&&!moved;
+  return ()=>{
+    if(!pager.hidden||![pager,document.body].includes(document.activeElement))return;
+    const title=$("initiatives-title");title.tabIndex=-1;
+    focusWorkRead(title,reveal);
+  };
 }
 
 function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard,coordinator}){

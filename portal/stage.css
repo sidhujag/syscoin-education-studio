@@ -18,6 +18,8 @@
 .stage-text .code li{white-space:pre-wrap;font:13px/1.35 var(--mono)}
 .stage-text .flow li{border-left:3px solid #688779}
 .stage-text li.current{background:var(--mint);color:#0b241c}
+/* Forced colors can replace both the step fill and ink with the same palette. */
+@media (forced-colors:active){.stage-text li.current{outline:2px solid CanvasText;outline-offset:0}}
 @container (max-width:340px){
  .stage-text{padding:6px}
  .stage-text :is(strong,ol){margin-top:4px}

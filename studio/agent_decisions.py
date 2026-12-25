@@ -203,8 +203,11 @@ def _save(db, agent, row, choices, receipt, key, objective):
             value = row["brief"].splitlines()[line - 1]
         if action in ("author", "revise"):
             agent_wasm.encode(value, choices.authoring)
-            method = agent_authoring.build(db, agent.actor, choices, selected, proposal["implementation"],
-                                             objective=objective, key=key, now=now)
+            try:
+                method = agent_authoring.build(db, agent.actor, choices, selected, proposal["implementation"],
+                                                 objective=objective, key=key, now=now)
+            except agent_wasm.RunnerUnavailable as exc:
+                raise agent_local._Wait("held", str(exc)) from None
             pin = None
             outcome.update(tested=method["total"], passed=method["passed"], usage_ref=method["usage_ref"])
             if method["ok"]:

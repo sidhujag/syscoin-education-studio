@@ -2436,6 +2436,81 @@ test("Inbox opens a buried mention before reading it and preserves counts beyond
   assert.deepEqual(posts,[{op:"seen",body:{thread:"group:1",through:100}}]);
 });
 
+async function inboxAlertPermissionFixture(t,width,height,rows=0){
+ const x=await inboxFixture(t,width),{p,open,handlers}=x,latest=Array.from({length:rows},(_,i)=>({thread:"group:"+(i+1),id:120-i,title:"Sample channel "+(i+1),sender:"eng",kind:"mention",count:1}));handlers.inbox=()=>({unread:latest.length,latest});
+ await p.addInitScript(()=>{
+   window.requestedAlerts=[];window.notices=[];
+   window.Notification=class{
+     static permission="default";
+     static requestPermission(){return new Promise((resolve,reject)=>requestedAlerts.push({resolve,reject}));}
+     constructor(title,options){notices.push({title,options});}
+   };
+   window.finishAlertPermission=value=>{Notification.permission=value;for(const item of requestedAlerts)item.resolve(value);};
+   window.failAlertPermission=()=>{for(const item of requestedAlerts)item.reject(Error("Synthetic permission unavailable"));};
+ });
+ await open("/#activity");await p.click("#open-inbox");await p.setViewportSize({width,height});await pauseAfterSetup(p);
+ const notify=p.locator("#inbox-notify"),hint=p.locator("#inbox-hint"),close=p.locator("#inbox-close");
+ return {...x,notify,hint,close};
+}
+async function alertGeometry(p,target){return target.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {text:e.textContent,tag:e.tagName,focus:e===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,hit:e===h||e.contains(h),full:r.top>=Math.max(0,d.top)&&r.bottom<=Math.min(innerHeight,d.bottom),top:r.top,bottom:r.bottom,role:e.getAttribute("role"),disabled:e.disabled,ariaDisabled:e.getAttribute("aria-disabled")};});}
+for(const width of [320,1180])for(const mode of ["pending repeated","denied"])test("Pass24 alert opt-in owned keyboard "+mode+" at "+width,async t=>{
+ const {p,notify,hint,posts,reads}=await inboxAlertPermissionFixture(t,width,340),before=reads.length;
+ await notify.focus();const prior=await alertGeometry(p,notify);assert.ok(prior.focus&&prior.full&&prior.hit,JSON.stringify(prior));
+ await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length>=1);
+ const pending=await alertGeometry(p,notify),promptCount=await p.evaluate(()=>requestedAlerts.length);
+ if(mode==="pending repeated"){await p.keyboard.press("Enter");await p.keyboard.press("Space");const r=await notify.boundingBox();await p.mouse.click(r.x+r.width/2,r.y+r.height/2);}
+ const requests=await p.evaluate(()=>requestedAlerts.length);await p.evaluate(value=>finishAlertPermission(value),mode==="denied"?"denied":"granted");
+ if(mode==="denied")await p.waitForSelector("#inbox-notify:disabled");else await p.waitForSelector('#inbox-notify[aria-pressed="true"]');
+ await p.waitForTimeout(100);const after=await alertGeometry(p,mode==="denied"?hint:notify);
+ console.log("ALERT PERMISSION OWNERSHIP",JSON.stringify({width,mode,prior,pending,after,promptCount,requests,storage:await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),reads:[before,reads.length],posts}));
+ assert.deepEqual(posts,[]);assert.equal(reads.length,before);assert.equal(await p.evaluate(()=>notices.length),0);
+ if(mode==="pending repeated"){assert.equal(requests,1,"one explicit opt-in must not launch another pending browser permission prompt");assert.equal(pending.ariaDisabled,"true");assert.ok(after.focus&&after.hit&&after.full);}
+ else{assert.ok(after.focus&&after.hit&&after.full,"Denial retires the original control; its actual guidance must retain keyboard focus");assert.equal(after.role,"status");assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);await p.keyboard.press("Tab");assert.ok(await p.locator("#organize > summary").evaluate(e=>e===document.activeElement));}
+});
+for(const width of [320,1180])for(const mode of ["dismiss retry","reject retry","denied newer focus","grant newer focus","close reopen","retired owner","denied enlarged"])test("Pass24 alert permission recovery owns only current intent "+mode+" at "+width,async t=>{
+ const {p,notify,hint,close,posts,reads,handlers}=await inboxAlertPermissionFixture(t,width,340),before=reads.length;
+ if(mode==="denied enlarged")await hint.evaluate(e=>e.style.setProperty("font-size",parseFloat(getComputedStyle(e).fontSize)*2+"px","important"));
+ await notify.focus();const prior=await alertGeometry(p,notify);assert.ok(prior.focus&&prior.full&&prior.hit,JSON.stringify(prior));
+ await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length===1);assert.equal(await notify.getAttribute("aria-disabled"),"true");
+ if(mode==="retired owner"){
+   // Keep the exact retired document alive after a synthetic logout failure.
+   handlers.logout=()=>({status:503,error:"Synthetic logout unavailable"});await close.click();await p.click("#logout");await p.waitForSelector("#alert:has-text('Could not confirm sign-out')");
+   await p.evaluate(()=>finishAlertPermission("granted"));await p.waitForTimeout(100);
+   assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);assert.equal(await p.evaluate(()=>requestedAlerts.length),1);assert.ok(await p.isHidden("#chat-inbox"));assert.ok(!await hint.evaluate(e=>e===document.activeElement));assert.deepEqual(posts.map(r=>r.op),["logout"]);return;
+ }
+ if(mode==="close reopen"){
+   await close.click();await p.waitForSelector("#chat-inbox",{state:"hidden"});await p.click("#open-inbox");await p.waitForSelector('#inbox-notify[aria-disabled="true"]');await notify.focus();await p.keyboard.press("Enter");assert.equal(await p.evaluate(()=>requestedAlerts.length),1);
+ }
+ const newer=mode.endsWith("newer focus");if(newer)await close.focus();
+ if(mode==="reject retry")await p.evaluate(()=>failAlertPermission());
+ else await p.evaluate(value=>finishAlertPermission(value),mode.startsWith("denied")?"denied":mode.startsWith("grant")?"granted":"default");
+ await p.waitForFunction(()=>!document.querySelector("#inbox-notify").hasAttribute("aria-disabled"));
+ if(mode.startsWith("denied")){
+   assert.ok(await notify.isDisabled());assert.match(await hint.innerText(),/browser’s site settings/);
+   const expected=newer?close:hint,after=await alertGeometry(p,expected);assert.ok(after.focus&&after.hit&&after.full,JSON.stringify(after));
+   assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);
+ }else if(mode==="grant newer focus"){
+   assert.ok(await close.evaluate(e=>e===document.activeElement));assert.equal(await notify.getAttribute("aria-pressed"),"true");assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),"1");
+ }else{
+   assert.ok(await notify.isEnabled());assert.equal(await notify.getAttribute("aria-pressed"),"false");assert.ok(await notify.evaluate(e=>e===document.activeElement));
+   assert.match(await hint.innerText(),mode==="reject retry"?/unavailable/:/not enabled/);assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);
+   await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length===2);await p.evaluate(()=>finishAlertPermission("granted"));await p.waitForSelector('#inbox-notify[aria-pressed="true"]');
+   assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),"1");await p.keyboard.press("Enter");assert.equal(await notify.getAttribute("aria-pressed"),"false");assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);assert.equal(await p.evaluate(()=>requestedAlerts.length),2);
+ }
+ assert.equal(await p.evaluate(()=>notices.length),0);assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Pass24 alert denial preserves newer actual inbox reader scroll at "+width,async t=>{
+ const {p,notify,hint,posts,reads}=await inboxAlertPermissionFixture(t,width,340,12),before=reads.length,dialog=p.locator("#chat-inbox");
+ await hint.evaluate(e=>e.style.setProperty("font-size",parseFloat(getComputedStyle(e).fontSize)*2+"px","important"));
+ await notify.focus();await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length===1);
+ const start=await dialog.evaluate(e=>e.scrollTop),r=await notify.boundingBox();assert.ok(start>=16,JSON.stringify({start,r}));
+ await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-16);await p.waitForFunction(y=>document.querySelector("#chat-inbox").scrollTop<y,start);await p.waitForTimeout(120);
+ const chosen=await dialog.evaluate(e=>e.scrollTop);assert.ok(chosen<start);assert.ok(await notify.evaluate(e=>e===document.activeElement));
+ await p.evaluate(()=>{window.alertReveals=[];const reveal=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){alertReveals.push(this.id||this.tagName);return reveal.apply(this,args);};});
+ await p.evaluate(()=>finishAlertPermission("denied"));await p.waitForSelector("#inbox-notify:disabled");const after=await alertGeometry(p,hint),reveals=await p.evaluate(()=>window.alertReveals);console.log("ALERT READER MOVEMENT",JSON.stringify({width,start,chosen,final:await dialog.evaluate(e=>e.scrollTop),after,reveals,posts}));
+ assert.ok(after.focus);assert.deepEqual(reveals,[]);assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+});
+
 for(const lost of [false,true])test("Inbox alerts require opt-in and keep a newer DM after a "+(lost?"lost":"late")+" read receipt",async t=>{
   const {p,open,handlers,posts}=await inboxFixture(t,1180);
   await p.addInitScript(()=>{
@@ -26117,77 +26192,106 @@ test("Shared download · coarse paired tile controls stay hittable at 320",async
  assert.equal(count(),1);assert.ok(posts.every(r=>r.op==="media"));
  assert.ok(await p.locator("#side-shared").evaluate(el=>el.scrollWidth<=el.clientWidth));
 });
-async function inboxAlertPermissionFixture(t,width,height,rows=0){
- const x=await inboxFixture(t,width),{p,open,handlers}=x,latest=Array.from({length:rows},(_,i)=>({thread:"group:"+(i+1),id:120-i,title:"Sample channel "+(i+1),sender:"eng",kind:"mention",count:1}));handlers.inbox=()=>({unread:latest.length,latest});
- await p.addInitScript(()=>{
-   window.requestedAlerts=[];window.notices=[];
-   window.Notification=class{
-     static permission="default";
-     static requestPermission(){return new Promise((resolve,reject)=>requestedAlerts.push({resolve,reject}));}
-     constructor(title,options){notices.push({title,options});}
-   };
-   window.finishAlertPermission=value=>{Notification.permission=value;for(const item of requestedAlerts)item.resolve(value);};
-   window.failAlertPermission=()=>{for(const item of requestedAlerts)item.reject(Error("Synthetic permission unavailable"));};
- });
- await open("/#activity");await p.click("#open-inbox");await p.setViewportSize({width,height});await pauseAfterSetup(p);
- const notify=p.locator("#inbox-notify"),hint=p.locator("#inbox-hint"),close=p.locator("#inbox-close");
- return {...x,notify,hint,close};
+async function projectReceiptFocusPage(t,width){
+ const scope=await resourcesPage(t,{width}),{p,inventory,reads}=scope;
+ inventory.servers.sequencer.configured=true;
+ const post={id:71,provider:"x",account_id:"42",state:"sent",digest:"old",text:"A published guide.",stage:"guide",author:"eng",reviewer:"coordinator",samples:[],url:"https://x.com/StudioMember/status/111"};
+ const question={case_id:16,provider:"x",account_id:"42",revision:2,status:"drafted",draft:"A local answer.",citation:"https://syscoin.org/learn",url:"https://x.com/i/web/status/550"};
+ const report=inventory.public={accounts:[projectAccount({state:"ready"})],posts:[post],questions:[question]};
+ await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+ await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+ return {...scope,post,question,report,count:()=>reads.filter(op=>op==="resources").length};
 }
-async function alertGeometry(p,target){return target.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {text:e.textContent,tag:e.tagName,focus:e===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,hit:e===h||e.contains(h),full:r.top>=Math.max(0,d.top)&&r.bottom<=Math.min(innerHeight,d.bottom),top:r.top,bottom:r.bottom,role:e.getAttribute("role"),disabled:e.disabled,ariaDisabled:e.getAttribute("aria-disabled")};});}
-for(const width of [320,1180])for(const mode of ["pending repeated","denied"])test("Pass24 alert opt-in owned keyboard "+mode+" at "+width,async t=>{
- const {p,notify,hint,posts,reads}=await inboxAlertPermissionFixture(t,width,340),before=reads.length;
- await notify.focus();const prior=await alertGeometry(p,notify);assert.ok(prior.focus&&prior.full&&prior.hit,JSON.stringify(prior));
- await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length>=1);
- const pending=await alertGeometry(p,notify),promptCount=await p.evaluate(()=>requestedAlerts.length);
- if(mode==="pending repeated"){await p.keyboard.press("Enter");await p.keyboard.press("Space");const r=await notify.boundingBox();await p.mouse.click(r.x+r.width/2,r.y+r.height/2);}
- const requests=await p.evaluate(()=>requestedAlerts.length);await p.evaluate(value=>finishAlertPermission(value),mode==="denied"?"denied":"granted");
- if(mode==="denied")await p.waitForSelector("#inbox-notify:disabled");else await p.waitForSelector('#inbox-notify[aria-pressed="true"]');
- await p.waitForTimeout(100);const after=await alertGeometry(p,mode==="denied"?hint:notify);
- console.log("ALERT PERMISSION OWNERSHIP",JSON.stringify({width,mode,prior,pending,after,promptCount,requests,storage:await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),reads:[before,reads.length],posts}));
- assert.deepEqual(posts,[]);assert.equal(reads.length,before);assert.equal(await p.evaluate(()=>notices.length),0);
- if(mode==="pending repeated"){assert.equal(requests,1,"one explicit opt-in must not launch another pending browser permission prompt");assert.equal(pending.ariaDisabled,"true");assert.ok(after.focus&&after.hit&&after.full);}
- else{assert.ok(after.focus&&after.hit&&after.full,"Denial retires the original control; its actual guidance must retain keyboard focus");assert.equal(after.role,"status");assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);await p.keyboard.press("Tab");assert.ok(await p.locator("#organize > summary").evaluate(e=>e===document.activeElement));}
+async function projectReceiptGeometry(target){return target.evaluate(e=>{const r=e.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {focus:document.activeElement===e,active:document.activeElement.tagName,hit:e===h||e.contains(h),top:r.top,bottom:r.bottom,height:innerHeight,scroll:scrollY,open:e.parentElement.open};});}
+for(const width of [320,1180])for(const kind of ["Post #71","Question #16"])test("Pass22 historical project receipt summary keeps keyboard focus through ordinary report "+kind+" "+width,async t=>{
+ const {p,post,question,report,count,posts}=await projectReceiptFocusPage(t,width);
+ const target=p.locator('#project-receipts details[data-ref="'+kind+'"] > summary');
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
+ const prior=await projectReceiptGeometry(target),old=await target.elementHandle(),calls=count();assert.ok(prior.focus&&prior.hit&&prior.top>=0&&prior.bottom<=prior.height&&prior.open,JSON.stringify(prior));
+ post.issue="Observation updated";
+ await p.clock.fastForward(31000);await p.waitForFunction(n=>document.querySelector('#project-receipts').textContent.includes("Observation updated")&&document.querySelector('#resource-refresh:enabled'),calls);
+ const after=await projectReceiptGeometry(target);console.log("PASS22 RECEIPT READ",JSON.stringify({width,kind,prior,after,oldConnected:await old.evaluate(el=>el.isConnected),calls:[calls,count()],posts}));
+ assert.equal(count(),calls+1);assert.deepEqual(posts,[]);assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.height&&after.open,JSON.stringify(after));
 });
-for(const width of [320,1180])for(const mode of ["dismiss retry","reject retry","denied newer focus","grant newer focus","close reopen","retired owner","denied enlarged"])test("Pass24 alert permission recovery owns only current intent "+mode+" at "+width,async t=>{
- const {p,notify,hint,close,posts,reads,handlers}=await inboxAlertPermissionFixture(t,width,340),before=reads.length;
- if(mode==="denied enlarged")await hint.evaluate(e=>e.style.setProperty("font-size",parseFloat(getComputedStyle(e).fontSize)*2+"px","important"));
- await notify.focus();const prior=await alertGeometry(p,notify);assert.ok(prior.focus&&prior.full&&prior.hit,JSON.stringify(prior));
- await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length===1);assert.equal(await notify.getAttribute("aria-disabled"),"true");
- if(mode==="retired owner"){
-   // Keep the exact retired document alive after a synthetic logout failure.
-   handlers.logout=()=>({status:503,error:"Synthetic logout unavailable"});await close.click();await p.click("#logout");await p.waitForSelector("#alert:has-text('Could not confirm sign-out')");
-   await p.evaluate(()=>finishAlertPermission("granted"));await p.waitForTimeout(100);
-   assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);assert.equal(await p.evaluate(()=>requestedAlerts.length),1);assert.ok(await p.isHidden("#chat-inbox"));assert.ok(!await hint.evaluate(e=>e===document.activeElement));assert.deepEqual(posts.map(r=>r.op),["logout"]);return;
- }
- if(mode==="close reopen"){
-   await close.click();await p.waitForSelector("#chat-inbox",{state:"hidden"});await p.click("#open-inbox");await p.waitForSelector('#inbox-notify[aria-disabled="true"]');await notify.focus();await p.keyboard.press("Enter");assert.equal(await p.evaluate(()=>requestedAlerts.length),1);
- }
- const newer=mode.endsWith("newer focus");if(newer)await close.focus();
- if(mode==="reject retry")await p.evaluate(()=>failAlertPermission());
- else await p.evaluate(value=>finishAlertPermission(value),mode.startsWith("denied")?"denied":mode.startsWith("grant")?"granted":"default");
- await p.waitForFunction(()=>!document.querySelector("#inbox-notify").hasAttribute("aria-disabled"));
- if(mode.startsWith("denied")){
-   assert.ok(await notify.isDisabled());assert.match(await hint.innerText(),/browser’s site settings/);
-   const expected=newer?close:hint,after=await alertGeometry(p,expected);assert.ok(after.focus&&after.hit&&after.full,JSON.stringify(after));
-   assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);
- }else if(mode==="grant newer focus"){
-   assert.ok(await close.evaluate(e=>e===document.activeElement));assert.equal(await notify.getAttribute("aria-pressed"),"true");assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),"1");
- }else{
-   assert.ok(await notify.isEnabled());assert.equal(await notify.getAttribute("aria-pressed"),"false");assert.ok(await notify.evaluate(e=>e===document.activeElement));
-   assert.match(await hint.innerText(),mode==="reject retry"?/unavailable/:/not enabled/);assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);
-   await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length===2);await p.evaluate(()=>finishAlertPermission("granted"));await p.waitForSelector('#inbox-notify[aria-pressed="true"]');
-   assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),"1");await p.keyboard.press("Enter");assert.equal(await notify.getAttribute("aria-pressed"),"false");assert.equal(await p.evaluate(()=>localStorage.getItem("studio.chat.alerts")),null);assert.equal(await p.evaluate(()=>requestedAlerts.length),2);
- }
- assert.equal(await p.evaluate(()=>notices.length),0);assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+for(const width of [320,1180])for(const kind of ["Post #71","Question #16"])for(const mode of ["changed identity","removed","same clipped","changed offscreen","newer focus","unchanged"])test("Pass22 historical project receipt "+mode+" "+kind+" "+width,async t=>{
+ const {p,post,question,report,count,posts,handlers,inventory}=await projectReceiptFocusPage(t,width);
+ const target=p.locator('#project-receipts details[data-ref="'+kind+'"] > summary'),heading=p.locator('#project-accounts > summary');
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
+ const initial=await projectReceiptGeometry(target);assert.ok(initial.focus&&initial.hit&&initial.top>=0&&initial.bottom<=initial.height&&initial.open,JSON.stringify(initial));
+ if(mode==="same clipped")await target.evaluate(el=>scrollBy({top:el.getBoundingClientRect().top+8,behavior:"instant"}));
+ if(mode==="changed offscreen")await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));
+ const prior=await projectReceiptGeometry(target),old=await target.elementHandle(),calls=count();assert.ok(prior.focus);
+ if(mode==="same clipped")assert.ok(prior.top<0&&prior.bottom>0,JSON.stringify(prior));
+ if(mode==="changed offscreen")assert.ok(prior.top>=prior.height,JSON.stringify(prior));
+ const moved=mode==="newer focus",outside=p.locator("#resources > summary");
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(inventory));handlers.resources=()=>{started.resolve();return held.promise;};
+ const tick=p.clock.fastForward(31000);await started.promise;
+ if(moved)await outside.focus();
+ if(mode.startsWith("changed")){
+   if(kind.startsWith("Post"))post.digest="new-digest";else question.revision++;
+ }else if(mode==="removed"){
+   if(kind.startsWith("Post"))report.posts=[];else report.questions=[];
+ }else if(mode!=="unchanged")post.issue="Updated observation";
+ held.resolve(inventory);await tick;await p.waitForFunction(el=>!el.isConnected,old);await p.waitForSelector("#resource-refresh:enabled");
+ const expected=moved?outside:mode.startsWith("changed")||mode==="removed"?heading:target,after=await projectReceiptGeometry(expected);
+ console.log("PASS22 RECEIPT OWNERSHIP",JSON.stringify({width,kind,mode,prior,after,calls:[calls,count()],posts}));
+ assert.ok(after.focus,JSON.stringify(after));
+ if(mode==="same clipped"||mode==="changed offscreen")assert.equal(after.scroll,prior.scroll,"passive redraw should not reveal a deliberately clipped/offscreen focus");
+ else assert.ok(after.hit&&after.top>=0&&after.bottom<=after.height,JSON.stringify(after));
+ if(mode==="same clipped"||mode==="unchanged")assert.ok(after.open);
+ assert.equal(count(),calls+1);assert.deepEqual(posts,[]);
 });
-for(const width of [320,1180])test("Pass24 alert denial preserves newer actual inbox reader scroll at "+width,async t=>{
- const {p,notify,hint,posts,reads}=await inboxAlertPermissionFixture(t,width,340,12),before=reads.length,dialog=p.locator("#chat-inbox");
- await hint.evaluate(e=>e.style.setProperty("font-size",parseFloat(getComputedStyle(e).fontSize)*2+"px","important"));
- await notify.focus();await p.keyboard.press("Enter");await p.waitForFunction(()=>requestedAlerts.length===1);
- const start=await dialog.evaluate(e=>e.scrollTop),r=await notify.boundingBox();assert.ok(start>=16,JSON.stringify({start,r}));
- await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-16);await p.waitForFunction(y=>document.querySelector("#chat-inbox").scrollTop<y,start);await p.waitForTimeout(120);
- const chosen=await dialog.evaluate(e=>e.scrollTop);assert.ok(chosen<start);assert.ok(await notify.evaluate(e=>e===document.activeElement));
- await p.evaluate(()=>{window.alertReveals=[];const reveal=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){alertReveals.push(this.id||this.tagName);return reveal.apply(this,args);};});
- await p.evaluate(()=>finishAlertPermission("denied"));await p.waitForSelector("#inbox-notify:disabled");const after=await alertGeometry(p,hint),reveals=await p.evaluate(()=>window.alertReveals);console.log("ALERT READER MOVEMENT",JSON.stringify({width,start,chosen,final:await dialog.evaluate(e=>e.scrollTop),after,reveals,posts}));
- assert.ok(after.focus);assert.deepEqual(reveals,[]);assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+for(const width of [320,1180])test("Pass22 historical project receipt read failure retires current summary safely "+width,async t=>{
+ const {p,count,posts,handlers}=await projectReceiptFocusPage(t,width),target=p.locator('#project-receipts details[data-ref="Post #71"] > summary');
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const prior=await projectReceiptGeometry(target),calls=count();assert.ok(prior.focus&&prior.hit&&prior.top>=0&&prior.bottom<=prior.height);
+ handlers.resources=()=>({status:503,error:"Synthetic report unavailable"});await p.clock.fastForward(31000);await p.waitForSelector("#project-accounts",{state:"hidden"});
+ await p.waitForSelector("#resource-refresh:enabled");const after=await projectReceiptGeometry(p.locator("#resources > summary"));
+ assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.height,JSON.stringify(after));assert.equal(count(),calls+1);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const mode of ["changed wheel","same wheel","changed key","changed no motion","newer focus","failure wheel"])test("Pass22 receipt native motion preserves actual viewport "+mode+" at "+width,async t=>{
+ const {p,post,question,report,count,posts,handlers,inventory}=await projectReceiptFocusPage(t,width);
+ const target=p.locator('#project-receipts details[data-ref="Post #71"] > summary'),heading=p.locator('#project-accounts > summary'),outside=p.locator('#resources > summary');
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
+ const before=await projectReceiptGeometry(target),old=await target.elementHandle(),calls=count();assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=before.height&&before.open,JSON.stringify(before));
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(inventory));handlers.resources=()=>{started.resolve();return held.promise;};
+ const tick=p.clock.fastForward(31000);await started.promise;
+ if(mode==="changed no motion")await p.evaluate(()=>document.addEventListener("wheel",e=>e.preventDefault(),{once:true,passive:false}));
+ if(mode==="changed key")await p.keyboard.press("ArrowDown");
+ else{await p.mouse.move(150,150);await p.mouse.wheel(0,20);}
+ if(mode!=="changed no motion")await p.waitForFunction(y=>scrollY>y,before.scroll);
+ await p.waitForTimeout(200);
+ const chosen=await projectReceiptGeometry(target);assert.ok(chosen.focus&&chosen.hit&&chosen.top>=0&&chosen.bottom<=chosen.height,JSON.stringify({before,chosen}));
+ if(mode==="changed no motion")assert.equal(chosen.scroll,before.scroll);else assert.ok(chosen.scroll>before.scroll);
+ if(mode==="newer focus")await outside.focus();
+ await p.evaluate(()=>{window.receiptReveal=[];const reveal=Element.prototype.scrollIntoView,scroll=window.scrollBy;Element.prototype.scrollIntoView=function(...args){receiptReveal.push(["reveal",this.id||this.tagName]);return reveal.apply(this,args);};window.scrollBy=function(...args){receiptReveal.push(["scroll",...args]);return scroll.apply(this,args);};});
+ if(mode.startsWith("same"))report.posts.unshift({...post,id:70,digest:"unrelated",text:"A separate historical post"});
+ else post.digest="new-digest";
+ held.resolve(mode==="failure wheel"?{status:503,error:"Synthetic unavailable"}:inventory);await tick;await p.waitForFunction(el=>!el.isConnected,old);await p.waitForSelector("#resource-refresh:enabled");
+ const expected=mode==="newer focus"||mode==="failure wheel"?outside:mode.startsWith("same")?target:heading;
+ const after=await projectReceiptGeometry(expected),reveals=await p.evaluate(()=>window.receiptReveal);
+ console.log("PROJECT OWNED READER MOTION",JSON.stringify({width,mode,before,chosen,after,reveals,calls:[calls,count()],posts}));
+ assert.ok(after.focus,JSON.stringify(after));assert.equal(count(),calls+1);assert.deepEqual(posts,[]);
+ if(mode==="changed no motion")assert.ok(after.hit&&after.top>=0&&after.bottom<=after.height&&reveals.length>0,JSON.stringify(after));
+ else assert.deepEqual(reveals,[],"A real newer reader movement/focus must suppress explicit scroll restoration or reveal");
+ if(mode==="changed wheel"||mode==="changed key")assert.equal(after.scroll,chosen.scroll);
+});
+for(const width of [320,1180])for(const mode of ["next report","refocus same","focus different receipt"])test("Pass22 receipt native motion releases ownership for "+mode+" at "+width,async t=>{
+ const {p,post,question,inventory,handlers,count,posts}=await projectReceiptFocusPage(t,width),target=p.locator('#project-receipts details[data-ref="Post #71"] > summary'),other=p.locator('#project-receipts details[data-ref="Question #16"] > summary'),heading=p.locator('#project-accounts > summary');
+ const center=el=>el.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ await center(target);await p.keyboard.press("Enter");const before=await projectReceiptGeometry(target),calls=count();assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=before.height);
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(inventory));handlers.resources=()=>{started.resolve();return held.promise;};
+ const tick=p.clock.fastForward(31000);await started.promise;await p.mouse.move(150,150);await p.mouse.wheel(0,20);await p.waitForFunction(y=>scrollY>y,before.scroll);await p.waitForTimeout(200);
+ const moved=await projectReceiptGeometry(target);assert.ok(moved.focus&&moved.hit&&moved.top>=0&&moved.bottom<=moved.height);
+ const old=await target.elementHandle();
+ if(mode==="refocus same"){await p.locator('#resources > summary').focus();await center(target);post.digest="replacement";}
+ else if(mode==="focus different receipt"){await center(other);question.revision++;}
+ else post.issue="Updated retained observation";
+ handlers.resources=()=>inventory;held.resolve(inventory);await tick;await p.waitForFunction(el=>!el.isConnected,old);await p.waitForSelector("#resource-refresh:enabled");
+ if(mode==="next report"){
+   const settled=await projectReceiptGeometry(target);assert.ok(settled.focus&&settled.hit&&settled.top>=0&&settled.bottom<=settled.height);assert.equal(settled.scroll,moved.scroll);
+   post.digest="replacement";const next=await target.elementHandle();await p.clock.fastForward(31000);await p.waitForFunction(el=>!el.isConnected,next);await p.waitForSelector("#resource-refresh:enabled");
+ }
+ const after=await projectReceiptGeometry(heading);assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.height,JSON.stringify(after));
+ assert.equal(count(),calls+(mode==="next report"?2:1));assert.deepEqual(posts,[]);
 });

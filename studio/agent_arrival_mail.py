@@ -35,6 +35,7 @@ def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguis
             return "idle"
         if db.execute("SELECT paused FROM person").fetchone()[0]:
             return "paused"
+        memory_receipts = agent_memory._present(db)
     if transport is None:
         if not link["origin"]:
             return "held"
@@ -49,8 +50,9 @@ def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguis
     # A settled reply may have a pending memory receipt even in plain mail
     # with --decide, or after optional reads were disabled. Checking that
     # exact receipt grants no new read, inference or delivery.
-    from . import agent_memory_mail
-    agent_memory_mail.reconcile(agent, transport)
+    if memory_receipts:
+        from . import agent_memory_mail
+        agent_memory_mail.reconcile(agent, transport)
     extra = dict(pushed=pushed) if pushed is not None else {}
     if decide:
         extra["decide"] = True

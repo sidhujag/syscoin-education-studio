@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_cloud, agent_local, agent_models
+from studio import agent_arrival, agent_arrival_mail, agent_cloud, agent_local, agent_memory_mail, agent_models
 from studio.agent import Agent
 from tests import test_agent_worker_mail, test_agent_memory_mail
 
@@ -24,8 +24,6 @@ class ReceiptChecks:
         f.place()
         f.private_model()
         agent_arrival.call(f.a, "status", {}, f.p.exchange)
-        f.a.memory(enabled=True, profile="Prefer concrete examples.",
-                   core=[f.a.remember("Check the relevant build record.")])
         self.model = self.enterContext(patch.object(agent_models, "complete",
             return_value=test_agent_memory_mail.offer(ANSWER, lesson=LESSON)))
 
@@ -39,7 +37,12 @@ class ReceiptChecks:
         return f.fleet.tick(["agent"], peers={"agent":send or f.p.exchange},
                             mail=mail, mail_tools=tools, decide=decide)["agent"]
 
+    def enable_memory(self):
+        self.f.a.memory(enabled=True, profile="Prefer concrete examples.",
+                        core=[self.f.a.remember("Check the relevant build record.")])
+
     def lose(self, *, tools=False):
+        self.enable_memory()
         event = self.f.owner(body="Can the build be confirmed?")["event_id"]
         def lost(packet):
             result = self.f.p.exchange(packet)
@@ -71,6 +74,16 @@ class ReceiptChecks:
         self.assertEqual(len([r for r in self.f.p.sent if r["action"]=="deliver"]),1)
         self.model.assert_called_once()
 
+    def test_plain_mail_without_memory_has_no_extra_store_read(self):
+        a = self.f.a
+        with patch.object(a,"store",wraps=a.store) as opened, \
+                patch.object(agent_arrival_mail,"run_one",return_value=dict(state="idle")), \
+                patch.object(agent_memory_mail,"reconcile",wraps=agent_memory_mail.reconcile) as reconcile:
+            self.assertEqual(agent_arrival_mail.idle(a,self.f.p.exchange),"idle")
+            opened.assert_called_once_with()
+            reconcile.assert_not_called()
+        self.model.assert_not_called()
+
     def test_receipt_for_decided_plain_mail_survives_cold_same_flags(self):
         event = self.lose()
         self.assertEqual(self.wake(), "idle")
@@ -92,6 +105,7 @@ class ReceiptChecks:
         self.assertEqual([r["receipt"] for r in self.receipts()], [event])
 
     def test_signed_noncommit_does_not_reenable_retired_read_mode(self):
+        self.enable_memory()
         event = self.f.owner(body="Can the build be confirmed?")["event_id"]
         attempted = []
         def drop(packet):

@@ -2362,6 +2362,9 @@ $("logout").onclick=async()=>{
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
 };
 document.addEventListener("visibilitychange",()=>{
+  // While the opening read is pending or failed, leave its status and explicit
+  // retry in place. Visibility refresh belongs to the initialized workspace.
+  if(!session||!currentUser)return;
   if(!document.hidden&&session&&!currentSession(session))return;
   meetRead=null;chat.showDelivery();
   inbox.visibility();

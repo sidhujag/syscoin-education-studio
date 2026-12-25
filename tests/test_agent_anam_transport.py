@@ -255,6 +255,169 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                 "SELECT role,body FROM agent_private_captions ORDER BY rowid")],
                 [("user_complete","Can you hear me?"),("draft","I hear you.")])
 
+    async def test_matched_provider_output_before_audio_and_known_close_before_quiet(self):
+        from studio import agent_call_memory,agent_recall
+        self.responses[:]=[["A larch matched synthetic answer."]]
+        self.assertEqual((await self.open())["type"],"session.started")
+        await self.peer.words("meet-user","A question about larch.")
+        await until(lambda:self.peer.speech and self.peer.speech[0].done.is_set())
+        def outgoing():
+            return [row for row in self.worker.agent.history("larch")["personal"]["items"]
+                    if row["source"]=="meet_calls" and row.get("speech")=="playback_unconfirmed"]
+        # Model text alone and a wrong provider utterance never qualify.
+        self.assertFalse(outgoing())
+        await self.peer.words("wrong","A larch matched synthetic answer.","assistant",
+                              utterance_id="wrong-stream")
+        self.assertFalse(outgoing())
+        talk=self.peer.speech[0].correlation_id
+        async def chunk(index,content,final=False):
+            await self.peer.data("speechText",message_id="matched",role="assistant",content=content,
+                                 content_index=index,end_of_speech=final,utterance_id=talk)
+        await chunk(0,"A larch matched")
+        await until(lambda:any(row.get("delivery")=="provider_fragment" for row in outgoing()))
+        fragment,=outgoing()
+        self.assertEqual(fragment["timing"],"unobserved")
+        with self.worker.agent.store() as db:
+            fragment_pin=agent_recall.record_pin(db,fragment["id"],self.worker.agent)
+        await chunk(0,"A larch matched")  # Exact duplicate does not duplicate memory.
+        await chunk(1," synthetic answer.",True)
+        await until(lambda:any(row.get("delivery")=="provider_generated" for row in outgoing()))
+        initial,=outgoing()
+        self.assertEqual(initial["id"],fragment["id"])
+        self.assertEqual((initial["direction"],initial["delivery"],initial["timing"]),
+                         ("outgoing","provider_generated","unobserved"))
+        self.assertFalse(self.pump.done())
+        with self.worker.agent.store() as db:
+            pin=agent_recall.record_pin(db,initial["id"],self.worker.agent)
+        self.assertTrue(pin)
+        self.assertNotEqual(pin,fragment_pin)
+        self.peer.tone(9)
+        await until(lambda:self.live.said)
+        self.assertGreater(self.live.said[1],self.live.said[0])
+        await self.commands.put(dict(type="session.close"))
+        await self.ledger()
+        final,=outgoing()
+        self.assertEqual(final["id"],initial["id"])
+        row,=self.worker.agent.open_observations([initial["id"]])["items"]
+        self.assertGreater(row["end"],row["start"])
+        self.assertEqual(row["delivery"],"provider_generated")
+        self.assertNotIn("timing",row)
+        with self.worker.agent.store() as db:
+            self.assertNotEqual(agent_recall.record_pin(db,initial["id"],self.worker.agent),pin)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_private_captions WHERE role LIKE 'draft%'").fetchone()[0],1)
+        self.assertFalse(any(row["type"] in agent_call_memory.RENDERER_OUTPUTS for row in self.external))
+        self.assertNotIn("matched synthetic answer",str(self.worker.f.sent))
+
+    async def test_interrupted_provider_output_stays_unconfirmed_and_discard_sticks(self):
+        from studio import agent_call_memory
+        self.responses[:]=[["Larch interrupted output."],["Larch discarded output."]]
+        self.assertEqual((await self.open())["type"],"session.started")
+        def drafts():
+            return [row for row in self.worker.agent.history("larch")["personal"]["items"]
+                    if row["source"]=="meet_calls" and row.get("speech")=="playback_unconfirmed"]
+        await self.peer.words("first","Larch first question.")
+        await until(lambda:self.peer.speech and self.peer.speech[0].done.is_set())
+        first_talk=self.peer.speech[0].correlation_id
+        async def first_chunk(interrupted=False):
+            await self.peer.data("speechText",message_id="first-output",role="assistant",
+                content="Larch interrupted",content_index=0,end_of_speech=False,
+                utterance_id=first_talk,interrupted=interrupted)
+        await first_chunk()
+        await until(lambda:any(row.get("delivery")=="provider_fragment" for row in drafts()))
+        first,=drafts()
+        # Exact same content, new provider interruption flag.
+        await first_chunk(interrupted=True)
+        await until(lambda:any(row.get("delivery")=="interrupted" for row in drafts()))
+        self.assertEqual(drafts()[0]["id"],first["id"])
+        await self.peer.words("second","Larch second question.")
+        await until(lambda:len(self.peer.speech)==2 and self.peer.speech[1].done.is_set())
+        await self.peer.words("second-output","Larch discarded output.","assistant",
+                              utterance_id=self.peer.speech[1].correlation_id)
+        await until(lambda:len(drafts())==2 and all(row.get("delivery")!="provider_fragment" for row in drafts()))
+        discard=next(row["id"] for row in drafts() if row["id"]!=first["id"])
+        self.worker.agent.consume_observations([discard],retain=False)
+        self.peer.tone(9)
+        await until(lambda:self.live.said)
+        self.peer.tone(25,silent=True)
+        await until(lambda:self.live.caption is None)
+        await self.commands.put(dict(type="session.close"))
+        await self.ledger()
+        self.assertEqual([row["id"] for row in drafts()],[first["id"]])
+        self.assertFalse(self.worker.agent.open_observations([discard])["items"])
+        self.assertFalse(any(row["type"] in agent_call_memory.RENDERER_OUTPUTS for row in self.external))
+
+    async def test_correlated_provider_gap_preserves_prefix_not_fabricated_aggregate(self):
+        from studio import agent_call_memory
+        self.responses[:]=[["Larch intended worker wording."]]
+        self.assertEqual((await self.open())["type"],"session.started")
+        await self.peer.words("meet-user","Larch question.")
+        await until(lambda:self.peer.speech and self.peer.speech[0].done.is_set())
+        talk=self.peer.speech[0].correlation_id
+        async def chunk(key,index,value,final=False,utterance=talk):
+            await self.peer.data("speechText",message_id=key,role="persona",content=value,
+                content_index=index,end_of_speech=final,utterance_id=utterance)
+        def outgoing():
+            return [row for row in self.worker.agent.history("larch")["personal"]["items"]
+                    if row["source"]=="meet_calls" and row.get("speech")=="playback_unconfirmed"]
+        await chunk("wrong",0,"Larch uncorrelated prefix",utterance="wrong")
+        await chunk("wrong",1," fabricated ending",True)
+        self.assertFalse(outgoing())
+        await chunk("gap",0,"Larch authentic prefix")
+        await until(outgoing)
+        first,=outgoing()
+        self.assertEqual(first["delivery"],"provider_fragment")
+        await chunk("gap",2," fabricated ending",True)
+        await chunk("gap",1," late missing part",True)
+        await self.commands.put(dict(type="session.close"))
+        await self.ledger()
+        final,=outgoing()
+        self.assertEqual(final["id"],first["id"])
+        self.assertEqual(final["delivery"],"provider_fragment")
+        self.assertIn("Larch authentic prefix",final["text"])
+        self.assertNotIn("fabricated",final["text"])
+        self.assertNotIn("late missing",final["text"])
+        self.assertFalse(any(row["type"] in agent_call_memory.RENDERER_OUTPUTS for row in self.external))
+
+    async def test_correlated_provider_partial_discard_and_unknown_terminal(self):
+        from studio import agent_call_memory,agent_recall
+        self.duration_seconds=None
+        self.responses[:]=[["Larch synthetic partial answer."],["Larch second synthetic partial."]]
+        self.assertEqual((await self.open())["type"],"session.started")
+        await self.peer.words("meet-user","Larch question.")
+        await until(lambda:self.peer.speech and self.peer.speech[0].done.is_set())
+        talk=self.peer.speech[0].correlation_id
+        async def chunk(index,value,final=False):
+            await self.peer.data("speechText",message_id="partial-output",role="persona",content=value,
+                content_index=index,end_of_speech=final,utterance_id=talk)
+        def outgoing():
+            return [row for row in self.worker.agent.history("larch")["personal"]["items"]
+                    if row["source"]=="meet_calls" and row.get("speech")=="playback_unconfirmed"]
+        await chunk(0,"Larch synthetic partial")
+        await until(outgoing)
+        first,=outgoing()
+        self.worker.agent.consume_observations([first["id"]],retain=False)
+        await chunk(1," answer.",True)
+        await self.peer.words("meet-second","Larch second question.")
+        await until(lambda:len(self.peer.speech)==2 and self.peer.speech[1].done.is_set())
+        await self.peer.data("speechText",message_id="second-partial",role="persona",
+            content="Larch second synthetic",content_index=0,end_of_speech=False,
+            utterance_id=self.peer.speech[1].correlation_id)
+        await until(outgoing)
+        second,=outgoing()
+        self.assertNotEqual(first["id"],second["id"])
+        self.assertEqual(second["delivery"],"provider_fragment")
+        await self.commands.put(dict(type="session.close"))
+        await asyncio.wait_for(self.pump,5)
+        self.assertFalse(outgoing())
+        with self.worker.agent.store() as db:
+            self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",
+                                        (self.grant.ticket,)).fetchone()[0],"unknown")
+            self.assertIsNone(agent_recall.record_pin(db,first["id"],self.worker.agent))
+            self.assertIsNone(agent_recall.record_pin(db,second["id"],self.worker.agent))
+            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE role LIKE 'draft%' AND body!=''").fetchone())
+        self.assertTrue(any(row.get("speech")=="complete" for row in self.worker.agent.history("larch")["personal"]["items"]))
+        self.assertFalse(any(row["type"] in agent_call_memory.RENDERER_OUTPUTS for row in self.external))
+
     async def test_meet_unknown_terminal_withdraws_emitted_draft_not_received_speech(self):
         from studio import agent_recall
         self.duration_seconds=None
@@ -266,11 +429,15 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         await until(lambda:self.live.said)
         await self.peer.words("meet-answer","A local answer about larch.","assistant",
                               utterance_id=self.peer.speech[0].correlation_id)
-        self.peer.tone(25,silent=True)
         def records():
             return {row["speech"]:row for row in self.worker.agent.history("larch")["personal"]["items"]
                     if row["source"]=="meet_calls"}
-        await until(lambda:set(records())=={"complete","playback_unconfirmed"})
+        await until(lambda:records().get("playback_unconfirmed",{}).get("delivery")=="provider_generated")
+        provisional=records()["playback_unconfirmed"]["id"]
+        self.peer.tone(25,silent=True)
+        await until(lambda: set(records())=={"complete","playback_unconfirmed"} and
+                    "delivery" not in records()["playback_unconfirmed"])
+        self.assertEqual(records()["playback_unconfirmed"]["id"],provisional)
         items=records()
         draft=items["playback_unconfirmed"]["id"]
         received=items["complete"]["id"]
@@ -519,7 +686,12 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(AVAILABLE and find_spec("agents") and os.getenv("STUDIO_TEST_PG_URL"),
                      "Requires installed media dependencies and disposable PostgreSQL")
 class PostgresSignedUtterance(unittest.IsolatedAsyncioTestCase):
-    open,stop=SignedMedia.open,SignedMedia.stop
+    open,stop,ledger=SignedMedia.open,SignedMedia.stop,SignedMedia.ledger
+    test_matched_provider_output_before_audio_and_known_close_before_quiet=SignedMedia.test_matched_provider_output_before_audio_and_known_close_before_quiet
+    test_interrupted_provider_output_stays_unconfirmed_and_discard_sticks=SignedMedia.test_interrupted_provider_output_stays_unconfirmed_and_discard_sticks
+    test_correlated_provider_gap_preserves_prefix_not_fabricated_aggregate=SignedMedia.test_correlated_provider_gap_preserves_prefix_not_fabricated_aggregate
+    test_correlated_provider_partial_discard_and_unknown_terminal=SignedMedia.test_correlated_provider_partial_discard_and_unknown_terminal
+    test_meet_unknown_terminal_withdraws_emitted_draft_not_received_speech=SignedMedia.test_meet_unknown_terminal_withdraws_emitted_draft_not_received_speech
     test_authenticated_complete_user_message_is_memory_before_billing=SignedMedia.test_authenticated_complete_user_message_is_memory_before_billing
 
     async def asyncSetUp(self):

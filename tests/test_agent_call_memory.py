@@ -651,6 +651,8 @@ class CallMemory(IsolatedAsyncioTestCase):
         live.ready=asyncio.Event()
         live.queue=asyncio.Queue()
         live.history=[]
+        live.output_chunks={}
+        live.output_partial=None
         live._finish("connection_lost")
         relay=agent_live_sdk._Relay(grant,live,None,set(),"closed-renderer")
         self.assertFalse(relay.draining)

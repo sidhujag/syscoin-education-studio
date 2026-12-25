@@ -1147,6 +1147,46 @@ for(const width of [320,1180])test("Interactive message privately submits exact 
   assert.equal(await p.getByText("A private response",{exact:true}).count(),0);
 });
 
+for(const width of [320,1180])test("Interactive required blank strings follow the signed schema at "+width,async t=>{
+  const p=await mount(t,width,844);
+  await p.evaluate(()=>{
+    const schema=(properties,required)=>({type:"object",additionalProperties:false,properties,required});
+    const card={event:32,app:"",mode:"interactive",revision:"fixed",name:"Review card",
+      summary:"Reply using the supplied form.",author:"Ada",data:{status:"ready"},receiver:"ada",sent:false,
+      actions:[{id:"text",label:"Text reply",inputSchema:schema({
+        blank:{type:"string",title:"Explicitly blank",minLength:0,maxLength:80},
+        default_blank:{type:"string",title:"Blank by default"},
+        note:{type:"string",title:"Required note",minLength:2},
+        optional:{type:"string",title:"Optional note"}},["blank","default_blank","note"])},
+      {id:"choice",label:"Choice reply",inputSchema:schema({value:{type:"string",title:"Choice",enum:["","Yes"]}},["value"])}],
+      can_respond:true,audience:"Release · 2 members",stamp:"s1",destination:fx.ctx.destination};
+    fx.shared=[card];
+    const slot=document.createElement("div");document.querySelector("#chat").append(slot);
+    fx.panel.card(slot,card);
+    fx.hook=data=>{if(data.action==="respond")return {event:card.event,submitted:true};};
+  });
+  await click(p,"Text reply");
+  const blank=p.getByLabel("Explicitly blank",{exact:true});
+  const byDefault=p.getByLabel("Blank by default",{exact:true});
+  const note=p.getByLabel("Required note",{exact:true});
+  await click(p,"Send privately");
+  assert.equal((await calls(p,"respond")).length,0);
+  assert.equal(await blank.evaluate(el=>el.validity.valid),true);
+  assert.equal(await byDefault.evaluate(el=>el.validity.valid),true);
+  assert.equal(await note.evaluate(el=>el.validity.valueMissing),true);
+  await note.fill("x");await click(p,"Send privately");
+  assert.equal((await calls(p,"respond")).length,0);
+  await note.fill("OK");await click(p,"Send privately");
+  await p.getByText("Sent privately.").waitFor();
+  assert.deepEqual((await calls(p,"respond"))[0].values,{blank:"",default_blank:"",note:"OK"});
+  await click(p,"Choice reply");await click(p,"Send another privately");
+  assert.equal((await calls(p,"respond")).length,1);
+  await p.getByLabel("Choice",{exact:true}).selectOption({label:"Empty text"});
+  await click(p,"Send another privately");await p.getByText("Sent privately.").waitFor();
+  const sent=await calls(p,"respond");
+  assert.equal(sent.length,2);assert.deepEqual(sent[1].values,{value:""});
+});
+
 test("Interactive full card preserves identical draft and drops changed or revoked form",async t=>{
   const p=await mount(t,390,844);
   await p.evaluate(()=>{

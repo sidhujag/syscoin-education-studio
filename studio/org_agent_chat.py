@@ -271,16 +271,32 @@ def _read(db, now, applicant, scope, data):
     if action=="invitations" and set(data)=={"action","before"}:
         before=store.integer(data["before"],0,_MAX,"before")
         items=[]
+        page_size=20
         if _invitations(db):
-            for row in db.execute("""SELECT * FROM org_channel_invites WHERE target=? AND state='pending'
-                AND expires>? AND event<? ORDER BY event DESC""",(applicant["id"],now,before or _MAX)):
+            source="org_channel_invites"
+            rooms_only=""
+            args=(applicant["id"],now,before or _MAX)
+            # Every valid invitation belongs to an existing chat group. For a
+            # small complete group set, seek live room invitations instead of
+            # scanning the recipient's expired and settled event history.
+            # Large or older stores retain the original event-ordered stream.
+            if db.execute("SELECT 1 FROM pragma_index_list('org_channel_invites') WHERE name='org_channel_invite_room'").fetchone():
+                rooms=[r[0] for r in db.execute("SELECT id FROM org_chat_groups LIMIT ?",(page_size+1,))]
+                if len(rooms)<=page_size:
+                    if not rooms:
+                        return dict(items=[],before=0)
+                    source+=" INDEXED BY org_channel_invite_room"
+                    rooms_only=" AND room IN (SELECT value FROM json_each(?))"
+                    args+=(store.compact(rooms),)
+            for row in db.execute(f"""SELECT * FROM {source} WHERE target=? AND state='pending'
+                AND expires>? AND event<?{rooms_only} ORDER BY event DESC""",args):
                 if valid:=_valid_invite(db,now,scope,row):
                     view,issuer,_=valid
                     # Preview current audience, not a checkpoint or prior
                     # messages in a room the target has not yet joined.
                     preview={k:view[k] for k in ("group_id","title","revision","audience","owner_visible","members","people")}
                     items.append(dict(id=row["event"],from_member=issuer["member"],expires=row["expires"],channel=preview))
-                    if len(items)>20 or len(encode(items).encode())>54000:
+                    if len(items)>page_size or len(encode(items).encode())>54000:
                         items.pop()
                         if not items:
                             raise store.Conflict("Choose a smaller channel audience.")

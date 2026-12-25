@@ -187,4 +187,7 @@ class Pages(TestCase):
             public = org_people_view.overview(db, NOW, self.f.sam)
             self.assertEqual([r["key"] for r in public["tasks"]], [f"peer:{other}"])
             scope = org_peer_access.Scope(db, NOW, self.f.worker)
-            self.assertRaises(ValueError, org_peers.Board, scope, opportunities=[other])
+            complete = org_peers.Board(scope)
+            selected = org_peers.Board(scope, opportunities=[other])
+            self.assertEqual(selected.records[other],complete.records[other])
+            self.assertEqual(set(selected.records),{other})

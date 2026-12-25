@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchReaderScroll } from "./ui.js";
+import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchReaderScroll, taskLabel as label } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { messageSize, mentionPicker } from "./chat.js";
 import { mediaViewer } from "./media.js";
@@ -6,10 +6,6 @@ import { sizeChat } from "./chat-size.js";
 import { repairLabel, repairScope, reviewRepair } from "./oversight.js";
 
 const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",job:"Engineering",case:"Support",research:"Research"};
-const labels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progress",volunteer:"Volunteered",submit:"Submitted",
-  approve:"Approved",changes:"Changes requested",decline:"Declined",interest:"Role request",transfer:"Offered handoff",
-  accept:"Accepted",question:"Needs clarification",answer:"Clarified",useful:"Useful",revise:"Revision requested",duplicate:"Duplicate"};
-const label=key=>labels[key]||key.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
 const button=(caption,run,cls="task-action")=>control(caption,run,cls);
 function relativeTime(at,now){
   const date=new Date(at*1000),s=Math.max(0,now-at);

@@ -816,6 +816,12 @@ class UnifiedExperience(TestCase):
         def compare():
             with self.agent.store() as db:
                 whole=sorted(attention._items(db,self.agent,config),key=attention._chronological)
+                for source in attention.SOURCES:
+                    approved=dict(observation_sources=[source])
+                    with patch.object(attention,"_item",side_effect=AssertionError("Existence projects no source body")):
+                        exists=attention._pending_exists(db,self.agent,approved)
+                    self.assertEqual(exists,any(i["source"]==source for i in whole))
+                self.assertEqual(attention._pending_exists(db,self.agent,config),bool(whole))
             expected=[]
             for item in whole[:20]:
                 if len(agent_store.encode([*expected,item["body"]]).encode())>attention._MAX_BYTES:

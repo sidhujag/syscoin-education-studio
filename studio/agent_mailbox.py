@@ -154,12 +154,12 @@ def _observe_sent(db,p,key,remote,to,subject,text,at):
         (_mailbox(p),source,p["permission"],store.encode(dict(body,observed=agent_local.now())),store.digest(body)))
 
 
-def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=False,recent=None,chronological=False,count_only=False):
+def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=False,recent=None,chronological=False,count_only=False,exists_only=False):
     """Exact current local allowance; no Studio connection or model request."""
     try:
         p,_,_=_current(db,agent)
     except ValueError:
-        return 0 if count_only else []
+        return False if exists_only else 0 if count_only else []
     args=[_mailbox(p),p["permission"]]
     where="mailbox=? AND generation=? AND payload IS NOT NULL"
     if pending:
@@ -169,6 +169,8 @@ def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=Fa
     if event is not None:
         where+=" AND id=?"
         args.append(event)
+    if exists_only:
+        return bool(db.execute("SELECT 1 FROM personal_mail_observations WHERE "+where+" LIMIT 1",args).fetchone())
     if count_only:
         return db.execute("SELECT count(*) FROM personal_mail_observations WHERE "+where,args).fetchone()[0]
     if recent is not None and all_rows and not pending and event is None:

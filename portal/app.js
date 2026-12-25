@@ -2269,5 +2269,11 @@ window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
     if(channelsOnly()||location.hash==="#channels"&&session.channels)notice();
     navigate(session);
   }
-  catch{if(!retired) {notice("Studio is unavailable. Refresh to reconnect.");}}
+  catch{
+    if(retired)return;
+    notice("Studio is unavailable. Check your connection.");
+    const retry=node("button","","Retry now");retry.type="button";
+    retry.onclick=()=>location.reload();
+    $("workspace-notice").append(" ",retry);
+  }
 })();

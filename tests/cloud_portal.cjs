@@ -15228,3 +15228,31 @@ for(const width of [320,1180])test("Slow reads · focused Retry survives an unch
   assert.equal(await p.evaluate(()=>document.activeElement.id),"messages");
   assert.equal(await retry.count(),0);assert.deepEqual(posts,[]);
 });
+
+for(const [width,height] of [[320,240],[568,300]])test("Workspace startup · narrow connection failure has an accessible retry at "+width+"x"+height,async t=>{
+  const {p,handlers,user,reads,posts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height});
+  const first=Promise.withResolvers(),started=Promise.withResolvers();
+  let attempts=0;
+  handlers.session=()=>{if(++attempts===1){started.resolve();return first.promise;}return user;};
+  await p.goto(origin+"/",{waitUntil:"domcontentloaded"});
+  await started.promise;
+  const alert=p.locator("#alert"),retry=alert.getByRole("button",{name:"Retry now",exact:true});
+  await alert.getByText("Checking your workspace…",{exact:true}).waitFor();
+  await p.clock.fastForward(2100);
+  await alert.getByText("Still connecting to Studio…",{exact:true}).waitFor();
+  assert.equal(await retry.count(),0);
+  assert.ok(await p.isHidden("#workspace"));
+  first.resolve({status:503,error:"Temporarily unavailable"});
+  await alert.getByText(/Studio is unavailable/).waitFor();
+  await retry.waitFor();
+  await retry.focus();
+  assert.ok(await retry.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=0&&el.getBoundingClientRect().bottom<=innerHeight&&el.getBoundingClientRect().left>=0&&el.getBoundingClientRect().right<=innerWidth));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(reads,["session"]);
+  await p.keyboard.press("Enter");
+  await p.waitForSelector("#workspace:visible");
+  assert.ok(await alert.isHidden());
+  assert.deepEqual(reads,["session","session","snapshot"]);
+  assert.deepEqual(posts,[]);
+});

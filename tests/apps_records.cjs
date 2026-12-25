@@ -420,6 +420,29 @@ for(const width of [320,1180])for(const [kind,records] of [
   assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
 });
 
+for(const width of [320,1180])for(const kind of ["cross-group","root-nested"])test("agent1 Details disclosures are distinct across result groups "+kind+" at "+width,async t=>{
+  const record=(key)=>({title:"Design",key,summary:"Fictional summary",source:"Synthetic source "+key});
+  const data=kind==="cross-group"?{first:[record("a")],second:[record("b")]}:
+    {...record("root"),body:"Fictional detailed report.",related:[record("nested")]};
+  const p=await mount(t,width,{summary:"Saved fictional report",data},{inline:true});
+  await p.locator(".ap-open").press("Enter");
+  const details=p.locator(".ap-result .ap-info summary");
+  await details.first().waitFor();
+  const labels=await details.evaluateAll(els=>els.map(el=>el.ariaLabel));
+  assert.equal(labels.length,2);
+  const session=await p.context().newCDPSession(p);
+  const tree=await session.send("Accessibility.getFullAXTree");
+  await session.detach();
+  const names=tree.nodes.filter(n=>!n.ignored&&n.role?.value==="DisclosureTriangle"&&n.name?.value?.startsWith("Details · ")).map(n=>n.name.value);
+  // CDP tree enumeration is not DOM order for a root/nested pair.
+  assert.deepEqual([...names].sort(),[...labels].sort());
+  assert.equal(new Set(names).size,2,JSON.stringify(names));
+  assert.deepEqual(await p.locator(".ap-result h4").allTextContents(),["Design","Design"]);
+  await p.locator(".ap-json summary").press("Enter");
+  assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+});
+
 test("Unknown and mismatched table shapes stay ordinary exact data",async t=>{
   const data={wrongWidth:{columns:["A","B"],rows:[[1]]},
     duplicate:{columns:["A","A"],rows:[[1,2]]},

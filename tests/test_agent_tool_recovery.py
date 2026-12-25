@@ -162,6 +162,27 @@ class UnavailablePracticeCases:
             self.assertEqual(Agent(self.a.path).run(goal=goal)["text"],"stdio")
         self.assertEqual(self.tool_runs(),[original])
 
+    def test_private_tool_uses_one_runner_lookup_at_launch(self):
+        _,goal=self.planned_reader()
+        engine=agent_wasm.engine_path()
+        self.assertTrue(engine)
+        # A stale separate preflight followed by a second lookup could
+        # falsely record an unstarted run as a failed child. The actual
+        # launch uses only its own lookup and either starts or holds.
+        with patch.object(agent_wasm,"engine_path",side_effect=[engine,None]) as lookup, \
+                patch.object(agent_wasm.subprocess,"run",wraps=agent_wasm.subprocess.run) as child, \
+                patch.object(agent_models,"complete",side_effect=AssertionError("No model replay")):
+            result=Agent(self.a.path).run(goal=goal,steps=1)
+        self.assertEqual(result["state"],"ready")
+        lookup.assert_called_once_with()
+        child.assert_called_once()
+        original,=self.tool_runs()
+        self.assertTrue(json.loads(original[1])["ok"])
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No duplicate child")):
+            final=Agent(self.a.path).run(goal=goal)
+            self.assertEqual((final["state"],final["text"]),("completed","stdio"))
+        self.assertEqual(self.tool_runs(),[original])
+
     def test_attempted_private_tool_failure_is_not_retried(self):
         _,goal=self.planned_reader()
         with patch.object(agent_wasm.subprocess,"run",side_effect=OSError("Synthetic child response unavailable.")) as child:

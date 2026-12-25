@@ -810,10 +810,6 @@ def versions(db, actor, *, review=False, now=None):
     return cards
 
 
-class RunnerUnavailable(ValueError):
-    """A new tool run could not start because the optional engine is absent."""
-
-
 def execute(db, actor, tool_id, version, value, *, objective, request_id, now, shared_only=False,
             defer_unavailable=False):
     """A caller provides plain data. There are no host handles or effectful operations."""
@@ -826,12 +822,8 @@ def execute(db, actor, tool_id, version, value, *, objective, request_id, now, s
     request = _request(actor, objective, request_id, "run", [tool_id, version, row["digest"], value])
     if old := _cached(db, request):
         return old
-    # A held ordinary goal can resume its exact unstarted plan after installing
-    # the runner. Once execution is attempted, keep the original receipt even
-    # if the child fails without returning a result.
-    if defer_unavailable and not wasm.engine_path():
-        raise RunnerUnavailable(wasm.UNAVAILABLE)
-    batch = wasm.run(manifest["source"], manifest["contract"], [value])
+    batch = wasm.run(manifest["source"], manifest["contract"], [value],
+                     defer_unavailable=defer_unavailable)
     result, = batch.pop("cases")
     if batch["module_sha256"] != json.loads(row["validation"])["module_sha256"]:
         result = {"error": result.get("error", "Compiled tool differs from its tested version.")}

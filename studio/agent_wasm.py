@@ -20,6 +20,10 @@ LIMITS = dict(input_bytes=32768, output_bytes=4096, memory_bytes=65536,
               fuel=5_000_000, wall_ms=3000, cases=6, source_bytes=24576)
 
 
+class RunnerUnavailable(ValueError):
+    """A requested guest could not start because its optional engine is absent."""
+
+
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -131,7 +135,7 @@ def engine_path():
         pass
 
 
-def run(source, contract, inputs):
+def run(source, contract, inputs, *, defer_unavailable=False):
     """Return checked results and total wall time including compile and IPC."""
     start = time.perf_counter_ns()
     if (type(source) is not str or not source.lstrip().startswith("(module")
@@ -141,8 +145,14 @@ def run(source, contract, inputs):
     wire = [encode(value, contract["input"]) for value in inputs]
     error = UNAVAILABLE
     result = {}
+    # Check only at the actual launch boundary. An earlier independent
+    # lookup can become stale before this decision. Once a child is attempted,
+    # its failure remains a result, not an unstarted execution.
+    path = engine_path()
+    if defer_unavailable and not path:
+        raise RunnerUnavailable(UNAVAILABLE)
     try:
-        if path := engine_path():
+        if path:
             cmd = [sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve()), path]
             from . import agent_activity
             with agent_activity.working():

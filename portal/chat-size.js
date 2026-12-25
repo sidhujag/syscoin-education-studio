@@ -1,4 +1,4 @@
-import {$,node} from "./ui.js";
+import {$,node,elementPlacement} from "./ui.js";
 
 // Keep both reading positions, including "at latest", across viewport and
 // pane reflows. Don't carry a saved position into a different conversation.
@@ -164,6 +164,25 @@ export function sizeChat({resize}){
   view?.addEventListener("resize",keyboard);
   view?.addEventListener("scroll",keyboard);
   if(view)keyboard();
-  desktop.addEventListener("change",syncSize);
+  // These desktop-only grips stop being controls at the narrow breakpoint.
+  // Keep the same dialog's keyboard path, not an invisible handle or BODY.
+  function retiredGrip(grip){
+    if(desktop.matches||!modal.open||grip.getClientRects().length)return;
+    const currentSide=modal.dataset.side==="knowledge"?$("knowledge-close"):$("side-close");
+    const choices=grip===bar?[currentSide,expand,$("rail-toggle"),$("close")]:[expand,$("rail-toggle"),$("close")];
+    const target=choices.find(el=>!el.disabled&&elementPlacement(el)?.visible);
+    target?.focus({preventScroll:true});
+  }
+  desktop.addEventListener("change",()=>{
+    syncSize();
+    const active=document.activeElement;
+    if(active===corner||active===bar)retiredGrip(active);
+  });
+  // Some browsers blur a newly hidden control before the media event.
+  // A first blur to a newer target is never ours to reclaim.
+  for(const grip of [corner,bar])grip.addEventListener("blur",event=>{
+    if(!desktop.matches&&!event.relatedTarget&&!grip.getClientRects().length)
+      queueMicrotask(()=>{if(document.activeElement===document.body)retiredGrip(grip);});
+  });
   return {syncSize,restoreDock};
 }

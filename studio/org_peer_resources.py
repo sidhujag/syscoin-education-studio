@@ -24,6 +24,7 @@ def _install(db):
         result_digest TEXT NOT NULL, operation TEXT NOT NULL, UNIQUE(actor,resource,operation))""")
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_use_current ON org_peer_use(actor,resource,binding,at,id)")
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_use_latest ON org_peer_use(binding,id DESC)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_peer_service_reference ON org_peer_use(reference,actor,binding) WHERE resource='services'")
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_limits(
         actor TEXT NOT NULL,resource TEXT NOT NULL,blocked INTEGER NOT NULL, revision INTEGER NOT NULL,
         event INTEGER NOT NULL,PRIMARY KEY(actor,resource))""")

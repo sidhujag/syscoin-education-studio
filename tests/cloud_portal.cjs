@@ -15476,3 +15476,55 @@ for(const width of [320,1180])for(const direction of ["insert","remove"])test("T
   const after=await bounds();assert.ok(after.focus&&after.top>=0&&after.bottom<=460,JSON.stringify({before,after}));
   assert.deepEqual(posts,[]);
 });
+
+async function inspectionScrollFixture(t,width,height){
+ const page=await inspectionChat(t,width),{p,handlers}=page;await p.setViewportSize({width,height});
+ handlers["member-inspection"]=member=>inspectionReceipt(member,"lab:initial");await p.click("#member-inspection > summary");
+ const pane=p.locator("#person-more"),refresh=p.locator("#inspection-refresh"),status=p.locator("#inspection-status"),report=p.locator("#inspection-report");
+ await report.getByText(/#7 · lab:initial/).waitFor({state:"attached"});
+ await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const position=()=>refresh.evaluate(el=>{const pane=document.querySelector("#person-more"),r=el.getBoundingClientRect(),p=pane.getBoundingClientRect();return {scroll:pane.scrollTop,top:r.top,bottom:r.bottom,clipTop:p.top+pane.clientTop,clipBottom:p.top+pane.clientTop+pane.clientHeight,focus:document.activeElement===el};});
+ const before=await position();assert.ok(before.focus&&before.top>=before.clipTop-1&&before.bottom<=before.clipBottom+1,JSON.stringify(before));
+ return {...page,pane,refresh,status,report,position};
+}
+for(const [width,height] of [[320,340],[1180,280]])for(const mode of ["out of view","partly clipped"])test("Member inspection · deliberate "+mode+" scroll while refresh pending stays in place at "+width+"x"+height,async t=>{
+ const {p,pane,refresh,status,report,handlers,posts,position}=await inspectionScrollFixture(t,width,height);
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+ if(mode==="out of view"){
+   const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-3000);await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);
+ }else{
+   await refresh.evaluate(el=>{const pane=document.querySelector("#person-more"),p=pane.getBoundingClientRect(),r=el.getBoundingClientRect();pane.scrollTop+=r.bottom-(p.top+pane.clientTop+pane.clientHeight)-8;});
+ }
+ const before=await position();if(mode==="out of view")assert.ok(before.scroll===0&&before.top>=before.clipBottom,JSON.stringify(before));
+ else assert.ok(before.top<before.clipBottom&&before.bottom>before.clipBottom,JSON.stringify(before));
+ assert.ok(await status.evaluate(el=>el===document.activeElement));pending.resolve(inspectionReceipt(actor,"lab:updated benign receipt"));await report.getByText(/#7 · lab:updated benign receipt/).waitFor({state:"attached"});
+ const after=await position();assert.ok(after.focus&&Math.abs(after.scroll-before.scroll)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});
+for(const [width,height] of [[320,340],[1180,280]])test("Member inspection · ordinary visible keyboard recovery retains visible refresh at "+width+"x"+height,async t=>{
+ const {p,refresh,status,report,handlers,posts,position}=await inspectionScrollFixture(t,width,height);
+ for(const failure of [true,false]){
+   const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
+   await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+   pending.resolve(failure?{status:503,error:"Unavailable"}:inspectionReceipt(actor,"lab:recovered benign receipt"));
+   if(failure)await status.getByText(/Refresh to retry/).waitFor();else await report.getByText(/#7 · lab:recovered benign receipt/).waitFor({state:"attached"});
+   const after=await position();assert.ok(after.focus&&after.top>=after.clipTop-1&&after.bottom<=after.clipBottom+1,JSON.stringify(after));
+ }
+ assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,340],[1180,280]])for(const mode of ["initially clipped","pending failure"])test("Member inspection · "+mode+" preserves deliberately chosen profile position at "+width+"x"+height,async t=>{
+ const {p,pane,refresh,status,report,handlers,posts,position}=await inspectionScrollFixture(t,width,height);
+ if(mode==="initially clipped"){
+   await refresh.evaluate(el=>{const pane=document.querySelector("#person-more"),p=pane.getBoundingClientRect(),r=el.getBoundingClientRect();pane.scrollTop+=r.bottom-(p.top+pane.clientTop+pane.clientHeight)-8;});
+   const clipped=await position();assert.ok(clipped.focus&&clipped.top<clipped.clipBottom&&clipped.bottom>clipped.clipBottom,JSON.stringify(clipped));
+ }
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();let actor;handlers["member-inspection"]=member=>{actor=member;started.resolve();return pending.promise;};
+ await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
+ if(mode==="pending failure"){
+   const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-3000);await p.waitForFunction(()=>document.querySelector("#person-more").scrollTop===0);
+ }
+ const before=await position();pending.resolve(mode==="pending failure"?{status:503,error:"Unavailable"}:inspectionReceipt(actor,"lab:updated benign receipt"));
+ if(mode==="pending failure")await status.getByText(/Refresh to retry/).waitFor();else await report.getByText(/#7 · lab:updated benign receipt/).waitFor({state:"attached"});
+ const after=await position();assert.ok(after.focus&&Math.abs(after.scroll-before.scroll)<2,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
+});

@@ -84,7 +84,10 @@ def _access(db, now, actor):
 
 def binding(db, now, actor):
     """An unchanged result cannot revive an earlier placement or restored grant."""
-    scope, grants = _access(db, now, actor)
+    return _binding(*_access(db, now, actor))
+
+
+def _binding(scope, grants):
     return digest([scope.grant if scope else None, grants])
 
 
@@ -408,7 +411,10 @@ def cited(db, now, actor, scope, grants, key):
 
 def page(db, now, actor, query, *, limit=6, vector=None):
     """One read-only, repeatable projection. Keep complete items from each category."""
-    scope, grants = _access(db, now, actor)
+    return _page(db, now, actor, query, *_access(db, now, actor), limit=limit, vector=vector)
+
+
+def _page(db, now, actor, query, scope, grants, *, limit, vector):
     limit = store.integer(limit, 1, 20, "reference count")
     query = store.clean(query, knowledge.MAX_QUERY, "search", optional=True)
     topic = query.removeprefix("@guides:").strip()
@@ -450,7 +456,10 @@ def record(db, now, actor, signed, page, *, purpose):
     Managers inspect the original signature. A mail, query or delivery packet
     must never be stored here. Rechecks can have fresh serials and nonces.
     """
-    scope, grants = _access(db, now, actor)
+    return _record(db, actor, signed, page, *_access(db, now, actor), purpose=purpose)
+
+
+def _record(db, actor, signed, page, scope, grants, *, purpose):
     data = signed.get("data") if isinstance(signed, dict) else None
     if (not isinstance(data, dict) or set(signed) != org_arrivals._FIELDS | {"signature"}
             or signed["action"] != "reference-search" or signed["invitation"]
@@ -475,3 +484,14 @@ def record(db, now, actor, signed, page, *, purpose):
             events[key] = resources._record(db, scope, key, signed, purpose, f"Read {counts[key]} {label}.",
                                             items, operation=operation)
     return events
+
+
+def history(db, now, actor, query, *, limit, vector, intent, checking):
+    # The page, binding and verified selector receipt belong to one current
+    # read snapshot. Standalone calls above still establish fresh authority.
+    scope, grants = _access(db, now, actor)
+    result = _page(db, now, actor, query, scope, grants, limit=limit, vector=vector)
+    binding = _binding(scope, grants)
+    if not checking:
+        _record(db, actor, intent, result, scope, grants, purpose=PURPOSE)
+    return dict(library=result, binding=binding)

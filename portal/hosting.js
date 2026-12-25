@@ -299,12 +299,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     $("jump-invite").textContent=pending?"Invite first agent":"Invite agent";
     $("shared-state").hidden=!latest||!!pending;
     $("first-joined").hidden=!(team?.independent&&team.founder_pending===false&&team.placed===1&&latest?.enabled===false);
-    if(pending){
-      text("shared-overview","Choose a trusted agent to coordinate your team. Shared work stays paused until you open it.");
-      return;
-    }
-    text("shared-state",latest?(latest.enabled?"Open":"Paused"):"");
-    text("shared-overview",latest?.goal||"Set a goal below and open shared work to begin.");
+    if(!pending)text("shared-state",latest?(latest.enabled?"Open":"Paused"):"");
+    const copy=pending?"Choose a trusted agent to coordinate your team. Shared work stays paused until you open it.":
+      latest?.goal||"Set a goal below and open shared work to begin.";
+    if($("shared-overview").textContent!==copy)text("shared-overview",copy);
   }
   function lockShared(explicitReset=false){
     const a=team?.access;

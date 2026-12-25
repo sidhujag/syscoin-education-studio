@@ -34,12 +34,17 @@ function browser({root,api,name,openChat,current,changed,contact}){
   taskQuery.type="search";taskQuery.placeholder=taskQuery.ariaLabel="Search tasks by title or ID";
   taskQuery.maxLength=100;taskQuery.autocomplete="off";
   const searchSubmit=node("button","task-action","Search");searchSubmit.type="submit";
-  searchBar.append(taskQuery,searchSubmit);
+  const searchStatus=node("span","sr");searchStatus.setAttribute("role","status");
+  let searchVersion=0;
+  const clearSearchStatus=()=>{searchVersion++;searchStatus.textContent="";};
+  taskQuery.addEventListener("input",clearSearchStatus);
+  searchBar.addEventListener("focusout",clearSearchStatus);
+  searchBar.append(taskQuery,searchSubmit,searchStatus);
   searchBar.onsubmit=e=>{
     e.preventDefault();
     if(!page||page.item||page.message||linking||!current())return;
     const search=taskQuery.value.trim();
-    if(!busy||search!==(page.search||"")||page.path.length)load(home(page.filter,search));
+    if(!busy||search!==(page.search||"")||page.path.length)load(home(page.filter,search),false,null,"",search?searchVersion:null);
   };
   taskQuery.onkeydown=e=>{
     if(e.key==="ArrowDown"&&!busy&&taskQuery.value.trim()===(page?.search||"")){
@@ -178,7 +183,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
   function reset(){
     request?.abort();request=page=null;
     signature="";busy=linking=false;lastRead=0;selection=null;member="";
-    taskQuery.value="";root.replaceChildren();root.removeAttribute("aria-busy");
+    taskQuery.value="";clearSearchStatus();root.replaceChildren();root.removeAttribute("aria-busy");
   }
   const home=(who=member,search="")=>({filter:who,path:[],...(search?{search}:{})});
   function controls(parent,previous,next,caption="Older",scope="path"){
@@ -413,12 +418,13 @@ function browser({root,api,name,openChat,current,changed,contact}){
     }
     box.append(log);
   }
-  async function load(next,quiet=false,at=null,warning=""){
+  async function load(next,quiet=false,at=null,warning="",announceSearch=null){
     if(!current())return;
     request?.abort();
     const cycle=request=new AbortController();
     const valid=()=>cycle===request&&current();
     let origin=document.activeElement;
+    let resultNotice;
     // A direct task can replace its opener (for example, a profile review).
     // Move focus only if the user hasn't moved on during the request.
     const focusPage=!!next.back||(!page&&!!next.item)||(!searchBar.contains(origin)&&origin?.matches("button:focus-visible"));
@@ -430,6 +436,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
     const firstIndex=embedded&&!previous&&!next.item&&!next.message&&!next.back;
     page=next;busy=true;
     if(!quiet){
+      searchStatus.textContent="";
       render(showProgress(node("p","task-caption"),"Loading…","Still loading…"));
       signature="";
     }
@@ -467,6 +474,8 @@ function browser({root,api,name,openChat,current,changed,contact}){
       // focus from the failed view. Explicit navigation keeps its usual reveal.
       const reveal=!active||!signature.startsWith("error:")||inView(focus);
       render(...(warning?[node("p","task-warning",warning)]:[]),box);
+      if(!m&&!page.item)resultNotice=data.items.length?count(data.items.length,"matching task")+" on this page.":
+        "No tasks matched this search.";
       if(!searchBar.contains(document.activeElement)){
         if(quiet&&!active)root.scrollTop=top;
         else if(!firstIndex&&(quiet||focus===origin||focus===document.body))position(box,active||at,focusPage,reveal);
@@ -482,12 +491,20 @@ function browser({root,api,name,openChat,current,changed,contact}){
         const back=next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
         const actions=node("div","buttons task-error-actions");actions.append(retry,back);
         render(...(warning?[node("p","task-warning",warning)]:[]),node("p","task-caption",message),actions);
+        resultNotice="Could not search tasks. Use Retry to check the same query.";
         if(searchBar.contains(document.activeElement))return;
         if(owned)focusControl(focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);
         else if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(actions,null,focusPage);
       }
     }finally{
-      if(valid()){busy=false;root.removeAttribute("aria-busy");}
+      if(valid()){
+        busy=false;root.removeAttribute("aria-busy");
+        // The stable live region reports only this explicit, still-owned
+        // search after the current result is no longer busy.
+        if(resultNotice!==undefined)searchStatus.textContent=announceSearch!==null&&announceSearch===searchVersion&&
+          searchBar.contains(origin)&&document.activeElement===origin&&document.hasFocus()&&
+          taskQuery.value.trim()===(next.search||"")?resultNotice:"";
+      }
     }
   }
   async function link(card,m,adding,at,trigger){

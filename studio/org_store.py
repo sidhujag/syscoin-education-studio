@@ -141,6 +141,8 @@ def init(path, now=None):
         roster.bootstrap(db, now)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
         org_chat.upgrade(db)
+        from . import org_public
+        org_public.upgrade(db)
         org_signoffs.upgrade(db,now)
         from . import org_repairs
         org_repairs.install(db)

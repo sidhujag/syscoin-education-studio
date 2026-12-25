@@ -332,7 +332,8 @@ def _board(scope, grants, query, *, reference=None, author=None, adopters=None, 
         return found
     # Project today's audience, parent, author, version and validation history.
     # fetch() would read the executable artifact.
-    board = org_peers.Board(scope, references=True, reference=reference, author=author)
+    formats = None if grants["knowledge"] and grants["tools"] else ("tool",) if grants["tools"] else ("note","recipe")
+    board = org_peers.Board(scope, references=True, reference=reference, author=author,formats=formats)
     for row in board.records.values():
         if (row["kind"] != "contribution" or row["state"] != "active"
                 or row["audience"] != "studio" or row.get("oversight")):

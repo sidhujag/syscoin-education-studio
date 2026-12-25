@@ -41,7 +41,9 @@ _PRIOR_BOT_INDEX = """CREATE INDEX IF NOT EXISTS org_attendance_prior_bot
 
 def _install(db):
     if installed(db):
-        db.execute(_PRIOR_BOT_INDEX)
+        if not db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+            AND name='org_attendance_prior_bot' AND tbl_name='org_attendance'""").fetchone():
+            db.execute(_PRIOR_BOT_INDEX)
         return
     org_spoken.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_attendance(

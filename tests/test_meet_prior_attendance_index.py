@@ -71,6 +71,26 @@ class Scenario:
         with self.team.db() as db:
             return bool(db.execute("SELECT 1 FROM pragma_index_list('org_attendance') WHERE name='org_attendance_prior_bot'").fetchone())
 
+    def test_repeated_sync_and_owner_action_skip_existing_index_ddl(self):
+        p=self.team
+        invite=self.register()
+        with store.database(p.path) as db:
+            visit=org_attendance.view(db,self.actor,p.now)
+        self.assertTrue(self.installed())
+        with store.database(p.path,write=True) as db:
+            statements=[]
+            db.set_trace_callback(statements.append)
+            try:
+                self.assertIn(self.actor,org_attendance.sync(db,{self.actor:invite},p.now))
+                result=org_attendance.request(db,self.actor,p.now,visit['reference'],'leave',owner=True)
+            finally:
+                db.set_trace_callback(None)
+        self.assertTrue(result['accepted'])
+        with store.database(p.path) as db:
+            self.assertEqual(org_attendance.view(db,self.actor,p.now)['state'],'staying out')
+        self.assertFalse(any(sql.startswith(('CREATE','ALTER','INSERT INTO org_attendance'))
+                             for sql in statements),statements)
+
     def test_current_prior_departure_uses_sparse_index_and_writer_only_upgrade(self):
         f,p=self.fixture,self.team
         self.register()

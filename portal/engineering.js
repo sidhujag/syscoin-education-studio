@@ -2,14 +2,28 @@ import { $, node, text, button, line, labelPair } from "./ui.js";
 
 export function engineeringPanel({api,access,notice}){
   let board=null,beforeJob=null,opened=null;
+  let rows=new Map();
   const jobOnPage=id=>board?.jobs.find(j=>j.id===id);
   const sameJob=(a,b)=>a&&b&&["id","case_id","revision","repo","base","registration","head","status","closed"].every(k=>a[k]===b[k]);
   const jobStatus=j=>line(j.repo,j.closed?"closed":j.status.replaceAll("_"," "),j.historical&&j.repo?"previous deployment":"");
-  function closeJob(){
+  const changed="This job changed. Close it and reopen the latest version.";
+  function reviewHeading(){
+    const heading=$("engineering-board").hidden?$("review-empty"):$("engineering-board").querySelector("h2");
+    heading.tabIndex=-1;
+    return heading;
+  }
+  function closeJob(restore=false){
+    const reading=opened;
     opened=null;$("job").close();$("job-content").replaceChildren();text("job-alert","");text("job-title","");
+    if(restore&&reading?.opener&&access.visible()){
+      const row=rows.get(reading.job.id);
+      const target=sameJob(reading.job,jobOnPage(reading.job.id))&&row?.button.getClientRects().length?
+        row.button:reviewHeading();
+      target.focus();
+    }
   }
   function clearEngineering(){
-    closeJob();board=beforeJob=null;$("job-list").replaceChildren();
+    closeJob();board=beforeJob=null;rows.clear();$("job-list").replaceChildren();
     $("engineering-board").hidden=true;
   }
   function currentJob(){
@@ -17,39 +31,75 @@ export function engineeringPanel({api,access,notice}){
   }
   function updateEngineering(){
     $("older-jobs").disabled=$("latest-jobs").disabled=access.busy()||!board;
-    if(opened&&!currentJob())text("job-alert","This job changed. Close it and reopen the latest version.");
-    for(const b of $("job-content").querySelectorAll("button"))b.disabled=access.busy()||!currentJob();
+    const current=currentJob(),locked=access.busy()||!current;
+    if(opened){
+      const message=!board?"Couldn’t check this job. Reconnecting…":!current?changed:opened.message;
+      if($("job-alert").textContent!==message)text("job-alert",message);
+    }
+    const active=document.activeElement;
+    for(const b of $("job-content").querySelectorAll("button")){
+      b.disabled=locked;
+      if(locked&&b===active&&$("job").open)$("close-job").focus();
+    }
   }
   function drawEngineering(next){
+    const active=document.activeElement;
+    const focused=[...rows.values()].find(row=>row.button===active);
+    const inView=el=>{
+      const r=el.getBoundingClientRect();
+      return r.top>=0&&r.bottom<=innerHeight;
+    };
+    const focusVisible=focused&&inView(active);
     $("setup").hidden=!!next?.jobs?.length||!!beforeJob;
     if(!next)return;
     const redraw=JSON.stringify(board?.jobs)!==JSON.stringify(next.jobs);
     board=next;$("engineering-board").hidden=!next.jobs.length&&!beforeJob;
     $("review-empty").hidden=!$("engineering-board").hidden;
     if(redraw){
-      const rows=next.jobs.map(j=>{
-        const b=button(null,()=>openJob(j));
-        b.append(...labelPair("#"+j.id+" · "+j.title,jobStatus(j)));return b;
-      });
-      $("job-list").replaceChildren(...(rows.length?rows:[node("p","empty","No earlier jobs.")]));
+      const list=$("job-list");
+      const updated=new Map(next.jobs.map(job=>{
+        const old=rows.get(job.id);
+        let b;
+        if(sameJob(old?.job,job)&&old.job.title===job.title&&jobStatus(old.job)===jobStatus(job))
+          b=old.button;
+        else{
+          b=button(null,()=>{if(b.isConnected)openJob(job);});
+          b.append(...labelPair("#"+job.id+" · "+job.title,jobStatus(job)));
+        }
+        return [job.id,{job,button:b}];
+      }));
+      const desired=[...updated.values()].map(row=>row.button);
+      if(!desired.length)desired.push(list.querySelector(".empty")||node("p","empty","No earlier jobs."));
+      const keep=new Set(desired);
+      for(const child of [...list.children])if(!keep.has(child))child.remove();
+      desired.forEach((b,i)=>{if(list.children[i]!==b)list.insertBefore(b,list.children[i]||null);});
+      rows=updated;
+      if(focused){
+        const row=rows.get(focused.job.id),same=sameJob(focused.job,row?.job);
+        const target=same?row.button:reviewHeading();
+        if(document.activeElement!==target)target.focus({preventScroll:true});
+        if(!same||focusVisible&&!inView(target))target.scrollIntoView({block:"nearest"});
+      }
     }
     $("older-jobs").hidden=!next.before;$("latest-jobs").hidden=!beforeJob;
     updateEngineering();
   }
   async function openJob(row){
     if(!board||access.busy()||!sameJob(row,jobOnPage(row.id)))return;
-    const reading=opened={job:row,version:board.version};
+    const reading=opened={job:row,version:board.version,opener:rows.get(row.id)?.button===document.activeElement,
+      message:"Loading job…"};
     text("job-title","#"+row.id+" · "+row.title);
-    text("job-alert","Loading job…");
+    text("job-alert",reading.message);
     $("job-content").replaceChildren();$("job").showModal();
     try{
       const data=await api("engineering",null,"&job="+row.id);
       if(opened!==reading)return;
       const job=data.jobs[0];
       if(!currentJob()||data.version!==reading.version||!sameJob(row,job)){
-        text("job-alert","This job changed. Close it and reopen the latest version.");return;
+        reading.message=board?changed:"Could not confirm this job. Close it and try again.";
+        updateEngineering();return;
       }
-      text("job-alert","");
+      reading.message="";
       const box=$("job-content"),buttons=node("div","buttons");
       box.append(node("strong","",jobStatus(job)));
       for(const value of [job.summary||job.detail,job.review_note])if(value)box.append(node("p","",value));
@@ -101,10 +151,14 @@ export function engineeringPanel({api,access,notice}){
         download.id="download";buttons.append(download);
       }
       box.append(buttons);updateEngineering();
-    }catch(e){if(opened===reading)text("job-alert",e.status?e.message:"Could not load this job. Close it and try again.");}
+    }catch(e){
+      if(opened!==reading)return;
+      reading.message=e.status?e.message:"Could not load this job. Close it and try again.";
+      updateEngineering();
+    }
   }
-  $("close-job").onclick=closeJob;
-  $("job").oncancel=e=>{e.preventDefault();closeJob();};
+  $("close-job").onclick=()=>closeJob(true);
+  $("job").oncancel=e=>{e.preventDefault();closeJob(true);};
   function pageJobs(cursor){
     if(access.busy())return;
     beforeJob=cursor;board=null;updateEngineering();access.reload();

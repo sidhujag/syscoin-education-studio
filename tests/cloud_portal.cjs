@@ -1726,6 +1726,135 @@ test("Paging the historical list never preloads patches",async t=>{
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180]){
+  test("Review keyboard · unrelated poll retains focused record at "+width,async t=>{
+    const {p,open,data,job,requests,posts}=await engineering(t,{width});
+    const other={...job,id:18,case_id:9,title:"Other job"};
+    data.jobs.push(other);
+    await open("/#engineering");
+    await p.focus("#job-list button:first-child");
+    const prior=await p.locator("#job-list button:first-child").elementHandle();
+    other.title="Updated other job";
+    await p.clock.fastForward(5100);
+    await p.waitForSelector("#job-list button:last-child:has-text('Updated other job')");
+    assert.equal(await p.evaluate(b=>document.activeElement===b,prior),true,"unchanged record keeps its focused DOM");
+    assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    assert.ok(requests.every(r=>!r.id));
+    assert.deepEqual(posts,[]);
+  });
+  test("Review keyboard · removed record returns to safe heading at "+width,async t=>{
+    const {p,open,data,job,requests,posts}=await engineering(t,{width});
+    data.jobs.push({...job,id:18,case_id:9,title:"Other job"});
+    await open("/#engineering");
+    await p.focus("#job-list button:first-child");
+    data.jobs.shift();
+    await p.clock.fastForward(5100);
+    await p.waitForSelector("#job-list button:only-child:has-text('Other job')");
+    assert.equal(await p.evaluate(()=>document.activeElement.matches("#engineering-board h2")),true);
+    assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+  });
+  test("Review keyboard · close after unrelated poll returns to opener at "+width,async t=>{
+    const {p,open,data,job,requests,posts}=await engineering(t,{width});
+    const other={...job,id:18,case_id:9,title:"Other job"};
+    data.jobs.push(other);
+    await open("/#engineering");
+    await p.focus("#job-list button:first-child");await p.keyboard.press("Enter");
+    await p.waitForSelector("#download:enabled");
+    other.title="Updated other job";
+    await p.clock.fastForward(5100);
+    await p.waitForSelector("#job-list button:last-child:has-text('Updated other job')",{state:"attached"});
+    await p.keyboard.press("Escape");await p.waitForSelector("#job",{state:"hidden"});
+    assert.equal(await p.evaluate(()=>document.activeElement===document.querySelector("#job-list button:first-child")),true);
+    assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);
+    assert.deepEqual(posts,[]);
+  });
+}
+
+for(const width of [320,1180]){
+  test("Review keyboard · changed exact record returns to safe heading at "+width,async t=>{
+    const {p,open,job,requests,posts}=await engineering(t,{width});
+    await open("/#engineering");
+    await p.focus("#job-list button");
+    job.head="9".repeat(40);job.status="failed";
+    await p.clock.fastForward(5100);await p.waitForSelector("#job-list small:has-text('failed')");
+    assert.equal(await p.evaluate(()=>document.activeElement.matches("#engineering-board h2")),true);
+    assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+  });
+  test("Review keyboard · last record removed returns to empty heading at "+width,async t=>{
+    const {p,open,data,requests,posts}=await engineering(t,{width});
+    await open("/#engineering");await p.focus("#job-list button");
+    data.jobs=[];
+    await p.clock.fastForward(5100);await p.waitForSelector("#review-empty:visible");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"review-empty");
+    assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+  });
+  test("Review keyboard · delayed poll does not steal deliberate navigation focus at "+width,async t=>{
+    const {p,open,data,job,handlers,requests,posts}=await engineering(t,{width});
+    await open("/#engineering");await p.focus("#job-list button");
+    const slow=Promise.withResolvers(),original=handlers.engineering;
+    handlers.engineering=(...args)=>{original(...args);return slow.promise;};
+    const sent=p.waitForRequest(r=>r.url().includes("op=engineering"));
+    await p.clock.fastForward(5100);await sent;
+    await p.focus("#workspace-work");
+    job.status="failed";slow.resolve(data);
+    await p.waitForSelector("#job-list small:has-text('failed')");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"workspace-work");
+    assert.ok(requests.every(r=>!r.id));assert.deepEqual(posts,[]);
+  });
+  test("Review keyboard · close after changed opener returns to safe heading at "+width,async t=>{
+    const {p,open,job,requests,posts}=await engineering(t,{width});
+    await open("/#engineering");await p.focus("#job-list button");await p.keyboard.press("Enter");
+    await p.waitForSelector("#download:enabled");
+    job.head="9".repeat(40);
+    await p.clock.fastForward(5100);await p.waitForSelector("#download:disabled");
+    await p.keyboard.press("Escape");await p.waitForSelector("#job",{state:"hidden"});
+    assert.equal(await p.evaluate(()=>document.activeElement.matches("#engineering-board h2")),true);
+    assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);
+    assert.deepEqual(posts,[]);
+  });
+}
+
+for(const width of [320,1180])test("Review keyboard · pending read disarms focused historical download at "+width,async t=>{
+  const {p,open,job,requests,posts}=await engineering(t,{width});
+  await open("/#engineering");await p.focus("#job-list button");await p.keyboard.press("Enter");
+  await p.waitForSelector("#download:enabled");await p.focus("#download");
+  job.head="9".repeat(40);
+  await p.clock.fastForward(5100);await p.waitForSelector("#download:disabled");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"close-job");
+  assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Review keyboard · disconnect recovery retains exact loaded result at "+width,async t=>{
+  const {p,open,handlers,requests,posts}=await engineering(t,{width});
+  const downloads=[];p.on("download",file=>downloads.push(file));
+  await open("/#engineering");await p.focus("#job-list button");await p.keyboard.press("Enter");
+  await p.waitForSelector("#download:enabled");await p.focus("#download");
+  const original=handlers.engineering;
+  handlers.engineering=(...args)=>args[2]?original(...args):"drop";
+  await p.clock.fastForward(5100);await p.waitForSelector("#download:disabled");
+  assert.match(await p.textContent("#job-alert"),/reconnecting/i);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"close-job");
+  handlers.engineering=original;
+  await p.clock.fastForward(5100);await p.waitForSelector("#download:enabled");
+  assert.equal(await p.textContent("#job-alert"),"");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"close-job");
+  assert.deepEqual(downloads,[]);
+  assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Review keyboard · changed record does not move enabled disclosure focus at "+width,async t=>{
+  const {p,open,job,requests,posts}=await engineering(t,{width});
+  const downloads=[];p.on("download",file=>downloads.push(file));
+  await open("/#engineering");await p.focus("#job-list button");await p.keyboard.press("Enter");
+  await p.waitForSelector("#download:enabled");
+  await p.focus("#job-content details > summary");
+  job.head="9".repeat(40);
+  await p.clock.fastForward(5100);await p.waitForSelector("#download:disabled");
+  assert.equal(await p.evaluate(()=>document.activeElement.matches("#job-content details > summary")),true);
+  assert.deepEqual(downloads,[]);
+  assert.deepEqual(requests.filter(r=>r.id).map(r=>r.id),["12"]);assert.deepEqual(posts,[]);
+});
+
 async function resourcesPage(t,options={}){
   const scope=await portal(t,options);
   const {handlers,p,open,reads}=scope;

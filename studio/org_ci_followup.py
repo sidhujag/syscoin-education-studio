@@ -1,4 +1,4 @@
-"""One private revision offer per confirmed failed draft. No publication path."""
+"""Read retained CI follow-up evidence and verify its original scope."""
 import json
 
 from . import cloud_github, cloud_pull, org_grants, org_store as store
@@ -6,28 +6,6 @@ from . import cloud_github, cloud_pull, org_grants, org_store as store
 
 def installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_ci_followups'").fetchone()
-
-
-def arm(db,job,now):
-    """Pair the two independent grants only at original assignment time."""
-    from . import org_initiative
-    if not org_initiative.installed(db):
-        return
-    for target,key in org_initiative.targets(db,now):
-        if target["initiative"]["registration"]!=job["registration"]:
-            continue
-        row=org_grants.find(db,now,job["engineer_id"],"draft_pr",key)
-        if not row or not db.execute("""SELECT 1 FROM org_patch_scopes WHERE grant_id=? AND repo=?
-                AND base=? AND registration=? AND epoch=? AND retired=0""",
-                (row["id"],job["repo"],job["base"],job["registration"],job["epoch"])).fetchone():
-            return
-        db.execute("""CREATE TABLE IF NOT EXISTS org_ci_followups(
-            job INTEGER PRIMARY KEY REFERENCES org_drafts(job),
-            authority INTEGER NOT NULL REFERENCES org_patch_scopes(grant_id),
-            proof TEXT NOT NULL DEFAULT '', checked INTEGER NOT NULL DEFAULT 0,
-            proposal INTEGER UNIQUE REFERENCES org_patch_proposals(id))""")
-        db.execute("INSERT INTO org_ci_followups(job,authority) VALUES(?,?)",(job["id"],row["id"]))
-        return
 
 
 def _proof(db,job,now,*,parked=False):
@@ -55,25 +33,6 @@ def _proof(db,job,now,*,parked=False):
     return dict(job=job,pull=row["number"],head=row["head"],failed=sorted(report["failed"]))
 
 
-def observe(db,task,now,verified):
-    if not installed(db):
-        return
-    job=task["job"]
-    row=db.execute("SELECT * FROM org_ci_followups WHERE job=?",(job,)).fetchone()
-    if not row or row["proof"] and not row["checked"]:
-        return
-    fresh=_proof(db,job,now) if verified else None
-    if not fresh or row["proof"] and row["proof"]!=store.compact(fresh):
-        # Never revive a proposal after the branch, checks or evidence changed.
-        if row["checked"]:
-            db.execute("UPDATE org_ci_followups SET checked=0 WHERE job=?",(job,))
-        return
-    db.execute("UPDATE org_ci_followups SET proof=?,checked=? WHERE job=?",(store.compact(fresh),now,job))
-    if not row["proof"]:
-        db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,task["engineer_id"]))
-    return True
-
-
 def _matching_proof(db,row,now):
     evidence=_proof(db,row["job"],now)
     if evidence and store.compact(evidence)==row["proof"]:
@@ -86,21 +45,6 @@ def _fresh(db,row,now):
         return _matching_proof(db,row,now)
 
 
-def offer(db,actor,grant,now):
-    if installed(db):
-        for row in db.execute("""SELECT f.* FROM org_ci_followups f JOIN org_coding j ON f.job=j.id
-                WHERE j.engineer_id=? AND f.authority=? AND f.proposal IS NULL AND f.checked>0
-                ORDER BY f.job""",(actor,grant)):
-            if detail:=_fresh(db,row,now):
-                return detail
-
-
-def link(db,grant,job,proposal):
-    if not db.execute("""UPDATE org_ci_followups SET proposal=?
-            WHERE job=? AND authority=? AND proposal IS NULL""",(proposal,job,grant)).rowcount:
-        raise store.Conflict("The draft follow-up is already assigned.")
-
-
 def linked(db,proposal):
     if installed(db):
         return db.execute("SELECT * FROM org_ci_followups WHERE proposal=?",(proposal,)).fetchone()
@@ -109,17 +53,6 @@ def linked(db,proposal):
 def current(db,proposal,now):
     row=linked(db,proposal)
     return not row or bool(_fresh(db,row,now))
-
-
-def previous(db,job):
-    if not installed(db):
-        return
-    row=db.execute("""SELECT f.proof,j.id,j.head,j.patch FROM org_ci_followups f
-        JOIN org_patch_proposals p ON p.id=f.proposal JOIN org_coding j ON j.id=f.job
-        WHERE p.job=? AND f.checked>0""",(job["id"],)).fetchone()
-    if row:
-        facts=json.loads(row["proof"])
-        return dict(id=row["id"],head=row["head"],patch=row["patch"],ci_failed=facts["failed"],pull=facts["pull"])
 
 
 def review_hold(db,row,now):

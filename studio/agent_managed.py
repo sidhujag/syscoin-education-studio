@@ -306,15 +306,19 @@ def _step(agent, job, *, brief=None, current=None):
             # A multi-account worker must never attach another project's ambient identity.
             client.organization = client.project = None
             api = client.beta.agents.sessions
-            if creating:
-                with agent.store() as db:
-                    live = db.execute(_QUERY,(agent.actor,job["request"])).fetchone()
-                    if (not live or live["lease"]!=job["lease"] or live["state"]!="unknown"
-                            or not _live(db,live) or _credentials(db,live)!=keys or not current(db)
-                            or live["due"]<=agent_local.now()
-                            or _cooling(db,live,agent_local.now())):
+            with agent.store() as db:
+                live = db.execute(_QUERY,(agent.actor,job["request"])).fetchone()
+                # Client setup can outlive the original lease or credential.
+                # An admitted receipt can be reconciled after pause/cancel,
+                # but never by a replaced lease or retired provider key.
+                if (not live or live["lease"]!=job["lease"] or live["state"]!="unknown"
+                        or live["due"]<=agent_local.now() or _credentials(db,live)!=keys
+                        or creating and (not _live(db,live) or not current(db)
+                                         or _cooling(db,live,agent_local.now()))):
+                    if creating:
                         receipt.update(state="failed",spent=0)
-                        return
+                    return
+            if creating:
                 try:
                     remote = api.create(**plan.request(job,settings))
                 except Exception as exc:

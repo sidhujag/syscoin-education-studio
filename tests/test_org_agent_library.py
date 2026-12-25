@@ -829,3 +829,54 @@ class QueryPaging(TestCase):
         self.assertEqual(set(pages),{f"knowledge:{key}" for key in ids})
         self.assertEqual(client.discover(f"knowledge:{rare}",kinds=["note"])["items"][0]["id"],
                          f"knowledge:{rare}")
+
+
+class HybridCoverage(TestCase):
+    def test_weighted_hybrid_candidate_survives_lexical_shortlist(self):
+        self._check(postgres=False)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_weighted_hybrid_candidate_survives_lexical_shortlist_postgres(self):
+        self._check(postgres=True)
+
+    def _check(self, *, postgres):
+        from studio.agent_resources import Client
+        from tests.test_pg_vectors import Encoder
+        if postgres:
+            self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=postgres)
+        w=f.w
+        query="atlas delta"
+        with w.db(write=True) as db:
+            def note(title, body, **fields):
+                return knowledge.remember(db,sector="engineering",kind=fields.pop("kind","note"),
+                                          title=title,body=body,source=fields.pop("source","Public log"),
+                                          now=w.now,**fields)
+            high=note("Atlas finding","The package needed another check.",kind="core",shared=True)
+            common=[note(f"Weekly {i}","Routine notes.",source="Atlas delta public log",shared=True)
+                    for i in range(40)]
+            meaning=note("Mountain inspection","The alpine observation was useful.",shared=True)
+            hidden=note("Private mountain","The alpine site is unrelated.",member_id=w.members[1])
+        index=org_semantic.Index(Encoder())
+        index.families=("note",)
+        self.assertEqual(index.update(w.workspace,100),43)
+        vector=index.query(query)
+        w.service.swarm.org_index=index
+        client=Client(f.a.agent,w.transport)
+        args=dict(grant=client.catalog()["resources"]["knowledge"],purpose="Find relevant findings.")
+        with w.db() as db:
+            if postgres:
+                self.assertIsNotNone(db.vectors)
+            # Exact same authorized input, actual current vector index.
+            self.assertEqual(set(org_semantic.notes(db,"n.shared=1",(),vector,10)),{meaning})
+            text=knowledge.search(db,query,only_scope="shared",limit=3)
+            self.assertEqual(text[0]["id"],common[-1])  # lexical coverage
+            blended=knowledge.search(db,query,only_scope="shared",limit=3,vector=vector)
+            self.assertEqual([r["id"] for r in blended],[meaning,high,common[-1]])
+            self.assertEqual([r["score"] for r in blended],[26,14,8])
+            self.assertNotIn(hidden,{r["id"] for r in blended})
+        signed=client.knowledge(query=query,**args)["notes"]
+        self.assertEqual([r["id"] for r in signed[:3]],[meaning,high,common[-1]])
+        self.assertNotIn(hidden,{r["id"] for r in signed})

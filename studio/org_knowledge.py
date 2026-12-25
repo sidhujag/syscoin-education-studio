@@ -460,9 +460,13 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
                     FROM {source} CROSS JOIN org_notes n ON n.id=t.note_id
                     WHERE t.term IN ({marks}) AND {active}
                     GROUP BY t.note_id"""
+            # Hybrid results use weighted scores. Cut the lexical shortlist
+            # in that same order so a higher weighted hit cannot disappear
+            # before semantic scores are combined. Pure text uses coverage.
+            order = ("r.exact DESC," + ("" if similar else "r.coverage DESC,")
+                     + "r.score DESC,r.created_at DESC,r.note_id DESC")
             ranked = ("WITH ranked AS (" + aggregate("org_note_terms t") +
-                      " ORDER BY exact DESC,coverage DESC,score DESC,created_at DESC,note_id DESC LIMIT ?)")
-            order = "r.exact DESC,r.coverage DESC,r.score DESC,r.created_at DESC,r.note_id DESC"
+                      f" ORDER BY {order.replace('r.','')} LIMIT ?)")
             output = f"""SELECT {_SELECT},r.score,r.hits FROM ranked r JOIN org_notes n ON n.id=r.note_id"""
             params = (*extra,*terms,*args)
             rows = list(db.execute(f"{ranked} {output} ORDER BY {order}", (*params,breadth)))

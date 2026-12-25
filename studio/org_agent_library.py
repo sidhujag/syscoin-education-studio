@@ -239,7 +239,7 @@ def _notes(db, actor, query, vector, limit, *, ids=None):
         if semantic:
             score += round(26 * semantic[0])
         created, ident = row["created_at"], row["id"]
-        return (exact, len(hits), score, created, ident), (score, len(hits), created, ident, exact)
+        return (exact, len(hits), score, created, ident), (score, created, ident, exact)
 
     def retain(item, exact, score, hits, semantic=None):
         title_rank, score_rank = ranks(item, exact, score, hits, semantic)

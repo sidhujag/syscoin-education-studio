@@ -1602,7 +1602,7 @@ test("A changed app permission retains the exact conflict and newer choice · "+
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
 });
 
-for(const [role,width] of [["owner",320],["participant",1180]])for(const mode of ["current Pin","removed Pin","newer Close"])
+for(const [role,width] of [["owner",320],["participant",1180]])for(const mode of ["current Pin","removed Pin","reversed Pin","newer Close"])
 test("An enabled app conflict retains only the current newer control · "+role+" "+width+" "+mode,async t=>{
   const {p,app,requests,writes}=await mount(t,{role,width,height:640});
   app.enabled=true;app.preference_stamp="reviewed-grant-old";
@@ -1622,7 +1622,7 @@ test("An enabled app conflict retains only the current newer control · "+role+"
       // A current grant was independently enabled, or its old enable
       // was retired. Neither permits replaying the former Follow choice.
       app.preference_stamp="reviewed-grant-current";app.permissions={...app.permissions,present:false};
-      app.enabled=mode!=="removed Pin";
+      app.enabled=mode!=="removed Pin";app.pinned=mode==="reversed Pin";
       return route.fulfill({status:409,json:{error:refusal}});
     }
     assert.equal(body.preference_stamp,app.preference_stamp);
@@ -1637,8 +1637,9 @@ test("An enabled app conflict retains only the current newer control · "+role+"
   assert.ok(await newer.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),"Genuine newer native header focus before readback");
   assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,subscribed:true,preference_stamp:"reviewed-grant-old"}]);
   held.resolve();await (await readback).finished();
-  if(mode==="removed Pin"){
-    await button(p,"Enable app").waitFor();assert.equal(await pin.count(),0);
+  if(mode==="removed Pin"||mode==="reversed Pin"){
+    if(mode==="removed Pin")await button(p,"Enable app").waitFor();else await button(p,"Unpin app").waitFor();
+    assert.equal(await pin.count(),0);
     assert.ok(await panel.locator(".ap-heading").evaluate(e=>e===document.activeElement));
     // A retired control must not become the opposite preference action.
     await p.keyboard.press("Enter");

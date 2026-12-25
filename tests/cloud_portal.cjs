@@ -4835,6 +4835,257 @@ test("Resources · explicit Refresh closed read cannot reclaim reopened keyboard
   assert.equal(reads.filter(op=>op==="resources").length,count+2);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["unchanged","unavailable","ssh replacement","newer focus","wheel unavailable","wheel ssh replacement",
+  width===320?"clipped unavailable":"clipped ssh replacement",width===320?"pre-read wheel unavailable":"pre-read wheel ssh replacement",
+  width===320?"pre-read wheel unchanged unavailable":"untrusted wheel ssh replacement"])test("Resources · passive Help preserves "+mode+" reader context at "+width,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const help=p.locator("#report-help > summary"),outside=p.locator("#resources > summary"),failed=mode.includes("unavailable")||mode==="newer focus",ssh=mode.includes("ssh replacement");
+  const wheel=mode.startsWith("wheel"),clipped=mode.startsWith("clipped"),preRead=mode.startsWith("pre-read wheel"),unchangedPoll=mode.includes("unchanged unavailable"),untrusted=mode.startsWith("untrusted wheel");
+  await help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  await p.keyboard.press("Enter");await p.waitForSelector("#report-help[open]");
+  const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect(),help=document.querySelector("#report-help > summary");return {active:a.id||a.tagName,helpFocused:a===help,helpOpen:help.parentElement.open,helpVisible:!!help.getClientRects().length,y:scrollY,top:r.top,bottom:r.bottom,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  const before=await geometry();assert.ok(before.helpFocused&&before.helpOpen&&before.helpVisible&&before.full&&before.hit,JSON.stringify(before));
+  const count=reads.filter(op=>op==="resources").length;
+  if(preRead||untrusted){
+    if(preRead){
+      await p.evaluate(()=>{window.helpPreWheel=null;document.addEventListener("wheel",e=>window.helpPreWheel=e.isTrusted,{capture:true,passive:true,once:true});});
+      const b=await help.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);
+      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y-35);assert.equal(await p.evaluate(()=>helpPreWheel),true);
+    }else assert.equal(await help.evaluate(el=>{const e=new WheelEvent("wheel",{deltaY:-35,bubbles:true});el.dispatchEvent(e);scrollBy({top:-35,behavior:"instant"});return e.isTrusted;}),false);
+    const moved=await geometry();assert.ok(moved.helpFocused&&moved.full&&moved.hit&&Math.abs(moved.y-(before.y-35))<=1,JSON.stringify({before,moved}));
+    assert.equal(reads.filter(op=>op==="resources").length,count,"Scroll occurred before the report read");
+    if(unchangedPoll){
+      const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");await p.clock.fastForward(31000);await (await response).finished();await p.waitForSelector("#resource-refresh:enabled");
+      assert.deepEqual(await geometry(),moved);assert.equal(reads.filter(op=>op==="resources").length,count+1);
+    }
+  }
+  if(clipped){
+    const b=await help.boundingBox(),delta=Math.round(before.bottom-8);
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,delta);
+    await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y+delta);
+    const origin=await geometry();assert.ok(origin.helpFocused&&origin.top<0&&origin.bottom>0,JSON.stringify(origin));
+  }
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.resources=async()=>{entered.resolve();await release.promise;
+    if(failed)return {status:503,error:"Synthetic report unavailable"};
+    if(ssh)return {...inventory,servers:{...inventory.servers,sequencer:{...inventory.servers.sequencer,mode:"ssh",revision:2,hostname:"Fixture SSH",jobs:false}}};
+    return inventory;
+  };
+  await p.clock.fastForward(31000);await entered.promise;
+  const pending=await geometry();assert.ok(pending.helpFocused&&pending.helpOpen&&pending.helpVisible,JSON.stringify(pending));
+  if(mode==="newer focus"){await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));}
+  if(wheel||clipped||preRead)await p.evaluate(()=>{window.helpReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh"||this.id==="server")window.helpReveals.push(this.id);return original.apply(this,args);};});
+  if(wheel){
+    await p.evaluate(()=>{window.helpWheel=null;document.addEventListener("wheel",e=>window.helpWheel=e.isTrusted,{capture:true,passive:true,once:true});});
+    const b=await help.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);
+    await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,pending.y-35);
+    assert.ok((await geometry()).full&&(await geometry()).helpFocused);assert.equal(await p.evaluate(()=>helpWheel),true);
+  }
+  const chosen=await geometry();release.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  if(failed)await p.waitForSelector("#resource-body",{state:"hidden"});
+  if(ssh)await p.waitForSelector("#report-mode",{state:"hidden"});
+  const after=await geometry();console.log("RESOURCE_HELP_CONTEXT",width,mode,JSON.stringify({before,pending,chosen,after}));
+  if(mode==="unchanged")assert.ok(after.helpFocused&&after.helpOpen&&after.helpVisible&&after.full&&after.hit,JSON.stringify(after));
+  else if(mode==="newer focus")assert.ok(await outside.evaluate(el=>el===document.activeElement));
+  else{
+    assert.equal(after.active,failed?"resource-refresh":"server");assert.equal(after.helpVisible,false);
+    if(wheel||clipped||preRead){
+      assert.deepEqual(await p.evaluate(()=>helpReveals),[]);assert.ok(after.top<0&&after.y>100,JSON.stringify({chosen,after}));
+      if(wheel||preRead)assert.ok(Math.abs(after.y-chosen.y)<=1,JSON.stringify({chosen,after}));
+    }else assert.ok(after.full&&after.hit,JSON.stringify(after));
+  }
+  assert.equal(reads.filter(op=>op==="resources").length,count+(unchangedPoll?2:1));assert.deepEqual(posts,[]);
+});
+
+async function readerHelpGeometry(p){
+  return p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,help:a===document.querySelector("#report-help > summary"),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+}
+// Native Home/End differs by browser and focused control. The successful
+// capability gesture is itself the measured native movement, not a promise
+// that another key replay will scroll. Each failed candidate loses focus
+// before the next attempt; a stationary-boundary test resets separately.
+async function nativeReaderEdgeChord(p,key,{setup,delay=0}={}){
+  const help=p.locator("#report-help > summary"),outside=p.locator("#resources > summary");
+  const center=()=>help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});return document.activeElement===el;});
+  assert.ok(await center());
+  if(!await help.evaluate(el=>el.parentElement.open))await p.keyboard.press("Enter");
+  await p.waitForSelector("#report-help[open]");
+  if(setup)await setup(help);
+  for(const chord of ["Control+"+key,"Meta+"+key,key]){
+    assert.ok(await outside.evaluate(el=>{el.focus({preventScroll:true});return document.activeElement===el;}));
+    assert.ok(await center());
+    const before=await readerHelpGeometry(p),edge=key==="End"?before.max:0;
+    assert.ok(before.help&&before.full&&before.hit&&before.y!==edge,JSON.stringify(before));
+    await p.evaluate(({key,delay})=>{
+      const el=document.querySelector("#report-help > summary"),guard=new AbortController(),trial={key:null,scroll:null};
+      window.readerEdgeTrial=trial;window.readerEdgeTrialGuard=guard;
+      // This later bubble handler measures and optionally delays the actual
+      // native keydown default, after the production capture watcher.
+      document.addEventListener("keydown",e=>{
+        if(e.key!==key||e.target!==el||!e.isTrusted)return;
+        const at=performance.now(),stamp=e.timeStamp,y=scrollY;
+        while(performance.now()-at<delay){}
+        trial.key={trusted:e.isTrusted,ctrl:e.ctrlKey,meta:e.metaKey,prevented:e.defaultPrevented,at,done:performance.now(),stamp,before:y,after:scrollY};
+      },{signal:guard.signal});
+      window.addEventListener("scroll",e=>{
+        if(trial.key&&e.isTrusted&&!trial.scroll&&Math.sign(scrollY-trial.key.before)===(key==="End"?1:-1))
+          trial.scroll={trusted:e.isTrusted,at:performance.now(),stamp:e.timeStamp,y:scrollY};
+      },{signal:guard.signal});
+    },{key,delay});
+    const wallStart=performance.now();let supported=false;
+    try{
+      await p.keyboard.press(chord);
+      // Require both the real scroll event and the exact native boundary.
+      // The event need not be dispatched at the final compositor position.
+      await p.waitForFunction(edge=>window.readerEdgeTrial?.scroll&&scrollY===edge&&document.activeElement===document.querySelector("#report-help > summary"),edge,{timeout:4000});
+      supported=true;
+    }catch(error){if(error.name!=="TimeoutError")throw error;}
+    const timing=await p.evaluate(()=>{readerEdgeTrialGuard.abort();return readerEdgeTrial;});
+    if(!supported)continue;
+    const after=await readerHelpGeometry(p),wallElapsed=performance.now()-wallStart,
+      ctrl=chord.startsWith("Control+"),meta=chord.startsWith("Meta+");
+    assert.ok(timing.key?.trusted&&timing.key.ctrl===ctrl&&timing.key.meta===meta&&!timing.key.prevented&&timing.scroll?.trusted,JSON.stringify(timing));
+    assert.ok(after.help&&after.y===edge&&after.y!==before.y,JSON.stringify({before,after}));
+    console.log("READER_EDGE_PREFLIGHT",JSON.stringify({key,chord,before,after,timing,wallElapsed}));
+    return {chord,ctrl,meta,before,after,timing,wallElapsed};
+  }
+  assert.fail("No native "+key+" chord moved the focused Help to its actual scroll boundary.");
+}
+
+for(const mode of ["moved","unchanged report","boundary"])test("Resources · passive Help native End retains only actual reader motion · "+mode,async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width:1180});await p.setViewportSize({width:1180,height:900});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  // Keep ordinary fixture input independent of shared CPU scheduling. The
+  // slow-native test below exercises the actual unpaused keyboard deadline.
+  await pauseAfterSetup(p);
+  const count=reads.filter(op=>op==="resources").length,end=await nativeReaderEdgeChord(p,"End"),help=p.locator("#report-help > summary");
+  const geometry=()=>readerHelpGeometry(p);
+  let before=end.before,chosen=end.after;
+  if(mode==="boundary"){
+    // End the genuine capability gesture's focus lifetime before the
+    // stationary case. Place the now-focused Help at the actual boundary.
+    assert.ok(await p.locator("#resources > summary").evaluate(el=>{el.focus({preventScroll:true});return document.activeElement===el;}));
+    assert.ok(await help.evaluate(el=>{el.focus({preventScroll:true});scrollTo({top:document.scrollingElement.scrollHeight,behavior:"instant"});return document.activeElement===el;}));
+    before=await geometry();assert.equal(before.y,before.max);
+    await p.evaluate(()=>{window.helpEnd=null;document.addEventListener("keydown",e=>{if(e.key==="End")window.helpEnd={trusted:e.isTrusted,ctrl:e.ctrlKey,meta:e.metaKey};},{capture:true});});
+    await p.keyboard.press(end.chord);await p.waitForFunction(()=>window.helpEnd!==null);
+    chosen=await geometry();assert.deepEqual(await p.evaluate(()=>helpEnd),{trusted:true,ctrl:end.ctrl,meta:end.meta});
+  }
+  assert.ok(before.help&&before.full&&before.hit,JSON.stringify(before));
+  assert.ok(chosen.help&&chosen.full&&chosen.hit&&chosen.y===chosen.max,JSON.stringify(chosen));
+  if(mode==="boundary")assert.equal(chosen.y,before.y);else assert.ok(chosen.y>before.y&&end.timing.scroll.trusted);
+  assert.equal(reads.filter(op=>op==="resources").length,count);
+  if(mode==="unchanged report"){
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");await p.clock.fastForward(31000);await (await response).finished();await p.waitForSelector("#resource-refresh:enabled");
+    assert.deepEqual(await geometry(),chosen);assert.equal(reads.filter(op=>op==="resources").length,count+1);
+  }
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());handlers.resources=async()=>{entered.resolve();await release.promise;return {status:503,error:"Synthetic report unavailable"};};
+  await p.clock.fastForward(31000);await entered.promise;assert.deepEqual(await geometry(),chosen);
+  await p.evaluate(()=>{window.helpEndReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh")window.helpEndReveals.push(this.id);return original.apply(this,args);};});
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");await p.waitForSelector("#resource-body",{state:"hidden"});
+  const after=await geometry(),reveals=await p.evaluate(()=>helpEndReveals);console.log("RESOURCE_HELP_MODIFIED_END",mode,JSON.stringify({end,before,chosen,after,reveals}));
+  assert.equal(after.active,"resource-refresh");assert.ok(after.full&&after.hit);assert.equal(after.y,Math.min(chosen.y,after.max));
+  assert.deepEqual(reveals,mode==="boundary"?["resource-refresh"]:[]);assert.equal(reads.filter(op=>op==="resources").length,count+(mode==="unchanged report"?2:1));assert.deepEqual(posts,[]);
+});
+
+for(const key of ["End","Home"])test("Shared reader watcher · native "+key+" starts from current keydown position, not stale sampled viewport",async t=>{
+  const {p,inventory,reads,posts}=await resourcesPage(t,{width:1180});await p.setViewportSize({width:1180,height:900});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  await pauseAfterSetup(p);
+  const count=reads.length,help=p.locator("#report-help > summary");
+  const center=()=>help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight};});
+  const end=await nativeReaderEdgeChord(p,key,{setup:async help=>help.evaluate(async el=>{
+    const {watchReaderScroll}=await import("/ui.js");
+    window.makeReaderKeyWatcher=()=>watchReaderScroll({events:document,scrollEvents:window,focused:()=>document.activeElement===el?el:null,position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+    window.readerKeyWatcher=makeReaderKeyWatcher();
+  })});
+  // Use the proven actual native motion under the active watcher directly.
+  const prior=end.before,actualEdge=key==="End"?prior.max:0;
+  const actual=await help.evaluate(el=>({y:scrollY,motion:readerKeyWatcher.snapshot()===el}));
+  assert.ok(actual.y!==prior.y&&actual.y===actualEdge&&actual.motion,JSON.stringify({prior,actual}));
+  await p.keyboard.press(end.chord);
+  const sticky=await help.evaluate(el=>({y:scrollY,motion:readerKeyWatcher.snapshot()===el,focused:document.activeElement===el}));
+  assert.deepEqual(sticky,{y:actual.y,motion:true,focused:true});
+
+  const start=await center(),edge=key==="End"?start.max:0;assert.notEqual(start.y,edge,JSON.stringify(start));
+  await help.evaluate((el,key)=>{
+    readerKeyWatcher.close();
+    // Register the earlier capture listener before the fresh watcher. The
+    // actual native key starts at the boundary after this programmatic move.
+    const boundary=e=>{
+      if(!e.isTrusted||e.key!==key)return;
+      document.removeEventListener("keydown",boundary,true);
+      const before=scrollY,max=document.scrollingElement.scrollHeight-innerHeight,edge=key==="End"?max:0;
+      scrollTo({top:edge,behavior:"instant"});
+      window.readerBoundary={trusted:e.isTrusted,ctrl:e.ctrlKey,meta:e.metaKey,before,at:scrollY,edge,max};
+    };
+    document.addEventListener("keydown",boundary,true);
+    window.readerKeyWatcher=makeReaderKeyWatcher();
+  },key);
+  await p.keyboard.press(end.chord);await p.waitForFunction(()=>!!window.readerBoundary);
+  const boundary=await help.evaluate(el=>({...readerBoundary,final:scrollY,focused:document.activeElement===el,motion:readerKeyWatcher.snapshot()===el}));
+  console.log("READER_NATIVE_KEY_BOUNDARY",JSON.stringify({end,start,boundary}));
+  assert.ok(boundary.trusted&&boundary.ctrl===end.ctrl&&boundary.meta===end.meta&&boundary.before!==boundary.edge&&boundary.at===boundary.edge&&boundary.final===boundary.edge&&boundary.focused,JSON.stringify(boundary));
+  assert.equal(boundary.motion,false,"A programmatic move before the key handler is not native keyboard motion.");
+
+  // A consumed native key cannot make a later programmatic change reader
+  // motion, even while the bounded keyboard intent window remains open.
+  const consumed=await center();await help.evaluate((el,key)=>{
+    readerKeyWatcher.reset();
+    const cancel=e=>{if(e.key===key&&e.isTrusted){e.preventDefault();window.readerCanceled=e.defaultPrevented;document.removeEventListener("keydown",cancel);}};
+    document.addEventListener("keydown",cancel);
+  },key);
+  await p.keyboard.press(end.chord);assert.ok(await p.evaluate(()=>readerCanceled));
+  assert.equal(await p.evaluate(()=>scrollY),consumed.y);
+  const canceled=await help.evaluate((el,edge)=>{scrollTo({top:edge,behavior:"instant"});return {y:scrollY,motion:readerKeyWatcher.snapshot()===el};},actualEdge);
+  assert.deepEqual(canceled,{y:actualEdge,motion:false});
+  await help.evaluate(()=>readerKeyWatcher.close());assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+  console.log("READER_NATIVE_KEY_ACTUAL",JSON.stringify({end,prior,actual,sticky,consumed,canceled}));
+});
+
+test("Shared reader watcher · slow native End still owns actual motion across unchanged report",async t=>{
+  const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width:1180});await p.setViewportSize({width:1180,height:900});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const count=reads.filter(op=>op==="resources").length;
+  const end=await nativeReaderEdgeChord(p,"End",{delay:650}),{before,after:chosen,timing,wallElapsed}=end;
+  const geometry=()=>readerHelpGeometry(p);
+  console.log("SLOW_NATIVE_KEY",JSON.stringify({end,before,timing,chosen,wallElapsed,rawElapsed:timing.scroll.stamp-timing.key.stamp}));
+  assert.ok(timing.key.trusted&&!timing.key.prevented&&timing.key.before===timing.key.after&&timing.scroll.trusted,JSON.stringify(timing));
+  assert.ok(wallElapsed>500&&timing.scroll.stamp-timing.key.stamp>500&&timing.scroll.at-timing.key.at>500,JSON.stringify({timing,wallElapsed}));
+  assert.ok(chosen.help&&chosen.full&&chosen.hit&&chosen.y===chosen.max&&chosen.y>before.y,JSON.stringify(chosen));
+  // Real scrolling happened before either response, not during fixture time advance.
+  const unchanged=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");
+  await p.clock.fastForward(31000);await (await unchanged).finished();await p.waitForSelector("#resource-refresh:enabled");
+  assert.deepEqual(await geometry(),chosen);assert.equal(reads.filter(op=>op==="resources").length,count+1);
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());handlers.resources=async()=>{entered.resolve();await release.promise;return {status:503,error:"Synthetic report unavailable"};};
+  await p.clock.fastForward(31000);await entered.promise;assert.deepEqual(await geometry(),chosen);
+  await p.evaluate(()=>{window.slowHelpReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh")window.slowHelpReveals.push(this.id);return original.apply(this,args);};});
+  release.resolve();await p.waitForSelector("#resource-refresh:enabled");await p.waitForSelector("#resource-body",{state:"hidden"});
+  const after=await geometry(),reveals=await p.evaluate(()=>slowHelpReveals);
+  console.log("SLOW_NATIVE_KEY_SETTLED",JSON.stringify({chosen,after,reveals}));
+  assert.equal(after.active,"resource-refresh");assert.ok(after.full&&after.hit);assert.equal(after.y,Math.min(chosen.y,after.max));
+  assert.deepEqual(reveals,[]);assert.equal(reads.filter(op=>op==="resources").length,count+2);assert.deepEqual(posts,[]);
+});
+
+test("Shared reader watcher · snapshot drops transient intent and keeps actual focus lifetime until reset",async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width:320});await p.setViewportSize({width:320,height:340});
+  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
+  await p.click("#resource-refresh");await p.waitForSelector("#resource-refresh:enabled");
+  const help=p.locator("#report-help > summary");await help.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});await p.keyboard.press("Enter");
+  await help.evaluate(async el=>{const {watchReaderScroll}=await import("/ui.js");window.fixtureWatcher=watchReaderScroll({events:document,scrollEvents:window,focused:()=>document.activeElement===el?el:null,position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});window.fixtureTrusted=null;document.addEventListener("wheel",e=>{window.fixtureTrusted=e.isTrusted;e.preventDefault();},{capture:true,once:true,passive:false});});
+  const b=await help.boundingBox(),start=await p.evaluate(()=>scrollY);await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);await p.waitForFunction(()=>fixtureTrusted===true);assert.equal(await p.evaluate(()=>scrollY),start);
+  // The report's own layout movement after this read boundary is not a gesture.
+  assert.ok(await p.evaluate(()=>{const before=fixtureWatcher.snapshot();scrollBy({top:-35,behavior:"instant"});return before===null&&fixtureWatcher.snapshot()===null;}));
+  await p.mouse.wheel(0,-35);await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,start-70);
+  assert.ok(await help.evaluate(el=>fixtureWatcher.snapshot()===el&&fixtureWatcher.snapshot()===el));
+  assert.ok(await help.evaluate(el=>{fixtureWatcher.reset();const clean=fixtureWatcher.focused()===null;fixtureWatcher.close();return clean&&document.activeElement===el;}));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const id of ["server","provider"])test("Resources · passive report keeps the same selected keyboard control at "+width+" "+id,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});

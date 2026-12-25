@@ -90,6 +90,28 @@ class Vectors(TestCase):
         with self.site.org_database() as db:
             self.assertEqual(semantic.possible_notes(db, pred, ("auxpow",), query), set(visible))
 
+    def test_partial_cache_duplicate_link_cannot_rank_another_source(self):
+        visible = self.note("Visible weak result", "avalanche")
+        changed = self.note("Misbound visible cache", "ordinary")
+        malformed = self.note("Malformed visible cache", "ordinary")
+        hidden = self.note("Private high result", "alpine", member="rpc")
+        self.index.update(self.site, 100)
+        query = self.index.query("iceberg")
+        # Emulate a partially restored cache with a visible reference
+        # pointing at another member's opaque document. A duplicate link
+        # cannot give the visible selector the private source's ranking.
+        with self.site.org_database(write=True) as db:
+            doc, = db.execute("SELECT vector FROM org_vectors WHERE family='note' AND ref=?", (hidden,)).fetchone()
+            db.execute("UPDATE org_vectors SET vector=? WHERE family='note' AND ref=?", (doc, changed))
+            db.execute("UPDATE org_vectors SET vector='not-a-bigint' WHERE family='note' AND ref=?", (malformed,))
+        with self.site.org_database() as db:
+            pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+            hits = semantic.notes(db, pred, ("auxpow",), query, 1)
+            self.assertEqual(list(hits), [visible])
+            self.assertEqual(semantic.notes(db, "n.id=?", (changed,), query, 2), {})
+            self.assertNotIn(hidden, hits)
+        self.assertEqual(self.ids(), [visible])
+
     def test_upgrade_and_rollback_rebuild_only_derived_embeddings(self):
         old = self.open(False)
         first = self.note("Old")

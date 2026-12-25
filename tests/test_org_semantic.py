@@ -64,6 +64,106 @@ class NativeThreshold(TestCase):
             self.assertIsNone(store.possible(local, "note", "source selector", (7,), vector, .28))
 
 
+class NativeRankScope(TestCase):
+    def test_corrupt_duplicate_link_never_ranks_unauthorized_source(self):
+        import sqlite3
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from studio import pg_vectors
+
+        pg = Mock()
+        pg.transaction.side_effect = nullcontext
+        pgvector = pg_vectors.Store(pg)
+        model = "fixture-384"
+        raw = pack("=f", 1).ljust(1536, b"\0")
+        vector = (model, raw)
+        binary = b"\x01\x80\0\0" + pack(">f", 1).ljust(1536, b"\0")
+        weaker = b"\x01\x80\0\0" + pack(">ff", .6, .8).ljust(1536, b"\0")
+        with closing(sqlite3.connect(":memory:", factory=pg_vectors.Snapshot)) as db:
+            db.execute("CREATE TABLE org_notes(id INTEGER PRIMARY KEY)")
+            db.execute("CREATE TABLE org_vectors(family,ref,part,model,vector)")
+            db.executemany("INSERT INTO org_notes VALUES(?)", [(1,), (2,), (3,)])
+            # The malformed cache links authorized 1 and excluded 2 to the
+            # same document; PostgreSQL's actual source for doc 12 is 2.
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,'@windows:1',?,?)",
+                           [(1, "pgvector:" + model, 12), (2, "pgvector:" + model, 12),
+                            (3, "pgvector:" + model, 34)])
+            db.vectors = pgvector
+
+            # Deliberately return an inconsistent native rank even after
+            # SQL filtering. Current-but-unauthorized (2,12) and a changed
+            # link (3,12) cannot influence hybrid rank or become results.
+            with patch.object(pgvector, "_rank", return_value=[
+                (12, "2", "0", binary), (12, "3", "0", binary), (34, "3", "0", weaker)
+            ]):
+                hits = semantic.notes(db, "n.id IN (1,3)", (), vector, 4)
+                self.assertEqual(semantic.notes(db, "n.id=1", (), vector, 4), {})
+            self.assertEqual(list(hits), [3])
+            self.assertAlmostEqual(hits[3][0], .6, places=5)
+
+            # The native query must bind *both* selected IDs and sources
+            # before calculating its leading windows. Mock the real SQL
+            # filtering contract, including the leading result limit.
+            def executed(sql, params, **options):
+                response = Mock()
+                if "ORDER BY d LIMIT" in sql:
+                    candidates = [(12, "2", "0", -1.), (34, "3", "0", -.6)]
+                    if "USING(doc,source)" in sql and isinstance(params[1], list):
+                        pairs = set(zip(params[1], params[2]))
+                        self.assertEqual(pairs, {(12, "1"), (34, "3")})
+                        rows = [c for c in candidates if c[:2] in pairs]
+                    else:
+                        # Model the prior doc-only query.
+                        rows = [(doc, part, d) for doc, source, part, d in candidates]
+                    response.fetchall.return_value = rows[:params[-1]]
+                elif "vector_send" in sql:
+                    response.fetchall.return_value = [(34, "3", "0", weaker)]
+                    self.assertIn("USING(doc,source,part)", sql)
+                else:
+                    raise AssertionError("Unexpected native rank SQL")
+                return response
+            pg.execute.side_effect = executed
+            hits = semantic.notes(db, "n.id IN (1,3)", (), vector, 1)
+            self.assertEqual(list(hits), [3])
+            self.assertAlmostEqual(hits[3][0], .6, places=5)
+
+
+    def test_malformed_opaque_links_do_not_poison_valid_native_ranking(self):
+        import sqlite3
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from studio import pg_vectors
+
+        pg = Mock()
+        pg.transaction.side_effect = nullcontext
+        model = "fixture-384"
+        raw = pack("=f", 1).ljust(1536, b"\0")
+        binary = b"\x01\x80\0\0" + pack(">f", 1).ljust(1536, b"\0")
+        with closing(sqlite3.connect(":memory:", factory=pg_vectors.Snapshot)) as db:
+            db.execute("CREATE TABLE org_notes(id INTEGER PRIMARY KEY)")
+            db.execute("CREATE TABLE org_vectors(family,ref,part,model,vector)")
+            db.executemany("INSERT INTO org_notes VALUES(?)", [(1,), (2,), (3,), (4,), (5,)])
+            db.executemany("INSERT INTO org_vectors VALUES('note',?,'@windows:1',?,?)",
+                           [(i, "pgvector:" + model, link) for i, link
+                            in enumerate((12, "not-a-bigint", 0, -4, b"bad"), 1)])
+            db.vectors = pg_vectors.Store(pg)
+
+            def executed(sql, params, **options):
+                reply = Mock()
+                if "ORDER BY d LIMIT" in sql:
+                    # Old group_concat emitted "12,not-a-bigint,...", a
+                    # PostgreSQL bigint[] cast failure that dropped note 1.
+                    if not isinstance(params[1], list) or params[1:3] != ([12], ["1"]):
+                        raise ValueError("Invalid opaque cache link")
+                    reply.fetchall.return_value = [(12, "1", "0", -1.)]
+                else:
+                    self.assertEqual(params[:3], ([12], ["1"], ["0"]))
+                    reply.fetchall.return_value = [(12, "1", "0", binary)]
+                return reply
+            pg.execute.side_effect = executed
+            self.assertEqual(semantic.notes(db, "1=1", (), (model, raw), 4), {1: (1.0, "0")})
+
+
 class SemanticMemory(TestCase):
     def setUp(self):
         for operation in ("socket.socket.connect", "subprocess.Popen"):

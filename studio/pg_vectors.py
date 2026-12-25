@@ -141,8 +141,11 @@ class Store:
         if not vector or limit <= 0:
             return {}
         model, raw = vector
-        eligible = db.execute("SELECT group_concat(link) FROM (" + select + ")",
-                              (PREFIX + model, *args)).fetchone()[0]
+        # A derived cache can have duplicate or misbound opaque links after
+        # partial recovery. The caller's SQLite selector authorizes an exact
+        # (document, source) pair, not every source sharing that document ID.
+        eligible = {(doc, str(ref)) for ref, _, doc in db.execute(select, (PREFIX + model, *args))
+                    if type(doc) is int and doc > 0}
         if not eligible:
             return {}
         # No ANN index. In particular, private near-neighbors cannot exhaust
@@ -156,6 +159,8 @@ class Store:
 
         def checked(results):
             for doc, source, part, value in results:
+                if (doc, source) not in eligible:
+                    continue
                 ref = source if family == "person" else int(source)
                 if current(ref, doc):
                     yield ref, part, _binary(value)
@@ -175,11 +180,13 @@ class Store:
         # float32 accumulation can differ slightly from math.sumprod. Keep a
         # conservative margin on normalized vectors at both cutoffs. A large
         # set of near ties must not silently exclude the true highest score.
-        params = (_literal(raw), eligible, model, family)
-        scored = """SELECT doc,part,
+        docs, sources = map(list, zip(*sorted(eligible)))
+        params = (_literal(raw), docs, sources, model, family)
+        scored = """SELECT doc,source,part,
                 (embedding OPERATOR(studio_extensions.<#>) %s::studio_extensions.vector) + 0 AS d
-                FROM studio_vectors WHERE doc=ANY(string_to_array(%s, ',')::bigint[])
-                AND model=%s AND family=%s"""
+                FROM studio_vectors
+                JOIN unnest(%s::bigint[], %s::text[]) AS authorized(doc,source) USING(doc,source)
+                WHERE model=%s AND family=%s"""
         # The first read returns only IDs, part names and distances. For a
         # typical query only one window per final match needs to come back.
         leading = self.pg.execute(scored + " ORDER BY d LIMIT %s", (*params, limit * 10 + 1),
@@ -188,16 +195,16 @@ class Store:
             return []
         cutoff = -.2799
         best = {}
-        for doc, part, distance in leading:
+        for doc, source, part, distance in leading:
             if distance > cutoff:
                 break
-            if doc not in best:
-                best[doc] = distance
+            if (doc, source) not in best:
+                best[doc, source] = distance
                 if len(best) == limit:
                     cutoff = min(cutoff, distance + .0001)
         if not best:
             return []
-        if len(leading) > limit * 10 and leading[-1][2] <= cutoff:
+        if len(leading) > limit * 10 and leading[-1][3] <= cutoff:
             # Never truncate a band using a second rounded dot product. Even
             # float64 SQL SUM can order ties differently from math.sumprod.
             # Only bit-identical embeddings are guaranteed to tie. Keep each
@@ -211,14 +218,14 @@ class Store:
                   row_number() OVER (PARTITION BY studio_extensions.vector_send(v.embedding)
                      ORDER BY CASE WHEN %s THEN NULL ELSE v.source::bigint END DESC,
                      v.source COLLATE "C" DESC,v.part COLLATE "C" DESC) AS n
-                FROM candidates c JOIN studio_vectors v USING(doc,part)
+                FROM candidates c JOIN studio_vectors v USING(doc,source,part)
                 WHERE c.d <= %s)
                 SELECT doc,source,part,vec FROM ranked WHERE n <= %s""",
                 (*params, family=="person", cutoff, limit*10))
-        winners = [(doc, part) for doc, part, d in leading
-                   if doc in best and d <= min(cutoff, best[doc] + .0001)]
-        docs, parts = map(list, zip(*winners))
+        winners = [(doc, source, part) for doc, source, part, d in leading
+                   if (doc, source) in best and d <= min(cutoff, best[doc, source] + .0001)]
+        docs, sources, parts = map(list, zip(*winners))
         return self.pg.execute("""SELECT doc,source,part,studio_extensions.vector_send(embedding)
-            FROM unnest(%s::bigint[], %s::text[]) AS targets(doc,part)
-            JOIN studio_vectors USING(doc,part) WHERE family=%s AND model=%s""",
-            (docs, parts, family, model), binary=True).fetchall()
+            FROM unnest(%s::bigint[], %s::text[], %s::text[]) AS targets(doc,source,part)
+            JOIN studio_vectors USING(doc,source,part) WHERE family=%s AND model=%s""",
+            (docs, sources, parts, family, model), binary=True).fetchall()

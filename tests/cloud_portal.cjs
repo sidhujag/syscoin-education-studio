@@ -29583,3 +29583,116 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
   assert.deepEqual(exact,[{key:thread,before:null}]);
   assert.deepEqual(posts,[{op:"seen",body:{thread,through:id}}]);
 });
+
+for(const width of [320,1180])for(const mode of ["current","same chat","no author","former","changed source","withdrawn","newer focus","retired","rejoined","role"])test("Knowledge exact current author contact "+mode+" "+width,async t=>{
+ const {p,row,item,config,handlers,posts,reads,terms}=await libraryDesk(t,width);
+ Object.assign(item,{version:"1",author:mode==="same chat"?"coordinator":"eng",byline:mode==="same chat"?"Aster":"Sam"});
+ if(mode==="no author")delete item.author;
+ if(mode==="former")item.byline="Former contributor";
+ await p.fill("#draft","Keep this original draft.");await p.locator("#draft").evaluate(e=>e.setSelectionRange(5,12));
+ await p.click("#top-knowledge");await row.waitFor();
+ await p.fill("#knowledge-search","Verify");await p.clock.fastForward(200);await row.waitFor();
+ await row.locator(".kb-card").press("Enter");
+ const detail=p.locator("#knowledge-detail");
+ await detail.getByRole("heading",{name:item.title,exact:true}).waitFor();
+ const action=detail.getByRole("button",{name:mode==="same chat"?"Message Aster":"Message Sam",exact:true});
+ if(["no author","former"].includes(mode)){assert.equal(await action.count(),0);assert.equal(terms.filter(q=>q.item).length,1);return;}
+ await action.waitFor();
+ const originalReads=terms.filter(q=>q.item).length,chatReads=reads.filter(op=>op==="messages").length;
+ if(["retired","rejoined","role"].includes(mode)){
+   const snapshot=handlers.snapshot(),person=snapshot.members.find(m=>m.id==="eng");
+   handlers.snapshot=()=>snapshot;
+   if(mode==="retired")snapshot.members=snapshot.members.filter(m=>m.id!=="eng");
+   if(mode==="rejoined")snapshot.version++;
+   if(mode==="role")person.role="Current reviewer";
+   await action.focus();
+   const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");await p.clock.fastForward(16000);await(await response).finished();await p.clock.fastForward(100);
+   if(mode!=="role"){
+     await action.waitFor({state:"hidden"});
+     assert.equal(terms.filter(q=>q.item).length,originalReads);
+     assert.equal(await detail.locator(".kb-feedback").evaluate(e=>document.activeElement===e),true);
+     assert.equal(await p.inputValue("#draft"),"Keep this original draft.");assert.deepEqual(posts,[]);return;
+   }
+ }
+ const original=handlers.knowledge,held=Promise.withResolvers(),started=Promise.withResolvers();
+ if(mode==="newer focus")handlers.knowledge=async(...args)=>{if(args[3].has("item")){started.resolve();await held.promise;}return original(...args);};
+ if(mode==="changed source")item.revision++;
+ if(mode==="withdrawn")config.missing=true;
+ await action.press("Enter");
+ if(mode==="newer focus"){
+   await started.promise;await detail.locator(".kb-actions").getByRole("button",{name:"Copy reference"}).focus();
+   held.resolve();await action.waitFor();await p.waitForFunction(()=>!document.querySelector("#knowledge-detail .kb-actions button:nth-child(2)").disabled);
+   assert.ok(await detail.getByRole("button",{name:"Copy reference"}).evaluate(e=>e===document.activeElement));
+ }
+ if(["withdrawn","changed source"].includes(mode)){
+   await detail.locator(".kb-feedback").getByText(mode==="withdrawn"?/no longer available/:/reference changed/).waitFor();
+   await action.waitFor({state:"hidden"});
+ }
+ if(["withdrawn","changed source","newer focus"].includes(mode)){
+   assert.equal(terms.filter(q=>q.item).length,originalReads+1);
+   assert.equal(reads.filter(op=>op==="messages").length,chatReads);assert.equal(await p.inputValue("#draft"),"Keep this original draft.");assert.deepEqual(posts,[]);return;
+ }
+ await p.locator("#knowledge").waitFor({state:"hidden"});
+ await p.waitForSelector("#messages:has-text('Hello from "+(mode==="same chat"?"coordinator":"eng")+"')");
+ assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+ assert.equal(await p.inputValue("#draft"),mode==="same chat"?"Keep this original draft.":"");
+ assert.equal(terms.filter(q=>q.item).length,originalReads+1);assert.deepEqual(posts,[]);
+ await p.locator("#close").press("Enter");
+ await detail.getByRole("heading",{name:item.title,exact:true}).waitFor();
+ assert.equal(await p.inputValue("#knowledge-search"),"Verify");
+ assert.equal(terms.filter(q=>q.item).length,originalReads+2);
+ await p.locator("#knowledge-close").press("Enter");
+ await p.locator("#show-chats").press("Enter");
+ await p.locator('#rail-dms [data-thread="dm:coordinator"]').press("Enter");
+ await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this original draft.");
+ assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[5,12]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["standalone","first blur return","temporary failure"])test("Knowledge direct author browser lifecycle "+mode+" "+width,async t=>{
+ const {p,row,item,handlers,posts,reads,terms}=await libraryDesk(t,width);
+ Object.assign(item,{version:"1",author:"eng",byline:"Sam"});
+ if(mode==="standalone"){
+   await p.locator("#close").press("Enter");
+   await p.locator("#workspace-work").press("Enter");await p.waitForSelector("#briefing:visible");
+   await p.locator("#open-knowledge").press("Enter");
+ }else await p.locator("#top-knowledge").press("Enter");
+ await row.waitFor();await row.locator(".kb-card").press("Enter");
+ const detail=p.locator("#knowledge-detail"),action=detail.getByRole("button",{name:"Message Sam",exact:true}),status=detail.locator(".kb-feedback");
+ await action.waitFor();const before=terms.filter(q=>q.item).length,chatReads=reads.filter(op=>op==="messages").length;
+ if(mode==="first blur return"){
+   const original=handlers.knowledge,held=Promise.withResolvers(),started=Promise.withResolvers();
+   handlers.knowledge=async(...args)=>{if(args[3].has("item")){started.resolve();await held.promise;}return original(...args);};
+   await action.press("Enter");await started.promise;
+   assert.ok(await status.evaluate(el=>el===document.activeElement));
+   await detail.getByRole("button",{name:"Copy reference"}).focus();await status.focus();
+   held.resolve();await p.waitForFunction(()=>!document.querySelector("#knowledge-detail .kb-actions button:nth-child(2)").disabled);
+   assert.ok(await status.evaluate(el=>el===document.activeElement));assert.equal(reads.filter(op=>op==="messages").length,chatReads);
+   assert.equal(terms.filter(q=>q.item).length,before+1);assert.deepEqual(posts,[]);return;
+ }
+ if(mode==="temporary failure"){
+   const original=handlers.knowledge;let failed=false;
+   handlers.knowledge=(...args)=>{if(args[3].has("item")&&!failed){failed=true;return {status:503,error:"Unavailable"};}return original(...args);};
+   await action.press("Enter");await status.getByText(/Couldn’t check the author/).waitFor();
+   assert.ok(await action.isEnabled());assert.equal(reads.filter(op=>op==="messages").length,chatReads);
+ }
+ await action.press("Enter");await p.locator("#knowledge").waitFor({state:"hidden"});
+ await p.waitForSelector("#messages:has-text('Hello from eng')");assert.ok(await p.locator("#draft").evaluate(e=>e===document.activeElement));assert.deepEqual(posts,[]);
+ await p.locator("#close").press("Enter");await detail.getByRole("heading",{name:item.title}).waitFor();
+ assert.ok(await action.isVisible());assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Knowledge direct author collision updates exact current label "+width,async t=>{
+ const {p,row,item,handlers,posts,reads,terms}=await libraryDesk(t,width);
+ Object.assign(item,{version:"1",author:"eng",byline:"Sam"});
+ await p.click("#top-knowledge");await row.waitFor();await row.locator(".kb-card").press("Enter");
+ const detail=p.locator("#knowledge-detail"),action=detail.getByRole("button",{name:"Message Sam",exact:true});
+ await action.waitFor();const original=await action.elementHandle(),count=terms.filter(q=>q.item).length;
+ const snap=handlers.snapshot();handlers.snapshot=()=>snap;
+ const other=snap.members.find(p=>p.id==="dev-1");other.name="Sam";other.role="Lead";
+ await action.focus();
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");await p.clock.fastForward(16000);await(await response).finished();await p.clock.fastForward(100);
+ const exact=detail.getByRole("button",{name:"Message Sam · eng",exact:true});await exact.waitFor();
+ assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));assert.equal(terms.filter(q=>q.item).length,count);
+ await exact.press("Enter");await p.waitForSelector("#messages:has-text('Hello from eng')");
+ assert.equal(terms.filter(q=>q.item).length,count+1);assert.deepEqual(posts,[]);
+});

@@ -4,7 +4,7 @@ import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
 // never reads a conversation or advances a message receipt.
-export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason}){
+export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason,contact}){
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
   const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
@@ -26,7 +26,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   };
   const current=()=>modal.open&&allowed();
   function showChat(){if(current()&&phone.matches&&showList)toggleList(false);}
-  const library=knowledge({api,allowed,thread,addCitation,
+  const library=knowledge({api,allowed,thread,addCitation,contact,
     dock:done=>current()&&!!thread()&&!phone.matches&&tools.dockKnowledge(done),
     dismiss:()=>tools.closeKnowledge(),
     task:(key,back)=>tools.openTask(key,back),showChat
@@ -340,6 +340,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     update(){
       $("show-chats").hidden=$("open-knowledge").hidden=!allowed();
       if(!allowed())return clear();
+      library.updateContact();
       if(!modal.open)return;
       layout();draw();
     },

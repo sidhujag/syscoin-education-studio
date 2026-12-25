@@ -172,9 +172,9 @@ const memberContact={
     if(!owner()||retired||sourceVersion!==state?.version||Date.now()>=session.expires_at*1000||!person||person.name!==expected)return null;
     return rosterContact(person,true);
   },
-  open(id,expected,restore,sourceVersion){
+  open(id,expected,restore,sourceVersion,beforeOpen){
     if(!memberContact.label(id,expected,sourceVersion))return "This person is no longer available.";
-    return openMemberContact(id,false,restore);
+    return openMemberContact(id,false,restore,beforeOpen);
   }
 };
 const peers=peerPanel({api,contact:memberContact,library:()=>hasRail()?rail.reference:null,owner:()=>!retired&&owner()&&view==="activity"&&
@@ -252,21 +252,22 @@ const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>
   }
 });
 // A current contact is a navigation action, not a send or a new permission.
-function openMemberContact(id,profile=true,restore){
+function openMemberContact(id,profile=true,restore,beforeOpen){
   if(!owner()||retired||!roster.has(id)||Date.now()>=session.expires_at*1000)return "This person is no longer available.";
   const reason=switchReason();
   if(reason)return reason;
   if(tools.hasDraft()||profileEdits()||selected!==id&&chat.hasDraft()&&!parkPlain())
     return "Finish your draft or save your changes before opening a profile.";
+  const opening=!$("detail").open;
+  beforeOpen?.();
   if(selected!==id){
-    const opening=!$("detail").open;
     inspect(id);
-    if(opening&&restore&&$("detail").open)returnMemberFocus={restore};
   }
   else{
     apps?.leave();
     if($("detail").dataset.side==="discussion")tools.collapse();
   }
+  if(restore&&(opening||beforeOpen)&&$("detail").open)returnMemberFocus={restore};
   if(profile)tools.profile();else chat.focusComposer();
 }
 function switchReason(){
@@ -289,7 +290,7 @@ function createReason(){
 function hasRail(){
   return owner()&&!retired&&session.conversations===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
 }
-const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>roster,thread:conversation,seen:()=>inbox.seen(),
+const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>roster,thread:conversation,seen:()=>inbox.seen(),contact:memberContact,
   addCitation(item,line){
     if(pendingPost)return pendingPost.uncertain?"Check the previous delivery before adding a reference.":
       "Wait for the current message to send.";

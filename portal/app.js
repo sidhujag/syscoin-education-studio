@@ -961,31 +961,37 @@ function viewerSharedControl(){
 // A newer focus choice or a later read does not inherit that gesture.
 function watchViewerSharedScroll(){
   if(owner()||view!=="activity"||$("shared-activity").hidden)return;
-  let scrollFocus=null,keyScroll=null;
-  const wheel=e=>{if(e.isTrusted&&e.deltaY&&!e.ctrlKey)scrollFocus=viewerSharedControl();};
-  const keydown=e=>{
-    const focus=viewerSharedControl();
-    if(e.isTrusted&&focus&&e.target===focus&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&
-       ["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(e.key))
-      keyScroll={focus,y:scrollY};
+  let intent=null,motion=null,touch=null,viewport=scrollY;
+  const confirm=()=>{
+    const y=scrollY;
+    if(intent&&performance.now()-intent.at>500)intent=null;
+    if(intent&&viewerSharedControl()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
+    viewport=y;
   };
-  const rememberKeyboard=()=>{
-    // A trusted key alone is not a scroll: the viewport must actually move.
-    if(keyScroll&&viewerSharedControl()===keyScroll.focus&&scrollY!==keyScroll.y)
-      scrollFocus=keyScroll.focus;
+  const begin=(e,dir,from=viewport)=>{
+    const row=viewerSharedControl();
+    if(!e.isTrusted||!dir||!row)return;
+    const y=scrollY,end=Math.max(0,document.scrollingElement.scrollHeight-innerHeight);
+    if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
+    // Passive wheel/touch input may arrive just after compositor motion;
+    // a real gesture with no viewport movement is not a request to scroll.
+    intent={row,dir,y:from,at:performance.now()};confirm();
   };
-  const moved=e=>{
-    if(e.target!==scrollFocus)scrollFocus=null;
-    if(e.target!==keyScroll?.focus)keyScroll=null;
+  const direction={ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
+  const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(e.deltaY));};
+  const key=e=>{if(e.target===viewerSharedControl()&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&Object.hasOwn(direction,e.key))begin(e,direction[e.key]);};
+  const startTouch=e=>{const row=viewerSharedControl();touch=e.isTrusted&&e.touches.length===1&&row?{row,y:e.touches[0].clientY,scroll:viewport}:null;};
+  const moveTouch=e=>{
+    if(!e.isTrusted||!touch||e.touches.length!==1||viewerSharedControl()!==touch.row){touch=null;return;}
+    const y=e.touches[0].clientY;begin(e,Math.sign(touch.y-y),touch.scroll);touch.y=y;touch.scroll=scrollY;
   };
-  window.addEventListener("wheel",wheel,{capture:true,passive:true});
-  window.addEventListener("keydown",keydown,{capture:true,passive:true});
-  window.addEventListener("scroll",rememberKeyboard,{capture:true,passive:true});
-  document.addEventListener("focusin",moved,true);
-  return {focused(){rememberKeyboard();return scrollFocus;},close(){
-    window.removeEventListener("wheel",wheel,true);window.removeEventListener("keydown",keydown,true);
-    window.removeEventListener("scroll",rememberKeyboard,true);document.removeEventListener("focusin",moved,true);
-  }};
+  const endTouch=()=>{touch=null;};
+  const moved=e=>{if(e.target!==(motion||intent?.row||touch?.row)){intent=motion=touch=null;}viewport=scrollY;};
+  const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
+  for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],["touchend",endTouch],["touchcancel",endTouch],["focusin",moved]])
+    document.addEventListener(type,fn,options);
+  window.addEventListener("scroll",confirm,options);
+  return {focused(){confirm();return viewerSharedControl()===motion?motion:null;},close(){guard.abort();}};
 }
 function viewerSharedFocus(scrollFocus){
   const focused=viewerSharedControl();if(!focused)return;
@@ -2237,6 +2243,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
         (historyOpen()&&chatPage>1?"&page="+chatPage:"")+(projectPage>1||historyOpen()&&chatPage>1?"&project_page="+projectPage:"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(!currentSession(user))return;
+    const scrollFocus=sharedScroll?.focused();
     stream.start();
     if(!early)adoptRoster(next);
     if(owner()&&apps?.changed(next.app_revision)&&overview&&selected)requestHistory();
@@ -2261,7 +2268,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     showWorkspace(user);
     if($("alert").querySelector(".opening-workspace"))notice();
     if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
-    render(sharedScroll?.focused());
+    render(scrollFocus);
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
     if(brief)drawBriefing(brief);

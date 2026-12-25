@@ -205,12 +205,19 @@ function evidence(rows,name){
     if(row.samples!=null&&!Array.isArray(row.samples))incomplete=true;
     for(const sample of samples){
       if(!sample||typeof sample!=="object"){incomplete=true;continue;}
-      if(Array.isArray(sample.frames)&&sample.frames.every(validTime)){
-        const pics=sample.frames.map(stamp);
-        if(sample.count!=null&&(!Number.isSafeInteger(sample.count)||sample.count<pics.length))incomplete=true;
-        else if(pics.length<sample.count)pics.push("+"+(sample.count-pics.length));
-        lines.push(pics.length?"Frames at "+pics.join(", "):"No observed frames");
-      }else incomplete=true;
+      const frames=Array.isArray(sample.frames)?sample.frames:null;
+      const pics=(frames||[]).filter(validTime).map(stamp);
+      const count=sample.count,knownCount=Number.isSafeInteger(count)&&count>=0&&(!frames||count>=frames.length);
+      // Preserve each recorded timestamp independently. A missing timestamp
+      // is not proof that its frame was absent, and a missing count is not zero.
+      if(!frames||pics.length!==frames.length||!knownCount)incomplete=true;
+      if(pics.length)lines.push("Frames at "+pics.join(", "));
+      if(knownCount){
+        const remaining=count-pics.length;
+        if(remaining)lines.push(remaining+(pics.length?" more ":" ")+"frame"+(remaining===1?"":"s")+
+          " · "+(remaining===1?"timestamp":"timestamps")+" not shown");
+        else if(!pics.length)lines.push("No observed frames");
+      }else lines.push("Frame count unknown.");
       if(row.has_audio!==false||sample.audio_start!=null){
         if(sample.audio_start==null)lines.push("No audio confirmed");
         else if(validTime(sample.audio_start))lines.push("Audio starts at "+stamp(sample.audio_start));

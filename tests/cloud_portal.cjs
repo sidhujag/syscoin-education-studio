@@ -15215,3 +15215,31 @@ for(const width of [320,1180])test("Inbox · capped window explains unread count
   assert.ok(await p.isVisible("#inbox-close:focus"));
   assert.ok(await dialog.evaluate(e=>e.scrollWidth<=e.clientWidth));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Historical recording receipt · mixed timestamps retain valid evidence and truthful counts at "+width,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width});
+  user.briefing=true;
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Lesson",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","dev-1"]},
+    items:[{id:9,body:"Retained recording metadata.",member_id:"owner",created_at:now,
+      media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
+        {actor:"eng",state:"sampled",duration:1.5,samples:[{frames:[.125,null,.25],count:3,audio_start:.5},
+          {frames:[.75,-1],audio_start:null},{frames:[.9],count:0},{frames:[]},{frames:null,count:2}],cleanup:"unknown"},
+        {actor:"dev-1",state:"sampled",duration:0,has_audio:false,samples:[{frames:[0,.1],count:2},
+          {frames:[],count:0}],cleanup:"removed"}]}]}]});
+  await open("/#activity");await p.click("#conversations button");
+  const analysis=p.locator(".analysis");await analysis.waitFor();await analysis.locator("summary").click();
+  const rows=analysis.locator("p");assert.equal(await rows.count(),2);
+  const mixed=await rows.first().innerText(),valid=await rows.nth(1).innerText();
+  assert.match(mixed,/Sam.*Samples returned/);assert.match(mixed,/1.5s · audio track unknown/);
+  assert.match(mixed,/Frames at 0.125s, 0.25s/);assert.match(mixed,/1 more frame · timestamp not shown/);
+  assert.match(mixed,/Audio starts at 0.5s/);assert.match(mixed,/Frames at 0.75s/);assert.match(mixed,/Frames at 0.9s/);
+  assert.equal((mixed.match(/Frame count unknown\./g)||[]).length,3);assert.match(mixed,/2 frames · timestamps not shown/);
+  assert.match(mixed,/Recorded timing details unavailable/);assert.match(mixed,/Deletion status unknown/);
+  assert.doesNotMatch(mixed,/-1s|NaN|No observed frames|Temporary file deleted|1-hour file expiry requested/);
+  assert.match(valid,/Alex Reed.*Samples returned/);assert.match(valid,/0s · no audio track/);
+  assert.match(valid,/Frames at 0s, 0.1s/);assert.match(valid,/No observed frames/);assert.match(valid,/Temporary file deleted/);
+  assert.doesNotMatch(valid,/Frame count unknown|Recorded timing details unavailable|Audio starts/);
+  assert.ok(await p.getByText("Retained recording metadata.",{exact:true}).isVisible());
+  assert.equal(await p.locator("audio,video").count(),0);assert.ok(!reads.includes("media"));assert.deepEqual(posts,[]);
+});

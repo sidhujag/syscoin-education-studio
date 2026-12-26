@@ -142,5 +142,10 @@ def act(swarm, data, *, now=None, validate_previews=None):
         else:
             result=_modify(db,ctl,data,now,validate_previews=validate_previews,directory_text=directory_text)
         response = {**result, "ok":True,"version":settings(db)["version"]}
+        if type(response.get("event_id")) is int and not db.execute(
+                "SELECT to_regclass('org_owner_receipt_event')").fetchone()[0]:
+            db.execute("""CREATE INDEX IF NOT EXISTS org_owner_receipt_event
+                ON org_receipts((response::jsonb->>'event_id'))
+                WHERE jsonb_typeof(response::jsonb->'event_id')='number'""")
         db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",(request,digest,compact(response),now))
         return response

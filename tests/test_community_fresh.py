@@ -61,12 +61,14 @@ class FreshCommunity:
             f"HTTP {result.status_code} for {op}; fresh checks {self.checks!r}, ledger {self.ledger()!r}")
         return json.loads(result.body)
 
-    def ledger(self):
-        with store.database(self.path) as db:
-            tables=(("org_community_projects","id"),("org_community_members","id"),("org_community_posts","id"),
-                    ("org_community_changes","id"),("org_cases","id"),("org_case_history","case_id,revision"))
-            return [[tuple(row) for row in db.execute("SELECT * FROM "+table+" ORDER BY "+key)]
-                    for table,key in tables]
+    def ledger(self, db=None):
+        if db is None:
+            with store.database(self.path) as shared:
+                return self.ledger(shared)
+        tables=(("org_community_projects","id"),("org_community_members","id"),("org_community_posts","id"),
+                ("org_community_changes","id"),("org_cases","id"),("org_case_history","case_id,revision"))
+        return [[tuple(row) for row in db.execute("SELECT * FROM "+table+" ORDER BY "+key)]
+                for table,key in tables]
 
     def invite(self):
         return dict(action="invite",email=self.viewer.email,approved=True,kind="general",
@@ -172,9 +174,16 @@ class FreshCommunity:
 class PostgresFreshCommunity(FreshCommunity,TestCase):
     def late_commit(self, data, *, revoked=False):
         from studio import pg_workspace
+        from studio.pg_store import Pool
         original=pg_workspace.Workspace.org_database
         before=self.ledger()
         revision=self.path.revision()
+        with self.path.pool.connection() as pg:
+            schema,=pg.execute("SELECT current_schema()").fetchone()
+        observer=Pool(self.path.pool.fixture_dsn,schema=schema)
+        self.addCleanup(observer.close)
+        expected_receipt=(org_community._hash(self.owner.role,self.owner.email,data["request_id"]),
+                          org_community._hash(json.dumps(data,sort_keys=True)))
         self.fresh_limit=None; self.current_owner=self.owner
         self.checks.clear(); self.commit_checks.clear()
         staged=[]
@@ -184,7 +193,20 @@ class PostgresFreshCommunity(FreshCommunity,TestCase):
                 yield db
             if write:
                 pg=self.service.pool.local.connection
+                self.assertIsNotNone(pg)
+                # The changed rows and exact receipt are staged in the outer
+                # owner transaction. The deferred wake revision is published
+                # only at commit, after the final owner session check.
+                pending=self.ledger(pg)
+                self.assertNotEqual(pending,before)
+                self.assertEqual(pending[3],sorted([*before[3],expected_receipt]))
                 staged.append(pg.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0])
+                # A physically separate, same-schema native reader already
+                # sees the old complete state, even while those edits exist.
+                with observer.connection() as reader:
+                    reader.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    self.assertEqual(reader.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0],revision)
+                    self.assertEqual(self.ledger(reader),before)
                 self.assertEqual(self.checks,["owner","owner","owner"])
                 if revoked:
                     self.current_owner=None
@@ -192,13 +214,15 @@ class PostgresFreshCommunity(FreshCommunity,TestCase):
                     self.fresh_limit=len(self.checks)
         with patch.object(pg_workspace.Workspace,"org_database",after_write):
             self.call("owner","contribute",data,428)
-        self.assertEqual(staged,[revision+1])
+        self.assertEqual(staged,[revision])
         self.assertEqual(self.commit_checks,["owner"])
         self.assertEqual(self.path.revision(),revision)
         self.assertEqual(self.ledger(),before)
-        # A cold hosted process also sees only the original image.
-        self.path=self.service.swarm.db_path=reopen_workspace(self,self.path)
+        # A cold process also sees only the original native committed state.
+        previous=self.path
+        self.path=self.service.swarm.db_path=reopen_workspace(self,previous)
         self.service.pool=self.path.pool
+        previous.pool.close()
         self.assertEqual(self.ledger(),before)
         self.fresh_limit=None; self.current_owner=self.owner
         self.checks.clear(); self.commit_checks.clear()
@@ -206,11 +230,13 @@ class PostgresFreshCommunity(FreshCommunity,TestCase):
         self.assertEqual(self.commit_checks,["owner"])
         self.assertEqual(self.path.revision(),revision+1)
         after=self.ledger()
+        self.assertEqual(after[3],sorted([*before[3],expected_receipt]))
         self.fresh_limit=1; self.checks.clear(); self.commit_checks.clear()
         self.assertEqual(self.call("owner","contribute",data),result)
         self.assertEqual(self.checks,["owner"])
         self.assertEqual(self.commit_checks,[])
         self.assertEqual(self.ledger(),after)
+        self.assertEqual(self.path.revision(),revision+1)
 
     def test_first_invite_rolls_back_after_native_write(self):
         self.late_commit(self.invite())

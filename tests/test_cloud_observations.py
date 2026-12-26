@@ -1,8 +1,6 @@
 """Interleave scheduled and voice probes with an offline transport and registry."""
 from contextlib import nullcontext
 from importlib.util import find_spec
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import SkipTest, TestCase
@@ -23,8 +21,7 @@ METRICS = dict(cores=4,load100=55,disk_total_mib=65536,disk_free_mib=48000,ram_a
 
 class ProbeOrder(TestCase):
     def setUp(self):
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"test.db"
-        seeded_roster.init(self.path,NOW)
+        self.path=seeded_roster.init(self,NOW)
         with store.database(self.path,write=True) as db:
             fleet.sample(db,"sequencer",1,"Sequencer",NOW,METRICS,service="failed")
             fleet.watch(db,NOW+25)
@@ -86,7 +83,7 @@ class ProbeOrder(TestCase):
             row,=db.execute("SELECT service,seen FROM org_servers")
             self.assertEqual(tuple(row),("failed",NOW+34))
             self.assertFalse(fleet.inventory(db,self.clock)[0]["available"])
-            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE unread").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE unread=1").fetchone())
         self.clock=NOW+42
         self.assertEqual(self.poll(True,"active"),1)
         with store.database(self.path) as db:

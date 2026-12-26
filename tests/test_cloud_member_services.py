@@ -1,4 +1,4 @@
-"""One fixed registration, synthetic credentials, disposable SQLite and offline HTTP."""
+"""One fixed registration, synthetic credentials, disposable native PostgreSQL and offline HTTP."""
 import json
 import os
 from unittest import TestCase
@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from studio import cloud_learning, cloud_services as services, org_requests, org_store as store
 from studio.org_private_records import Records
 from tests import test_org_requests as fixture
-from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace, reopen_workspace
 
 
 ACTOR = fixture.ACTOR
@@ -74,7 +74,7 @@ class MemberServices(TestCase):
         packet = f.inventory()
         self.assertIn("queued", f.seed(question=question["id"]))
         plan, = f.rows("SELECT plan FROM org_service_requests")
-        seeded_roster.init(f.path, f.now)
+        f.path=f.swarm.db_path=reopen_workspace(self,f.path)
         self.bind()
         with patch.object(services, "_exchange", side_effect=AssertionError("Retired request sent")) as send:
             self.held()
@@ -229,7 +229,7 @@ class MemberServices(TestCase):
         self.queued()
         # Historic dispatch lost its receipt; settle the original exact claim,
         # not a new provider request. No new account receives its response.
-        self.f.update("UPDATE org_service_requests SET state='dispatch',deadline=?",
+        self.f.update("UPDATE org_service_requests SET state='dispatch',deadline=%s",
                       self.f.now-1)
         self.f.update("UPDATE org_control SET enabled=0")
         self.assertTrue(self.f.tick())
@@ -267,3 +267,56 @@ class MemberServices(TestCase):
         self.assertEqual(self.f.status(),[row])
         self.assertFalse(self.f.tick())
         self.assertFalse(self.f.calls)
+
+
+class NativeRecordCustody(TestCase):
+    def setUp(self):
+        self.path=self.enterContext(native_workspace("demo",now=fixture.NOW))
+        self.key=AESGCM.generate_key(bit_length=256)
+        self.records=Records(AESGCM(self.key),namespace="native-custody")
+
+    def test_concurrent_first_create_and_exact_revision_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        barrier=Barrier(2)
+        def first(actor):
+            barrier.wait(timeout=5)
+            with store.database(self.path,write=True) as db:
+                return self.records.put_note(db,actor,"first",0,"Local note","Private "+actor)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            self.assertEqual([r["revision"] for r in workers.map(first,("auxpow","rpc"))],[1,1])
+        barrier=Barrier(2)
+        def revision(label):
+            barrier.wait(timeout=5)
+            try:
+                with store.database(self.path,write=True) as db:
+                    return self.records.put_note(db,"auxpow","first",1,"Local note",label)["revision"]
+            except store.Conflict:
+                return "held"
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            result=list(workers.map(revision,("Private updated A","Private updated B")))
+        self.assertCountEqual(result,[2,"held"])
+        with store.database(self.path) as db:
+            self.assertIn(self.records.read_note(db,"auxpow","first",2),("Private updated A","Private updated B"))
+            self.assertEqual(self.records.read_note(db,"rpc","first",1),"Private rpc")
+            self.assertEqual(db.execute("SELECT count(*) FROM org_private_records").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_private_index").fetchone()[0],3)
+            for row in db.execute("SELECT label,value FROM org_private_records"):
+                self.assertNotIn(b"Private",row[1])
+                self.assertNotIn(b"Local note",row[0])
+
+    def test_present_damaged_guard_does_not_reinitialize_or_accept_wrong_key(self):
+        from studio import org_private_records as private
+        with store.database(self.path,write=True) as db:
+            self.records.put_note(db,"auxpow","first",0,"Local note","Private evidence")
+        wrong=Records(AESGCM(AESGCM.generate_key(bit_length=256)),namespace="native-custody")
+        with store.database(self.path,write=True) as db:
+            with self.assertRaises(private.Unavailable):
+                wrong.put_note(db,"rpc","first",0,"Other note","No authority")
+            self.assertEqual(self.records.read_note(db,"auxpow","first",1),"Private evidence")
+            db.execute("UPDATE org_private_index SET seal=%s WHERE actor=''",(bytes(32),))
+            before=tuple(db.execute("SELECT actor,seal FROM org_private_index ORDER BY actor"))
+            with self.assertRaises(private.Unavailable):
+                self.records.put_note(db,"rpc","first",0,"Other note","No rekey")
+            self.assertEqual(tuple(db.execute("SELECT actor,seal FROM org_private_index ORDER BY actor")),before)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_private_records").fetchone()[0],1)

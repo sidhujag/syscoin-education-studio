@@ -198,7 +198,6 @@ class CloudView(TestCase):
             self.assertIsNone(read())
 
     def test_historical_provider_block_retains_billing_without_live_activity(self):
-        from studio import cloud_presence, org_capacity
         def turn(db, actor, result, *, private=False):
             epoch=org_store.settings(db)["epoch"]
             key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
@@ -216,7 +215,13 @@ class CloudView(TestCase):
         self.assertFalse(members()["engineering"]["working"])
         self.assertNotIn("live",members(True)["engineering"])
         with org_store.database(self.path,write=True) as db:
-            org_capacity.block(db,0,NOW,"Provider needs attention.")
+            # Explicit retained historical state; current Studio has no
+            # centralized provider control writer. Preserve its old unresolved
+            # billing metadata and the exact event the current read can see.
+            self.assertEqual(db.execute("""UPDATE org_control SET enabled=0,stopped_at=%s,
+                version=version+1,issue=%s WHERE enabled=1 AND epoch=0""",
+                (NOW,"Provider needs attention.")).rowcount,1)
+            org_store.event(db,NOW,"studio","control","Provider needs attention","Provider needs attention.")
             self.assertFalse(org_store.settings(db)["enabled"])
             # Blocking a provider is not a new authorization epoch and must
             # preserve the unresolved original turn for late billing.

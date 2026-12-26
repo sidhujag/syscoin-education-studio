@@ -63,7 +63,7 @@ class Events(TestCase):
         self.assertEqual([e["id"] for e in self.reopen().events(after=0)["events"]],ids[:20])
         with self.team.db() as db:
             # Delivery ACK is private, and does not change pending owner questions.
-            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=? AND kind='message' AND unread=1",
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=%s AND kind='message' AND unread=1",
                                         (self.member,)).fetchone()[0],17)
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_receipts WHERE action='events'").fetchone()[0],0)
         with fresh.store() as db:

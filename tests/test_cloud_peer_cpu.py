@@ -3,8 +3,6 @@ from contextlib import nullcontext
 from hashlib import sha256
 from importlib.util import find_spec
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import SkipTest, TestCase
@@ -13,10 +11,11 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 if not find_spec("psycopg") or not find_spec("cryptography"):
     raise SkipTest("Hosted worker dependencies required.")
 
-from studio import cloud_servers as servers, cloud_ssh as ssh, org_capacity, org_compute, org_fleet
+from studio import cloud_servers as servers, cloud_ssh as ssh, org_compute, org_fleet
 from studio import org_peer_compute as jobs, org_shared_work, org_store as store
 from tests import test_peer_compute as fixture
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 
 class Dispatch(TestCase):
@@ -25,8 +24,7 @@ class Dispatch(TestCase):
             guard=self.enterContext(patch(name,side_effect=AssertionError("Offline only.")))
             self.addCleanup(guard.assert_not_called)
         self.now=fixture.NOW
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"test.db"
-        seeded_roster.init(self.path,self.now)
+        self.path=seeded_roster.init(self,self.now)
         self.swarm=SimpleNamespace(db_path=self.path,org_shutdown=Event(),org_deployment="fixture")
         self.service=SimpleNamespace(swarm=self.swarm)
         self.info=dict(unit="rpc.service",jobs=True,host="offline",username="worker",label="Test",
@@ -301,14 +299,15 @@ class Dispatch(TestCase):
         self.swarm.org_api_request=Mock()
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1,budget=32")
-            org_capacity.start(db,1,self.now,deployment="fixture",ceiling=1)
-            db.execute("CREATE TABLE org_api_start(id INTEGER PRIMARY KEY,epoch,model,budget)")
-            db.execute("INSERT INTO org_api_start SELECT 1,epoch,'fixture',budget FROM org_control")
-            actor=store.member(db,"operations")
-            context={}
-            org_compute.attach(db,actor,self.now,context,dict(properties={},required=[]))
-            org_compute.stage(db,actor,1,self.now,context,dict(job=0,action="cpu",
-                              program="print(42)",purpose="Check a numeric example"))
+            # Current native shared schema retains public historic compute
+            # receipts for owner inspection. Seed only the retained queue
+            # record: no obsolete hosted startup or model/job admission.
+            old=db.execute("""INSERT INTO org_compute
+                (actor,turn,epoch,policy,created,device,purpose,program,fingerprint,state)
+                SELECT 'operations',1,epoch,0,%s,'cpu',%s,%s,%s,'queued' FROM org_control
+                RETURNING id""",(self.now,"Check a numeric example","print(42)",
+                sha256(b"cpu:print(42)").hexdigest())).fetchone()[0]
+            historical=db.execute("SELECT * FROM org_compute WHERE id=%s",(old,)).fetchone()
         servers.tick(self.service,self.runners)
         self.runners.submit.assert_called_once()
         args=self.runners.submit.call_args.args[2:]
@@ -316,6 +315,7 @@ class Dispatch(TestCase):
         self.assertTrue(args[-1].get("peer"))
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_compute WHERE state='running'").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT * FROM org_compute WHERE id=%s",(old,)).fetchone(),historical)
         servers._execute(self.service,*args)
         self.assertEqual(len(self.log),2)
         self.swarm.org_api_request.assert_not_called()
@@ -341,7 +341,7 @@ class Dispatch(TestCase):
         self.assertIsNone(self.manager_alert())
         self.now+=1
         servers.refresh(self.service)
-        seeded_roster.init(self.path,self.now)
+        self.path=self.swarm.db_path=reopen_workspace(self,self.path)
         expected=dict(issue="Low available memory, Sustained CPU load",since=fixture.NOW,checked=self.now)
         self.assertEqual(self.manager_alert(),expected)
         self.assertEqual(self.manager_alert(),expected)

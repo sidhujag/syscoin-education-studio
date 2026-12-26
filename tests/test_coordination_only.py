@@ -108,5 +108,6 @@ class PostgresRetirement(TestCase):
                     request_id="retired-old-assignment")
         self.assertEqual(self.post("research-scope",submit).status_code,400)
         with org_store.database(self.service.swarm.db_path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name LIKE 'org_research_%'").fetchone())
+            from tests.native_signed_checks import relations
+            self.assertFalse(any(name.startswith("org_research_") for name,_ in relations(db)))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())

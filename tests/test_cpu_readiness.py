@@ -3,10 +3,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from importlib.util import find_spec
 from io import BytesIO, StringIO
 import json
-from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
@@ -109,8 +107,7 @@ class Preparation(TestCase):
 
 class Readiness(TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory()))/"fixture.db"
-        seeded_roster.init(self.path,NOW)
+        self.path = seeded_roster.init(self,NOW)
         self.enterContext(patch.object(cloud_resources,"time",SimpleNamespace(time=lambda:NOW)))
         self.enterContext(patch.object(cloud_machine,"metrics",return_value=SAMPLE))
         for target in ("subprocess.Popen","socket.socket.connect","socket.getaddrinfo"):

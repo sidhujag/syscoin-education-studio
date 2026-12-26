@@ -440,12 +440,12 @@ class EmailInvitations(TestCase):
 
 
     def test_both_prompts_after_restarting_encrypted_operator_and_private_provider(self):
-        # Production slot encryption, with SQLite implementing the two block tables offline.
+        # Production slot encryption against a disposable PostgreSQL block store.
         from contextlib import nullcontext
         from studio import agent_cloud
-        from tests.independent_fixtures import _Fixture
+        from tests.native_pg_fixture import native_pool
 
-        personal = _Fixture(self.root)
+        personal = native_pool(self)
         root = token_bytes(32)
         secret = "synthetic-" + token_bytes(20).hex()
         fleet = agent_cloud.Fleet(personal, root)
@@ -487,7 +487,10 @@ class EmailInvitations(TestCase):
         recovered.export(self.root / "transfer")
         with store.database(self.path) as db:
             remote=stored_text(db).encode()
-        for blob in (remote, personal.personal.read_bytes(), (self.root / "transfer").read_bytes(),
+        with personal.connection() as pg:
+            encrypted=b"".join(bytes(row[0]) for row in pg.execute("SELECT payload FROM agent_snapshot_blocks"))
+        self.assertTrue(encrypted)
+        for blob in (remote, encrypted, (self.root / "transfer").read_bytes(),
                      "\n".join(sent).encode(), json.dumps(recovered.inspect()).encode()):
             for private in (signer, root, secret.encode()):
                 self.assertFalse(private in blob or private.hex().encode() in blob)

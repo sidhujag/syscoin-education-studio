@@ -5,6 +5,7 @@ No external provider, HTTP round trip, worker inference, or durable user data.
 A scenario rate is an explicit assumption, not observed production behavior.
 """
 import argparse
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
@@ -19,13 +20,15 @@ from threading import Barrier, Lock, local
 import time
 from unittest.mock import patch
 
-from studio import cloud, cloud_assembly, org_arrivals, org_founder, org_knowledge
+from studio import agent_wasm, cloud, cloud_assembly, org_arrivals, org_founder, org_knowledge
 from studio import org_shared_work, org_store, pg_workspace, sdk
 from studio.agent_store import digest
 from studio.pg_store import Pool
 from tests.independent_fixtures import ROOT, current, place
-from tests.native_pg_fixture import native_workspace, SOURCES
+from tests.native_pg_fixture import native_workspace
 from tests.test_peer_records import need, recipe
+from tests.test_agent_tools import copy_tool
+from tests import peer_reviews
 
 GOAL = "Independently qualify a release candidate."
 PROFILE = dict(role="Build investigator", region="Global", qualifications="Synthetic test fixture",
@@ -176,7 +179,7 @@ class Fleet:
         with org_store.database(self.workspace,write=True) as db:
             for i,a in enumerate(self.actors):
                 for j in range(20):
-                    body="release evidence "+sha256(f"{i}:{j}".encode()).hexdigest()
+                    body=("Private-only " if j%5 else "")+"release evidence "+sha256(f"{i}:{j}".encode()).hexdigest()
                     org_knowledge.remember(db,sector="engineering",kind="note", title=f"Release {i}-{j}",
                         body=body,source="Fixture",now=int(time.time()),member_id=a.member if j%5 else "",
                         shared=not bool(j%5))
@@ -184,6 +187,17 @@ class Fleet:
         for a in self.actors:
             grant=a.client.work.sync()["grant"]
             a.target=a.client.work.publish(need(),grant=grant,operation=a.next())["id"]
+        # A real public program with exact source/review and a current tool
+        # listing. Only the isolated synthetic copy example may execute here.
+        actor=self.actors[-1]
+        artifact=copy_tool()
+        artifact.pop("tests")
+        artifact.update(abi=agent_wasm.ABI,runtime="wasmtime=="+agent_wasm.ENGINE)
+        tool=dict(recipe(actor.target),title="Release evidence copier",format="tool",artifact=artifact)
+        self.tool_id=actor.client.work.publish(tool,grant=actor.client.work.sync()["grant"],
+                                               operation=actor.next())["id"]
+        with org_store.database(self.workspace,write=True) as db:
+            peer_reviews.review(db,int(time.time()),self.tool_id)
         self.seeded=True
 
     def actor_action(self,i,kind):
@@ -218,22 +232,35 @@ class Fleet:
             with org_store.database(self.workspace) as db:
                 assert db.execute("SELECT count(*) FROM org_arrival_mail WHERE operation=%s",("post:"+op,)).fetchone()[0]==1
         elif kind=="task":
-            board=c.work.sync()
-            c.work.publish(need(title="Additional synthetic task") if False else
-                dict(need(),title="Additional release task"),grant=board["grant"],operation=op)
+            grant=c.work.sync()["grant"]
+            current=c.work.task_history(peer.target,grant=grant)["task"]
+            own=next((row for row in current["commitments"] if row["member"]==a.member),None)
+            step="update" if own and own["state"] in ("working","changes") else "volunteer"
+            c.work.task(peer.target,step,grant=grant,operation=op,stamp=current["stamp"],
+                        body=f"Synthetic next step {a.serial}")
         elif kind=="method":
             board=c.work.sync()
-            c.work.publish(recipe(a.target),grant=board["grant"],operation=op)
+            c.work.publish(dict(recipe(a.target),title=f"Release method {a.serial}"),grant=board["grant"],operation=op)
         elif kind=="knowledge":
             grant=c.work.catalog()["resources"]["knowledge"]
             result=c.work.knowledge(grant=grant,query="release evidence",purpose="Compare public release notes")
             assert all("Private-only" not in str(row) for row in result["notes"])
         elif kind=="tool_discovery":
-            result=c.history("@tools")
-            assert isinstance(result,dict)
+            result=c.history("@tools:Release evidence copier")
+            assert self.tool_id in {row["id"] for row in result["studio"]["library"]["tools"]}
         elif kind=="events":
             page=c.events(limit=20)
             assert isinstance(page["events"],list)
+            # Simulate the SDK application's own durable handling. The
+            # acknowledgement follows the committed actor-local event digest.
+            with c.store(write=True) as local_db:
+                local_db.execute("CREATE TABLE IF NOT EXISTS bench_delivered(id INTEGER PRIMARY KEY,digest TEXT)")
+                for item in page["events"]:
+                    marker=digest(item)
+                    local_db.execute("INSERT INTO bench_delivered VALUES(?,?) ON CONFLICT(id) DO NOTHING",
+                                     (item["id"],marker))
+                    assert local_db.execute("SELECT digest FROM bench_delivered WHERE id=?",
+                                            (item["id"],)).fetchone()[0]==marker
             c.acknowledge_events(page["cursor"])
         else:
             raise AssertionError(kind)
@@ -291,9 +318,12 @@ def phase(fleet,*,workers,rounds,rate,stress):
     metrics=Metrics()
     start=time.perf_counter()
     pending={}; busy=set()
+    offsets=[x[0] for x in schedule]
     with metrics.hooks(),ThreadPoolExecutor(max_workers=workers) as executor:
-        for offset,actor,kind in schedule:
-            due=start if stress else start+offset
+        for dispatched,(offset,actor,kind) in enumerate(schedule):
+            # Stress is closed-loop offered work at dispatch, not 3000
+            # artificial requests said to arrive simultaneously at time zero.
+            due=time.perf_counter() if stress else start+offset
             delay=due-time.perf_counter()
             if delay>0:
                 time.sleep(delay)
@@ -302,13 +332,12 @@ def phase(fleet,*,workers,rounds,rate,stress):
             while len(pending)>=workers or actor in busy:
                 for future in wait(tuple(pending),return_when=FIRST_COMPLETED).done:
                     busy.remove(pending.pop(future)); future.result()
-            pending[executor.submit(metrics.execute,due if not stress else time.perf_counter(),actor,kind,
+            pending[executor.submit(metrics.execute,due,actor,kind,
                          lambda i=actor,k=kind:fleet.actor_action(i,k))]=actor
             busy.add(actor)
             metrics.inflight.append(len(pending))
             # Count offered work not yet dispatched (including backpressure).
-            metrics.queued.append(max(0,len([x for x in schedule if
-                                  (stress or x[0]<=time.perf_counter()-start)])-len(metrics.results)-len(pending)))
+            metrics.queued.append(0 if stress else max(0,bisect_right(offsets,time.perf_counter()-start)-dispatched-1))
         for future in pending:
             future.result()
     end=time.perf_counter()

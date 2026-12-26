@@ -146,17 +146,47 @@ class Recovery(TestCase):
         key = f.note("Mountain")
         old = f.open()
         encode = f.index.encoder.encode
+        published=[]
+        def snapshot():
+            with old.org_database() as db:
+                links=list(map(tuple,db.execute("""SELECT family,ref,part,model,vector
+                    FROM org_vectors WHERE family='note' AND ref=%s""",(str(key),))))
+                windows=list(map(tuple,db.execute("""SELECT doc,family,source,model,part,
+                    studio_extensions.vector_send(embedding) FROM studio_vectors
+                    WHERE family='note' AND source=%s ORDER BY part""",(str(key),))))
+                identity=tuple(db.execute("SELECT last_value,is_called FROM studio_vector_id").fetchone())
+                note=tuple(db.execute("SELECT title,body FROM org_notes WHERE id=%s",(key,)).fetchone())
+                return links,windows,identity,note
         def rollback(texts):
             with old.org_database(write=True) as db:
                 db.execute("UPDATE org_notes SET body='sleet' WHERE id=%s", (key,))
-            self.assertEqual(f.new_index().update(old), 1)
+            current=f.new_index()
+            self.assertEqual(current.update(old),1)
+            # The competing native worker really published the current note.
+            # Independently verify both binary windows and exact link identity
+            # before allowing the stale encoder to resume.
+            links,windows,identity,note=snapshot()
+            self.assertEqual(note,("Mountain","sleet"))
+            self.assertEqual(len(links),1)
+            doc=links[0][-1]
+            self.assertEqual(len(windows),2)
+            self.assertTrue(all(row[:4]==(doc,"note",str(key),current.encoder.tag) for row in windows))
+            from studio.pg_vectors import _binary
+            expected=dict(zip(("title","0"),(raw for _,raw in current.encoder.encode(list(note))),strict=True))
+            self.assertEqual({row[4]:_binary(row[5]) for row in windows},expected)
+            self.assertNotEqual(expected["0"],current.encoder.encode(["alpine"])[0][1])
+            published.append((links,windows,identity,note))
             return encode(texts)
         with patch.object(f.index.encoder, "encode", side_effect=rollback):
             self.assertEqual(f.index.update(f.site), 0)
-        self.assertEqual(f.rows(), 0)
-        self.assertEqual(f.index.update(f.site), 1)
-        self.assertEqual(f.ids(), [])
-        self.assertEqual(f.ids(query="Mountain"), [key])
+        self.assertEqual(len(published),1)
+        self.assertEqual(snapshot(),published[0])
+        self.assertEqual(f.rows(),2)
+        self.assertEqual(f.index.update(f.site),0)
+        self.assertEqual(snapshot(),published[0])
+        self.assertEqual(f.ids(),[])
+        self.assertEqual(f.ids(query="Mountain"),[key])
+
 
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL")

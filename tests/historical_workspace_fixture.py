@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
 
-from studio import organization, org_store as store, org_turn_history
+from studio import organization, org_store as store
 from studio.catalog import _load_catalog
 from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
@@ -95,7 +95,10 @@ class History(TestCase):
 
     def usage(self):
         with store.database(self.path) as db:
-            return org_turn_history.allowance(db, self.now)
+            # Only the archived receipt count is used by these fixtures.
+            calls,=db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>%s",
+                              (self.now-store.DAY,)).fetchone()
+            return {"calls":calls}
 
     def owner_action(self, action, **values):
         version = self.one("SELECT version FROM org_control")[0]

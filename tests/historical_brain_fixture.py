@@ -65,7 +65,7 @@ def _agenda_schema():
 def historical_agenda(db, actor, now):
     return [dict(id=key,title=title,due_at=due,repeat_minutes=repeat,due=due<=now)
             for key,title,due,repeat in db.execute("""SELECT id,title,due_at,repeat_minutes
-                FROM org_agenda WHERE member_id=? ORDER BY due_at,id""",(actor,))]
+                FROM org_agenda WHERE member_id=%s ORDER BY due_at,id""",(actor,))]
 
 
 def schema(manager, reads):
@@ -124,7 +124,7 @@ def revision_choices(db, actor, context, spec):
     items = [*packet.get("mine", ()), packet.get("inspect"), *packet.get("also_attached", ())]
     visible = {item["id"] for item in items if item and "id" in item}
     choices = [r[0] for r in db.execute("""SELECT w.id FROM org_work w
-        WHERE w.member_id=? AND w.id IN (SELECT value FROM json_each(?))
+        WHERE w.member_id=%s AND w.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
           AND NOT EXISTS (SELECT 1 FROM org_work newer WHERE newer.root=w.root AND newer.version>w.version)
         ORDER BY w.id DESC""", (actor, json.dumps(sorted(visible))))] if visible else []
     spec["properties"]["deliverable"]["properties"]["revision_of"]["enum"] = [0, *choices]
@@ -133,7 +133,7 @@ def revision_choices(db, actor, context, spec):
     # Each destination chooses independently. Never offer forwarding an
     # incoming work item that belongs to a colleague.
     simulated = {r[0] for r in db.execute(
-        "SELECT id FROM org_simulated_work WHERE id IN (SELECT value FROM json_each(?))",
+        "SELECT id FROM org_simulated_work WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))",
         (json.dumps(choices),))} if choices else set()
     field = {"type":"integer","enum":[0,-1,*(w for w in choices if w not in simulated)]}
     props = spec["properties"]
@@ -164,10 +164,10 @@ def _personal(db, who, context, now, index, trace, *, browse=False, include_hist
 
 def _overview(db, now):
     return [dict(r) for r in db.execute("""SELECT m.sector,count(*) AS members,
-            sum(CASE WHEN b.last_at>=? THEN 1 ELSE 0 END) AS contributed_today,
+            sum(CASE WHEN b.last_at>=%s THEN 1 ELSE 0 END) AS contributed_today,
             (SELECT count(*) FROM org_events e JOIN org_members p ON p.id=e.member_id
-             WHERE p.sector=m.sector AND e.attention AND e.resolved_at IS NULL) AS unresolved
-            FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.active GROUP BY m.sector""", (now-DAY,))]
+             WHERE p.sector=m.sector AND e.attention=1 AND e.resolved_at IS NULL) AS unresolved
+            FROM org_members m JOIN org_minds b ON b.id=m.id WHERE m.active=1 GROUP BY m.sector""", (now-DAY,))]
 
 
 def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse=False,
@@ -196,7 +196,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     }
     if include_history:
         context["earlier_owner_messages"] = [dict(m) for m in db.execute("""SELECT id,kind,title,body,created_at
-             FROM org_events WHERE peer_id=? AND member_id='owner' AND unread=0 AND kind IN ('message','decision')
+             FROM org_events WHERE peer_id=%s AND member_id='owner' AND unread=0 AND kind IN ('message','decision')
              ORDER BY id DESC LIMIT 4""",(who["id"],))]
         # Directory replies are private to the owner and may have changed.
         # They must never be replayed as ambient progress in a staff or group turn.
@@ -204,7 +204,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
                                  if m["kind"] not in ("personal_account","private_note")]
     from studio import org_growth
     context["practice"] = [dict(m) for m in db.execute(f"""SELECT id,title,detail,work_id FROM org_milestones
-        WHERE member_id=? AND {org_growth.current(db)} ORDER BY id DESC LIMIT 4""",(who["id"],))]
+        WHERE member_id=%s AND {org_growth.current(db)} ORDER BY id DESC LIMIT 4""",(who["id"],))]
     if manager:
         context.update(charter=CHARTER, direction=ctl["goal"], review_due=0<who["review_at"]<=now,
             staffing={"permitted":bool(ctl["staffing"]), "can_add_manager":roster.capacity(db,who["id"],"manager"),

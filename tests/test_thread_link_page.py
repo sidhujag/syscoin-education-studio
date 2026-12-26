@@ -71,13 +71,14 @@ class LinkPage(TestCase):
         dense = seed(message(i) for i in range(library._SCAN+1))
         held = post("https://held.example.invalid/source", "held-owner-message")
         with w.db(write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (held,w.now+5))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (held,w.now+5))
 
         def state():
             with w.db() as db:
                 return (db.execute("SELECT sum(unread) FROM org_events").fetchone()[0],
                         db.execute("SELECT count(*) FROM org_chat_seen").fetchone()[0],
-                        db.execute("PRAGMA schema_version").fetchone()[0])
+                        tuple(db.execute("SELECT relname,relkind FROM pg_class WHERE relnamespace=current_schema()::regnamespace ORDER BY relname")),
+                        w.workspace.revision())
         before = state()
         first_page = page(calls=library._PAGE+1)
         self.assertEqual(ids(first_page), dense[-16:][::-1])

@@ -672,7 +672,7 @@ def prepare(db, who, context, *, now, reader=False, media=None, include_history=
                (SELECT min(l.event_id) FROM org_chat_log l WHERE l.thread='group:'||g.id
                        AND l.event_id>c.seen) AS pending
           FROM org_chat_members c JOIN org_chat_groups g ON c.group_id=g.id WHERE c.member_id=%s
-          ORDER BY g.id!=%s,pending IS NULL,pending,g.id DESC LIMIT 6""",(actor,first))
+          ORDER BY g.id!=%s,pending ASC NULLS LAST,g.id DESC LIMIT 6""",(actor,first))
     chats = []
     remaining = 8
     for g in groups:

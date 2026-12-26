@@ -1203,7 +1203,8 @@ def _source_relevance(query, prior, auxiliary=""):
             # A lone overlap in a partial earlier request may be formatting,
             # not its subject. Preserve the source pointer in ambiguous cases
             # instead of guessing the meaning of an unrelated new clause.
-            anchored |= matches and bool(focus<=evidence or (whole or span==primary) and focus&evidence
+            anchored |= matches and bool(focus<=evidence and focus not in inputs
+                                         or (whole or span==primary) and focus&evidence
                                          or reference and focus not in inputs)
         return related,complete,anchored
     related,complete,anchored=match(query)

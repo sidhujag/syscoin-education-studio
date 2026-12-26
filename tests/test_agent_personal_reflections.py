@@ -313,30 +313,31 @@ class Reflections(TestCase):
                     self.assertEqual(self.projection["reminders"],[])
 
     def test_partial_format_echo_does_not_automatically_open_unrelated_answer(self):
-        original="Start with Summary. When is registration?"
-        for n,result in enumerate(("Friday.","Summary: Friday.","Registration starts Friday.")):
-            person=self.slot(f"Registration{n}")
-            with patch(__name__+".ANSWER",result):
-                source=self.turn(original,lesson("Timing","Use the admissions office."),
-                                 brief="Town service guide.",person=person)
-            for query in ("Start with Summary. Which choir performs today?",
-                          "Which choir performs today? Start with Summary."):
-                self.turn(query,person=person,brief="Please check.")
-                self.assertFalse(any("source" in c for c in self.projection["reminders"]))
-            self.turn("Which choir performs today?",person=person,brief="Please check.")
-            self.assertEqual(self.projection["reminders"],[])
-            self.turn("When is registration?",person=person,brief="Please check.")
-            card,=self.projection["reminders"]
-            self.assertEqual(card["thought"],"Use the admissions office.")
-            if n==2:
-                self.assertEqual(card["source"],result)
-            else:
-                self.assertNotIn("source",card)
-            from studio import agent_recall
-            with person.store() as db:
-                reflection=agent_recall.exact_record(db,card["source_id"],person)
-                self.assertIn(source,[link["id"] for link in reflection["links"]])
-                self.assertIn(result,agent_recall.exact_record(db,source,person)["text"])
+        for index,prefix in enumerate(("Start with Summary.","Summary.")):
+            original=prefix+" When is registration?"
+            for n,result in enumerate(("Friday.","Summary: Friday.","Registration starts Friday.")):
+                person=self.slot(f"Registration{index}{n}")
+                with patch(__name__+".ANSWER",result):
+                    source=self.turn(original,lesson("Timing","Use the admissions office."),
+                                     brief="Town service guide.",person=person)
+                for query in (prefix+" Which choir performs today?",
+                              "Which choir performs today? "+prefix):
+                    self.turn(query,person=person,brief="Please check.")
+                    self.assertFalse(any("source" in c for c in self.projection["reminders"]))
+                self.turn("Which choir performs today?",person=person,brief="Please check.")
+                self.assertEqual(self.projection["reminders"],[])
+                self.turn("When is registration?",person=person,brief="Please check.")
+                card,=self.projection["reminders"]
+                self.assertEqual(card["thought"],"Use the admissions office.")
+                if n==2:
+                    self.assertEqual(card["source"],result)
+                else:
+                    self.assertNotIn("source",card)
+                from studio import agent_recall
+                with person.store() as db:
+                    reflection=agent_recall.exact_record(db,card["source_id"],person)
+                    self.assertIn(source,[link["id"] for link in reflection["links"]])
+                    self.assertIn(result,agent_recall.exact_record(db,source,person)["text"])
 
     def test_ambiguous_terse_answer_can_be_opened_by_agent_from_its_pointer(self):
         with patch(__name__+".ANSWER","Friday."):

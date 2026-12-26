@@ -7,6 +7,12 @@ from studio import org_store, org_team_board
 
 
 class TeamBoardScale(TestCase):
+    def test_dense_owner_http_keeps_all_reports_on_exact_task(self):
+        result = bench.run_dense(1000, samples=0)
+        self.assertEqual(result["worklog_commitments"], 1000)
+        self.assertLess(result["overview"]["body_bytes"], 32 * 1024)
+        self.assertLess(result["continuation"]["body_bytes"], 32 * 1024)
+
     def test_tied_pages_and_competing_progress(self):
         team = bench.Placement()
         self.addCleanup(team.doCleanups)

@@ -6,94 +6,77 @@ and receipt stamps still govern links, membership and every action.
 
 from typing import NamedTuple
 
-from . import org_peer_tasks
 from .peer_participation import reported_help
-
-
-def _commitments(board, entry):
-    # The shared worklog calls an accepted assignment "working". The exact
-    # current receipt distinguishes an acceptance from a later progress report,
-    # even after a transfer or a second acceptance in the same second.
-    key = entry["id"]
-    # The task and contribution streams have independent sequence numbers.
-    # Reuse the same merge (including delayed releases) as the worklog.
-    receipts = {}
-    for order, event in enumerate(org_peer_tasks._timeline(board.task_log[key], board.outputs[key])):
-        if "kind" in event.keys():
-            release = event.get("_release_id")
-            ref = ("task", release) if release else ("output", event["id"])
-            receipts[ref] = order, "submit"
-        else:
-            receipts["task", event["id"]] = order, event["step"]
-    selected = []
-    for source in entry["task"]["commitments"]:
-        state = source["state"]
-        if state not in ("offered", "working", "changes", "submitted", "approved"):
-            continue
-        member = source["member"]
-        item = {k: source[k] for k in ("member", "at", "body", "from_member", "reviewer",
-                                      "contested", "progress") if k in source}
-        if source.get("truncated"):
-            item["body"] = item["body"][:299] + "…"
-        if stamp := source.get("progress_source"):
-            item["progress_source"] = dict(at=stamp["at"])
-        order, step = receipts[board.task_receipts[key, member]]
-        if state == "working" and step != "update":
-            state = "accepted"
-        selected.append((order, dict(item, state=state)))
-    return [item for _, item in sorted(selected, key=lambda pair: pair[0], reverse=True)]
 
 
 class Peer(NamedTuple):
     lane: str
     state: str
-    commitments: list
+    assignees: list
     picked: dict | None = None
 
-    def assignees(self, claimant):
-        # The sender owns a transfer until acceptance. An approved worker
-        # remains a participant but has finished their part of the task.
-        if self.lane == "done":
-            return [c["member"] for c in self.commitments]
-        workers = {c["member"] for c in self.commitments
-                   if c["state"] in ("working", "accepted", "changes", "submitted")}
-        if claimant:
-            workers.add(claimant)
-        return sorted(workers)
+
+# A blocked contributor takes precedence over a different contributor's
+# submission. Within each priority, use the latest exact receipt.
+_PRIORITY = ("blocked", "changes", "contested", "help_requested", "submitted", "working", "accepted")
+
+
+def _status(person, step):
+    state = person["state"]
+    if state == "working":
+        progress = person["progress"]
+        if progress["blockers"]:
+            return "blocked"
+        if reported_help(progress):
+            return "help_requested"
+        # Acceptance alone establishes responsibility, not progress.
+        return "working" if step == "update" else "accepted"
+    if state == "submitted" and person.get("contested"):
+        return "contested"
+    return state
 
 
 def peer(board, entry, card):
-    """Use the most urgent current commitment, newest receipt first within a tie."""
+    """Read only current commitments already resolved by the authorized task projection."""
     if (not board.scope.owner or not card or card.get("historical")
             or card["state"] in ("duplicate", "held")
             or (entry["task"].get("curation") or {}).get("step") == "duplicate"):
         return
-    people = _commitments(board, entry)
+    people = entry["task"]["commitments"]
+    key = entry["id"]
     if card["closed"]:
-        # Closing an abandoned task is not a delivery.
-        approved = [c for c in people if c["state"] == "approved"]
+        # Closing an abandoned task is not a delivery. Retain the current
+        # approvals in receipt order, including same-second reviews.
+        approved = [c["member"] for c in people if c["state"] == "approved"]
+        approved.sort(key=lambda m: board.task_steps[key, m][0], reverse=True)
         return Peer("done", card["state"], approved) if approved else None
+
+    # Worklog participation includes former contributors. Current owners
+    # include the sender of a transfer only until it is accepted.
+    workers = {c["member"] for c in people if c["state"] in ("working", "changes", "submitted")}
+    if entry["claimant"]:
+        workers.add(entry["claimant"])
+    assignees = sorted(workers)
     if not board.scope.enabled:
-        return Peer("attention", "paused", people)
+        return Peer("attention", "paused", assignees)
     if card["state"] in ("question", "revise"):
-        return Peer("attention", card["state"], people)
-    current = [c for c in people if c["state"] in ("working", "accepted")]
-    submitted = [c for c in people if c["state"] == "submitted"]
-    priorities = (
-        ("attention", "blocked", (c for c in current if c["progress"]["blockers"])),
-        ("attention", "changes", (c for c in people if c["state"] == "changes")),
-        ("attention", "contested", (c for c in submitted if c.get("contested"))),
-        ("attention", "help_requested", (c for c in current if reported_help(c["progress"]))),
-        ("review", "submitted", iter(submitted)),
-        ("working", "working", (c for c in current if c["state"] == "working")),
-        ("ready", "accepted", iter(current)),
-    )
-    for lane, state, candidates in priorities:
-        if picked := next(candidates, None):
-            return Peer(lane, state, people, picked)
+        return Peer("attention", card["state"], assignees)
+
+    best = None
+    for person in people:
+        if person["state"] not in ("working", "changes", "submitted"):
+            continue
+        order, step = board.task_steps[key, person["member"]]
+        state = _status(person, step)
+        rank = _PRIORITY.index(state), -order
+        if best is None or rank < best:
+            best, selected, picked = rank, state, person
+    if best is not None:
+        lane = {"submitted": "review", "working": "working", "accepted": "ready"}.get(selected, "attention")
+        return Peer(lane, selected, assignees, picked)
     if card["state"] == "approved":
-        return Peer("review", "approved", people)
-    return Peer("ready", card["state"], people)
+        return Peer("review", "approved", assignees)
+    return Peer("ready", card["state"], assignees)
 
 
 def case(status, active, decision):

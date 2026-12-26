@@ -244,11 +244,14 @@ class View:
         # Display labels are deliberately outside the receipt. Neither a
         # paused grant nor a UI change should revise a task link.
         result = dict(card, stamp=digest([context, card, revision]))
-        if self.owner and peer and not card["closed"]:
+        if self.owner and peer:
             entry = board.records[key]
             if status := org_work_state.peer(board, entry, card):
-                result["work_state"] = status.state
-                workers = status.assignees(entry["claimant"])
+                if not card["closed"]:
+                    result["work_state"] = status.state
+                # A closed delivery credits approved contributors. The
+                # original assignees still determine links and filters.
+                workers = status.assignees
                 if workers != card["assignees"]:
                     result["work_assignees"] = workers
         return result

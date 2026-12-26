@@ -337,7 +337,7 @@ def reporter(service, op, token, data):
             if not org_compute.installed(db):
                 return {"stop":True}
             if not data and not db.execute("""SELECT 1 FROM org_compute_hosts
-                 WHERE slot=? AND revision=? AND seen>?""",(slot,row[1],now-90)).fetchone():
+                 WHERE slot=%s AND revision=%s AND seen>%s""",(slot,row[1],now-90)).fetchone():
                 return {"stop":True}
             return org_compute.exchange(db,now,f"{slot}:{row[1]}","cpu",data,
                                         accept=False,image=image)

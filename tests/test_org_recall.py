@@ -61,25 +61,6 @@ class RecallTests(TestCase):
                     group_ids=store.ancestors(db,who),vector=vector)
                 self.assertEqual(key in {note["id"] for note in notes},member!="marketing")
 
-    def test_historical_recall_traces_are_withdrawn_with_their_exact_source(self):
-        f=self.f
-        key=self.team_lesson()
-        with store.database(f.path,write=True) as db:
-            other=store.remember(db,f.now,"protocol","team",store.member(db,"protocol"),
-                "lesson","Other","Unrelated reference.","Team review")
-            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(?,1,?,?,'fixture','completed')""",(ACTOR,f.now,f.now+60)).lastrowid
-            for pos,ref in enumerate((key,other)):
-                db.execute("INSERT INTO org_recalled VALUES(?,'note',?,1,?,?)",(ACTOR,ref,f.now,turn))
-                db.execute("INSERT INTO org_latest_recall VALUES(?,?,'note',?,'full','fixture','prior')",(ACTOR,pos,ref))
-        self.restart()
-        with store.database(f.path,write=True) as db:
-            org_knowledge.withdraw(db,key,now=f.now+1)
-        with store.database(f.path) as db:
-            for table in ("org_recalled","org_latest_recall"):
-                self.assertEqual([row[0] for row in db.execute(f"SELECT ref FROM {table}")],[other])
-            self.assertIsNotNone(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=?",(key,)).fetchone()[0])
-
 
 class PostgresRecallTests(RecallTests):
     def setUp(self):

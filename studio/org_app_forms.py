@@ -12,9 +12,9 @@ def install(db):
     # One workspace key for captions, independent of any person or worker.
     # No write and no copy of a catalog on discovery.
     db.execute("""CREATE TABLE IF NOT EXISTS org_app_form_key(
-        id INTEGER PRIMARY KEY CHECK(id=1), secret BLOB NOT NULL)""")
+        id INTEGER PRIMARY KEY CHECK(id=1), secret BYTEA NOT NULL)""")
     if not db.execute("SELECT 1 FROM org_app_form_key").fetchone():
-        db.execute("INSERT INTO org_app_form_key VALUES(1,?)", (token_bytes(32),))
+        db.execute("INSERT INTO org_app_form_key VALUES(1,%s)", (token_bytes(32),))
 
 
 def signer(db, access):

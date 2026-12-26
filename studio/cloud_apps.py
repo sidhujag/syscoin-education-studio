@@ -385,7 +385,7 @@ def signed(service, request):
             result = dict(held=True)
         if guided:
             db.execute("RELEASE app_dm")
-        db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+        db.execute("UPDATE org_arrivals SET serial=%s WHERE id=%s", (fields["serial"], row["id"]))
     try:
         result = session.resolve(result)
     except (PermissionError, ValueError):

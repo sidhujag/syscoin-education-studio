@@ -35450,7 +35450,7 @@ for(const surface of ["channel","discussion"]){
   await options.nth(1).tap();assert.equal(await input.inputValue(),"@Northeast Aisha ");assert.deepEqual(posts,[]);
  });
 
- for(const mode of ["wheel","touch","partial","hidden"])test("Compact mention · unavailable selection stays unsent "+surface+" "+mode,async t=>{
+ for(const mode of ["wheel","touch","partial","short target","hidden"])test("Compact mention · unavailable selection stays unsent "+surface+" "+mode,async t=>{
   const {p,posts,reads,input,menu}=await compactMention(t,surface),initial=reads.length,key=mode==="partial"?"Tab":"Enter";
   await input.press("ArrowUp");await input.evaluate(el=>el.form.addEventListener("submit",()=>el.dataset.submitted="yes",true));
   if(mode==="wheel"||mode==="touch"){
@@ -35471,9 +35471,16 @@ for(const surface of ["channel","discussion"]){
   }else await menu.evaluate((el,mode)=>{
    // The trusted selection key arrives before the next placement callback.
    document.addEventListener("keydown",event=>{
-    if(mode==="hidden")el.style.maxHeight="68px";else el.scrollTop-=26;
-    const r=el.querySelector('[aria-selected=true]').getBoundingClientRect(),port=el.getBoundingClientRect();
-    el.dataset.race=String(event.isTrusted&&(mode==="hidden"?r.top>port.bottom:r.top<port.bottom&&r.bottom>port.bottom));
+    const option=el.querySelector('[aria-selected=true]'),port=()=>el.getBoundingClientRect();
+    if(mode==="hidden")el.style.maxHeight="68px";
+    else if(mode==="short target")el.scrollTop+=option.getBoundingClientRect().top-port().bottom+41;
+    else el.scrollTop-=26;
+    const r=option.getBoundingClientRect(),box=port();
+    const label=new Range();label.selectNodeContents(option);
+    const glyphs=label.getBoundingClientRect();
+    const readable=glyphs.top>=box.top+1&&glyphs.bottom<=box.bottom-1;
+    const clipped=mode==="hidden"?r.top>box.bottom:r.top<box.bottom&&r.bottom>box.bottom;
+    el.dataset.race=String(event.isTrusted&&clipped&&(mode!=="short target"||readable&&box.bottom-r.top<44));
    },{capture:true,once:true});
   },mode);
   await p.keyboard.press(key);

@@ -263,6 +263,13 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
     const placed=elementPlacement(option);
     if(!placed)return false;
     const {rect:row,clip:port}=placed,height=port.bottom-port.top;
+    // A readable glyph can still fit in a strip too short to touch. Check
+    // the scrollport on placement and the actual exposed row on selection.
+    if(matchMedia("(any-pointer:coarse)").matches){
+      if(height<44)return false;
+      const exposed=Math.min(row.bottom,port.bottom)-Math.max(row.top,port.top);
+      if(!reveal&&Math.round(exposed)<44)return false;
+    }
     const label=new Range();label.selectNodeContents(option);
     const text=label.getBoundingClientRect();
     // Show the whole label when possible. Oversized labels can be read a

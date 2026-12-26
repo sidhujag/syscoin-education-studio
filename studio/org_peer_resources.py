@@ -25,6 +25,28 @@ def install(db):
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_use_current ON org_peer_use(actor,resource,binding,at,id)")
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_use_latest ON org_peer_use(binding,id DESC)")
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_service_reference ON org_peer_use(reference,actor,binding) WHERE resource='services'")
+    db.execute("""CREATE TABLE IF NOT EXISTS studio_peer_use_supervisor_index(
+        event_id BIGINT NOT NULL REFERENCES org_peer_use(id) ON DELETE CASCADE,
+        manager TEXT NOT NULL, seat_key TEXT NOT NULL, actor TEXT NOT NULL,
+        PRIMARY KEY(event_id,manager))""")
+    db.execute("""CREATE INDEX IF NOT EXISTS studio_peer_use_supervisor_order
+        ON studio_peer_use_supervisor_index(manager,seat_key,actor,event_id DESC)""")
+    db.execute("""CREATE OR REPLACE FUNCTION studio_peer_use_supervisor_sync() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN
+        IF TG_OP='UPDATE' THEN
+            IF NEW.actor IS NOT DISTINCT FROM OLD.actor AND NEW.supervisors IS NOT DISTINCT FROM OLD.supervisors THEN
+                RETURN NULL;
+            END IF;
+            DELETE FROM studio_peer_use_supervisor_index WHERE event_id=OLD.id;
+        END IF;
+        INSERT INTO studio_peer_use_supervisor_index(event_id,manager,seat_key,actor)
+            SELECT NEW.id,p.key,p.value #>> '{}',NEW.actor FROM jsonb_each(NEW.supervisors::jsonb) p
+            WHERE jsonb_typeof(p.value)='string';
+        RETURN NULL;
+        END; $$""")
+    db.execute("""CREATE OR REPLACE TRIGGER studio_peer_use_supervisor_sync
+        AFTER INSERT OR UPDATE OF actor,supervisors ON org_peer_use FOR EACH ROW
+        EXECUTE FUNCTION studio_peer_use_supervisor_sync()""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_limits(
         actor TEXT NOT NULL,resource TEXT NOT NULL,blocked INTEGER NOT NULL, revision BIGINT NOT NULL,
         event BIGINT NOT NULL,PRIMARY KEY(actor,resource))""")
@@ -264,11 +286,19 @@ def _current_overview(db, view, members):
     current = """at>%(after)s AND at<=%(now)s
         AND supervisors::jsonb->>%(manager)s::text=%(key)s"""
     match = "actor=p.actor AND resource=p.resource AND binding=p.binding"
-    head = f"""SELECT id FROM (
-        SELECT id,at,supervisors FROM org_peer_use
-        WHERE {match} ORDER BY id DESC LIMIT 16) h
-        WHERE {current} ORDER BY id DESC LIMIT 1"""
-    selected = f"coalesce(({head}),(SELECT max(id) FROM org_peer_use WHERE {match} AND {current}))"
+    # Inspect one newest binding receipt first, then use the complete
+    # qualified range on a miss. This is a query fast path, not a data limit.
+    head_size = 2
+    head = f"""SELECT count(*) AS seen,
+        max(id) FILTER (WHERE actor=p.actor AND resource=p.resource AND {current}) AS id
+        FROM (SELECT id,actor,resource,at,supervisors FROM org_peer_use
+        WHERE binding=p.binding ORDER BY id DESC LIMIT {head_size}) h"""
+    # A short head exhausts this binding. If a full head contains no
+    # eligible receipt, search the complete time-qualified range. Keep that
+    # predicate below the aggregate rather than walking an expired ID index.
+    selected = f"""coalesce(newest.id, CASE WHEN newest.seen={head_size} THEN
+        (SELECT max(id) FROM (SELECT id FROM org_peer_use
+            WHERE {match} AND {current} OFFSET 0) qualified) END)"""
     batch=[]
     for member in members:
         for resource in _RESOURCES:
@@ -285,7 +315,7 @@ def _current_overview(db, view, members):
     for row in db.execute(f"""WITH pairs(actor,resource,binding) AS (
         SELECT * FROM unnest(%(actors)s::text[],%(resources)s::text[],%(bindings)s::text[]))
         SELECT r.id,r.actor,r.name,r.resource,r.purpose,r.summary,r.at,r.reference,r.binding,r.supervisors
-        FROM pairs p JOIN org_peer_use r ON r.id={selected}""",args):
+        FROM pairs p CROSS JOIN LATERAL ({head}) newest JOIN org_peer_use r ON r.id={selected}""",args):
         if _can_review(db,view,row,members=view._members):
             rows.append(_summary(view,row,active))
 
@@ -304,9 +334,6 @@ def overview(db, actor, now, *, before=0, current=None, scope=None):
     where, args = ("id<%s", [before]) if before else ("TRUE", [])
     source = "org_peer_use"
     if not view.owner:
-        # Exclude former reporting branches before checking old supervisor
-        # receipts. This is only a conservative prefilter; _can_review still
-        # checks the current lineage and exact historic supervisor binding.
         children = {}
         for member, info in view._members.items():
             children.setdefault(info["parent_id"], []).append(member)
@@ -320,29 +347,32 @@ def overview(db, actor, now, *, before=0, current=None, scope=None):
         if not descendants:
             return dict(events=[],before=0)
         actors=sorted(descendants)
-        where += " AND actor = ANY(%s::text[])"
-        args.append(actors)
-        # A bounded actor-prefix seek proves a sparse branch complete before
-        # seeking only its exact IDs. Dense branches retain descending order.
-        candidates=[r[0] for r in db.execute("""SELECT id FROM org_peer_use
-            WHERE actor = ANY(%s::text[]) LIMIT %s""",(actors,page_size+1))]
-        if len(candidates)<=page_size:
-            if not candidates:
-                return dict(events=[],before=0)
-            where += " AND id = ANY(%s::bigint[])"
-            args.append(candidates)
-        where += " AND supervisors::jsonb->>%s::text=%s"
-        args.extend((actor,view.seat(actor).key))
-    # The raw candidate cursor is distinct from the public eligible cursor.
-    # Retain exact historic eligibility, seeking past raw rows that fail it.
+        manager_key=view.seat(actor).key
     columns = "id,actor,name,resource,purpose,summary,at,reference,binding,supervisors"
     statement = f"SELECT {columns} FROM {source} WHERE " + where
     seek = 0
     while True:
-        extra, params = (" AND id<%s", [seek]) if seek else ("", [])
-        rows = db.execute(statement+extra+" ORDER BY id DESC LIMIT %s", (*args,*params,page_size+1)).fetchall()
+        if view.owner:
+            extra, params = (" AND id<%s", [seek]) if seek else ("", [])
+            rows=db.execute(statement+extra+" ORDER BY id DESC LIMIT %s", (*args,*params,page_size+1)).fetchall()
+        else:
+            # The ordered index is only a candidate directory. Each current
+            # actor contributes its newest raw IDs; merge before parent reads.
+            cutoff = " AND event_id<%s" if before else ""
+            extra, params = (" AND event_id<%s", [seek]) if seek else ("", [])
+            rows=db.execute(f"""WITH chosen AS MATERIALIZED (
+                SELECT x.event_id,d.member AS indexed_actor FROM unnest(%s::text[]) d(member)
+                CROSS JOIN LATERAL (SELECT event_id FROM studio_peer_use_supervisor_index
+                    WHERE manager=%s AND seat_key=%s AND actor=d.member {cutoff}{extra}
+                    ORDER BY event_id DESC LIMIT %s) x
+                ORDER BY x.event_id DESC LIMIT %s),
+                canonical AS MATERIALIZED (SELECT {columns} FROM org_peer_use
+                    WHERE id=ANY(ARRAY(SELECT event_id FROM chosen ORDER BY event_id)))
+                SELECT u.*,chosen.indexed_actor FROM canonical u
+                JOIN chosen ON chosen.event_id=u.id ORDER BY u.id DESC""",
+                (actors,actor,manager_key,*args,*params,page_size+1,page_size+1)).fetchall()
         for row in rows:
-            if _can_review(db,view,row,members=view._members):
+            if (view.owner or row["indexed_actor"]==row["actor"]) and _can_review(db,view,row,members=view._members):
                 if len(entries)==page_size:
                     return dict(events=entries,before=entries[-1]["id"])
                 entries.append(_summary(view,row,active))

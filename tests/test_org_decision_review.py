@@ -74,6 +74,27 @@ class DecisionReview(TestCase):
         self.stale(item)
 
 
+    def test_linked_question_review_withdrawal_in_bulk(self):
+        job,source=self.result("engineering")
+        ident=self.route.request("marketing",draft=True,body=QUESTION)
+        answer=self.recommend(ident,q.vote(job))
+        item,=self.work()
+        self.assertEqual((item["id"],item["revision"],item["work_version"]),(ident,answer,1))
+        self.assertTrue(item["work_id"])
+        self.assertEqual(tuple(self.f.one("SELECT event,job,source FROM org_decision_reviews")),(answer,job,source))
+        plain=self.route.request("engineering",direct=True)
+        with store.database(self.f.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
+            rows=list(org_decisions._routed(db,self.f.now))
+            visible=org_decisions._visible(db,self.f.now,rows,{})
+            scalar=[org_decisions._card(db,row) for row in rows if row["id"] in visible]
+            self.assertEqual(list(org_decisions.owner_requests(db,self.f.now)),scalar)
+            self.assertEqual({card["id"] for card in scalar},{ident,plain})
+        self.withdraw(source)
+        self.stale(item)
+        self.assertEqual([card["id"] for card in self.work()],[plain])
+
+
     def paired(self):
         first,one=self.result()
         second,two=self.result("engineering")

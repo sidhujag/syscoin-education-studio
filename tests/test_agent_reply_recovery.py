@@ -241,7 +241,7 @@ class Replies(_Peers, TestCase):
                 patch.object(agent_relay, "send", side_effect=AssertionError("Question already committed")):
             self.agent.sync()
         with org_store.database(self.t.team) as db:
-            self.assertIsNone(db.execute("SELECT received FROM org_portable_relay WHERE operation=?",
+            self.assertIsNone(db.execute("SELECT received FROM org_portable_relay WHERE operation=%s",
                                          (answer,)).fetchone()[0])
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(lambda worker: worker.sync(), [self.reopen(), self.reopen()]))
@@ -653,14 +653,15 @@ class PostgresCurrentReplyCancellation(CurrentReplyCancellation):
 
     def fixture(self):
         from studio.agent_postgres import Postgres
-        from studio.pg_workspace import Workspace
+        from tests.native_pg_fixture import reopen_workspace
         create=Agent.create
         def personal(path,name,**kw):
             return create(Postgres(self.pool,"reply-cancel",self.secret) if name=="Builder" else path,name,**kw)
         with patch.object(Agent,"create",side_effect=personal):
             f=super().fixture()
-        with patch("studio.pg_workspace._initial_image",return_value=f.t.team.read_bytes()):
-            f.t.team=Workspace(self.pool,None)
+        previous=f.t.team
+        f.t.team=reopen_workspace(self,previous)
+        previous.pool.close()
         f.t.reader=Studio(f.t.team,"engineering",clock=lambda:f.t.now)
         f.link=Studio(f.t.team,"auxpow",clock=lambda:f.t.now)
         f.agent.connect(f.t.reader,reconcile=False)

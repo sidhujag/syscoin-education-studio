@@ -45,10 +45,10 @@ class Discovery(TestCase):
             project=archived.brief(db,self.f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
             org_coordination.owner_review(db,self.f.now,dict(project_id=project,decision="archive",
                                         revision=org_coordination.brief(db,project)["revision"]))
-            db.execute("UPDATE org_minds SET focus=? WHERE id='coordinator'",(TOPIC,))
+            db.execute("UPDATE org_minds SET focus=%s WHERE id='coordinator'",(TOPIC,))
             key=db.execute("""INSERT INTO org_agenda(member_id,title,due_at,repeat_minutes)
-                              VALUES('coordinator',?,?,0)""",(TOPIC,self.f.now)).lastrowid
-            db.executemany("INSERT INTO org_brief_links VALUES(?,?,?)",[("focus:coordinator",1,project),("agenda",key,project)])
+                              VALUES('coordinator',%s,%s,0) RETURNING id""",(TOPIC,self.f.now)).fetchone()[0]
+            db.executemany("INSERT INTO org_brief_links VALUES(%s,%s,%s)",[("focus:coordinator",1,project),("agenda",key,project)])
             who=store.member(db,"coordinator")
             ctx=org_brain.prepare(db,who,{},self.f.now)[0]
             org_lineage.Inputs().prepare(db,self.f.now,ctx,[])

@@ -592,7 +592,7 @@ class ActorResourceScope(TestCase):
         self.assertEqual(f.one("SELECT count(*) FROM org_peer_use"),before)
         # An unknown/missing path also failed closed before and after.
         with p.db() as db:
-            db.execute("UPDATE org_members SET active=0 WHERE id=%s",(f.actor,))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",(p.now,f.actor))
         for scoped in (False,True):
             with patch.object(org_peer_resources,"_scope",
                     side_effect=lambda db,now,actor,**kw:original(db,now,actor,actor_only=scoped)):

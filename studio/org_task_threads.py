@@ -26,8 +26,8 @@ def _task(key):
 
 def _tables(db):
     return {r[0] for r in db.execute("""SELECT c.relname FROM pg_catalog.pg_class c
-        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-        WHERE n.nspname=current_schema() AND c.relkind IN ('r','p') AND left(c.relname,4)='org_'""")}
+        WHERE c.relnamespace=current_schema()::regnamespace
+        AND c.relkind IN ('r','p') AND left(c.relname,4)='org_'""")}
 
 
 def _communication_sources(db, rows):

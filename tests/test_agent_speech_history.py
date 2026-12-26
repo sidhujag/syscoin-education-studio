@@ -353,9 +353,9 @@ class Speech(TestCase):
             grant = org_peer_access.Scope(db,self.p.now,actor).grant
             message = org_store.event(db,self.p.now,"owner","message",org_voice_followup.SUBJECT,
                                       question,peer=actor,notify=True)
-            db.execute("""CREATE TABLE org_voice_followups(note INTEGER PRIMARY KEY REFERENCES org_notes(id),
-                       message INTEGER NOT NULL REFERENCES org_events(id), grant TEXT NOT NULL,
-                       answer INTEGER REFERENCES org_events(id))""")
+            db.execute("""CREATE TABLE org_voice_followups(note BIGINT PRIMARY KEY REFERENCES org_notes(id),
+                       message BIGINT NOT NULL REFERENCES org_events(id), "grant" TEXT NOT NULL,
+                       answer BIGINT REFERENCES org_events(id))""")
             db.execute("INSERT INTO org_voice_followups VALUES(%s,%s,%s,NULL)",(note,message,grant))
         self.model.return_value = mail.offer(answer)
         self.worker.wake()

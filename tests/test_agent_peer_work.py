@@ -565,11 +565,16 @@ class Collaboration(Workers):
         self.assertEqual(models.call_count, 2)
         for marker in ["cobaltBeacon", "fixtureAmberSeed", ref, "Archive desk"]:
             self.assertNotIn(marker, str(models.call_args_list))
+        from tests.native_signed_checks import stored_text
         with self.team.db() as db, author.store() as other:
-            exposed = db.serialize() + other.serialize() + json.dumps(self.packets, ensure_ascii=False).encode()
+            shared = stored_text(db).encode()
+            exposed = shared + other.serialize() + json.dumps(self.packets, ensure_ascii=False).encode()
         for marker in ["cobaltBeacon", "fixtureAmberSeed", ref, "Archive desk", "readerCase",
                        BLIND[0]["output"], BLIND[1]["output"]]:
             self.assertFalse(marker.encode() in exposed, "Private fixture data left its slot.")
+            # Native row JSON renders BYTEA fields as hex. Preserve the
+            # original raw storage exclusion check for these too.
+            self.assertNotIn(marker.encode().hex().encode(),shared)
         with self.team.reopen(1).store() as db:
             self.assertEqual(db.execute("SELECT state FROM private_accounts WHERE id=?", (ref,)).fetchone()[0],
                              "stored")

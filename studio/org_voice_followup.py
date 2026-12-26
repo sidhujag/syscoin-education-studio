@@ -8,7 +8,7 @@ SUBJECT = "Voice follow-up"
 def answered(db, msg, sent, grant):
     """Link only a verified signed resource reply to the original private call."""
     if org_peer_access.installed(db, "org_voice_followups"):
-        db.execute("UPDATE org_voice_followups SET answer=%s WHERE message=%s AND grant=%s AND answer IS NULL",
+        db.execute('UPDATE org_voice_followups SET answer=%s WHERE message=%s AND "grant"=%s AND answer IS NULL',
                    (sent, msg["id"], grant))
 
 

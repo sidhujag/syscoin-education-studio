@@ -71,9 +71,9 @@ def read(swarm, now, thread, category, before=0):
         # Limit before filtering. Empty pages may still have an older cursor.
         rows = db.execute("""SELECT e.id,e.member_id,e.created_at,l.inferred,
             EXISTS(SELECT 1 FROM org_simulated_events s WHERE s.id=e.id) AS simulated,
-            CASE WHEN ? AND length(e.body)<=16384 THEN e.body END AS body
-            FROM org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id
-            WHERE l.thread=? AND l.event_id<? ORDER BY l.event_id DESC LIMIT ?""",
+            CASE WHEN %s AND length(e.body)<=16384 THEN e.body END AS body
+            FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+            WHERE l.thread=%s AND l.event_id<%s ORDER BY l.event_id DESC LIMIT %s""",
             (category == "links", thread, before or 2**63-1, _SCAN+1)).fetchall()
         cursor = rows[_SCAN-1]["id"] if len(rows) > _SCAN else 0
         rows = [r for r in rows[:_SCAN] if not r["inferred"] and not r["simulated"]]
@@ -81,7 +81,7 @@ def read(swarm, now, thread, category, before=0):
         hidden = org_chat._held(db, now, ids)
         if ids and org_coordination.integrated(db):
             hidden.update(r[0] for r in db.execute("""SELECT event_id FROM org_held_events
-                WHERE event_id IN (SELECT value FROM json_each(?))""", (store.compact(ids),)))
+                WHERE event_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(ids),)))
         eligible = []
         for row in rows:
             if row["id"] in hidden:

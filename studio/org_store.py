@@ -77,6 +77,8 @@ CREATE INDEX IF NOT EXISTS org_work_author ON org_work(member_id,id DESC);
 CREATE TABLE IF NOT EXISTS org_receipts(
  request_id TEXT PRIMARY KEY, digest TEXT NOT NULL, response TEXT NOT NULL, created_at BIGINT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS org_owner_receipt_event ON org_receipts((response::jsonb->>'event_id'))
+ WHERE jsonb_typeof(response::jsonb->'event_id')='number';
 """
 
 

@@ -122,7 +122,7 @@ def _messages(db, now, thread, before, query):
         return stays[room_id]
 
     sql = """SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
-        FROM org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id
+        FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
         WHERE (l.thread LIKE 'pair:%' OR l.thread LIKE 'group:%')
         AND l.inferred=0 AND e.work_id IS NULL AND e.created_at BETWEEN 1 AND :now
         AND length(e.body) BETWEEN 1 AND 1400

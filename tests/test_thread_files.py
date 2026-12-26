@@ -161,19 +161,14 @@ class ThreadFiles(TestCase):
         self.assertEqual(self.page(category="files")["items"], [])
 
     def test_corrected_evidence_removes_attachments_on_next_read(self):
-        from studio import org_capacity, org_knowledge, org_review_links
-        from tests import test_org_quality as quality
+        from studio import org_knowledge, org_review_links
+        from tests import historical_session_fixture as receipts
         event, _ = self.attach()
         link = self.f.ask("engineering", "Check https://copy.test")
         swarm = self.hosted([(event, "a", "image/png", 99)])
         with store.database(self.f.path, write=True) as db:
-            q = quality.Quality()
-            org_capacity.start(db, 2, self.f.now, deployment="", ceiling=2)
-            q.configure(db, self.f.swarm.org_api_model)
-            q.boss = store.member(db, quality.AUTHOR)["parent_id"]
-            job = q.launch(db)
-            note = q.finish(db, job)
-            self.assertEqual(q.review(db, quality.vote(job)), "met")
+            job,note=receipts.seed_completed(db,self.f.now,"engineering","A checked finding.",
+                                                title="Historical reviewed source")
             org_review_links.bind(db, event, {job})
             org_review_links.bind(db, link, {job})
         for category in ("media", "files", "links"):
@@ -183,6 +178,7 @@ class ThreadFiles(TestCase):
                                     body="A new finding.", source="Revised facts")
         self.f.now += 10
         self.f.restart()
+        swarm=self.f.swarm
         for category in ("media", "files", "links"):
             self.assertEqual(self.page(category=category, swarm=swarm)["items"], [])
 

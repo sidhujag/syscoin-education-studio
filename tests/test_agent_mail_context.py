@@ -446,16 +446,36 @@ class Context(TestCase):
         self.start()
         card={"title":"Unchanged tasks","text":"A current task list.","data":[]}
         self.model.return_value=decision("answer_card",json.dumps(card))
+        def snapshot():
+            with org_store.database(self.p.path) as db:
+                self.assertTrue(db.table_exists("org_app_cards"))
+                return (
+                    tuple(map(tuple,db.execute("SELECT * FROM org_app_cards ORDER BY event"))),
+                    tuple(map(tuple,db.execute("SELECT * FROM org_chat_answers ORDER BY report,message"))),
+                    tuple(map(tuple,db.execute("SELECT * FROM org_arrival_mail ORDER BY applicant,operation"))),
+                    tuple(map(tuple,db.execute("SELECT * FROM org_events ORDER BY id"))),
+                    tuple(map(tuple,db.execute("""SELECT indexname,indexdef FROM pg_indexes
+                        WHERE schemaname=current_schema() AND tablename='org_app_cards' ORDER BY indexname"""))),
+                    db.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0])
+        rejected=[]
         def change(packet):
-            if packet["action"]=="deliver":
-                self.task()
-            return self.p.exchange(packet)
+            if packet["action"]!="deliver":
+                return self.p.exchange(packet)
+            self.task()
+            before=snapshot()
+            try:
+                return self.p.exchange(packet)
+            finally:
+                self.assertEqual(snapshot(),before)
+                rejected.append(True)
         self.assertIn(self.wake(cold=True,send=change),("held","check slot"))
         self.assertEqual(self.wake(cold=True),"held")
+        self.assertTrue(rejected)
         self.assertEqual(self.model.call_count,2)
         with self.p.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers").fetchone())
-            self.assertFalse(db.table_exists("org_app_cards"))
+            self.assertTrue(db.table_exists("org_app_cards"))
+            self.assertFalse(db.execute("SELECT 1 FROM org_app_cards").fetchone())
 
     def test_independent_natural_memory_chat_while_shared_work_paused(self):
         from studio import org_shared_work

@@ -190,7 +190,7 @@ class Attendance(TestCase):
 
 
     def test_all_active_roles_have_the_same_choices_and_no_calendar_link(self):
-        self.events={a:event(a,self.f.now) for a, in self.f.rows("SELECT id FROM org_members WHERE active")}
+        self.events={a:event(a,self.f.now) for a, in self.f.rows("SELECT id FROM org_members WHERE active=1")}
         self.sync()
         with self.db(True) as db:
             self.assertEqual(set(self.events),{self.actor,self.peer})
@@ -275,8 +275,23 @@ class Attendance(TestCase):
         cloud_voice.end(self.service,t)
         first=self.join()
         cloud_voice.end(self.service,first,departed=True)
-        self.f.update("DROP TABLE org_attendance")
         self.assertNotIn(self.actor,self.sync())
+        # A retained terminal ticket independently fences admission, even
+        # without its original attendance row. Keep the current eager schema
+        # installed rather than recreating a retired missing-table image.
+        self.f.update("DELETE FROM org_attendance WHERE ticket=%s",first)
+        self.f.restart()
+        with self.db(True) as db:
+            self.assertTrue(attendance.installed(db))
+            self.assertIsNone(attendance._row(db,first))
+            prior=tuple(db.execute("SELECT * FROM org_calls WHERE ticket=%s",(first,)).fetchone())
+            statements=[]
+            with measured(db,sql=statements):
+                self.assertNotIn(self.actor,attendance.sync(db,self.events,self.f.now))
+            self.assertFalse(any(q.lstrip().upper().startswith(("CREATE","ALTER","DROP")) for q in statements))
+            self.assertIsNone(attendance._row(db,first))
+            self.assertEqual(tuple(db.execute("SELECT * FROM org_calls WHERE ticket=%s",(first,)).fetchone()),prior)
+            self.assertEqual(db.execute("SELECT status FROM org_calls WHERE ticket=%s",(first,)).fetchone()[0],"ended")
 
 
     def test_no_return_before_departure_confirmation_and_with_ambiguous_admission(self):

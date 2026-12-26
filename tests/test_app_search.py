@@ -556,7 +556,7 @@ class PublishedExpertise(TestCase):
         from studio import app_knowledge
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         a,b=f.a,f.b
         ref=a.publish(recipe(f.offer()),grant=f.grant_a,operation="shared-output")["id"]
         # A second independently operated slot and a bare SDK signer supply
@@ -587,7 +587,7 @@ class PublishedExpertise(TestCase):
         from studio import app_native, org_apps, org_library_view
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         a=f.a.sync()
         w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
@@ -657,7 +657,7 @@ class PublishedExpertise(TestCase):
         from studio import app_native, org_apps
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         a,b=f.a.sync(),f.b.sync()
         w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
@@ -730,7 +730,7 @@ class PublishedExpertise(TestCase):
         from tests.test_agent_arrival import PROFILE
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
             app_native.App("studio.fixture","Fixture","Test",lambda ctx:iter(())),))
@@ -837,7 +837,7 @@ class PublishedExpertise(TestCase):
     def _checked_and_used(self, *, postgres):
         f = peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         a, b = f.a.sync(), f.b.sync()
         target = f.a.publish(need(), grant=a["grant"], operation="topic")["id"]
         ref = f.a.publish(dict(recipe(target), title="Compiler restoration"),

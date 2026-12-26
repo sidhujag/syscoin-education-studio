@@ -168,8 +168,10 @@ class Board:
                 SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='evidence'
                 AND target IN (SELECT id FROM outputs))"""
         hidden = []
+        # Only opportunities can be reserved. A null key avoids a claim
+        # index lookup for every contribution and evidence row in a branch.
         for row in scope.db.execute(f"""SELECT e.*, c.actor claimant,c."grant" claim_grant,c.lease,c.until
-                FROM org_peer_entries e LEFT JOIN org_peer_claims c ON c.entry=e.id
+                FROM org_peer_entries e LEFT JOIN org_peer_claims c ON c.entry=CASE WHEN e.kind='opportunity' THEN e.id END
                 WHERE e.goal=%(goal)s {branch} ORDER BY e.id""", params):
             item, author = row["id"], row["actor"]
             circle = json.loads(row["circle"])

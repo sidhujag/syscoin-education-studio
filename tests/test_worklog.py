@@ -387,6 +387,33 @@ class Worklog(TestCase):
     def test_headline_indexed_bounds_unrelated_retained_history(self):
         self._headline_indexless(large_archive=True)
 
+    def test_headlines_seek_both_sides_of_an_intervening_goal(self):
+        t=self.t
+        first=t.key
+        t.act(t.dan,"volunteer")
+        t.archive_tasks()
+        with self.p.db() as db:
+            db.execute("UPDATE org_peer_entries SET goal=%s WHERE id>%s",("a"*64,first))
+        t.key=t.post(t.ada,dict(need(),title="Back to the first objective"))
+        t.act(t.bob,"volunteer")
+        with self.p.db() as db:
+            # A thousand empty opportunities after the interruption also
+            # rule out one index probe per possible assignment.
+            db.execute("""INSERT INTO org_peer_entries
+                (goal,actor,seat,name,created,kind,target,audience,circle,details,state,title_key)
+                SELECT goal,actor,seat,name,created,kind,target,audience,circle,details,state,title_key
+                FROM org_peer_entries CROSS JOIN generate_series(1,1000) WHERE id=%s""",(t.key,))
+            db.execute("ANALYZE org_peer_entries,org_peer_task_events")
+        with store.database(self.p.path) as db, measure_reads() as work:
+            result=log.headlines(db,self.p.now)
+        self.assertEqual({actor:r["key"] for actor,r in result.items()},
+                         {self.other:f"peer:{first}", self.person:f"peer:{t.key}"})
+        self.assertLess(work.blocks,1200)
+        with self.p.db() as db:
+            db.execute("DROP INDEX org_peer_task")
+        with store.database(self.p.path) as db, measure_reads() as restored:
+            self.assertEqual(log.headlines(db,self.p.now),result)
+        self.assertLess(restored.blocks,8000)
 
     def test_exact_signed_worklog_projects_only_requested_branches(self):
         self._exact_branches()

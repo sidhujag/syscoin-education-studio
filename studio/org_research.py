@@ -41,7 +41,7 @@ def install(db):
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_research_tasks'").fetchone()
+    return db.table_exists("org_research_tasks")
 
 
 class SubjectRuleError(store.Conflict):

@@ -325,8 +325,8 @@ class Scenarios:
             work=[]
             database=store.database
             @contextmanager
-            def counted(path,write=False):
-                with database(path,write=write) as db, measured(db,work=work):
+            def counted(path,write=False,**options):
+                with database(path,write=write,**options) as db, measured(db,work=work):
                     yield db
             with patch.object(store,"database",counted):
                 page=self.ada.work.sync()
@@ -570,8 +570,8 @@ class Scenarios:
                 prior=read()
             trace=[]
             @contextmanager
-            def counted(path,write=False):
-                with old(path,write=write) as db, measured(db,sql=trace):
+            def counted(path,write=False,**options):
+                with old(path,write=write,**options) as db, measured(db,sql=trace):
                     yield db
             with patch.object(store,"database",counted):
                 current=read()
@@ -619,8 +619,8 @@ class Scenarios:
         def bounded(fn):
             original=store.database;work=[]
             @contextmanager
-            def counted(path,write=False):
-                with original(path,write=write) as db, measured(db,work=work):
+            def counted(path,write=False,**options):
+                with original(path,write=write,**options) as db, measured(db,work=work):
                     yield db
             with patch.object(store,"database",counted):result=fn()
             return result,sum(work)
@@ -965,8 +965,8 @@ class Scenarios:
             work=[]
             database=store.database
             @contextmanager
-            def count(path,write=False):
-                with database(path,write=write) as db, measured(db,work=work):
+            def count(path,write=False,**options):
+                with database(path,write=write,**options) as db, measured(db,work=work):
                     yield db
             with patch.object(store,"database",count):
                 page=read()
@@ -1170,7 +1170,7 @@ class Scenarios:
             # route must not change which exact original IDs are returned.
             keys=[*events,a,*range(10000,10300)]
             expected={key:{r[0] for r in db.execute("""WITH RECURSIVE origins(id) AS (
-                VALUES (%s) UNION SELECT r.question FROM origins o JOIN org_chat_routes r ON r.event=o.id
+                VALUES (%s::bigint) UNION SELECT r.question FROM origins o JOIN org_chat_routes r ON r.event=o.id
                 WHERE r.question IS NOT NULL) SELECT id FROM origins""",(key,))} for key in keys}
             class Count:
                 calls=0
@@ -1236,7 +1236,7 @@ class Scenarios:
                     # constructor checks its own placement before rendering.
                     self.assertLessEqual(used.call_count,1)
                 independent=cards._View(db,self.team.now,None,actor)
-                rows=list(cards._rows(db,"c.thread=? AND c.root=0",(destination["thread"],),"ORDER BY c.event DESC"))
+                rows=list(cards._rows(db,"c.thread=%s AND c.root=0",(destination["thread"],),"ORDER BY c.event DESC"))
                 fresh=[]
                 for row in rows:
                     single=independent.card(row,interactive_scope=access.Scope(db,self.team.now,None,owner=True))
@@ -1580,7 +1580,6 @@ class Scenarios:
 
     def test_owner_dm_callback_replay_reuses_current_page_authority(self):
         from studio import org_agent_history,org_app_chat,org_chat_sources
-        from tests.test_event_replay_scale import instruction_count
         member=self.ids["Bob"]
         card={k:v for k,v in self.attachment("Bob").items() if k in ("title","text","data","actions")}
         original=[]
@@ -1602,7 +1601,10 @@ class Scenarios:
             applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(member,)).fetchone()
             def read():
                 return org_agent_history.events(db,self.team.now,applicant,dict(after=after,limit=20))
-            first,baseline=instruction_count(db,read)
+            first_work=[]
+            with measured(db,work=first_work):
+                first=read()
+            baseline=sum(first_work)
             self.assertEqual([e["coordination"]["object"] for e in first["events"]],
                              [f"card:{key}" for _,key in original for _ in range(5)])
             # Retired placements, position versions and historical reading
@@ -1619,7 +1621,10 @@ class Scenarios:
                            ((f"card-archive-{i}",) for i in range(count)))
             db.executemany("INSERT INTO org_reading(member_id) VALUES(%s)",
                            ((f"card-archive-{i}",) for i in range(count)))
-            second,work=instruction_count(db,read)
+            archive_work=[]
+            with measured(db,work=archive_work):
+                second=read()
+            work=sum(archive_work)
             self.assertEqual(second,first)
             self.assertLess(work,baseline+count//2+1000,(baseline,work,count))
         self.assertEqual(self.bob.events(after=after)["events"],first["events"])
@@ -2593,10 +2598,10 @@ class Channels(Scenarios,TestCase):
                     entered.set()
                     self.assertTrue(writing.wait(5))
                 yield item
-        def entering(write=False):
+        def entering(write=False,**options):
             if write and entered.is_set():
                 writing.set()
-            return checkout(write=write)
+            return checkout(write=write,**options)
         def withdraw():
             self.assertTrue(entered.wait(5))
             return self.ada.chat.remove(self.ada.chat.get(room),self.ids["Bob"],operation="withdraw")

@@ -137,7 +137,7 @@ def checks(db,job,exits):
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_task_outcomes'").fetchone()
+    return db.table_exists("org_task_outcomes")
 
 
 def returned(db, actor, job, now):

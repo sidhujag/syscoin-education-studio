@@ -45,7 +45,9 @@ class Stream(TestCase):
             self.members.remove(member)
 
     def connect(self, **kwargs):
-        return self.f.http.websocket_connect(kwargs.pop("url", self.url), **kwargs)
+        # The shared fixture now has a real authenticated owner cookie.
+        # Workers must use the separate cookie-free signed ASGI client.
+        return self.f.agent_http.websocket_connect(kwargs.pop("url", self.url), **kwargs)
 
     @contextmanager
     def ready(self):
@@ -138,6 +140,11 @@ class Stream(TestCase):
         self.assertFalse(self.members)
 
     def test_origin_and_cookie_boundaries(self):
+        # The real authenticated owner portal client is not a worker socket.
+        with self.assertRaises(WebSocketDisconnect) as closed:
+            with self.f.http.websocket_connect(self.url):
+                self.fail("owner session cookie crossed the worker boundary")
+        self.assertEqual(closed.exception.code,1008)
         for options in (dict(headers={"origin": self.origin}), dict(headers={"cookie": "session=unused"}),
                         dict(headers={"authorization": "none"}), dict(headers={"host": "other.invalid"}),
                         dict(url=self.url + "&code=unused"), dict(url=self.url.replace("wss:", "ws:"))):

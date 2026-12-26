@@ -93,6 +93,26 @@ class Speech(TestCase):
                 self.assertEqual((result[0]["display_name"],result[0]["text"]),(name,body))
                 self.assertNotIn("speech",self.history(name,agent=self.p.agent))
 
+    def test_incidental_speaker_name_cannot_displace_subject_evidence(self):
+        topic="The orchid timetable moves to May."
+        self.say(("user",topic),meeting=True,label="Nia")
+        remarks=("The roof is painted.","Benches arrived.","Collect the samples.")
+        for text in remarks:
+            self.say(("user",text),meeting=True,label="Will")
+        for query in ("Will the orchid timetable change?", "Could the orchid timetable change?"):
+            with self.subTest(query=query):
+                rows=self.history(query)["speech"]
+                self.assertEqual((rows[0]["display_name"],rows[0]["text"]),("Nia",topic))
+        rows=self.history("What did Will say?")["speech"]
+        self.assertEqual([(r["display_name"],r["text"]) for r in rows],
+                         [("Will",text) for text in reversed(remarks)])
+        own="The orchid timetable moves to June."
+        self.say(("user",own),meeting=True,label="Will")
+        rows=self.history("What did Will say about the orchid timetable?")["speech"]
+        self.assertEqual((rows[0]["display_name"],rows[0]["text"]),("Will",own))
+        self.assertIn(("Nia",topic),[(r["display_name"],r["text"]) for r in rows])
+        self.assertNotIn("speech",self.history("Will the orchid timetable change?",agent=self.p.agent))
+
     def test_signed_meet_has_participant_and_current_label_only_in_private_history(self):
         self.say(("user", "The Cypress release has been delayed."), meeting=True, label="Rowan Dale")
         seeded_roster.init(self.p.path, self.p.now)

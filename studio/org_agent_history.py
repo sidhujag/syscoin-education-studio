@@ -334,6 +334,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     # literally. A named conversation can use exact terms as a fallback.
     direct = org_conversation._terms(query) if scope in ("previous", "studio") or channel else set()
     ranked, literal, adjacent = [], [], {}
+    speaker_terms = set()
     for row in rows:
         key, name = row["id"], row.get("sender_name", "")
         if (row["room_id"] not in calls or visit_call is not None and row["room_id"]!=visit_call
@@ -352,7 +353,10 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
         # if a word elsewhere would have little lexical weight.
         label=client_terms._words(name)
         exact=bool(label and any(words[i:i+len(label)]==label for i in range(len(words))))
-        speaker=(int(exact),len(topics & org_episodes._topics(name)))
+        name_topics=org_episodes._topics(name)
+        if exact:
+            speaker_terms.update(name_topics)
+        speaker=(int(exact),len(topics & name_topics))
         if topics and not score and not exact and row["room_id"] != live:
             if (direct and (scope != "studio" or row["via"] == "Studio call")
                     and (overlap := direct & org_conversation._terms(row["text"]))):
@@ -360,8 +364,13 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             if question and row["via"] == "Studio call":
                 adjacent[key] = row
             continue
-        ranked.append(((*speaker,score), row))
+        ranked.append(((*speaker,score), row, org_episodes._topics(row["text"])))
 
+    # A displayed name can also be a word in a question. Rank substantive
+    # evidence first, keeping exact speaker preference for names-only recall
+    # and as a tie-break among equally relevant remarks.
+    subject=topics-speaker_terms
+    ranked=[((len(subject & body),*rank),row) for rank,row,body in ranked]
     result, private = [], []
 
     def include(row):

@@ -279,6 +279,7 @@ class Updates(TestCase):
         self.assertTrue(all(count<100 for _,count in scans),scans)
 
     def test_plain_chat_candidates_match_full_hints_without_materializing_other_placements(self):
+        from types import SimpleNamespace
         from studio import agent_chat, org_people
         from tests.native_signed_checks import measured
         p=self.p
@@ -351,6 +352,7 @@ class Updates(TestCase):
             actual,exact=run(False)
             original,broad=run(True)
             comparisons.append((actual,original,exact,broad))
+            print("chat hint exact journal parity:",actual,original,exact,broad)
             return actual
 
         def check_reads(expected):
@@ -372,7 +374,10 @@ class Updates(TestCase):
             self.assertLess(narrow[0][1],broad[0][1])
             print("chat hint recipient projection:",narrow[0],broad[0])
 
-        with patch.object(org_updates,"collect",side_effect=compare):
+        # Signed placement uses the deliberately synthetic future NOW; the
+        # same clock must govern native whole-branch publication visibility.
+        with patch.object(org_updates,"time",SimpleNamespace(time=lambda:p.now)), \
+                patch.object(org_updates,"collect",side_effect=compare):
             first=mail.post(self.ada,self.b,"Exact direct hint.",p.exchange,operation="hint-direct")
             self.check("chat",{self.b:"chat"})
             check_reads([self.b])

@@ -31,7 +31,10 @@ CREATE TABLE IF NOT EXISTS org_project_updates (
  lead_id TEXT NOT NULL REFERENCES org_members(id),
  created_at BIGINT NOT NULL, work_id BIGINT REFERENCES org_work(id)
 );
-CREATE INDEX IF NOT EXISTS org_project_history ON org_project_updates(project_id,id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS org_project_history ON org_project_updates(project_id,id DESC);
+CREATE INDEX IF NOT EXISTS org_project_structural_history ON org_project_updates(project_id,kind,id)
+ WHERE kind IN ('create','reassign') OR (member_id=manager_id AND status='blocked');
+CREATE INDEX IF NOT EXISTS org_project_title_history ON org_project_updates(project_id,title,id);
 CREATE INDEX IF NOT EXISTS org_project_evidence ON org_project_updates(project_id,id DESC)
  WHERE work_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS org_attachment_pins(

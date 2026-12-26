@@ -136,8 +136,8 @@ class ProjectSources(TestCase):
             second_member=db.execute("SELECT max(id) FROM org_project_updates WHERE project_id=%s AND kind!='reassign'",(second,)).fetchone()[0]
             earlier_title=db.execute('SELECT max(id) FROM org_project_updates WHERE project_id=%s AND title=%s',(first,FACT)).fetchone()[0]
             # Existing schema admits non-null legacy part strings. Preserve exact current-title fallback.
-            db.execute("INSERT INTO org_project_sources VALUES(%s,'legacy',%s,%s)",(second_member,job,source))
-            db.execute("INSERT INTO org_project_sources VALUES(%s,'legacy',%s,%s)",(earlier_title,job,source))
+            db.execute("INSERT INTO org_project_sources(entry,part,job,source,project_id) VALUES(%s,'legacy',%s,%s,%s)",(second_member,job,source,second))
+            db.execute("INSERT INTO org_project_sources(entry,part,job,source,project_id) VALUES(%s,'legacy',%s,%s,%s)",(earlier_title,job,source,first))
         p.now+=2;p.restart()
         def capture():
             with store.database(p.path) as db:

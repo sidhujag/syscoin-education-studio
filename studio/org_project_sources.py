@@ -14,12 +14,20 @@ def _visible(db):
 def _pin(db, entry, part, jobs):
     if not jobs:
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_project_sources(
-        entry BIGINT REFERENCES org_project_updates(id),part TEXT,job BIGINT REFERENCES org_sessions(id),
-        source BIGINT NOT NULL REFERENCES org_notes(id),PRIMARY KEY(entry,part,job))""")
-    db.execute("""INSERT INTO org_project_sources SELECT %s,%s,id,note FROM org_sessions
+    if not _installed(db):
+        db.execute("""CREATE TABLE IF NOT EXISTS org_project_sources(
+            entry BIGINT,part TEXT,job BIGINT REFERENCES org_sessions(id),
+            source BIGINT NOT NULL REFERENCES org_notes(id),project_id BIGINT NOT NULL,
+            PRIMARY KEY(entry,part,job),
+            FOREIGN KEY(project_id,entry) REFERENCES org_project_updates(project_id,id))""")
+        db.execute("""CREATE INDEX IF NOT EXISTS org_project_nonbody_sources
+            ON org_project_sources(project_id,entry,part,job) WHERE part<>'body'""")
+    # Store only the owning update's exact structural key, enforced by the
+    # composite FK; callers cannot choose a separate project for a pin.
+    db.execute("""INSERT INTO org_project_sources(entry,part,job,source,project_id)
+        SELECT %s,%s,id,note,(SELECT project_id FROM org_project_updates WHERE id=%s) FROM org_sessions
         WHERE state='completed' AND note IS NOT NULL AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
-        (entry,part,store.compact(sorted(jobs))))
+        (entry,part,entry,store.compact(sorted(jobs))))
 
 
 def recorded(db, project, after, actor):
@@ -58,20 +66,50 @@ def _links(db, ids):
     # The owner sees the most recent entry. The member sees the most recent
     # authored update, even after an administrative reassignment. Both keep
     # the immutable creation text. Title and blocker can survive later edits.
-    rows=db.execute(f"""WITH selected AS MATERIALIZED (
+    rows=db.execute(f"""WITH RECURSIVE selected AS MATERIALIZED (
         SELECT id,title,blocker,last_update,(SELECT max(u.id) FROM org_project_updates u
             WHERE u.project_id=q.id AND u.kind!='reassign') AS member_entry
-        FROM org_projects q WHERE q.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)))
-        SELECT u.project_id,r.entry,u.kind,r.part,r.job,r.source,
-        {_visible(db)} AS usable,p.last_update,
-        u.id=p.member_entry AS member_update,
-        u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked' AS blocker
-        FROM selected p JOIN org_project_updates u ON u.project_id=p.id
-        JOIN org_project_sources r ON r.entry=u.id
-        WHERE ((r.part='body' AND (u.kind='create' OR u.id=p.last_update OR u.id=p.member_entry
-            OR (u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked')))
-        OR (r.part!='body' AND u.title=p.title AND NOT EXISTS (SELECT 1 FROM org_project_updates changed
-          WHERE changed.project_id=p.id AND changed.id>u.id AND changed.title!=u.title)))""",
+        FROM org_projects q WHERE q.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))),
+        nonbody(project_id,entry,part,job,source) AS (
+            SELECT p.id,r.* FROM selected p CROSS JOIN LATERAL (
+                SELECT entry,part,job,source FROM org_project_sources
+                WHERE project_id=p.id AND part<>'body' ORDER BY entry,part,job LIMIT 1
+            ) r
+            UNION ALL
+            SELECT previous.project_id,r.* FROM nonbody previous CROSS JOIN LATERAL (
+                SELECT entry,part,job,source FROM org_project_sources
+                WHERE project_id=previous.project_id AND part<>'body'
+                    AND (entry,part,job)>(previous.entry,previous.part,previous.job)
+                ORDER BY entry,part,job LIMIT 1
+            ) r
+        ), body_entries AS MATERIALIZED (
+            SELECT p.id AS project_id,e.id FROM selected p CROSS JOIN LATERAL (
+                SELECT p.last_update AS id UNION SELECT p.member_entry
+                UNION SELECT u.id FROM org_project_updates u WHERE u.project_id=p.id AND u.kind='create'
+                UNION SELECT u.id FROM org_project_updates u WHERE u.project_id=p.id
+                    AND u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked'
+            ) e WHERE e.id IS NOT NULL
+        ), pins AS MATERIALIZED (
+            SELECT u.project_id,r.entry,u.kind,r.part,r.job,r.source,p.last_update,
+                u.id=p.member_entry AS member_update,
+                u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked' AS blocker
+            FROM body_entries e JOIN selected p ON p.id=e.project_id
+            CROSS JOIN LATERAL (SELECT * FROM org_project_updates WHERE id=e.id AND project_id=e.project_id OFFSET 0) u
+            CROSS JOIN LATERAL (SELECT * FROM org_project_sources WHERE entry=e.id AND project_id=e.project_id AND part='body' OFFSET 0) r
+            UNION ALL
+            SELECT u.project_id,r.entry,u.kind,r.part,r.job,r.source,p.last_update,
+                u.id=p.member_entry AS member_update,
+                u.body=p.blocker AND u.member_id=u.manager_id AND u.status='blocked' AS blocker
+            FROM nonbody r
+            CROSS JOIN LATERAL (SELECT * FROM org_project_updates WHERE id=r.entry OFFSET 0) u
+            JOIN selected p ON p.id=u.project_id AND p.id=r.project_id AND u.title=p.title
+            WHERE r.part<>'body'
+                AND NOT EXISTS (SELECT 1 FROM org_project_updates changed WHERE changed.project_id=p.id
+                    AND changed.title<u.title AND changed.id>u.id OFFSET 0)
+                AND NOT EXISTS (SELECT 1 FROM org_project_updates changed WHERE changed.project_id=p.id
+                    AND changed.title>u.title AND changed.id>u.id OFFSET 0)
+        )
+        SELECT r.*, {_visible(db)} AS usable FROM pins r ORDER BY r.project_id,r.entry,r.part,r.job""",
         (store.compact(sorted(ids)),))
     for row in rows:
         if row["part"]=="title":

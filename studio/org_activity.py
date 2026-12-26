@@ -49,18 +49,35 @@ def _result(key, title, state, closed, updated, creator, supervisor, person, sum
 def _timeline(db, key, before, workflow):
     # Current-field redaction alone would replay a withdrawn quotation from
     # an older update. Check the specific saved body, never its current title.
-    visible = ""
+    visible = "TRUE"
     if org_project_sources._installed(db):
-        visible = f"""AND NOT EXISTS (SELECT 1 FROM org_project_sources r
-            WHERE r.entry=u.id AND r.part='body' AND NOT {org_project_sources._visible(db)})"""
-    rows = db.execute(f"""SELECT id,member_id,created_at,kind,body,status FROM org_project_updates u
-        WHERE project_id=%s AND id<=%s {visible} ORDER BY id DESC LIMIT %s""",
-        (key, before - 1 if before else _MAX, _HISTORY + 1))
-    for row in rows:
-        actor = row["member_id"]
-        if workflow and (row["kind"] == "create" or not actor and row["kind"] == "update"):
-            actor = "owner"
-        yield _event(row["id"], actor, row["created_at"], row["kind"], row["body"])
+        visible = f"""NOT EXISTS (SELECT 1 FROM org_project_sources r
+            WHERE r.entry=u.id AND r.part='body' AND NOT {org_project_sources._visible(db)} OFFSET 0)"""
+    cutoff,remaining = before - 1 if before else _MAX, _HISTORY + 1
+    # Keep the ordered raw native seek bounded before any source checks. The
+    # public cursor and lookahead still count only visible rows; rejected
+    # history advances the internal cursor, never the caller's page boundary.
+    while remaining and cutoff >= 0:
+        rows = db.execute(f"""WITH raw AS MATERIALIZED (
+            SELECT id,member_id,created_at,kind,body,status FROM org_project_updates
+            WHERE project_id=%s AND id<=%s ORDER BY id DESC LIMIT %s)
+            SELECT u.*, {visible} AS usable FROM raw u ORDER BY u.id DESC""",
+            (key, cutoff, _HISTORY + 1)).fetchall()
+        if not rows:
+            break
+        for row in rows:
+            if not row["usable"]:
+                continue
+            actor = row["member_id"]
+            if workflow and (row["kind"] == "create" or not actor and row["kind"] == "update"):
+                actor = "owner"
+            yield _event(row["id"], actor, row["created_at"], row["kind"], row["body"])
+            remaining -= 1
+            if not remaining:
+                return
+        if len(rows) < _HISTORY + 1:
+            break
+        cutoff = rows[-1]["id"] - 1
 
 
 def _project(db, now, key, before):
@@ -68,9 +85,10 @@ def _project(db, now, key, before):
         FROM org_projects p WHERE p.id=%s
         AND NOT EXISTS (SELECT 1 FROM org_reading WHERE project=p.id OR member_id IN
                         (p.proposer_id,p.manager_id,p.lead_id))
-        AND NOT EXISTS (SELECT 1 FROM org_project_updates u WHERE project_id=p.id AND
-           (work_id IN (SELECT id FROM org_simulated_work) OR
-            (member_id IS NULL AND kind='reassign' AND body LIKE 'Simulated reading · %%')))""",
+        AND NOT EXISTS (SELECT 1 FROM org_project_updates u WHERE project_id=p.id AND work_id IS NOT NULL
+            AND work_id IN (SELECT id FROM org_simulated_work))
+        AND NOT EXISTS (SELECT 1 FROM org_project_updates u WHERE project_id=p.id
+            AND member_id IS NULL AND kind='reassign' AND body LIKE 'Simulated reading · %%')""",
         (key,)).fetchone()
     if not row:
         return

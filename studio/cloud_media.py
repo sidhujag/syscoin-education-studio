@@ -119,7 +119,7 @@ def transfer(service, pg, data, *, upload):
         return {"data":b64encode(row[0]).decode("ascii")}
 
 
-def bind(pg, ids, event, *, analyze=False):
+def bind(pg, ids, event):
     if not isinstance(ids,list) or not 1<=len(ids)<=MAX_FILES or len(set(ids))!=len(ids):
         raise ValueError("Choose up to four files.")
     total = 0
@@ -134,11 +134,6 @@ def bind(pg, ids, event, *, analyze=False):
         if (row[3]!=(row[0]+CHUNK-1)//CHUNK or
                 row[1] is not None and row[1:3]!=(event,position)):
             raise ValueError("Finish uploading this attachment first.")
-        if analyze and row[1] is None:
-            from . import cloud_understand as native
-            mime=pg.execute("SELECT mime FROM studio_media WHERE id=%s",(key,)).fetchone()[0]
-            if len(keys)!=1 or row[0]>native.LIMIT or mime not in native.AUDIO|set(native.VIDEO):
-                raise ValueError("Choose one audio or video clip up to 8 MiB for analysis.")
         total += row[0]
         if total>MAX_MESSAGE:
             raise ValueError("Choose up to 24 MiB per message.")
@@ -146,16 +141,13 @@ def bind(pg, ids, event, *, analyze=False):
             pg.execute("UPDATE studio_media SET event_id=%s,position=%s WHERE id=%s",(event,position,key))
 
 
-def describe(pool, messages, *, db=None):
+def describe(pool, messages):
     items = {m["id"]:m for m in messages if not m.get("held")}
     if items:
         with pool.connection() as pg:
             for eid,key,mime,size in pg.execute("""SELECT event_id,id,mime,size FROM studio_media
                  WHERE size>0 AND event_id=ANY(%s) ORDER BY event_id,position""",(list(items),)):
                 items[eid].setdefault("media",[]).append(dict(id=str(key),mime=mime,size=size))
-        if db is not None and any(m.get("media") for m in items.values()):
-            from . import cloud_understand
-            cloud_understand.describe(db,items,int(time.time()))
 
 
 def window(path,db=None,actor=None):

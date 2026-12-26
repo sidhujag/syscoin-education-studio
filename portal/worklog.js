@@ -622,7 +622,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       if(file.dataset.file===String(id)){file.release();file.remove();}
     }
   }
-  const files=mediaViewer(api,msg=>{notice=msg;controls();},changed,name,{
+  const files=mediaViewer(api,msg=>{notice=msg;controls();},changed,{
     root:log,removed(event,id){remove($("messages"),event,id);removed(event,id);}
   });
   const hasDraft=()=>!!(input.value||pending);

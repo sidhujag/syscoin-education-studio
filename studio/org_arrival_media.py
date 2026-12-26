@@ -113,9 +113,6 @@ def addressed(db, now, actor, shared, *, placed=0):
         for (room,after), events in rooms.items():
             grant = dict(id=room,joined_after=after)
             allowed.update(view._Room(db,now,grant,names).discussion.visible(events))
-    if allowed and org_peer_access.installed(db, "org_clip_access"):
-        allowed.difference_update(r[0] for r in db.execute("""SELECT event FROM org_clip_access
-            WHERE event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(sorted(allowed)),)))
     return _without_voice(db, allowed)
 
 
@@ -165,10 +162,6 @@ class Previews:
     def _bind(self, db, owner, ids, *, enabled, history=False, channel=False):
         if not ids:
             return
-        blocked = set()
-        if not channel and org_peer_access.installed(db, "org_clip_access"):
-            blocked = {r[0] for r in db.execute("""SELECT event FROM org_clip_access
-                WHERE event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(sorted(ids)),))}
         files = {}
         for event, slot, mime, size, preview in _rows(self.path, sorted(ids)):
             if event not in ids or not 0 <= slot < cloud_media.MAX_FILES:
@@ -176,7 +169,7 @@ class Previews:
             if channel and mime not in VISUAL:
                 continue
             raw = bytes(preview)
-            withheld = not enabled or event in blocked
+            withheld = not enabled
             present = (not withheld and mime in VISUAL and len(raw) <= cloud_media.MAX_PREVIEW
                        and cloud_media._valid("image/jpeg", raw) and raw.endswith(b"\xff\xd9"))
             info = dict(slot=slot, mime=mime, size=size, withheld=withheld,

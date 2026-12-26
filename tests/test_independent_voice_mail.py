@@ -554,7 +554,7 @@ class VoiceMail(TestCase):
     def test_signed_preview_and_its_reply_stay_off_meet_after_file_removal(self):
         from studio import agent_inference, org_arrival_media
         from tests import test_arrival_media as uploads
-        files = self.enterContext(uploads.Files())
+        files = self.enterContext(uploads.Files(lambda:self.p.path))
         self.enterContext(patch.dict(os.environ, DM_TEST_PROVIDER="synthetic-preview-provider"))
         route = "openai:gpt-6.3-astra"
         with self.f.a.store(write=True) as db:

@@ -1,5 +1,5 @@
 """A real independent worker and signed Studio. Files and provider replies are synthetic."""
-from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 from base64 import b64encode
 from hashlib import sha256
 import json
@@ -33,11 +33,11 @@ class Worker(TestCase):
         self.enterContext(patch.dict(os.environ, {"DM_TEST_PROVIDER":_SECRET}))
         self.http = self.enterContext(patch.object(client_provider,"HTTPSConnection")).return_value
         self.http.getresponse.side_effect = lambda: response()
-        self.files = self.enterContext(uploads.Files())
         f = self.f = setup.IndependentMail()
         self.addCleanup(f.doCleanups)
         f.setUp()
         f.place()
+        self.files = self.enterContext(uploads.Files(lambda:f.p.path))
         self.grant()
 
     def grant(self, *, approved=True, private=True):
@@ -51,7 +51,7 @@ class Worker(TestCase):
     def wake(self, *, send=None, tools=True, resources=False):
         f = self.f
         f.p.now += 1
-        seeded_roster.init(f.p.path,now=f.p.now)
+        f.p.path = f.p.service.swarm.db_path = reopen_workspace(self,f.p.path)
         fleet = agent_cloud.Fleet(f.fleet._pool, f.fleet._key)
         f.a = Agent(fleet.slot("agent"))
         return fleet.tick(["agent"],peers={"agent":send or f.p.exchange},mail=not tools,
@@ -135,17 +135,11 @@ class Worker(TestCase):
         self.assertIn("contents unavailable",str(packet))
         self.assertNotIn("image_url",str(packet))
 
-    def test_original_analysis_permissions_authorize_no_preview_substitution(self):
-        from tests.legacy_media_fixture import SCHEMA
+    def test_audio_attachment_has_no_original_or_visual_preview_authority(self):
         event = self.f.owner(body="Can you inspect this recording?")["event_id"]
-        self.files.add(event,_VIDEO,mime="video/webm")
-        with self.f.p.db() as db:
-            db.execute(SCHEMA)
-            db.execute("""INSERT INTO org_clip_access(event,actor,attachment,model,route,expires)
-                VALUES(?,?,?,?,?,?)""",(event,self.f.member,"recording","gpt-6.3-astra",1,self.f.p.now+90))
+        self.files.add(event,b"",mime="audio/wav")
         self.assertEqual(self.wake(),"completed")
         packet, = self.payloads()
-        self.assertIn("original recording unavailable",str(packet))
         self.assertNotIn("image_url",str(packet))
         self.assertFalse(self.previews())
 

@@ -9336,28 +9336,20 @@ function silence(){
   return {name:"quiet.wav",mimeType:"audio/wav",buffer:raw};
 }
 
-// Prior recorded analysis stays readable, but there is no new central native-audio
-// or model upload authority. The fixture represents a sealed historical receipt.
-for(const [width,video] of [[320,false],[390,true],[1180,false]])test("Historical recording receipt, timeline and local playback at "+width,async t=>{
+// An ordinary recording attachment remains playable locally. There is no
+// central recorded-analysis action or numerical provider receipt.
+for(const [width,video] of [[320,false],[390,true],[1180,false]])test("Recording attachment and local playback at "+width,async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width});
   user.direct_model="gpt-6.3-astra";
   handlers.snapshot().members[1].independent=true;
-  const info=video?{state:"sampled",duration:0.5,has_audio:true,samples:[{frames:[.05,.3],count:2,audio_start:null}],
-    gaps:1,cleanup:"expiry_requested"}:{state:"audio_sent"};
   const wav=silence().buffer,id="a".repeat(32);
-  handlers.messages=member=>({member,media_previews:member==="eng",items:[{id:8,body:"Earlier recorded lesson",member_id:"owner",created_at:now,
-    media:[{id,mime:video?"video/webm":"audio/wav",size:wav.length,analysis:[{...info,actor:"eng"}]}]}]});
+  handlers.messages=member=>({member,media_previews:member==="eng",items:[{id:8,body:"Recorded lesson",member_id:"owner",created_at:now,
+    media:[{id,mime:video?"video/webm":"audio/wav",size:wav.length}]}]});
   handlers.media=body=>({data:body.part===-1?"":wav.toString("base64")});
   await open();await p.click("#branches button");
-  await p.locator(".analysis summary").click();
-  if(video){
-    assert.match(await p.textContent(".analysis summary"),/check deletion/);
-    await p.getByText(/0.5s · audio track/).waitFor();
-    await p.getByText(/Frames at 0.05s, 0.3s/).waitFor();
-    await p.getByText(/No audio confirmed/).waitFor();
-    await p.getByText(/Deletion unconfirmed/).waitFor();
-  }else{
-    await p.getByText(/Audio sent inline/).waitFor();
+  await p.locator(".chat-file .preview").waitFor();
+  assert.equal(await p.locator(".analysis").count(),0);
+  if(!video){
     await p.click(".preview.audio-file");
     await p.waitForSelector(".chat-file audio");
     await p.waitForFunction(()=>document.querySelector(".chat-file audio")?.readyState>0);
@@ -9369,20 +9361,17 @@ for(const [width,video] of [[320,false],[390,true],[1180,false]])test("Historica
   assert.ok(posts.every(x=>x.op==="media"));
 });
 
-test("Native recording shows a refused recipient beside a completed group analysis",async t=>{
+test("A group recording does not request central analysis or download until opened",async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width:320});
   user.briefing=true;
   handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Lesson",preview:"Notes",created_at:now}],retired:[]});
   handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","dev-1"]},
     items:[{id:9,body:"Listen to the two steps.",member_id:"owner",created_at:now,
-      media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
-        {actor:"eng",state:"unavailable",reason:"test-alternate cannot use this permission for gpt-6.3-astra."},
-        {actor:"dev-1",state:"audio_sent"}]}]}]});
+      media:[{id:"clip",mime:"audio/wav",size:100}]}]});
   await open("/#activity");await enterHistory(p);await p.click("#conversations button");
-  await p.locator(".analysis[open] p").first().waitFor();
-  assert.match(await p.textContent(".analysis summary"),/2 recipients · original unavailable/);
-  assert.match(await p.textContent(".analysis"),/Sam.*Original unavailable\s+test-alternate/);
-  assert.match(await p.textContent(".analysis"),/Alex Reed.*Audio sent inline/);
+  await p.locator(".chat-file .preview.audio-file").waitFor();
+  assert.equal(await p.locator(".analysis,audio,video").count(),0);
+  assert.ok(await p.getByText("Listen to the two steps.",{exact:true}).isVisible());
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.equal(posts.filter(r=>["media","group-message"].includes(r.op)).length,0);
 });
@@ -26721,24 +26710,6 @@ for(const [width,height] of [[320,340],[568,320],[1048,420],[1180,340]])for(cons
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Historical recording receipt · invalid timing remains readable without media reads at "+width,async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width});
-  user.briefing=true;
-  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Lesson",preview:"Notes",created_at:now}],retired:[]});
-  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","dev-1"]},
-    items:[{id:9,body:"Recorded lesson metadata.",member_id:"owner",created_at:now,
-      media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
-        {actor:"eng",state:"sampled",duration:"unknown",samples:[{frames:null,count:1,audio_start:"missing"},{frames:[.125,.25],count:2,audio_start:"missing"}],cleanup:"unknown"},
-        {actor:"dev-1",state:"audio_sent"}]}]}]});
-  await open("/#activity");await enterHistory(p);await p.click("#conversations button");
-  const analysis=p.locator(".analysis");await analysis.waitFor();await analysis.locator("summary").click();
-  const copy=await analysis.innerText();assert.match(copy,/Sam.*Samples returned/);assert.match(copy,/Recorded timing details unavailable/);assert.match(copy,/Frames at 0.125s, 0.25s/);
-  assert.match(copy,/Deletion status unknown/);assert.match(copy,/Alex Reed.*Audio sent inline/);
-  assert.doesNotMatch(copy,/NaN|missing s|Deletion unconfirmed · 1-hour file expiry requested/);
-  assert.ok(await p.getByText("Recorded lesson metadata.",{exact:true}).isVisible());
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.deepEqual(posts,[]);
-});
 for(const width of [320,1180])test("Inbox · capped window explains unread count at "+width,async t=>{
   const {p,open,handlers,posts}=await inboxFixture(t,width);
   const latest=Array.from({length:64},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Group "+(i+1),sender:"eng",count:1,kind:"mention"}));
@@ -26761,34 +26732,6 @@ for(const width of [320,1180])test("Inbox · capped window explains unread count
   assert.equal(await p.locator("#inbox-items button").count(),0);
   assert.ok(await p.isVisible("#inbox-close:focus"));
   assert.ok(await dialog.evaluate(e=>e.scrollWidth<=e.clientWidth));assert.deepEqual(posts,[]);
-});
-
-for(const width of [320,1180])test("Historical recording receipt · mixed timestamps retain valid evidence and truthful counts at "+width,async t=>{
-  const {p,user,open,handlers,reads,posts}=await portal(t,{width});
-  user.briefing=true;
-  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Lesson",preview:"Notes",created_at:now}],retired:[]});
-  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","dev-1"]},
-    items:[{id:9,body:"Retained recording metadata.",member_id:"owner",created_at:now,
-      media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
-        {actor:"eng",state:"sampled",duration:1.5,samples:[{frames:[.125,null,.25],count:3,audio_start:.5},
-          {frames:[.75,-1],audio_start:null},{frames:[.9],count:0},{frames:[]},{frames:null,count:2}],cleanup:"unknown"},
-        {actor:"dev-1",state:"sampled",duration:0,has_audio:false,samples:[{frames:[0,.1],count:2},
-          {frames:[],count:0}],cleanup:"removed"}]}]}]});
-  await open("/#activity");await enterHistory(p);await p.click("#conversations button");
-  const analysis=p.locator(".analysis");await analysis.waitFor();await analysis.locator("summary").click();
-  const rows=analysis.locator("p");assert.equal(await rows.count(),2);
-  const mixed=await rows.first().innerText(),valid=await rows.nth(1).innerText();
-  assert.match(mixed,/Sam.*Samples returned/);assert.match(mixed,/1.5s · audio track unknown/);
-  assert.match(mixed,/Frames at 0.125s, 0.25s/);assert.match(mixed,/1 more frame · timestamp not shown/);
-  assert.match(mixed,/Audio starts at 0.5s/);assert.match(mixed,/Frames at 0.75s/);assert.match(mixed,/Frames at 0.9s/);
-  assert.equal((mixed.match(/Frame count unknown\./g)||[]).length,3);assert.match(mixed,/2 frames · timestamps not shown/);
-  assert.match(mixed,/Recorded timing details unavailable/);assert.match(mixed,/Deletion status unknown/);
-  assert.doesNotMatch(mixed,/-1s|NaN|No observed frames|Temporary file deleted|1-hour file expiry requested/);
-  assert.match(valid,/Alex Reed.*Samples returned/);assert.match(valid,/0s · no audio track/);
-  assert.match(valid,/Frames at 0s, 0.1s/);assert.match(valid,/No observed frames/);assert.match(valid,/Temporary file deleted/);
-  assert.doesNotMatch(valid,/Frame count unknown|Recorded timing details unavailable|Audio starts/);
-  assert.ok(await p.getByText("Retained recording metadata.",{exact:true}).isVisible());
-  assert.equal(await p.locator("audio,video").count(),0);assert.ok(!reads.includes("media"));assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Storyboard keyboard preview, retry and moved focus at "+width,async t=>{

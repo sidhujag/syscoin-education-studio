@@ -227,7 +227,7 @@ def conversation(swarm,thread,before,root=None):
         steering=org_steering.receipts(db,visible)
         if pool := getattr(swarm.db_path,"pool",None):
             from . import cloud_media
-            cloud_media.describe(pool,items,db=db)
+            cloud_media.describe(pool,items)
         keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject",
               "work","work_unavailable","meet_delivery","tasks","discussion","app_card")
         def project(item):

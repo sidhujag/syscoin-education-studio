@@ -1,18 +1,16 @@
 """Channel grants and actual read handlers, with synthetic preview rows only."""
 from base64 import b64encode
-from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_media, cloud_people, cloud_understand, org_channel_media, org_store as store
+from studio import cloud_media, cloud_people, org_arrival_media, org_channel_media, org_store as store
 from studio.cloud_identity import Principal
 from tests.test_org_people_view import NOW, add, create, post, remove
 from tests import seeded_roster
+from tests.test_arrival_media import Files
 
 
 JPEG = b"\xff\xd8\xffsynthetic\xff\xd9"
@@ -23,12 +21,15 @@ class Preview(TestCase):
     def setUp(self):
         self.now = NOW
         self.enterContext(patch.object(cloud_people, "time", SimpleNamespace(time=lambda: self.now)))
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "workspace"
-        seeded_roster.init(self.path, NOW)
-        self.files, self.reads = {}, []
-        self.db = None
-        path = SimpleNamespace(org_database=self.database, pool=SimpleNamespace(connection=lambda: nullcontext(self)))
-        self.service = SimpleNamespace(swarm=SimpleNamespace(db_path=path))
+        self.path = seeded_roster.init(self,NOW)
+        self.reads = []
+        self.files = self.enterContext(Files(lambda:self.path))
+        self.service = SimpleNamespace(swarm=SimpleNamespace(db_path=self.path))
+        actual=org_arrival_media._rows
+        def observe(path,ids):
+            self.reads.append(list(ids))
+            return actual(path,ids)
+        self.enterContext(patch.object(org_arrival_media,"_rows",side_effect=observe))
         with store.database(self.path, write=True) as db:
             self.group = create(db, "Review")
             self.old = self.share(db, "Before admission.")
@@ -37,24 +38,6 @@ class Preview(TestCase):
             self.files[self.plain, 0] = ("image/png", 120, JPEG)
             self.root = self.share(db, "New image.")
         self.user = Principal(self.actor, "participant", NOW+60, 0)
-
-    @contextmanager
-    def database(self, write):
-        self.assertFalse(write)
-        with store.database(self.path) as db:
-            self.db = db
-            db.execute("PRAGMA query_only=ON")
-            yield db
-            self.db = None
-
-    def execute(self, sql, args):
-        # Exercise the real attachment reader inside the same grant transaction.
-        self.assertTrue(self.db.in_transaction)
-        self.assertIn("SELECT event_id,position,mime,size,preview FROM studio_media", sql)
-        self.assertIn("FOR SHARE", sql)
-        ids, = args
-        self.reads.append(ids)
-        return [(event, slot, *row) for (event, slot), row in sorted(self.files.items()) if event in ids]
 
     def share(self, db, body, **kw):
         event = post(db, self.group, body, **kw)
@@ -95,23 +78,17 @@ class Preview(TestCase):
         self.assertRaises(store.Conflict, self.fetch, event=reply, slot=3)
         self.assertRaises(store.Conflict, self.fetch, slot=1)
 
-    def test_private_unmarked_nonowner_and_analysis_are_ineligible_even_with_known_bytes(self):
+    def test_private_unmarked_nonowner_are_ineligible_even_with_known_bytes(self):
         with store.database(self.path, write=True) as db:
             agent = self.share(db, "Agent note.", author="engineering")
             dm = store.event(db, NOW, "owner", "message", "Test", "Private.", peer="engineering")
             org_channel_media.share(db, dm)
             self.files[dm, 0] = ("image/jpeg", 500, JPEG)
-            # Explicit retained recording-analysis receipt, not a new analysis capability.
-            db.execute("""CREATE TABLE org_clip_access(event INTEGER REFERENCES org_events(id),
-                actor TEXT REFERENCES org_members(id),attachment TEXT NOT NULL,model TEXT NOT NULL,
-                route INTEGER NOT NULL,expires INTEGER NOT NULL,turn INTEGER,receipt TEXT,route_pin TEXT,
-                PRIMARY KEY(event,actor)) WITHOUT ROWID""")
-            db.execute("""INSERT INTO org_clip_access(event,actor,attachment,model,route,expires)
-                VALUES(?,'engineering','original','test',1,?)""", (self.root, NOW-1))
-        for event in (self.old, self.plain, agent, self.root, dm):
-            self.assertRaises(store.Conflict, self.fetch, event=event)
-        self.assertNotIn("previews", json.dumps(self.read()))
-        self.assertEqual(self.reads, [])
+        for event in (self.old,self.plain,agent,dm):
+            self.assertRaises(store.Conflict,self.fetch,event=event)
+        self.assertEqual(self.reads,[])
+        self.assertIn("data",self.fetch())
+        self.assertEqual(self.reads,[[self.root]])
 
     def test_ineligible_ancestor_blocks_every_descendant(self):
         with store.database(self.path, write=True) as db:
@@ -121,7 +98,7 @@ class Preview(TestCase):
         self.assertIn("data", self.fetch(event=fresh))
         self.reads.clear()
         with store.database(self.path, write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (self.root, NOW+5))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (self.root, NOW+5))
         self.assertNotIn("previews", json.dumps(self.read()))
         for event in (hidden, child, self.root, fresh):
             self.assertRaises(store.Conflict, self.fetch, event=event)
@@ -153,7 +130,7 @@ class Preview(TestCase):
         self.assertRaises(store.Conflict, self.fetch, preview=sha256(STILL).hexdigest())
         self.files[self.root, 0] = ("image/jpeg", 300, JPEG)
         with store.database(self.path, write=True) as db:
-            db.execute("DELETE FROM org_channel_previews WHERE event=?", (self.root,))
+            db.execute("DELETE FROM org_channel_previews WHERE event=%s", (self.root,))
         self.reads.clear()
         self.assertRaises(store.Conflict, self.fetch)
         self.assertEqual(self.reads, [])

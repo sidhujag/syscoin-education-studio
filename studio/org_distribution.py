@@ -29,7 +29,7 @@ _SCHEMA=(
 
 
 def installed(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_channels'").fetchone())
+    return db.table_exists("org_channels")
 
 
 def view(db):

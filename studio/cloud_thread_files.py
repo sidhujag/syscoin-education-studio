@@ -93,7 +93,7 @@ def read(swarm, now, thread, category, before=0):
         if field == "work":
             cloud_briefing.update_attachments(db, now, eligible)
         elif field == "media" and (pool := getattr(swarm.db_path, "pool", None)):
-            cloud_media.describe(pool, eligible, db=db)
+            cloud_media.describe(pool, eligible)
 
     items = []
     for item in eligible:

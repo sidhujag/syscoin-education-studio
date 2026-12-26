@@ -283,19 +283,18 @@ class Service:
                 history,items,visible=cloud_briefing.owner_history(db,now,"dm:"+member,before,
                     apps=getattr(self,"apps",None))
                 attendance = app_meet.owner_context(db, self, member, now, latest=not before)
-                from . import org_perspective, org_steering
-                learning = org_perspective.changes(db, member, now)
+                from . import org_steering
                 steering = org_steering.receipts(db,visible)
                 # A busy conversation must not push the latest reports out of view.
                 reports = [dict(row) for row in db.execute("""SELECT id,title,kind,created_at
-                    FROM org_events WHERE member_id=?
+                    FROM org_events WHERE member_id=%s
                     AND kind IN ('progress','blocked','waiting','interruption')
                     ORDER BY id DESC LIMIT 5""", (member,))]
                 held = org_chat._held(db, now, [r["id"] for r in reports])
                 for report in reports:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
-                cloud_media.describe(self.pool,items,db=db)
+                cloud_media.describe(self.pool,items)
                 from . import org_arrival_media, org_role_briefs
                 brief=org_role_briefs.profile(db,member)
                 # The owner can edit the profile from any page. A fresh read
@@ -376,7 +375,7 @@ class Service:
             if op in ("message","group-message") and "media" in data:
                 from . import org_arrival_media
                 result=organization.act(self.swarm,data,validate_previews=lambda ids:org_arrival_media.validate(pg,ids))
-                cloud_media.bind(pg,data["media"],result["event_id"],analyze=False)
+                cloud_media.bind(pg,data["media"],result["event_id"])
             else:
                 result=organization.act(self.swarm,data)
             return response(result)

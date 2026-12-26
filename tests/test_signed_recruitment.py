@@ -369,7 +369,7 @@ class RemoteHiring(TestCase):
 
     def send(self, packet):
         from tests.test_cloud_email_invites import AGENT
-        result = self.t.f.http.post(AGENT, json=packet)
+        result = self.t.f.agent_http.post(AGENT, json=packet)
         self.assertNotIn(ADDRESS, result.text)
         if result.status_code in (403, 409):
             self.assertNotIn("join1_", result.text)

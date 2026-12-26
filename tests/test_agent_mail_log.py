@@ -103,12 +103,13 @@ class PlainMail(TestCase):
         # The storage adapter persists only encrypted blocks. The Studio's
         # authorized shared thread is the canonical message record, not an
         # actor-private observation/history database or hosted model turn.
-        encrypted=b"".join(bytes(r[0]) for r in self.a.path._pool.db.execute("SELECT payload FROM agent_snapshot_blocks"))
+        with self.a.path._pool.connection() as pg:
+            encrypted=b"".join(bytes(r[0]) for r in pg.execute("SELECT payload FROM agent_snapshot_blocks"))
         self.assertTrue(encrypted)
         for marker in ("Amethyst", "Hyacinth", "Violet", "Hibiscus"):
             self.assertNotIn(marker.encode(), encrypted)
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations'").fetchone())
+            self.assertFalse(db.table_exists("arrival_observations"))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         return state["costs"][goal["objective"]]
 

@@ -7,6 +7,7 @@ from studio import agent_arrival as wire, agent_inference as ai, agent_introduct
 from studio import agent_local, agent_memory, agent_models, agent_template
 from studio.agent import Agent
 from tests import test_arrival_welcome as invitation, test_peer_placement
+from tests.native_signed_checks import stored_text
 
 
 PUBLIC = "I enjoy documentation. Can I try the installer on a clean laptop?"
@@ -94,8 +95,10 @@ class Introduction(TestCase):
             self.assertEqual([row[0] for row in db.execute("SELECT text FROM memories")],[PRIVATE])
             self.assertNotIn(self.token.encode(),db.serialize())
         with self.f.db() as db:
+            retained=stored_text(db)
             for value in (PRIVATE,PROFILE):
-                self.assertNotIn(value.encode(),db.serialize())
+                self.assertNotIn(value,retained)
+                self.assertNotIn(value.encode().hex(),retained)
                 self.assertNotIn(value,str(self.sent))
         self.assertNotIn(self.token,str(self.requests))
         self.assertNotIn(self.worker.identity,str(self.requests))
@@ -263,7 +266,7 @@ class Introduction(TestCase):
         self.on_wire = guide
         with self.f.db(True) as db:
             db.execute("DELETE FROM org_guide_catalog")
-            db.execute("INSERT INTO org_guide_catalog VALUES(?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO org_guide_catalog VALUES(%s,%s,%s,%s,%s,%s,%s)",
                        (0,"Orbital","https://example.org/docs","Review the orbital handbook.","","1","2025-01-01"))
         self.assertEqual(self.step(),"waiting")
         self.assertEqual(self.step(),"submitted")
@@ -433,7 +436,9 @@ class Operator(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],0)
             self.assertNotIn(PRIVATE.encode(),db.serialize())
         with self.host.f.db() as db:
-            self.assertNotIn(PRIVATE.encode(),db.serialize())
+            retained=stored_text(db)
+            self.assertNotIn(PRIVATE,retained)
+            self.assertNotIn(PRIVATE.encode().hex(),retained)
 
     def test_unknown_provider_response_and_cold_wakes_keep_original_reservation(self):
         self.client.getresponse.side_effect = TimeoutError()

@@ -51,7 +51,42 @@ class LinkChecks:
         with measure_reads() as work:
             rows = threads._adjacent(db, threads._tables(db), ids, page=page)
         assert_read_only(work.statements)
-        return dict(rows),work.blocks
+        return dict(rows),work
+
+    @staticmethod
+    def scan_nodes(work):
+        def visit(node):
+            yield node
+            for child in node.get("Plans",()):
+                yield from visit(child)
+        return [node for plan in work.plans for node in visit(plan)]
+
+    @classmethod
+    def visited(cls,work):
+        # Native executor visits in every scan/join, including the fixed
+        # catalog query and rejected tuples, not SQLite VM instructions.
+        return sum(node.get("Actual Loops",0)*(
+            node.get("Actual Rows",0)+node.get("Rows Removed by Filter",0)
+            +node.get("Rows Removed by Join Filter",0)
+            +node.get("Rows Removed by Index Recheck",0))
+            for node in cls.scan_nodes(work)
+            if "Scan" in node["Node Type"] or "Join" in node["Node Type"])
+
+    def indexed_domain(self,work,*,page):
+        nodes=self.scan_nodes(work)
+        relations={"org_events","org_chat_routes","org_chat_answers","org_decision_queue"}
+        scans=[node for node in nodes if node.get("Relation Name") in relations]
+        self.assertEqual({node["Relation Name"] for node in scans},relations)
+        self.assertTrue(all(node["Node Type"] in ("Index Scan","Index Only Scan","Bitmap Heap Scan")
+                            for node in scans),scans)
+        self.assertTrue(all(not node.get("Rows Removed by Filter",0)
+                            and not node.get("Rows Removed by Index Recheck",0)
+                            and not node.get("Lossy Heap Blocks",0) for node in scans),scans)
+        indexes={node.get("Index Name") for node in nodes}
+        required=set(INDEXES)|{"org_events_pkey","org_chat_routes_pkey"}
+        if page:
+            required.remove("org_event_reply")
+        self.assertTrue(required<=indexes,(required,indexes))
 
     def test_settled_links_are_indexed_on_first_write_and_after_legacy_reopen(self):
         with store.database(self.path, write=True) as db:
@@ -70,8 +105,8 @@ class LinkChecks:
             {base+1, base+N+1, base+N+2, base+2*N+1, base+3*N+1})
         self.assertEqual(old_page[pending], {pending})
         self.assertNotIn(pending+99, old_detail)
-        self.assertGreater(old_page_work, 200)
-        self.assertGreater(old_detail_work, 200)
+        self.assertGreater(old_page_work.blocks, 200)
+        self.assertGreater(old_detail_work.blocks, 200)
 
         # Roll back an upgrade just as an aborted workspace edit must do.
         with self.assertRaisesRegex(RuntimeError, "abort"):
@@ -95,8 +130,15 @@ class LinkChecks:
             new_page, page_work = self.read(db, ids, page=True)
             new_detail, detail_work = self.read(db, ids, page=False)
         self.assertEqual((new_page, new_detail), (old_page, old_detail))
-        self.assertLess(page_work*10, old_page_work)
-        self.assertLess(detail_work*10, old_detail_work)
+        for page,indexed,indexless in ((True,page_work,old_page_work),
+                                       (False,detail_work,old_detail_work)):
+            self.indexed_domain(indexed,page=page)
+            # Preserve the 10x access-work ratio on actual native tuple visits;
+            # compact pages and fixed catalog seeks are not SQLite VM steps.
+            indexed_rows,old_rows=self.visited(indexed),self.visited(indexless)
+            self.assertLess(indexed_rows*10,old_rows,(page,indexed_rows,old_rows))
+            self.assertLess(indexed.blocks,500,(page,indexed.blocks))
+            self.assertLess(indexed.blocks,indexless.blocks,(page,indexed.blocks,indexless.blocks))
 
 
 class NativeLinks(LinkChecks, TestCase):

@@ -301,8 +301,11 @@ def _read(db, now, applicant, scope, data):
             query=org_roster._name_key(store.clean(data.get("query",""),200,"contact search",optional=True))
             if query:
                 terms=query.split()
-                items=[item for item in items if all(term in org_roster._name_key(" ".join(
-                    item[field] for field in ("id","name","role","sector"))) for term in terms)]
+                def matches(item):
+                    labels=(org_roster._name_key(item[field]) for field in
+                            ("id","name","role","sector","rank","relation"))
+                    return any(all(term in label for term in terms) for label in labels)
+                items=[item for item in items if matches(item)]
             namespace=["contacts",query] if query else "contacts"
             answer=org_peer_resources.inventory_page(items,scope.seat(actor).grant,namespace,data,"items")
         else:

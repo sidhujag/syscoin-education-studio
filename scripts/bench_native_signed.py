@@ -544,10 +544,13 @@ def main():
             for index,kind in enumerate(sorted(set(MIX))):
                 fleet.actor_action(index%fleet.n,kind)
             for width in args.workers:
-                print(json.dumps(dict(actors=count,**phase(fleet,workers=width,rounds=args.rounds,
-                      rate=args.rate,stress=False))),flush=True)
-                print(json.dumps(dict(actors=count,**phase(fleet,workers=width,
-                      rounds=max(args.rounds,ceil(args.stress_min/count)),rate=args.rate,stress=True))),flush=True)
+                for stress in (False,True):
+                    result=phase(fleet,workers=width,
+                                 rounds=max(args.rounds,ceil(args.stress_min/count)) if stress else args.rounds,
+                                 rate=args.rate,stress=stress)
+                    print(json.dumps(dict(configured_actors=count,**result)),flush=True)
+                    if result["errors"] or result["actors"]!=count:
+                        raise RuntimeError("Signed workload did not complete cleanly; do not report measured capacity.")
             print(json.dumps(dict(actors=count,acl_after=fleet.acl_race(),
                 replay_after=fleet.replay_order_race(),serial_after=fleet.same_serial_race())),flush=True)
 

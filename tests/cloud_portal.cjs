@@ -33211,12 +33211,13 @@ test("Mention placement rejects a sub-line interior but retains readable compact
  await p.setViewportSize({width:320,height:480});await enter();const input=p.locator("#draft"),menu=p.locator("#mentions");
  await input.fill("@Exam");await menu.waitFor();
  await p.locator("#detail").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
- await pauseAfterSetup(p);const initial=reads.length;
+ await pauseAfterSetup(p);const initial=reads.length,frozen=await p.evaluate(()=>Date.now());
  const stateAt=()=>input.evaluate(async e=>{
   const {elementPlacement}=await import("/ui.js"),m=document.querySelector("#mentions"),a=elementPlacement(e),p=elementPlacement(m);
   return {anchor:a?.visible,focus:document.activeElement===e,draft:e.value,caret:e.selectionStart,selected:e.getAttribute("aria-activedescendant"),height:p&&Math.min(p.rect.top+m.clientTop+m.clientHeight,p.clip.bottom)-Math.max(p.rect.top+m.clientTop,p.clip.top)};
  });
- for(const h of [240,220]){await p.setViewportSize({width:320,height:h});await pauseAfterSetup(p);assert.ok(await menu.isVisible());const s=await stateAt();assert.ok(s.anchor&&s.focus&&s.selected&&s.height>0);assert.equal(s.draft,"@Exam");}
+ // Keep the virtual refresh clock paused across native viewport resizes.
+ for(const h of [240,220]){await p.setViewportSize({width:320,height:h});assert.ok(await menu.isVisible());const s=await stateAt();assert.ok(s.anchor&&s.focus&&s.selected&&s.height>0);assert.equal(s.draft,"@Exam");}
  for(const h of [200,180]){
   await p.setViewportSize({width:320,height:h});await menu.waitFor({state:"hidden"});
   const s=await stateAt();assert.ok(s.anchor&&s.focus);assert.equal(s.draft,"@Exam");assert.equal(s.caret,5);assert.equal(s.selected,null);
@@ -33225,5 +33226,5 @@ test("Mention placement rejects a sub-line interior but retains readable compact
   await p.setViewportSize({width:320,height:480});await input.press("Backspace");await p.keyboard.type("m");await menu.waitFor();
  }
  await input.press("Enter");assert.equal(await input.inputValue(),"@Example E\u0301cole Person 1 ");
- assert.deepEqual(posts,[]);assert.equal(reads.length,initial);
+ assert.deepEqual(posts,[]);assert.equal(reads.length,initial);assert.equal(await p.evaluate(()=>Date.now()),frozen);
 });

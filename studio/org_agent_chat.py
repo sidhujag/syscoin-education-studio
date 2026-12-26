@@ -278,8 +278,8 @@ def _read(db, now, applicant, scope, data):
         items = [dict(group_id=r["id"],title=r["title"],revision=r["revision"],owner_visible=True,
                       admin=_admin(db,r["id"],applicant,scope)) for r in groups.values()]
         return dict(items=items[:20],before=items[19]["group_id"] if len(items)>20 else 0)
-    if action=="contacts" and (set(data)=={"action","ids"} or set(data)<=
-            {"action","after","grant","query"}):
+    if action=="contacts" and (set(data)=={"action","ids"} or set(data)-{"query"} in
+            ({"action"},{"action","after"},{"action","after","grant"})):
         from . import org_arrival_mail
         if "ids" in data:
             from .agent_chat import contact_ids

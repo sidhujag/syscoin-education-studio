@@ -148,7 +148,10 @@ class Scope:
     def current_actors(cls, db, now, actor, actors=(), *, read_only=False):
         """Only the actual current actor, specified targets and their paths."""
         members=org_roster.active_lineages(db,{actor,*actors})
-        org_roster._lineage(db,actor,members=members)
+        try:
+            org_roster._lineage(db,actor,members=members)
+        except ValueError:
+            raise store.Conflict("Recheck the current team, assignment and shared work access.") from None
         return cls(db,now,actor,read_only=read_only,_lineage=members.values())
 
     @cached_property

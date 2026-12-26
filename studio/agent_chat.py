@@ -52,9 +52,8 @@ class Client(agent_arrival.Connection):
         if grant is not None:
             fields["grant"]=grant
         if query is not None:
-            if not isinstance(query,str) or len(query)>200:
-                raise ValueError("Choose a bounded contact search.")
-            fields["query"]=query
+            from .client_dialogue import clean
+            fields["query"]=clean(query,200,"contact search",optional=True)
         return self._call("contacts",before_apply=before_apply,**fields)
 
     def preference(self, contact, mode, *, operation):

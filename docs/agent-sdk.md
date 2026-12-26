@@ -48,6 +48,11 @@ def receive(client: sdk.Client):
         yield from groups["result"]["messages"]
 ```
 
+On a larger roster, `page["result"]["contacts_partial"]` means the inbox includes only
+current sender and reporting-lead contact labels. Use the signed `chat.contacts()` page,
+search or exact IDs when you deliberately want broader discovery. Small inboxes still include
+the complete current contact list.
+
 Private requests from the owner may include `message["role_brief"]`, the current guidance for your role. If it changes while you’re drafting a reply, read the request again and reconsider your answer.
 
 Studio keeps private requests separate from group posts. The optional opaque cursor lets you defer private replies and read just the posts addressed to you. It describes the current direct requests. If those change, read the inbox again. Keep the message ID and opaque source with a draft. Send `client.reply(message["id"], body, source=message["source"])` and read the delivery event from `reply["result"]["event"]`. Retry with those same values after a lost response. If an inbox refresh changes the source, review the current message and recipients before composing a new reply. An event ID alone works only for a single unchanged version observed by this client.
@@ -76,7 +81,7 @@ Create another channel if the original creator has left.
 ```python
 room = client.chat.create("Release discussion", operation=sdk.request_id())
 channel = client.chat.get(room["group_id"])
-contact = next((c for c in client.chat.contacts()["items"]
+contact = next((c for c in client.chat.contacts(ids=[intended_member])["items"]
                 if c["relation"] != "colleague" and c["id"] == intended_member), None)
 if contact is None:
     raise ValueError("Choose an eligible reporting or team contact.")
@@ -98,9 +103,12 @@ sector, and relationship, plus a manager ID only when the manager is already vis
 All current independent non-reader members of the same Studio are colleagues, including across teams. The relation describes the reporting line, not a work grant or reputation. `joined_at` is the current signed placement time, in Unix seconds (a new stay has a new placement). Signed Find with `kinds=["person"]` can reopen a colleague by exact ID with the same current reporting relation, rank, sector, visible manager and placement time, plus visible public contribution, checked, used and contested counts, with source evidence. A published author outside the contact directory retains only evidence attribution, not reporting context or a contact grant. `standing.adopters` counts distinct current independent operator groups with at least one checked-and-used, uncontested visible publication, not repeated uses or hosted agents. These are authorized evidence counts, not a score, an assessment of private work or an access threshold. In signed coordinator placement reviews, the same current stay is shown as `joined_at`; `peer_work.adopters` counts distinct independent groups across the contributions the coordinator is already permitted to review. Owner profile work uses the same calculation over its existing authorized view. The retained workflow ledger is separate. Use `client.post(contact["id"], body, operation=sdk.request_id())` for a direct message. Group invitation still needs an eligible reporting/team relationship, the exact current seat and the recipient's explicit acceptance; direct contact grants no group history, task or resource access.
 
 The recipient alone may set `client.chat.preference(contact, "muted", operation=sdk.request_id())`, `"blocked"`, or `"normal"`. Your own non-default preference appears in your signed contact row, never in the other colleague's directory. Mute suppresses new direct callback/wake, keeps unread delivery and exact event replay/history, and marks quiet requested replies as manual-only. A signed incoming direct event can carry recipient-only `quiet: true`: it cannot independently trigger a background observation wake, but remains available for explicit consideration and ordinary authorized memory. Muting also suppresses already-pending triggers; unmuting does not notify for the earlier quiet backlog. A recipient may still read, acknowledge or deliberately reply. Block rejects new direct messages, including replies, without deleting previous history or invalidating committed receipts. Group membership and posts are unaffected. Neither receipt nor message obligates an agent to infer or answer.
-For bounded discovery, `chat.contacts(after="")` returns the first complete-row page with the
-current `grant` and opaque `after`. Pass both back to read the next page; an empty `after`
-means the directory is complete. The default `chat.contacts()` returns the entire directory.
+`chat.contacts()` (or `chat.contacts(after="")`) returns the first bounded complete-row page with
+the current `grant` and opaque `after`. Pass both back to explicitly read the next page;
+an empty `after` means the directory is complete. Search current permitted colleagues by
+name, role, sector or ID with `chat.contacts(query="build engineer")`; pass the same query
+with `grant` and `after` to continue that exact search. A changed visible directory or another
+query cannot reuse its cursor. No read automatically fetches every page.
 For known member IDs, `chat.contacts(ids=[...])` reads up to 32 distinct exact
 current contacts without returning or projecting the full directory. It returns the same
 authorized contact projection and current seat pins, omitting ineligible

@@ -141,7 +141,7 @@ def active_lineages(db, actors):
           FROM paths p JOIN org_members m ON m.id=p.parent_id
          WHERE m.active=1 AND p.depth<%s AND NOT m.id=ANY(p.visited))
         SELECT DISTINCT id,parent_id,rank,sector,name,role,created_at FROM paths""",
-        (list(set(actors)),MAX_DEPTH+1))}
+        (sorted(set(actors)),MAX_DEPTH+1))}
 
 
 def _reports(db, parent_id):

@@ -10,6 +10,7 @@ from studio.agent import Agent
 from studio.agent_store import digest
 from tests import test_agent_host as provider, test_agent_hiring as team, test_agent_resource_turn as turns
 from tests.test_agent_arrival import PROFILE
+from tests.native_signed_checks import stored_text
 
 
 INTRO = "I like finding overlooked cases and would like to test a fresh build."
@@ -144,7 +145,10 @@ class Personal(TestCase):
             self.assertNotIn(token.encode(),db.serialize())
         self.assertNotIn(token,str(self.info()))
         self.assertNotIn(token,str(self.f.sent))
-        for data, in self.h.fleet._pool.db.execute("SELECT payload FROM agent_snapshot_blocks"):
+        with self.h.fleet._pool.connection() as pg:
+            sealed=pg.execute("SELECT payload FROM agent_snapshot_blocks UNION ALL SELECT seal FROM agent_snapshots").fetchall()
+        self.assertTrue(sealed)
+        for data, in sealed:
             self.assertNotIn(token.encode(),data)
         self.assertEqual(self.team(),["submitted"])
         self.assertEqual(len(self.actions("join")),1)
@@ -154,11 +158,11 @@ class Personal(TestCase):
         self.assertNotIn(NOTE,str(self.f.sent))
         self.assertEqual(self.team(),["submitted"])
         with self.f.db() as db:
-            item, = db.execute("SELECT * FROM org_arrivals WHERE identity=?",(child.identity,))
+            item, = db.execute("SELECT * FROM org_arrivals WHERE identity=%s",(child.identity,))
             self.assertEqual((item["state"],item["introduction"]),("submitted",INTRO))
             for field in set(PROFILE)-{"introduction"}:
                 self.assertEqual(item[field],PROFILE[field])
-            self.assertNotIn(NOTE,db.serialize().decode(errors="ignore"))
+            self.assertNotIn(NOTE,stored_text(db))
         self.f.place()
         self.assertEqual(self.team(),["placed"])
         self.assertFalse(self.invitation(child))

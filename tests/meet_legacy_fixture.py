@@ -17,7 +17,7 @@ def seed_private(service,ticket,lines,*,now):
 
 def _seed(service,ticket,lines,*,now,channel,cursors=None):
     with org_store.database(service.swarm.db_path,write=True) as db:
-        call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
+        call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
         assert call and call["channel"]==channel
         org_spoken.install(db)
         who=org_store.member(db,call["actor"])

@@ -192,5 +192,5 @@ class Composer(TestCase):
         self.assertFalse(hasattr(org_steering,"queue"))
         self.post("steer",payload,404)
         with self.f.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_steers'").fetchone())
+            self.assertFalse(db.table_exists("org_steers"))
             self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id='citation'").fetchone())

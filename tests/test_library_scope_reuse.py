@@ -20,7 +20,7 @@ class ScopeChecks:
     def setUp(self):
         fixture = self.fixture = test_peer_records.SignedRecords()
         self.addCleanup(fixture.doCleanups)
-        fixture.start(postgres=self.postgres)
+        fixture.start()
         self.w = w = fixture.w
         self.actor, self.colleague = w.members
         w.service.apps = w.service.swarm.org_apps = org_apps.Hub(native=(
@@ -31,7 +31,7 @@ class ScopeChecks:
     def test_reuses_the_validated_placement_and_preserves_inactive_history(self):
         w, actor = self.w, self.actor
         with w.db() as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             placements = []
             original = org_agent_history._placement_scope
 
@@ -49,9 +49,9 @@ class ScopeChecks:
         # A legacy workspace can still validate the independent placement
         # even when its assembly does not provide shared resources.
         with w.db(write=True) as db:
-            db.execute("UPDATE org_assembly SET state='held' WHERE batch=?", (w.batch,))
+            db.execute("UPDATE org_assembly SET state='held' WHERE batch=%s", (w.batch,))
         with w.db() as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual(library._access(db, w.now, actor), (None, {"knowledge": None, "tools": None}))
             self.assertEqual(library._access(db, w.now, actor), _previous_access(db, w.now, actor))
 
@@ -84,7 +84,7 @@ class ScopeChecks:
         self.assertTrue(compare(self.colleague, ["person"])["items"])
         with w.db() as db:
             old_binding = library.binding(db, w.now, actor)
-            use = db.execute("SELECT id FROM org_peer_use WHERE actor=? AND resource='knowledge' ORDER BY id DESC LIMIT 1",
+            use = db.execute("SELECT id FROM org_peer_use WHERE actor=%s AND resource='knowledge' ORDER BY id DESC LIMIT 1",
                              (actor,)).fetchone()[0]
         with w.db(write=True) as db:
             resources.restrict(db, None, w.now, use, "capacity-hold", "Review the original usage")
@@ -100,10 +100,10 @@ class ScopeChecks:
         w.share(True)
         browse()
         with w.db(write=True) as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (actor,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (actor,))
         self.assertFalse(compare("Orchard", ["note"])["items"])
         with w.db(write=True) as db:
-            db.execute("DELETE FROM org_reading WHERE member_id=?", (actor,))
+            db.execute("DELETE FROM org_reading WHERE member_id=%s", (actor,))
         agent_arrival.call(self.fixture.a.agent, "leave", {}, w.transport)
         with w.db() as db, self.assertRaises(org_store.Conflict):
             library._access(db, w.now, actor)

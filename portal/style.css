@@ -326,6 +326,7 @@ dialog.site-request{width:min(560px,100vw - 24px);max-width:calc(100vw - 24px);m
 .site-request h2{margin:0;font-size:clamp(26px,3vw,32px);line-height:1.12;letter-spacing:-.035em;white-space:pre-wrap;text-wrap:balance}
 .decision-body strong{font-size:13px;color:var(--muted);font-weight:550;margin-top:8px}
 .decision-body p{color:var(--fg);white-space:pre-wrap}
+.decision-body :is(h2,p){unicode-bidi:plaintext}
 .decision-body summary{padding-block:12px;min-height:44px}
 .decision-body .answer{padding:0 0 8px 12px;border-left:2px solid var(--hair)}
 .decision-body label{display:grid;gap:8px;border-top:1px solid var(--hair);padding-top:16px;font-weight:550}

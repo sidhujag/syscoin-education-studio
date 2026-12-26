@@ -2251,6 +2251,27 @@ test("Owner decision reading · question, linked work and response at "+width+"x
   assert.ok(await origin.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Owner decision reading · mixed paragraph punctuation at "+width,async t=>{
+  const {p,open,dialog,detail,items,posts}=await decisionFixture(t,width);
+  detail.question=items[0].question="Ready?\nמוכן?\nجاهز؟";
+  detail.recommendation=items[0].recommendation="انتظر.\nWait.\nחכה.";
+  await open("/#activity");
+  await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
+  await dialog.locator("textarea").waitFor();
+  const order=await dialog.locator(".decision-body>h2,.decision-body>p").evaluateAll(nodes=>nodes.map(el=>{
+    const range=new Range(),text=el.firstChild;
+    const x=i=>{range.setStart(text,i);range.setEnd(text,i+1);return range.getBoundingClientRect().left;};
+    let offset=0;
+    return text.data.split("\n").map(line=>{
+      const end=offset+line.length-1;
+      offset=end+2;
+      return Math.sign(x(end)-x(end-1));
+    });
+  }));
+  assert.deepEqual(order,[[1,-1,-1],[-1,1,-1]]);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Owner decision reading · a withdrawn answer returns keyboard focus to Later at "+width,async t=>{
   const {p,open,dialog,items,posts}=await decisionFixture(t,width);
   await p.setViewportSize({width,height:300});await open("/#activity");

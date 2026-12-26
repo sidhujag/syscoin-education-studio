@@ -13,7 +13,7 @@ from studio.agent import Agent
 from studio.agent_peers import Client
 from tests import test_agent_worker_mail as workspace
 from tests.test_peer_records import need
-from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 
 def decision(action, text=""):
@@ -35,7 +35,11 @@ class Context(TestCase):
         f = self.f
         if cold:
             self.p.now += 5
-            seeded_roster.init(self.p.path,now=self.p.now)
+            previous=self.p.path
+            self.p.path=self.p.service.swarm.db_path=reopen_workspace(self,previous)
+            if hasattr(self.p.service,"pool"):
+                self.p.service.pool=self.p.path.pool
+            previous.pool.close()
             f.fleet = agent_cloud.Fleet(f.fleet._pool,f.fleet._key)
             self.actor = f.a = Agent(f.fleet.slot("agent"))
         return f.fleet.tick(["agent"],peers={"agent":send or self.p.exchange},
@@ -135,7 +139,7 @@ class Context(TestCase):
         self.model.side_effect=choose
         self.assertIn(self.f.wake(decide=True),("held","check slot"))
         with self.p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",(event,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers WHERE message=%s",(event,)).fetchone())
         msg,=mail.poll(self.actor,self.p.exchange)["result"]["messages"]
         self.assertNotIn("reply_card",msg)
         self.assertTrue(msg["conversation_only"])
@@ -289,8 +293,8 @@ class Context(TestCase):
         self.assertIn("reply_card",payload)
         self.assertNotIn("delivery",payload)
         with self.p.db() as db:
-            reply,=db.execute("SELECT report FROM org_chat_answers WHERE message=?",(event,)).fetchone()
-            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=?",(reply,)).fetchone())
+            reply,=db.execute("SELECT report FROM org_chat_answers WHERE message=%s",(event,)).fetchone()
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=%s",(reply,)).fetchone())
             page,_,_=cloud_briefing.owner_history(db,self.p.now,"dm:"+self.f.member,None,
                                                   apps=org_apps.Hub(owner="owner@example.org"))
             shown=page["items"][-1]["app_card"]
@@ -451,7 +455,7 @@ class Context(TestCase):
         self.assertEqual(self.model.call_count,2)
         with self.p.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_chat_answers").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_app_cards'").fetchone())
+            self.assertFalse(db.table_exists("org_app_cards"))
 
     def test_independent_natural_memory_chat_while_shared_work_paused(self):
         from studio import org_shared_work

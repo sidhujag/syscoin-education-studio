@@ -96,7 +96,7 @@ class Text(TestCase):
                   lesson="Check the Explorer design before release.")
         _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
         with self.worker.p.db() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=?", (answer,)).fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=%s", (answer,)).fetchone())
         self.turn(CORRECTION, target=answer)
         self.gap()
         self.turn(FOLLOWUP)
@@ -221,7 +221,7 @@ class Voice(TestCase):
         fixture.setUp()
         question = fixture.teach()
         with fixture.f.db() as db:
-            answer = db.execute("SELECT report FROM org_chat_answers WHERE message=?", (question,)).fetchone()[0]
+            answer = db.execute("SELECT report FROM org_chat_answers WHERE message=%s", (question,)).fetchone()[0]
         fixture.ask("Use Cherry for the compiler instead.", reply_to=answer)
         fixture.ask("Please discuss compiler testing.")
         instructions = fixture.start()
@@ -234,7 +234,7 @@ class Voice(TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         with fixture.f.db() as db:
-            answer = db.execute("SELECT report FROM org_chat_answers WHERE message=?",
+            answer = db.execute("SELECT report FROM org_chat_answers WHERE message=%s",
                                 (fixture.source,)).fetchone()[0]
         fixture.start()
         fixture.work()

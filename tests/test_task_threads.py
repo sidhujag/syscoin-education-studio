@@ -1,14 +1,12 @@
 """Exact chat receipts in a disposable local workspace. No provider or server."""
 from tests import historical_session_fixture as historical_sessions
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from studio import org_chat as chat, org_chat_cleanup, org_knowledge, org_projects, org_replies
 from studio import org_coding, org_research, org_review_links, org_sessions
 from studio import org_store as store, org_task_threads as threads
-from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace, reopen_workspace
 
 
 NOW = 1800000000
@@ -19,17 +17,23 @@ TASK = "peer:23"
 
 class TaskThreads(TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory()))/"test.db"
+        self.path = self.enterContext(native_workspace("demo",now=NOW))
+        self._db_scope = None
         self.reopen()
-        self.addCleanup(lambda:self.db.close())
+        self.addCleanup(self._close_db)
+
+    def _close_db(self):
+        if self._db_scope is not None:
+            self._db_scope.__exit__(None,None,None)
+            self._db_scope=None
 
     def reopen(self):
-        if hasattr(self,"db"):
-            self.db.commit()
-            self.db.close()
-        seeded_roster.init(self.path,NOW)
-        self.db = store.connect(self.path)
-        self.db.execute("PRAGMA foreign_keys=ON")
+        if self._db_scope is not None:
+            self._close_db()
+            self.path=reopen_workspace(self,self.path)
+            self.addCleanup(self._close_db)
+        self._db_scope=store.database(self.path,write=True)
+        self.db=self._db_scope.__enter__()
 
     def send(self, body="The release sample passed.", **fields):
         return store.event(self.db,NOW,"protocol","handoff","Example",body,peer="auxpow",**fields)
@@ -57,7 +61,7 @@ class TaskThreads(TestCase):
 
     def work(self):
         return self.db.execute("""INSERT INTO org_work(member_id,version,created_at,kind,title,body,sources)
-            VALUES('protocol',1,?,'brief','Evidence','Keep the draft private.','[]')""",(NOW,)).lastrowid
+            VALUES('protocol',1,%s,'brief','Evidence','Keep the draft private.','[]') RETURNING id""",(NOW,)).fetchone()[0]
 
     def project(self, work=None):
         return org_projects.apply(self.db,store.member(self.db,"protocol"),NOW,
@@ -69,20 +73,20 @@ class TaskThreads(TestCase):
         historical_sessions.install(db)
         notice = store.event(db,NOW,"auxpow","session","A task","Requested a check.")
         turn = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-            VALUES('auxpow',1,?,?,'test','completed')""",(NOW,NOW+100)).lastrowid
+            VALUES('auxpow',1,%s,%s,'test','completed') RETURNING id""",(NOW,NOW+100)).fetchone()[0]
         note = store.remember(db,NOW,"owner","personal",store.member(db,"auxpow"),"core",
                               "Finding","The sample passed.","Reviewed")
         job = db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,title,kind,
             brief,helpers,cents,created,updated,state,event_id,note)
-            VALUES(?,'auxpow','protocol','test','test',1,1,'A task','research','Check',0,5,?,?,
-                   'completed',?,?)""",(turn,NOW,NOW,notice,note)).lastrowid
+            VALUES(%s,'auxpow','protocol','test','test',1,1,'A task','research','Check',0,5,%s,%s,
+                   'completed',%s,%s) RETURNING id""",(turn,NOW,NOW,notice,note)).fetchone()[0]
         return job,note
 
     def test_restart_is_idempotent_without_copying_a_private_body(self):
         event = self.send()
         other = self.send()
         self.assertEqual(self.keys([event,other]),{})
-        self.assertNotIn("org_task_threads",threads._tables(self.db))
+        self.assertFalse(self.db.execute("SELECT 1 FROM org_task_threads").fetchone())
         first = self.bind(event,"protocol")
         self.assertEqual(self.bind(event,"protocol"),first)
         self.assertEqual(first,dict(key=TASK,thread=PAIR,event=event,linked=True))
@@ -90,7 +94,7 @@ class TaskThreads(TestCase):
         self.assertEqual(self.ids(),[event])
         self.assertEqual(self.keys([other,event]),{event:[TASK]})
         self.assertNotIn("sample",str(tuple(self.db.execute("SELECT * FROM org_task_threads").fetchone())))
-        self.db.execute("UPDATE org_events SET body='Corrected observation.' WHERE id=?",(event,))
+        self.db.execute("UPDATE org_events SET body='Corrected observation.' WHERE id=%s",(event,))
         self.assertEqual(self.items()[0]["body"],"Corrected observation.")
 
     def test_author_or_owner_can_unlink_but_other_participant_cannot(self):
@@ -118,7 +122,7 @@ class TaskThreads(TestCase):
             with self.assertRaises(store.Conflict):
                 self.bind(event,outsider)
         self.assertFalse(self.ids("marketing"))
-        self.db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id='protocol'",(NOW,))
+        self.db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='protocol'",(NOW,))
         self.assertFalse(self.ids("protocol"))
 
     def test_owner_dm_never_enters_another_members_view(self):
@@ -131,8 +135,7 @@ class TaskThreads(TestCase):
                 self.bind(event,actor,DM)
             self.assertFalse(self.ids(actor))
             self.assertFalse(self.keys([event],actor,DM))
-        self.db.execute("CREATE TABLE org_private_exchanges(event INTEGER PRIMARY KEY)")
-        self.db.execute("INSERT INTO org_private_exchanges VALUES(?)",(event,))
+        self.db.execute("INSERT INTO org_private_exchanges VALUES(%s)",(event,))
         self.assertFalse(self.ids("auxpow"))
         self.assertEqual(self.ids(),[event])
 
@@ -165,9 +168,9 @@ class TaskThreads(TestCase):
         inferred,held,simulated = [self.send() for _ in range(3)]
         for event in (inferred,held,simulated):
             self.bind(event)
-        self.db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=?",(inferred,))
-        self.db.execute("INSERT INTO org_held_events VALUES(?,?)",(held,NOW+120))
-        self.db.execute("INSERT INTO org_simulated_events VALUES(?)",(simulated,))
+        self.db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(inferred,))
+        self.db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(held,NOW+120))
+        self.db.execute("INSERT INTO org_simulated_events VALUES(%s)",(simulated,))
         unknown = store.event(self.db,NOW,"protocol","progress","Internal","No chat ID.")
         for event in (inferred,held,simulated,unknown,999):
             with self.assertRaises(store.Conflict):
@@ -179,7 +182,7 @@ class TaskThreads(TestCase):
             self.bind(current,thread=DM)
         self.bind(current)
         self.assertFalse(self.keys([current],thread=DM))
-        self.db.execute("UPDATE org_chat_log SET thread='pair:auxpow:marketing' WHERE event_id=?",(current,))
+        self.db.execute("UPDATE org_chat_log SET thread='pair:auxpow:marketing' WHERE event_id=%s",(current,))
         self.assertFalse(self.ids())
 
     def test_bad_keys_and_event_types(self):
@@ -197,7 +200,7 @@ class TaskThreads(TestCase):
         events = [self.send(str(i)) for i in range(threads.PAGE+3)]
         for event in events:
             self.bind(event)
-        self.db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=?",(events[-1],))
+        self.db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(events[-1],))
         first = threads.linked(self.db,NOW,"owner",TASK)
         self.assertEqual(len(first["items"]),threads.PAGE)
         self.assertEqual(first["before"],first["items"][-1]["id"])
@@ -210,20 +213,20 @@ class TaskThreads(TestCase):
         job,_ = self.session()
         task = f"session:{job}"
         question = self.dm()
-        self.db.execute("INSERT INTO org_steers(event,job,nonce,state) VALUES(?,?,'a','queued')",
+        self.db.execute("INSERT INTO org_steers(event,job,nonce,state) VALUES(%s,%s,'a','queued')",
                         (question,job))
         handoff = self.send()
         answer = store.event(self.db,NOW,"auxpow","handoff","Answer","I checked.",peer="protocol",
                              reply_to=handoff)
         org_replies._save(self.db,handoff,"auxpow",None,{"event":question})
-        self.db.execute("UPDATE org_chat_routes SET answer=? WHERE event=?",(answer,handoff))
+        self.db.execute("UPDATE org_chat_routes SET answer=%s WHERE event=%s",(answer,handoff))
         unrelated = self.dm()
         self.assertEqual(self.ids(key=task),[answer,handoff,question])
         self.assertEqual(self.keys([question,unrelated],thread=DM),{question:[task]})
         self.assertEqual(self.keys([handoff,answer]),{handoff:[task],answer:[task]})
         self.assertNotIn(question,self.ids("coordinator",task))
         self.assertNotIn(question,self.ids("protocol",task))
-        self.assertNotIn("org_task_threads",threads._tables(self.db))
+        self.assertFalse(self.db.execute("SELECT 1 FROM org_task_threads").fetchone())
 
     def test_attached_brief_uses_exact_submission_and_handoff_pins(self):
         work = self.work()
@@ -245,16 +248,16 @@ class TaskThreads(TestCase):
     def test_reply_to_assignment_does_not_turn_notification_into_chat(self):
         project = self.project()
         task = f"project:{project}"
-        assignment = self.db.execute("SELECT assignment_id FROM org_projects WHERE id=?",(project,)).fetchone()[0]
+        assignment = self.db.execute("SELECT assignment_id FROM org_projects WHERE id=%s",(project,)).fetchone()[0]
         reply = store.event(self.db,NOW,"auxpow","handoff","Assigned","I can take that.",
                               peer="protocol",reply_to=assignment)
         self.send("I can take that.")
         self.assertEqual(self.ids(key=task),[reply])
         self.assertEqual(self.keys([assignment,reply]),{reply:[task]})
-        self.db.execute("INSERT INTO org_held_events VALUES(?,?)",(assignment,NOW+60))
+        self.db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(assignment,NOW+60))
         self.assertFalse(self.ids(key=task))
-        self.db.execute("DELETE FROM org_held_events WHERE event_id=?",(assignment,))
-        self.db.execute("INSERT INTO org_simulated_events VALUES(?)",(assignment,))
+        self.db.execute("DELETE FROM org_held_events WHERE event_id=%s",(assignment,))
+        self.db.execute("INSERT INTO org_simulated_events VALUES(%s)",(assignment,))
         self.assertFalse(self.ids(key=task))
 
     def test_joint_brief_tracks_both_roles_and_drops_returned_draft(self):
@@ -262,7 +265,7 @@ class TaskThreads(TestCase):
         project = self.project(marketing)
         task = f"project:{project}"
         self.db.execute("""INSERT INTO org_briefs_workflow
-            (project_id,track,phase,engineering_work,marketing_work) VALUES(?,'joint','owner',?,?)""",
+            (project_id,track,phase,engineering_work,marketing_work) VALUES(%s,'joint','owner',%s,%s)""",
             (project,engineering,marketing))
         first,second = self.send(work_id=engineering),self.send(work_id=marketing)
         self.assertEqual(self.ids(key=task),[second,first])
@@ -281,7 +284,7 @@ class TaskThreads(TestCase):
                              peer="protocol",reply_to=question,work_id=work)
         self.assertEqual(self.ids(key=task),[answer,question])
         self.assertEqual(self.keys([question],thread="dm:protocol"),{question:[task]})
-        self.db.execute("UPDATE org_events SET work_id=NULL WHERE id=?",(question,))
+        self.db.execute("UPDATE org_events SET work_id=NULL WHERE id=%s",(question,))
         self.assertFalse(self.ids(key=task))
 
     def test_research_session_requires_current_scope_revision(self):
@@ -290,13 +293,13 @@ class TaskThreads(TestCase):
                                     "Compare client Red.","Give the version.",["Red"],rule=None)
         scope = data["scope_id"]
         task = f"research:{scope}"
-        self.db.execute("INSERT INTO org_task_tests(job,targets) VALUES(?,'[]')",(job,))
-        self.db.execute("INSERT INTO org_research_tasks VALUES(?,?,1,'[]','[]')",(job,scope))
+        self.db.execute("INSERT INTO org_task_tests(job,targets) VALUES(%s,'[]')",(job,))
+        self.db.execute("INSERT INTO org_research_tasks VALUES(%s,%s,1,'[]','[]')",(job,scope))
         event = self.send()
         org_review_links.bind(self.db,event,[job])
         self.assertEqual(self.ids(key=task),[event])
         self.assertEqual(set(self.keys([event])[event]),{task,f"session:{job}"})
-        self.db.execute("UPDATE org_research_scopes SET revision=2 WHERE id=?",(scope,))
+        self.db.execute("UPDATE org_research_scopes SET revision=2 WHERE id=%s",(scope,))
         self.assertFalse(self.ids(key=task))
         self.assertEqual(self.keys([event]),{event:[f"session:{job}"]})
 
@@ -304,13 +307,13 @@ class TaskThreads(TestCase):
         # Retained failed engineering job, not a new hosted assignment.
         case = self.db.execute("""INSERT INTO org_cases(revision,lead_id,title,criteria,next_action,due_at,
             call_budget,remaining_calls,status,created_at,updated_at)
-            VALUES(1,'engineering','Test a patch','Check','Review',?,2,0,'unanswered',?,?)""",
-            (NOW+100,NOW,NOW)).lastrowid
+            VALUES(1,'engineering','Test a patch','Check','Review',%s,2,0,'unanswered',%s,%s) RETURNING id""",
+            (NOW+100,NOW,NOW)).fetchone()[0]
         notice = store.event(self.db,NOW,"rpc","case","Build failed","No binary.")
         job = self.db.execute("""INSERT INTO org_coding(case_id,revision,lead,engineer_id,epoch,repo,
             registration,base,target,branch,description,submit_pr,request_id,status,detail,updated_at,
-            failure_event_id) VALUES(?,1,'engineering','rpc',1,'demo','dev','base','target','test',
-            'Test a patch',0,'test','failed','No binary.',?,?)""",(case,NOW,notice)).lastrowid
+            failure_event_id) VALUES(%s,1,'engineering','rpc',1,'demo','dev','base','target','test',
+            'Test a patch',0,'test','failed','No binary.',%s,%s) RETURNING id""",(case,NOW,notice)).fetchone()[0]
         task = f"job:{job}"
         reply = store.event(self.db,NOW,"rpc","handoff","Build failed","I will recheck the logs.",
                             peer="engineering",reply_to=notice)
@@ -334,7 +337,7 @@ class TaskThreads(TestCase):
         threads.unbind(self.db,NOW,"owner",task,DM,report)
         self.assertFalse(self.items(key=task)[0]["explicit"])
         self.assertEqual(self.keys([report,question],thread=DM),{report:[task],question:[task]})
-        self.db.execute("INSERT INTO org_simulated_work VALUES(?)",(work,))
+        self.db.execute("INSERT INTO org_simulated_work VALUES(%s)",(work,))
         self.assertFalse(self.ids(key=task))
 
     def test_withdrawal_invalidates_explicit_and_review_derived_edges(self):

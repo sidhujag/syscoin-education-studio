@@ -34,7 +34,7 @@ class ActorLocalCalls(TestCase):
         self.service.swarm.org_index=SimpleNamespace(query=lambda _:None)
         self.service.vault=SimpleNamespace(metadata=lambda:dict(configured=True,revision=1),
                                            for_sector=Mock(side_effect=AssertionError("No avatar credential in Studio")))
-        self.service.pool=object()
+        self.service.pool=t.path.pool
         assets=test_appearance.MemoryAssets()
         self.enterContext(patch.object(cloud_appearance,"Assets",return_value=assets))
         aster=agent_appearance.Client(t.agent,t.exchange)
@@ -87,12 +87,10 @@ class ActorLocalCalls(TestCase):
         return agent_arrival.voice(self.agents[i],self.team.exchange,enabled=True,**options)
 
     def test_private_relay_and_paired_meet_have_independent_availability(self):
-        from contextlib import nullcontext
         from studio import call_media, cloud, org_attendance
         from tests import meet_fixtures
 
         actor=self.members[0]
-        self.service.pool=SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *a:[])))
         def page():
             return json.loads(cloud.Service.owner_action(self.service,"messages",{},actor).body)
         def change(visit,intent):
@@ -120,7 +118,7 @@ class ActorLocalCalls(TestCase):
         visit=meet_fixtures.event(actor,self.team.now)
         with self.team.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                 VALUES(?,'email','agentmail',?,?,'fixture',?)""",(actor,actor,visit.address,self.team.now))
+                 VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(actor,actor,visit.address,self.team.now))
             self.assertIn(actor,org_attendance.sync(db,{actor:visit},self.team.now))
         self.assertFalse(cloud_ice.available())
         observed=page()
@@ -259,7 +257,7 @@ class ActorLocalCalls(TestCase):
                     cloud_voice.start(self.service,data,**auth)
             ring.assert_not_called();direct.assert_not_called()
             with self.team.db() as db:
-                row=db.execute("SELECT used FROM org_turn_preparation WHERE ticket=?",(data["ticket"],)).fetchone()
+                row=db.execute("SELECT used FROM org_turn_preparation WHERE ticket=%s",(data["ticket"],)).fetchone()
                 self.assertEqual(row["used"],0)
 
 
@@ -371,7 +369,7 @@ class ActorLocalCalls(TestCase):
             self.assertTrue(sent["message_id"])
             self.assertEqual(browser({"speaking":True})["events"],[])
         with self.team.db() as db:
-            call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
+            call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
             self.assertTrue(org_voice_access.private_transcript(db,call))
             self.assertIsNone(call["live_seconds"])
             self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
@@ -382,7 +380,7 @@ class ActorLocalCalls(TestCase):
         agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)
         self.assertEqual(self.consent(0)["state"],"unavailable")
         with self.team.db() as db:
-            call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
+            call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
             self.assertTrue(org_voice_access.private_transcript(db,call))
         with self.assertRaises(ValueError):
             tool("send_studio_message",{"body":"Never after revocation"},"retired")
@@ -441,7 +439,7 @@ class ActorLocalCalls(TestCase):
             # Minting is read-only and cannot repeat admission or change the
             # original exact call horizon.
             with self.team.db() as db:
-                row=db.execute("SELECT * FROM org_turn_preparation WHERE ticket=?",(data["ticket"],)).fetchone()
+                row=db.execute("SELECT * FROM org_turn_preparation WHERE ticket=%s",(data["ticket"],)).fetchone()
                 self.assertEqual(row["used"],1)
                 self.assertNotIn(worker["ice"]["credential"],str(dict(row)))
             key=cloud_voice.credential(self.service,data["ticket"])
@@ -461,21 +459,19 @@ class ActorLocalCalls(TestCase):
             direct.assert_not_called();ring.assert_not_called()
 
     def test_external_renderer_signed_exact_appearance_and_wire(self):
-        self.external_renderer(postgres=False)
+        self.external_renderer(cold=False)
 
-    def test_external_renderer_signed_exact_appearance_and_wire_postgres(self):
-        self.external_renderer(postgres=True)
+    def test_external_renderer_signed_exact_appearance_and_wire_after_reopen(self):
+        self.external_renderer(cold=True)
 
-    def external_renderer(self, *, postgres):
+    def external_renderer(self, *, cold):
         import asyncio
-        from contextlib import asynccontextmanager, nullcontext
+        from contextlib import asynccontextmanager
         from studio import cloud, call_media, client_live, agent_store, org_arrivals
-        if postgres:
-            from tests.pg_fixture import pg_pool
-            from studio import pg_workspace
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=self.team.path.read_bytes()):
-                self.team.path=self.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        if cold:
+            from tests.native_pg_fixture import reopen_workspace
+            self.team.path=self.service.swarm.db_path=reopen_workspace(self,self.team.path)
+            self.service.pool=self.team.path.pool
         actor=self.members[0]
         client=agent_appearance.Client(self.agents[0],self.team.exchange)
         old=self.media[actor]
@@ -501,7 +497,6 @@ class ActorLocalCalls(TestCase):
         with self.team.db() as db:
             workspace=agent_arrival._public(org_arrivals._signer(db))
             self.assertEqual(call_media.camera_source(actor,"",db=db),{"stream":client_live.media_id(expected)})
-        self.service.pool=SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *a:[])))
         nonce="b"*64
         dispatch_nonce="c"*64
         sent=[]
@@ -542,7 +537,7 @@ class ActorLocalCalls(TestCase):
             client.render_capabilities(previous=current["revision"],inventory=[old],policy=None)
             with self.assertRaises(ValueError): cloud_voice.media_for(self.service,actor)
             with self.team.db() as db:
-                row=db.execute("SELECT * FROM org_calls WHERE ticket=?",(data["ticket"],)).fetchone()
+                row=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(data["ticket"],)).fetchone()
                 self.assertFalse(org_appearance.call_current(db,row))
         cloud_voice.end(self.service,data["ticket"])
         current=client.render_capabilities()
@@ -567,7 +562,7 @@ class ActorLocalCalls(TestCase):
             visit=meet_fixtures.event(actor,self.team.now)
             with self.team.db() as db:
                 db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                     VALUES(?,'email','agentmail',?,?,'fixture',?)""",(actor,actor,visit.address,self.team.now))
+                     VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(actor,actor,visit.address,self.team.now))
                 visit=org_attendance.sync(db,{actor:visit},self.team.now)[actor]
             opts=call_media.settings(self.service,dict(action="visuals",member=actor),authorize=lambda:True)
             call_media.settings(self.service,dict(action="visuals",member=actor,revision=opts["revision"],

@@ -38,7 +38,7 @@ class Reminder(TestCase):
             self.assertEqual(queued["saved"],0)
             self.assertIn("Keep private follow-ups",str(queued["events"]))
             with self.f.db() as db:
-                self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body=?",(QUESTION,)).fetchone())
+                self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body=%s",(QUESTION,)).fetchone())
             self.question=None
         return queued
 
@@ -54,7 +54,7 @@ class Reminder(TestCase):
                                        mail_tools=True)[hiring.PARENT],"completed")
         self.assertEqual(self.r.model.call_count,2)
         with self.f.db() as db:
-            self.answer=db.execute("SELECT report FROM org_chat_answers WHERE message=?",(self.question,)).fetchone()[0]
+            self.answer=db.execute("SELECT report FROM org_chat_answers WHERE message=%s",(self.question,)).fetchone()[0]
             self.assertNotIn(ANSWER,str(org_spoken.history(db,"coordinator",self.call.clock)))
 
     def poll(self):
@@ -70,14 +70,14 @@ class Reminder(TestCase):
         self.r.model.assert_called_once()
         with self.f.db() as db:
             for table in ("org_spoken","org_voice_followups","org_voice_reminders"):
-                if db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(table,)).fetchone():
+                if db.table_exists(table):
                     self.assertFalse(db.execute(f"SELECT 1 FROM {table}").fetchone(),table)
 
     def test_typed_message_during_private_call_is_explicit_shared_text(self):
         self.start()
         self.work()
         with self.f.db() as db:
-            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=?",(self.answer,)).fetchone()[0],ANSWER)
+            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=%s",(self.answer,)).fetchone()[0],ANSWER)
         # Answer used scoped owner-memory context. It stays in the DM rather than a secret speech handoff.
         self.assertNotIn(ANSWER,str(self.poll()))
         self.assertFalse(self.poll())
@@ -89,19 +89,19 @@ class Reminder(TestCase):
             now=self.call.clock
             actor="coordinator"
             old=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,
-                revision,deployment,remote,finished) VALUES('archived-reminder',?,'Studio call','studio',?,?,'ended',
-                1,'archived','old_provider',?)""",(actor,now-800,now-500,now-500)).lastrowid
+                revision,deployment,remote,finished) VALUES('archived-reminder',%s,'Studio call','studio',%s,%s,'ended',
+                1,'archived','old_provider',%s) RETURNING id""",(actor,now-800,now-500,now-500)).fetchone()[0]
             item,=org_agent_history.sources(db,now,actor,self.source,[self.source])
             self.assertEqual(item["id"],self.source)
-            db.execute("""CREATE TABLE org_voice_reminders(call INTEGER PRIMARY KEY REFERENCES org_calls(id),
-                through INTEGER NOT NULL,grant TEXT NOT NULL,sources TEXT NOT NULL)""")
-            db.execute("INSERT INTO org_voice_reminders VALUES(?,?,?,?)",(old,self.source,"historical-grant",
+            db.execute("""CREATE TABLE org_voice_reminders(call BIGINT PRIMARY KEY REFERENCES org_calls(id),
+                through BIGINT NOT NULL,"grant" TEXT NOT NULL,sources TEXT NOT NULL)""")
+            db.execute("INSERT INTO org_voice_reminders VALUES(%s,%s,%s,%s)",(old,self.source,"historical-grant",
                        store.compact({str(self.source):agent_memory.stamp(item)})))
-            db.execute("""CREATE TABLE org_voice_reminder_replies(report INTEGER PRIMARY KEY REFERENCES org_events(id),
-                call INTEGER NOT NULL REFERENCES org_voice_reminders(call),message INTEGER NOT NULL REFERENCES org_events(id),
+            db.execute("""CREATE TABLE org_voice_reminder_replies(report BIGINT PRIMARY KEY REFERENCES org_events(id),
+                call BIGINT NOT NULL REFERENCES org_voice_reminders(call),message BIGINT NOT NULL REFERENCES org_events(id),
                 ids TEXT NOT NULL,earlier TEXT)""")
-            report=db.execute("SELECT report FROM org_chat_answers WHERE message=?",(self.source,)).fetchone()[0]
-            db.execute("INSERT INTO org_voice_reminder_replies VALUES(?,?,?,?,?)",(report,old,self.source,
+            report=db.execute("SELECT report FROM org_chat_answers WHERE message=%s",(self.source,)).fetchone()[0]
+            db.execute("INSERT INTO org_voice_reminder_replies VALUES(%s,%s,%s,%s,%s)",(report,old,self.source,
                        store.compact([self.source]),None))
             prior=[tuple(row) for row in db.execute("SELECT * FROM org_voice_reminders")]
             replies=[tuple(row) for row in db.execute("SELECT * FROM org_voice_reminder_replies")]
@@ -140,7 +140,7 @@ class Reminder(TestCase):
         self.assertIn("lunch",str(events))
         self.assertNotIn(ANSWER,str(events))
         with self.f.db() as db:
-            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=?",(self.answer,)).fetchone()[0],ANSWER)
+            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=%s",(self.answer,)).fetchone()[0],ANSWER)
 
     def test_new_call_does_not_replay_previous_raw_speech_or_reminder(self):
         from studio import agent_live

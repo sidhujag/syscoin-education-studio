@@ -59,7 +59,7 @@ class Recall(TestCase):
         self.assertEqual(self.requests(),[])
         self.assertNotIn("sources",self.call.wire[-1])
         with self.f.db() as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_reminders'").fetchone():
+            if db.table_exists("org_voice_reminders"):
                 self.assertFalse(db.execute("SELECT * FROM org_voice_reminders").fetchone())
         return instructions
 
@@ -174,7 +174,7 @@ class SourceTiming(TestCase):
         self.assertIn('"audience":"direct"',observations)
         self.assertNotIn("sources",self.call.wire[-1])
         with self.r.f.db() as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_reminders'").fetchone():
+            if db.table_exists("org_voice_reminders"):
                 self.assertFalse(db.execute("SELECT * FROM org_voice_reminders").fetchone())
         status=cloud_voice.process(self.call.service,voice.TICKET,{"tools":[],"responses":[]},status_only=True)
         self.assertEqual(status["events"],[])  # Actual browser path never receives raw DMs.

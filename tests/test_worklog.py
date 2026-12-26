@@ -774,12 +774,14 @@ class ExactWorklogNames(TestCase):
                 self.assertEqual(page["names"][retired],w.names[1])
                 self.assertEqual(set(view.names),set(page["names"])|{"owner","studio"})
                 view.names={"owner":"Owner","studio":"Studio"}
-                with measure_reads() as work:
+                with measure_reads() as work, patch.object(db,"execute",wraps=db.execute) as lookup:
                     names=view._names([page["card"]],events=page["events"],links=page["links"]["items"],
                                       commitments=page["commitments"])
                 self.assertEqual(names,page["names"])
                 self.assertEqual(set(names)-{"owner","studio"},expected_ids)
                 self.assertEqual(len(work.statements),1)
+                requested,=lookup.call_args.args[1]
+                self.assertCountEqual(requested,expected_ids)
                 plan,=work.plans
                 # The tiny starting roster may use one sequential heap page.
                 # Once retained history is large, require exactly the requested
@@ -793,7 +795,11 @@ class ExactWorklogNames(TestCase):
                     steps=list(nodes(plan))
                     self.assertFalse(any(n["Node Type"]=="Seq Scan" for n in steps),plan)
                     index,=[n for n in steps if n.get("Index Name")=="org_members_pkey"]
-                    self.assertEqual(index["Actual Rows"]*index["Actual Loops"],len(expected_ids))
+                    # Bitmap indexes count candidate tuple versions, including a
+                    # former seat still visible to an older snapshot. Count visible
+                    # rows at the relation scan, including for a plain index scan.
+                    scan,=[n for n in steps if n.get("Relation Name")=="org_members"]
+                    self.assertEqual(scan["Actual Rows"]*scan["Actual Loops"],len(expected_ids))
                     self.assertTrue(index.get("Index Cond"),index)
                     self.assertTrue(all(not any(n.get(k,0) for k in
                         ("Rows Removed by Filter","Rows Removed by Index Recheck","Lossy Heap Blocks"))

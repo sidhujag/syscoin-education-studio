@@ -333,8 +333,7 @@ class Service:
                              **({"private_transcript":True} if private_transcript else {}),
                              **({"media_previews":True} if previews else {}),
                              **({"role_brief":brief} if brief else {}),
-                             **({"directions":steering} if steering else {}),
-                             **({"learning":learning} if learning else {})})
+                             **({"directions":steering} if steering else {})})
         with self.pool.connection() as pg:
             if op=="remove-media":
                 return response(cloud_media.remove(pg,data))

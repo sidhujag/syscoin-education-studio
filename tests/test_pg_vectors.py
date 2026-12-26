@@ -32,6 +32,9 @@ class Vectors(TestCase):
 
     def open(self, native=True):
         with seeded_roster.workspace(), patch.dict(os.environ, STUDIO_PGVECTOR=str(int(native))):
+            if getattr(self,"site",None) is not None:
+                from tests.native_pg_fixture import reopen_workspace
+                return reopen_workspace(self,self.site)
             return pg_workspace.Workspace(self.pool, None)
 
     def new_index(self):

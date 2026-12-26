@@ -409,18 +409,23 @@ def _earlier(db, now, params, names, question):
     """
     from . import org_conversation, org_episodes
     text = question["text"]
-    if (org_episodes.scope(text) in ("current", "previous")
-            or org_conversation.reference_source(text) == "Studio call"):
-        return []
+    restricted = (org_episodes.scope(text) in ("current", "previous")
+                  or org_conversation.reference_source(text) == "Studio call")
     parent = db.execute("SELECT reply_to FROM org_events WHERE id=? AND kind='message'",
                         (question["id"],)).fetchone()
     if not parent:
         return []
     quote = parent[0]
+    if restricted and not quote:
+        return []
     direct = dict(params, thread=params["direct"], before=question["id"], now=question["at"], ambient=True)
     direct.pop("ids")
-    rows = _items(db, now, dict(direct, recent=True), names, ())
-    selected = {row["id"]: row for row in islice(rows, 4)}
+    # Wording can narrow ambient recall, but not erase an explicit quote.
+    # Reopen only its exact authorized source within the original visit.
+    selected = {}
+    if not restricted:
+        rows = _items(db, now, dict(direct, recent=True), names, ())
+        selected = {row["id"]: row for row in islice(rows, 4)}
     if quote and quote not in selected:
         exact = dict(direct, ids=store.compact([quote]))
         cited = next(_items(db, now, exact, names, ()), None)

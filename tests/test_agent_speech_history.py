@@ -136,6 +136,33 @@ class Speech(TestCase):
             self.assertNotIn("has been delayed", str(self.model.call_args))
 
 
+    def test_explicit_quoted_dm_survives_call_wording_without_ambient_dialogue(self):
+        for query in ("What did I say in this call?", "What did I say during the previous call?"):
+            with self.subTest(query=query):
+                w=mail.OwnerMemory()
+                self.addCleanup(w.doCleanups)
+                w.setUp()
+                text="The exact quoted source is the blue ramp."
+                quoted=w.ask(text)
+                w.model.return_value=mail.offer("Noted.")
+                w.wake()
+                w.ask("Unrelated later typed message.")
+                w.wake()
+                other=w.f.owner(member_id="coordinator",body="Other audience source.")["event_id"]
+                with self.assertRaises(org_store.Conflict):
+                    w.f.owner(body=query,reply_to=other)
+                event=w.f.owner(body=query,reply_to=quoted)["event_id"]
+                def context(event):
+                    msg=next(m for m in agent_arrival_mail.poll(w.f.a,w.p.exchange)["result"]["messages"] if m["id"]==event)
+                    return agent_arrival.call(w.f.a,"poll",dict(event=event,source=msg["source"],recall=[event]),w.p.exchange)["result"]["items"][0]
+                source=context(event)
+                self.assertEqual([(r["id"],r["text"],r.get("quoted")) for r in source.get("earlier",[])],[(quoted,text,True)])
+                w.wake()
+                rows=w.packet()["your_memory"].get("recent_dialogue",[])
+                self.assertEqual([(r["id"],r["text"],r.get("quoted")) for r in rows],[(quoted,text,True)])
+                unquoted=w.ask(query)
+                self.assertFalse(context(unquoted).get("earlier"))
+
     def test_distant_owner_and_self_statements_survive_a_busy_window(self):
         self.say(("user", "The Cypress budget is 0.250 SYS."),
                  ("assistant", "I checked Juniper on Arm."))

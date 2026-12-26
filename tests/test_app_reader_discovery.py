@@ -201,7 +201,7 @@ def _stdio():
     connection = conninfo_to_dict(dsn)
     assert connection.get("hostaddr") in {"127.0.0.1", "::1"}
     assert not connection.get("service") and fullmatch(r"test_[0-9a-f]{32}", schema)
-    pool = Pool(dsn,schema=schema)
+    pool = Pool(dsn,schema=schema,shared=True)
     workspace = pg_workspace.Workspace(pool,SOURCES)
     service = SimpleNamespace(pool=pool,swarm=SimpleNamespace(db_path=workspace,org_index=object()),
                               config=SimpleNamespace(origin=_ORIGIN,alias="",deployment="test"),

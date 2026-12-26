@@ -20,8 +20,8 @@ GOAL = "Which missing package has no rule to make its build target?"
 _ORIGIN = "https://peers.example.invalid"
 
 
-def _pool(stack):
-    return stack.enter_context(pg_pool())
+def _pool(stack, *, shared=False):
+    return stack.enter_context(pg_pool(shared=shared))
 
 
 def _service(pool):
@@ -39,7 +39,7 @@ class PeerWorkspace:
 
     def __init__(self, stack):
         self.now = int(time.time())
-        self.service = _service(_pool(stack))
+        self.service = _service(_pool(stack, shared=True))
         self.workspace = self.service.swarm.db_path
         self.pools = tuple(_pool(stack) for _ in self.names)
         self._keys = tuple(token_bytes(32) for _ in self.names)

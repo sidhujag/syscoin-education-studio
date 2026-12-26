@@ -1174,7 +1174,7 @@ class Postgres(IsolatedAsyncioTestCase):
     async def test_transaction_bound_dm_reaches_only_owner_and_recipient(self):
         from tests.pg_fixture import pg_pool
         from tests.test_cloud_updates import get, service
-        with pg_pool() as pool:
+        with pg_pool(shared=True) as pool:
             ws = pg_workspace.Workspace(pool,None)
             with ws.org_database(write=True) as db:
                 cpu.prepare(db,cpu.NOW)

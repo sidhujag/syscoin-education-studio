@@ -2,6 +2,7 @@
 from contextlib import ExitStack, contextmanager
 from threading import local
 
+from psycopg import IsolationLevel
 from psycopg_pool import ConnectionPool
 
 from . import pg_tls
@@ -17,7 +18,10 @@ def controls(pool):
 
 class Pool:
     """Reuse connections per process. Nested store calls join the outer transaction."""
-    def __init__(self, dsn, *, schema=None):
+    def __init__(self, dsn, *, schema=None, shared=False):
+        if type(shared) is not bool:
+            raise ValueError("Choose the shared coordination pool explicitly.")
+        self._shared_coordination = shared
         kwargs = {"connect_timeout": 8, "prepare_threshold": None}
         if schema is not None:
             # Per-test search path, on a local PostgreSQL server.
@@ -35,6 +39,19 @@ class Pool:
             self._resources = resources.pop_all()
         self.local = local()
 
+    @property
+    def shared_coordination(self):
+        return self._shared_coordination
+
+    def _shared_checkout(self, db):
+        # A transaction waiting on an authority or publication fence must
+        # see the winner's committed changes on its next statement. Set the
+        # lazy client's default before any SQL, not inside a borrowed scope.
+        # Explicit portal/standalone read-only snapshots still select RR.
+        if self._shared_coordination and db.isolation_level != IsolationLevel.READ_COMMITTED:
+            db.isolation_level = IsolationLevel.READ_COMMITTED
+        return db
+
     @contextmanager
     def connection(self):
         current = getattr(self.local,"connection",None)
@@ -45,7 +62,7 @@ class Pool:
         if checkout is not None:
             # Wait for the first SQL request. Missing or malformed sessions
             # are rejected locally without waiting for the database.
-            self.local.connection = checkout.enter_context(self._connections.connection())
+            self.local.connection = self._shared_checkout(checkout.enter_context(self._connections.connection()))
             checkout.callback(delattr, self.local, "connection")
             # Auth/session SELECTs and the first shared projection share a
             # server-enforced read-only transaction from its first statement.
@@ -53,7 +70,7 @@ class Pool:
             yield self.local.connection
             return
         with self._connections.connection() as db:
-            self.local.connection = db
+            self.local.connection = self._shared_checkout(db)
             try:
                 yield db
             finally:

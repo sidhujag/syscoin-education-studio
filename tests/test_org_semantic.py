@@ -111,6 +111,56 @@ class NativeRankScope(NativeSemanticFixture):
                     db.execute("UPDATE org_vectors SET ref=%s WHERE family='note' AND ref=%s",(bad,str(note)))
             self.assertEqual(list(semantic.notes(db,"n.id=%s",(note,),self.index.query("needleword"),1)),[note])
 
+    def test_vector_source_statement_error_leaves_outer_workspace_usable(self):
+        from studio import pg_vectors
+        note=self.note("Current lexical note",member_id="auxpow")
+        self.update()
+        query=self.index.query("needleword")
+        # A real native error occurs in the authoritative selector, rather
+        # than the optional vector table. Both fallbacks must restore the
+        # outer transaction before the caller can read anything else.
+        active="n.id=%s AND n.id/(n.id-n.id)=1"
+        with store.database(self.path) as db:
+            with self.assertLogs(pg_vectors.LOG):
+                self.assertIsNone(semantic.possible_notes(db,active,(note,),query))
+            self.assertEqual(db.execute("SELECT 1").fetchone()[0],1)
+            with self.assertLogs(pg_vectors.LOG):
+                self.assertEqual(semantic.notes(db,active,(note,),query,1),{})
+            self.assertEqual(db.execute("SELECT 1").fetchone()[0],1)
+            lexical=knowledge.search(db,"Current lexical note",sector="engineering",member_id="auxpow")
+            self.assertIn(note,[row["id"] for row in lexical])
+            self.assertEqual(semantic.possible_notes(db,"n.id=%s",(note,),query),{note})
+            self.assertEqual(list(semantic.notes(db,"n.id=%s",(note,),query,1)),[note])
+
+    def test_native_link_batches_preserve_exact_rank_and_authority(self):
+        from studio import pg_vectors
+        with store.database(self.path,write=True) as db:
+            def add(title,body,member):
+                return knowledge.remember(db,sector="engineering",kind="note",title=title,
+                    body=body,source="Fixture",now=101,member_id=member)
+            valid=[add(f"Weak visible {i}","weakhit","auxpow") for i in range(520)]
+            hidden=add("Private strong","stronghit","rpc")
+            damaged=add("Damaged strong","stronghit","auxpow")
+        self.update(600)
+        query=self.index.query("needleword")
+        with store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_vectors SET part='@windows:99' WHERE family='note' AND ref=%s",(str(damaged),))
+            # Independent exhaustive Python ranking of every exact valid
+            # stored window. No candidate shortlist or new batching helper.
+            rows=db.execute("""SELECT source,part,studio_extensions.vector_send(embedding)
+                FROM studio_vectors WHERE family='note' AND source=ANY(%s::text[]) AND model=%s""",
+                ([str(ref) for ref in valid],query[0]))
+            expected=semantic._best(((int(ref),part,pg_vectors._binary(raw)) for ref,part,raw in rows),query,520)
+            self.assertEqual(list(expected),valid[::-1])
+            with patch.object(db,"execute",wraps=db.execute) as executed:
+                actual=semantic.notes(db,"n.member_id=%s",("auxpow",),query,520)
+            self.assertEqual(list(actual.items()),list(expected.items()))
+            self.assertNotIn(hidden,actual)
+            self.assertNotIn(damaged,actual)
+            # One authorized selector, two pre-ranking canonical probes and
+            # two fresh returned-window probes. No per-reference N+1.
+            self.assertLessEqual(executed.call_count,5)
+
     def test_final_exact_marker_rechecked_after_ranking(self):
         note=self.note("Visible",member_id="auxpow")
         self.update()

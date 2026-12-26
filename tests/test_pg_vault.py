@@ -29,7 +29,7 @@ SAMPLE = "sk-test-only-synthetic-1234ABCD"
 
 class PostgresVaultTest(TestCase):
     def setUp(self):
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
 
     def row(self):
         with self.pool.connection() as db:

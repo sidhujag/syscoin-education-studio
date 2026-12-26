@@ -14,7 +14,7 @@ from tests.pg_fixture import pg_pool
 
 class NativeWorkspace(TestCase):
     def setUp(self):
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
         self.bootstrap = self.enterContext(patch.object(pg_workspace, "_bootstrap", wraps=pg_workspace._bootstrap))
 
     def workspace(self):

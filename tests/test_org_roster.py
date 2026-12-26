@@ -14,7 +14,7 @@ from tests import seeded_roster
 class RosterTests(TestCase):
     def test_workspace_bootstrap_rolls_back_schema_and_team_together(self):
         from studio import org_store
-        with pg_pool() as pool:
+        with pg_pool(shared=True) as pool:
             with seeded_roster.workspace("demo",now=100):
                 with patch("studio.org_chat.upgrade",side_effect=RuntimeError("interrupted")):
                     with self.assertRaisesRegex(RuntimeError,"interrupted"):

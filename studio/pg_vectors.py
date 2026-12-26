@@ -7,7 +7,7 @@ Neither query text nor query embeddings are stored.
 """
 from array import array
 from contextlib import ExitStack
-from functools import lru_cache
+from itertools import islice
 import logging
 import sys
 
@@ -37,7 +37,7 @@ def _binary(data):
 
 
 def _pair(ref, doc):
-    return (doc, str(ref)) if type(doc) is int and doc > 0 else None
+    return (doc, str(ref)) if type(doc) is int and 0 < doc < 2**63 else None
 
 
 class Store:
@@ -122,12 +122,12 @@ class Store:
         """
         model, raw = vector
         try:
-            documents = {}
-            for ref, _, link in db.execute(select, (PREFIX + model, *args)):
-                documents.setdefault(link, set()).add(ref)
-            if not documents:
-                return set()
             with self.pg.transaction():
+                documents = {}
+                for ref, _, link in db.execute(select, (PREFIX + model, *args)):
+                    documents.setdefault(link, set()).add(ref)
+                if not documents:
+                    return set()
                 rows = self.pg.execute("""SELECT DISTINCT doc FROM studio_vectors
                     WHERE doc=ANY(%s::bigint[]) AND model=%s AND family=%s
                     AND (embedding OPERATOR(studio_extensions.<#>) %s::studio_extensions.vector) + 0 <= %s""",
@@ -139,46 +139,58 @@ class Store:
             LOG.warning("PostgreSQL meaning prefilter unavailable. Checking references normally.")
             return None
 
+    def _current(self, db, family, model, links):
+        """Bounded exact canonical links, never an independent source selector."""
+        links = iter(links)
+        while batch := list(islice(links, 512)):
+            docs, sources, markers = map(list, zip(*batch))
+            yield from db.execute("""SELECT v.vector,v.ref,v.part
+                FROM unnest(%s::bigint[],%s::text[],%s::text[]) q(doc,source,marker)
+                CROSS JOIN LATERAL (SELECT vector,ref,part FROM org_vectors
+                    WHERE family=%s AND ref=q.source AND part=q.marker AND model=%s
+                      AND vector=q.doc LIMIT 1) v""",
+                (docs, sources, markers, family, PREFIX + model))
+
     def best(self, db, family, select, args, vector, limit):
         """Score authorized links only, then use Studio's score and tie rules."""
         from .org_semantic import _best
         if not vector or limit <= 0:
             return {}
         model, raw = vector
-        # A derived cache can have duplicate or misbound opaque links after
-        # partial recovery. A typed source-table join may also admit a text
-        # alias of a numeric ID. Validate the exact canonical link before the
-        # document can spend any of the native ranking candidate budget.
-        def current(ref, doc, marker):
-            return db.execute("""SELECT 1 FROM org_vectors WHERE family=%s AND ref=%s
-                AND part=%s AND model=%s AND vector=%s""",
-                (family, str(ref), marker, PREFIX + model, doc)).fetchone()
 
+        def selected(rows):
+            # Preserve exact reference type and canonical marker before
+            # allowing an opaque index link to enter the candidate set.
+            for ref, marker, doc in rows:
+                if ((pair := _pair(ref, doc))
+                        and type(ref) is (str if family == "person" else int)
+                        and isinstance(marker, str) and marker.startswith(PART)):
+                    yield (*pair, marker)
 
-        candidates = {}
-        for ref, marker, doc in db.execute(select, (PREFIX + model, *args)):
-            if ((pair := _pair(ref, doc)) and type(ref) is (str if family == "person" else int)
-                    and isinstance(marker, str) and marker.startswith(PART) and current(ref, doc, marker)):
-                candidates.setdefault(pair, set()).add(marker)
-        if not candidates:
-            return {}
-
-        @lru_cache(maxsize=512)
-        def still_current(ref, doc, marker):
-            # A fresh final recheck, not the earlier eligibility lookup.
-            return current(ref, doc, marker)
-
-        def checked(results):
-            for doc, source, part, value in results:
-                marker = eligible.get((doc, source))
-                if marker is None:
-                    continue
-                ref = source if family == "person" else int(source)
-                if still_current(ref, doc, marker):
-                    yield ref, part, _binary(value)
+        def checked(results, eligible):
+            # Recheck returned windows against fresh exact canonical links,
+            # in bounded batches. Never reuse the pre-ranking proof.
+            results = iter(results)
+            while batch := list(islice(results, 512)):
+                links = dict.fromkeys((doc, source, eligible[doc, source])
+                    for doc, source, _, _ in batch if (doc, source) in eligible)
+                current = {tuple(row) for row in self._current(db, family, model, links)}
+                for doc, source, part, value in batch:
+                    marker = eligible.get((doc, source))
+                    if marker is not None and (doc, source, marker) in current:
+                        ref = source if family == "person" else int(source)
+                        yield ref, part, _binary(value)
 
         try:
             with self.pg.transaction(), ExitStack() as stack:
+                # The authoritative source selector is also optional SQL;
+                # a statement error here must roll back before fallback.
+                candidates = {}
+                rows = db.execute(select, (PREFIX + model, *args))
+                for doc, source, marker in self._current(db, family, model, selected(rows)):
+                    candidates.setdefault((doc, source), set()).add(marker)
+                if not candidates:
+                    return {}
                 owners = self._owners({doc for doc, _ in candidates})
                 eligible = {}
                 for (doc, source), markers in candidates.items():
@@ -193,7 +205,7 @@ class Store:
                 # No ANN index. Exact scans include only eligible documents.
                 # + 0 preserves exact ranking even if a DBA adds an ANN index.
                 results = self._rank(eligible, model, family, raw, limit, stack)
-                return _best(checked(results), vector, limit)
+                return _best(checked(results, eligible), vector, limit)
         except Exception:
             # Keep the outer workspace transaction usable after a statement
             # error. Never broaden to an unfiltered or older index.

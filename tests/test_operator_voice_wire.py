@@ -68,7 +68,7 @@ def _worker():
     endpoint=os.environ["STUDIO_FIXTURE_PINNED_DSN"]
     if conninfo_to_dict(endpoint).get("hostaddr") not in ("127.0.0.1","::1"):
         raise AssertionError("Offline disposable PostgreSQL only")
-    db=Pool(endpoint,schema=os.environ["STUDIO_FIXTURE_SCHEMA"])
+    db=Pool(endpoint,schema=os.environ["STUDIO_FIXTURE_SCHEMA"],shared=True)
     fleet = agent_cloud.Fleet(db,bytes.fromhex(os.environ["AGENT_KEY"]))
     try:
         with (

@@ -10,7 +10,6 @@ from collections import Counter, defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from hashlib import sha256
 import json
 from shutil import disk_usage
 from math import ceil
@@ -21,7 +20,7 @@ from threading import Barrier, Event, Lock, Thread, local
 import time
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_wasm, cloud, cloud_assembly, cloud_updates, org_arrivals, org_founder, org_knowledge
+from studio import agent_arrival, agent_wasm, cloud, cloud_assembly, cloud_updates, org_arrivals, org_founder, org_knowledge, org_agent_library
 from studio import org_shared_work, org_store, pg_workspace, sdk
 from studio.agent_store import digest
 from studio.pg_store import Pool
@@ -328,17 +327,28 @@ class Fleet:
         if self.coordinator_in_workload:
             self.actors.append(Actor(founder,founder.status()["member"]))
         assert len({a.member for a in self.actors})==self.n
-        # Synthetic private note background, current domain storage (not fake
-        # identity rows). Every actor uses signed reads in the measured phase.
+        # Synthetic public and private note background. Both audiences must
+        # contain harmless, searchable text; the private negative control
+        # should be excluded by audience, not by the public text screen.
+        self.public_notes={}
+        self.private_note_ids=set()
         with org_store.database(self.workspace,write=True) as db:
             for i,a in enumerate(self.actors):
                 if not i%20:
                     disk_guard(self.root)
                 for j in range(20):
-                    body=("Private-only " if j%5 else "")+"release evidence "+sha256(f"{i}:{j}".encode()).hexdigest()
-                    org_knowledge.remember(db,sector="engineering",kind="note", title=f"Release {i}-{j}",
+                    title=f"Release {i}-{j}"
+                    body=f"release evidence from build {i}, observation {j}."
+                    assert all(org_agent_library._safe(text) for text in (title,body,"Fixture"))
+                    ident=org_knowledge.remember(db,sector="engineering",kind="note",title=title,
                         body=body,source="Fixture",now=int(time.time()),member_id=a.member if j%5 else "",
                         shared=not bool(j%5))
+                    if j%5:
+                        self.private_note_ids.add(ident)
+                    else:
+                        self.public_notes[ident]=(title,body)
+        assert len(self.public_notes)==4*self.n and len(self.private_note_ids)==16*self.n
+        assert self.public_notes.keys().isdisjoint(self.private_note_ids)
         # Establish real signed task and public method sources, before latency.
         for a in self.actors:
             grant=a.client.work.sync()["grant"]
@@ -400,7 +410,10 @@ class Fleet:
         elif kind=="knowledge":
             grant=c.work.catalog()["resources"]["knowledge"]
             result=c.work.knowledge(grant=grant,query="release evidence",purpose="Compare public release notes")
-            assert all("Private-only" not in str(row) for row in result["notes"])
+            rows=result["notes"]
+            public=[row for row in rows if row["id"] in self.public_notes]
+            assert public and all(self.public_notes[row["id"]]==(row["title"],row["body"]) for row in public)
+            assert self.private_note_ids.isdisjoint(row["id"] for row in rows)
         elif kind=="tool_discovery":
             result=c.history("Release evidence copier")
             assert self.tool_id in {row["id"] for row in result["library"]["tools"]}

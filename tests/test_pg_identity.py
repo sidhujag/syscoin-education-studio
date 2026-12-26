@@ -14,7 +14,7 @@ from tests.test_cloud_identity import CLIENT, OWNER, VIEWER, CREDENTIAL, SUB, cl
 class SharedIdentity(TestCase):
     def setUp(self):
         from tests.pg_fixture import pg_pool
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
         self.now = 1800000000
         self.verify = self.enterContext(patch.object(auth, "_verify"))
 
@@ -48,7 +48,7 @@ class SharedIdentity(TestCase):
         from studio.pg_store import Pool
         with self.pool.connection() as db:
             schema = db.execute("SELECT current_schema()").fetchone()[0]
-        other = Pool(self.pool.fixture_dsn, schema=schema)
+        other = Pool(self.pool.fixture_dsn, schema=schema, shared=True)
         self.addCleanup(other.close)
         first = self.service()
         second = auth.Identity(CLIENT, OWNER, [VIEWER], pool=other, clock=lambda: self.now)

@@ -283,7 +283,7 @@ class Postgres(IsolatedAsyncioTestCase):
     async def test_two_instances_commit_only_and_failed_notify_rollback(self):
         from tests.pg_fixture import pg_pool
         namespace = uuid4().hex
-        with pg_pool() as first, pg_pool() as second:
+        with pg_pool(shared=True) as first, pg_pool(shared=True) as second:
             async with (updates.listen(service(first,namespace),None) as owner,
                         updates.listen(service(second,namespace),"peer") as member):
                 with self.assertRaises(ValueError), first.connection() as pg:

@@ -25,7 +25,8 @@
 #participant-home .portrait-self .ph-face{border-radius:50%;width:40px;height:40px}
 
 .portrait-picker{
-  --pad:clamp(15px,4vw,24px);width:min(94vw,442px);max-height:min(94dvh,740px);padding:var(--pad);
+  --pad:clamp(15px,4vw,24px);--portrait-grid-edge:8px;--portrait-grid-gap:clamp(8px,3vw,14px);
+  width:min(94vw,442px);max-height:min(94dvh,740px);padding:var(--pad);container-type:inline-size;
   box-shadow:0 24px 60px #0007
 }
 .portrait-picker[open]{display:flex;flex-direction:column;gap:12px}
@@ -36,9 +37,14 @@
   color:var(--mint);font-weight:550
 }
 .portrait-preview{width:clamp(66px,19vw,94px);font-size:23px;flex:none}
-.portrait-options{overflow:auto;min-height:84px;overscroll-behavior:contain;scroll-padding-block:8px}
+/* Keep one square option and its focus ring inside the scrollport, even
+   when enlarged text leaves little height. Match the four-column grid. */
+.portrait-options{
+  overflow:auto;overscroll-behavior:contain;scroll-padding-block:var(--portrait-grid-edge);
+  min-height:max(84px,calc((100cqw - 2 * var(--portrait-grid-edge) - 3 * var(--portrait-grid-gap))/4 + 2 * var(--portrait-grid-edge)))
+}
 .portrait-help{display:block;padding:0 4px 6px}
-.portrait-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(8px,3vw,14px);padding:8px}
+.portrait-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--portrait-grid-gap);padding:var(--portrait-grid-edge)}
 .portrait-option{position:relative;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .portrait-option input{position:absolute;inset:0;opacity:0;height:100%;margin:0;cursor:pointer}
 .portrait-option span{pointer-events:none}

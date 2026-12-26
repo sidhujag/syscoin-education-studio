@@ -179,7 +179,7 @@ def connect():
     if os.getenv("STUDIO_REMOTE_WORKER") != "1" or os.getenv("VERCEL") == "1":
         raise ValueError("Start this worker only on the paired host.")
     credentials()
-    pool = cloud.Pool(pg_tls.settings(os.environ))
+    pool = cloud.Pool(pg_tls.settings(os.environ),shared=True)
     try:
         request = Channel(pool, os.environ["STUDIO_PORTAL_ORIGIN"], os.environ["VERCEL_DEPLOYMENT_ID"])
         profile = request("profile")

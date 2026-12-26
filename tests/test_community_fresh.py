@@ -180,7 +180,7 @@ class PostgresFreshCommunity(FreshCommunity,TestCase):
         revision=self.path.revision()
         with self.path.pool.connection() as pg:
             schema,=pg.execute("SELECT current_schema()").fetchone()
-        observer=Pool(self.path.pool.fixture_dsn,schema=schema)
+        observer=Pool(self.path.pool.fixture_dsn,schema=schema,shared=True)
         self.addCleanup(observer.close)
         expected_receipt=(org_community._hash(self.owner.role,self.owner.email,data["request_id"]),
                           org_community._hash(json.dumps(data,sort_keys=True)))

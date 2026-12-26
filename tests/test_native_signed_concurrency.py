@@ -16,6 +16,117 @@ class ConcurrentSigned(TestCase):
         f.setUp()
         self.p=f.team
 
+    def test_shared_grant_is_current_after_admission_wait_with_rr_default(self):
+        from copy import copy
+        from time import monotonic, sleep
+        from psycopg.conninfo import make_conninfo
+        from psycopg.errors import SerializationFailure
+        from studio import cloud_assembly, org_arrivals, org_peers, org_shared_work, pg_workspace
+        from studio.pg_store import Pool
+        from tests.native_pg_fixture import SOURCES
+        from tests.test_peer_placement import GOAL
+        from tests.test_peer_records import need
+        f,p=self.f,self.p
+        with p.path.pool.connection() as pg:
+            schema,=pg.execute('SELECT current_schema()').fetchone()
+        dsn=make_conninfo(p.path.pool.fixture_dsn, application_name='fixture-rr-authority',
+                         options=f'-csearch_path={schema} -cdefault_transaction_isolation=repeatable\\ read')
+        pool=Pool(dsn,shared=True)
+        self.addCleanup(pool.close)
+        reader=pg_workspace.Workspace(pool,SOURCES)
+        with pool.connection() as pg:
+            self.assertEqual(pg.execute('SHOW default_transaction_isolation').fetchone()[0],'repeatable read')
+            effective=pg.execute('SHOW transaction_isolation').fetchone()[0]
+        with reader.org_database() as db:
+            self.assertEqual(db.execute('SHOW transaction_isolation').fetchone()[0],'repeatable read')
+            self.assertEqual(db.execute('SHOW transaction_read_only').fetchone()[0],'on')
+        service=copy(p.service);service.swarm=copy(p.service.swarm);service.swarm.db_path=reader
+        old=f.ada.work.sync()['grant']
+        data=dict(action='publish',grant=old,operation='rr-authority',item=need(),operator=f.ada.work._tag)
+        request=wire._request(f.ada,'board',data,'')
+        self.assertTrue(org_arrivals.concurrent(request))
+        with p.db() as db:
+            serial=db.execute('SELECT serial FROM org_arrivals WHERE reference=%s',(request['reference'],)).fetchone()[0]
+            entries=db.execute('SELECT count(*) FROM org_peer_entries').fetchone()[0]
+        revision=p.path.revision()
+        paused,release=Event(),Event()
+        def pause():
+            with p.db() as db:
+                org_shared_work.change(db,p.now,GOAL,False)
+                paused.set();self.assertTrue(release.wait(10))
+        def dispatch():
+            return wire._exchange(request,lambda packet:cloud_assembly.exchange(service,packet))
+        with patch.object(org_peers,'_write',wraps=org_peers._write) as accepted, ThreadPoolExecutor(2) as workers:
+            owner=workers.submit(pause)
+            try:
+                self.assertTrue(paused.wait(5))
+                later=workers.submit(dispatch)
+                until=monotonic()+5
+                while monotonic()<until:
+                    with p.path.pool.connection() as pg:
+                        waiting=pg.execute("SELECT 1 FROM pg_stat_activity WHERE application_name='fixture-rr-authority' AND wait_event_type='Lock' AND wait_event='advisory'").fetchone()
+                    if waiting:
+                        break
+                    self.assertFalse(later.done());sleep(.01)
+                else:
+                    self.fail('No actual native authority lock wait')
+                self.assertFalse(later.done())
+            finally:
+                release.set()
+            owner.result(timeout=10)
+            denial=None
+            try: later.result(timeout=10)
+            except (store.Conflict,SerializationFailure) as exc: denial=exc
+            accepted.assert_not_called()
+        self.assertIsInstance(denial,store.Conflict)
+        self.assertEqual(effective,'read committed')
+        self.assertEqual(p.path.revision(),revision+1)
+        with p.db() as db:
+            self.assertFalse(org_shared_work.access(db)['enabled'])
+            self.assertEqual(db.execute('SELECT serial FROM org_arrivals WHERE reference=%s',(request['reference'],)).fetchone()[0],serial)
+            self.assertEqual(db.execute('SELECT count(*) FROM org_peer_entries').fetchone()[0],entries)
+            self.assertFalse(db.execute("SELECT 1 FROM org_peer_writes WHERE operation='rr-authority'").fetchone())
+        p.share(True)
+        fresh=f.ada.work.sync()['grant'];self.assertNotEqual(fresh,old)
+        retry=wire._request(f.ada,'board',dict(data,grant=fresh,operation='rr-authority-current'),'')
+        result=wire._exchange(retry,lambda packet:cloud_assembly.exchange(service,packet))['result']
+        self.assertGreater(result['id'],0)
+        with p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_writes WHERE operation='rr-authority-current'").fetchone()[0],1)
+
+    def test_shared_pool_modes_preserve_portal_and_personal_boundaries(self):
+        from psycopg.conninfo import make_conninfo
+        from studio import pg_workspace
+        from studio.pg_store import Pool
+        from tests.native_pg_fixture import SOURCES
+        with self.p.path.pool.connection() as pg:
+            schema,=pg.execute("SELECT current_schema()").fetchone()
+        dsn=make_conninfo(self.p.path.pool.fixture_dsn,
+                         options=f"-csearch_path={schema} -cdefault_transaction_isolation=repeatable\\ read")
+        shared=Pool(dsn,shared=True)
+        personal=Pool(dsn)
+        self.addCleanup(shared.close)
+        self.addCleanup(personal.close)
+        self.assertTrue(shared.shared_coordination)
+        self.assertFalse(personal.shared_coordination)
+        with self.assertRaises(ValueError):
+            pg_workspace.Workspace(personal,SOURCES)
+        with personal.connection() as pg:
+            self.assertEqual(pg.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
+        workspace=pg_workspace.Workspace(shared,SOURCES)
+        with shared.portal_read(), shared.connection() as pg:
+            self.assertEqual(pg.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
+            self.assertEqual(pg.execute("SHOW transaction_read_only").fetchone()[0],"on")
+        with shared.connection() as pg:
+            self.assertEqual(pg.execute("SHOW transaction_isolation").fetchone()[0],"read committed")
+            self.assertEqual(pg.execute("SHOW transaction_read_only").fetchone()[0],"off")
+            with workspace.org_database() as db:
+                self.assertIs(db._pg,pg)
+                self.assertEqual(db.execute("SHOW transaction_isolation").fetchone()[0],"read committed")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            self.assertEqual(pg.execute("SHOW transaction_isolation").fetchone()[0],"read committed")
+            self.assertEqual(pg.execute("SHOW transaction_read_only").fetchone()[0],"off")
+
     @contextmanager
     def hold_event(self, body):
         """Pause an admitted actual writer after its immutable event insert."""

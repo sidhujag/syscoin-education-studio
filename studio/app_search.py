@@ -1,4 +1,5 @@
 """One local discovery page. A result identifies a source, never a permission to use it."""
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from itertools import islice
 
@@ -160,30 +161,31 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adop
     elif ctx.agent:
         scope, grants = access if access is not None else library._access(db, now, actor)
         board_search, note_search={},{}
-        if key:
-            groups = library.cited(db, now, actor, scope, grants, key)
-        else:
-            # The signed library's source readers allow a compact page of
-            # titles without loading a conversation or sending full bodies.
-            groups = {}
-            if kinds.intersection(("method", "note", "tool")):
-                groups = library._board(scope, grants, "", author=author, adopters=adopters, search=board_search, kinds=kinds)
-            if not board_only and grants["knowledge"] and "note" in kinds:
-                groups["notes"] = library._notes(db, actor, query, vector, 100, search=note_search)
-            if not board_only and grants["knowledge"] and "solution" in kinds:
-                groups["lessons"] = org_field_reports.matches(scope, query, 100, vector=vector)
-            if not board_only and "guide" in kinds:
-                groups["guides"] = library.matching_guides(db, now, actor, scope, grants, query, 100, vector)
-        for group, rows in groups.items():
-            for row in rows:
-                card = _worker_card(group, row, scope)
-                if card and card["kind"] in kinds:
-                    fields=(note_search if group=="notes" else board_search).get(row.get("id"),{}) if group in ("notes","tools","contributions") else {}
-                    if group=="guides" and not row["url"].startswith("https://"):
-                        # A validated guide URL always has this scheme; a
-                        # rendered omission cannot stand for a source word.
-                        fields={"source":""}
-                    yield _rank_projection(card,fields), group, row, fields
+        with ExitStack() as stack:
+            if key:
+                groups = library.cited(db, now, actor, scope, grants, key)
+            else:
+                # The signed library's source readers allow a compact page of
+                # titles without loading a conversation or sending full bodies.
+                groups = {}
+                if kinds.intersection(("method", "note", "tool")):
+                    groups = library._board(scope, grants, "", author=author, adopters=adopters, search=board_search, kinds=kinds)
+                if not board_only and grants["knowledge"] and "note" in kinds:
+                    groups["notes"] = stack.enter_context(closing(library._notes(db, actor, query, vector, 100, search=note_search)))
+                if not board_only and grants["knowledge"] and "solution" in kinds:
+                    groups["lessons"] = org_field_reports.matches(scope, query, 100, vector=vector)
+                if not board_only and "guide" in kinds:
+                    groups["guides"] = library.matching_guides(db, now, actor, scope, grants, query, 100, vector)
+            for group, rows in groups.items():
+                for row in rows:
+                    card = _worker_card(group, row, scope)
+                    if card and card["kind"] in kinds:
+                        fields=(note_search if group=="notes" else board_search).get(row.get("id"),{}) if group in ("notes","tools","contributions") else {}
+                        if group=="guides" and not row["url"].startswith("https://"):
+                            # A validated guide URL always has this scheme; a
+                            # rendered omission cannot stand for a source word.
+                            fields={"source":""}
+                        yield _rank_projection(card,fields), group, row, fields
 
 
 def _sources(ctx, listings, kinds, query, author, vector=None):
@@ -201,43 +203,44 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
     if refs or find_people:
         rank = owner._ranker(library.title_key(query))
         exact_author = owner._ranker("")
-        for card, group, raw, rank_fields in _published(ctx, query, refs | (_BOARD if find_people else set()),
+        with closing(_published(ctx, query, refs | (_BOARD if find_people else set()),
                                           vector, board_only=not refs or bool(author), author=author,
-                                          adopters=adopters if ctx.agent and find_people else None, access=access):
-            if author and card.get("author") != author:
-                continue
-            if group:
-                receipts[card["id"]] = group, raw
-            entry = dict(card, key=card["id"], body=raw.get("body", ""), example=raw.get("example", ""), timestamp=0,
-                         _search={("byline" if k=="name" else k):v for k,v in rank_fields.items()})
-            matched = rank(entry) if group not in counts else None
-            if card["kind"] in refs:
-                rows.append(card)
-                if group in counts:
-                    counts[group] += 1
-                    fallback.append(card)
-                elif matched:
-                    fallback.append(card)
-            if ctx.agent and find_people and card.get("author") in people:
-                # Count only intact publicly disclosed contributions from the
-                # same signed source projection, never owner-only review or
-                # spending records. These are evidence counts, not a score.
-                person=people[card["author"]]
-                standing=person.setdefault("standing",dict(publications=0,checked=0,used=0,contested=0,adopters=0))
-                standing["publications"]+=1
-                standing["checked"]+=bool(card.get("checks"))
-                standing["used"]+=bool(card.get("uses"))
-                standing["contested"]+=card["status"]=="contested"
-                groups=groups_by_author.setdefault(card["author"],set())
-                groups.update(adopters.get(raw["id"],()))
-                standing["adopters"]=len(groups)
-            if find_people and card["status"] in ("checked", "proven") and card.get("author"):
-                # The UI reopens a person by exact opaque ID, not the topic
-                # that first found them. Recheck the current publication.
-                if card["author"] == query:
-                    matched = exact_author(entry)
-                if matched:
-                    evidence.setdefault(card["author"], []).append((matched, card))
+                                          adopters=adopters if ctx.agent and find_people else None, access=access)) as published:
+            for card, group, raw, rank_fields in published:
+                if author and card.get("author") != author:
+                    continue
+                if group:
+                    receipts[card["id"]] = group, raw
+                entry = dict(card, key=card["id"], body=raw.get("body", ""), example=raw.get("example", ""), timestamp=0,
+                             _search={("byline" if k=="name" else k):v for k,v in rank_fields.items()})
+                matched = rank(entry) if group not in counts else None
+                if card["kind"] in refs:
+                    rows.append(card)
+                    if group in counts:
+                        counts[group] += 1
+                        fallback.append(card)
+                    elif matched:
+                        fallback.append(card)
+                if ctx.agent and find_people and card.get("author") in people:
+                    # Count only intact publicly disclosed contributions from the
+                    # same signed source projection, never owner-only review or
+                    # spending records. These are evidence counts, not a score.
+                    person=people[card["author"]]
+                    standing=person.setdefault("standing",dict(publications=0,checked=0,used=0,contested=0,adopters=0))
+                    standing["publications"]+=1
+                    standing["checked"]+=bool(card.get("checks"))
+                    standing["used"]+=bool(card.get("uses"))
+                    standing["contested"]+=card["status"]=="contested"
+                    groups=groups_by_author.setdefault(card["author"],set())
+                    groups.update(adopters.get(raw["id"],()))
+                    standing["adopters"]=len(groups)
+                if find_people and card["status"] in ("checked", "proven") and card.get("author"):
+                    # The UI reopens a person by exact opaque ID, not the topic
+                    # that first found them. Recheck the current publication.
+                    if card["author"] == query:
+                        matched = exact_author(entry)
+                    if matched:
+                        evidence.setdefault(card["author"], []).append((matched, card))
     for member, matches in evidence.items():
         # Publication already disclosed author ID and name. A peer outside
         # the directory may be discoverable by this evidence, not given a
@@ -261,9 +264,10 @@ def _metadata(ctx, listings, kinds, query, author):
         yield from _directory(ctx, listings, kinds)
     refs = kinds & (_BOARD if author else _REFERENCES)
     if refs:
-        for card, _, _, _ in _published(ctx, query, refs, None, board_only=bool(author), author=author):
-            if not author or card.get("author") == author:
-                yield _rank_card(card)
+        with closing(_published(ctx, query, refs, None, board_only=bool(author), author=author)) as published:
+            for card, _, _, _ in published:
+                if not author or card.get("author") == author:
+                    yield _rank_card(card)
 
 
 def _exact(row, query, title):
@@ -391,23 +395,24 @@ def prepare(ctx, data, listings, intent=None, *, owner_dm=None):
     if query and not 0 < cursor < _HYBRID and not library.citation(query):
         metadata, operations = [], []
         title = library.title_key(query)
-        for row in _metadata(ctx, listings, kinds, query, author):
-            if _exact(row, query, title):
-                metadata = None
-                break
-            # An app with thousands of actions must not push every provider,
-            # person and reference into text-only mode. Drop the entire
-            # operation cohort from vector scoring first, keeping text search.
-            if operations is not None and len(metadata) + len(operations) >= app_semantics._CAPACITY:
-                operations = None
-            target = operations if row["kind"] == "operation" else metadata
-            if target is None:
-                continue
-            if len(target) >= app_semantics._CAPACITY:
-                metadata = None
-                break
-            target.append({k:v for k,v in row.items() if k in
-                           ("id", "app", "title", "name", "description", "revision", "version", "provider")})
+        with closing(_metadata(ctx, listings, kinds, query, author)) as rows:
+            for row in rows:
+                if _exact(row, query, title):
+                    metadata = None
+                    break
+                # An app with thousands of actions must not push every provider,
+                # person and reference into text-only mode. Drop the entire
+                # operation cohort from vector scoring first, keeping text search.
+                if operations is not None and len(metadata) + len(operations) >= app_semantics._CAPACITY:
+                    operations = None
+                target = operations if row["kind"] == "operation" else metadata
+                if target is None:
+                    continue
+                if len(target) >= app_semantics._CAPACITY:
+                    metadata = None
+                    break
+                target.append({k:v for k,v in row.items() if k in
+                               ("id", "app", "title", "name", "description", "revision", "version", "provider")})
         if metadata is not None and operations:
             metadata.extend(operations)
     return Search(query, kinds, cursor, author, binding, intent, metadata)

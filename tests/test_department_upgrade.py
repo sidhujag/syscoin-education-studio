@@ -10,7 +10,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from psycopg import IntegrityError, errors
 
 from studio import org_knowledge, org_private_records, org_store as store, pg_workspace
-from tests.native_pg_fixture import SOURCES, native_pool, native_workspace, reopen_workspace
+from tests.native_pg_fixture import SOURCES, native_workspace, reopen_workspace
+from tests.pg_fixture import pg_pool
 
 NOW=1_800_000_000
 
@@ -147,7 +148,7 @@ class Departments(TestCase):
             self.assertEqual(store.settings(db)["goal"],"Earlier edit")
 
     def test_failed_native_bootstrap_rolls_back_and_fresh_retry_works(self):
-        pool=native_pool(self)
+        pool=self.enterContext(pg_pool(shared=True))
         real=pg_workspace._bootstrap
         def fail(db,sources):
             real(db,sources)

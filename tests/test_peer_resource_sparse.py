@@ -154,5 +154,37 @@ class SparseResourceHistory(TestCase):
             self.assertEqual(resources.inspect(db,p.now,None,active)["id"],active)
             self.assertEqual(resources.overview(db,None,p.now,before=moved+1)["events"][0]["id"],moved)
 
+    def test_bounded_raw_pages_preserve_eligible_lookahead(self):
+        self.fixture()
+        event=self.search(self.f.member,"Current worker evidence.")
+        start,last=self.copies(event,50,"bounded-raw")
+        self.assertEqual(start,event)
+        raw=list(range(last,event-1,-1))
+        expected=raw[::2]
+        original=resources._can_review
+        checked=[]
+
+        def screen(db,scope,row,**kw):
+            checked.append(row["id"])
+            return original(db,scope,row,**kw) and (row["id"]-last)%2==0
+
+        with patch.object(resources,"_can_review",side_effect=screen), measure_reads() as work:
+            first=self.resource(self.f.manager).overview()
+        self.assertEqual(checked,raw[:33])
+        stream=[q for q in work.statements if "SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors" in q and "ORDER BY id DESC" in q]
+        self.assertEqual(len(stream),2)
+        self.assertTrue(all("LIMIT %s" in query for query in stream))
+        self.assertEqual([r["id"] for r in first["events"]],expected[:16])
+        self.assertEqual(first["before"],expected[15])
+        with patch.object(resources,"_can_review",side_effect=screen):
+            tail=self.resource(self.f.manager).overview(before=first["before"])
+        self.assertEqual([r["id"] for r in tail["events"]],expected[16:])
+        self.assertEqual(tail["before"],0)
+        with store.database(self.p.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            owner=resources.overview(db,None,self.p.now)
+            self.assertEqual([r["id"] for r in owner["events"]],raw[:16])
+            self.assertEqual(owner["before"],raw[15])
+
     def test_sparse_manager_history(self):
         self.exercise()

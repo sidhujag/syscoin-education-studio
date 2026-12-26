@@ -66,6 +66,29 @@ class MediaFence(TestCase):
             self.assertEqual(org_arrival_media._rows(self.workspace,[self.event]),[])
 
     def test_read_after_waiting_for_retirement_does_not_recover_old_snapshot(self):
+        self._read_after_waiting_for_retirement(self.workspace)
+
+    def test_repeatable_read_default_cannot_recover_removed_preview(self):
+        from psycopg.conninfo import make_conninfo
+        from studio import pg_workspace
+        from studio.pg_store import Pool
+        from tests.native_pg_fixture import SOURCES
+        with self.workspace.pool.connection() as pg:
+            schema, = pg.execute("SELECT current_schema()").fetchone()
+        # A genuine new PostgreSQL session defaults to repeatable read.
+        dsn = make_conninfo(self.workspace.pool.fixture_dsn,
+                            options=f"-csearch_path={schema} -cdefault_transaction_isolation=repeatable\\ read")
+        pool = Pool(dsn,shared=True)
+        self.addCleanup(pool.close)
+        reader = pg_workspace.Workspace(pool, SOURCES)
+        with pool.connection() as pg:
+            self.assertEqual(pg.execute("SHOW default_transaction_isolation").fetchone()[0],"repeatable read")
+        with reader.org_database() as db:
+            self.assertEqual(db.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+        self._read_after_waiting_for_retirement(reader)
+
+    def _read_after_waiting_for_retirement(self, reader):
         removed, release = Event(), Event()
         def remove():
             with self.workspace.pool.connection() as pg:
@@ -74,13 +97,15 @@ class MediaFence(TestCase):
                 self.assertTrue(release.wait(10))
                 return result
         def read():
-            with self.workspace.org_database(current_media=True) as db:
+            with reader.org_database(current_media=True) as db:
                 # An earlier unrelated query deliberately establishes the
                 # reader before it can enter the actual attachment fence.
                 db.execute("SELECT 1")
-                self.assertEqual(db.execute("SHOW transaction_isolation").fetchone()[0],"read committed")
                 db.execute("SET LOCAL application_name='fixture-media-read'")
-                return org_arrival_media._rows(self.workspace,[self.event])
+                rows=org_arrival_media._rows(reader,[self.event])
+                isolation=db.execute("SHOW transaction_isolation").fetchone()[0]
+                read_only=db.execute("SHOW transaction_read_only").fetchone()[0]
+                return rows,isolation,read_only
         with ThreadPoolExecutor(max_workers=2) as workers:
             first=workers.submit(remove)
             try:
@@ -90,4 +115,7 @@ class MediaFence(TestCase):
             finally:
                 release.set()
             self.assertEqual(first.result(timeout=5),{"ok":True})
-            self.assertEqual(later.result(timeout=5),[])
+            rows,isolation,read_only=later.result(timeout=5)
+            self.assertEqual(rows,[])
+            self.assertEqual(isolation,"read committed")
+            self.assertEqual(read_only,"on")

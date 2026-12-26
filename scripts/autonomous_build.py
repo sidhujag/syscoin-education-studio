@@ -228,7 +228,7 @@ if __name__ == "__main__":
         if (params.get("hostaddr") not in ("127.0.0.1","::1") or params.get("service")
                 or not re.fullmatch(r"test_[0-9a-f]{32}",schema)):
             raise ValueError("Use an isolated local test workspace.")
-        with closing(Pool(dsn,schema=schema)) as pool:
+        with closing(Pool(dsn,schema=schema,shared=True)) as pool:
             workspace=pg_workspace.Workspace(pool,SOURCES)
             step = workshop(args.directory,workspace).tick()
         print(json.dumps(dict(pid=os.getpid(), state=step["state"], operation=step.get("operation"),

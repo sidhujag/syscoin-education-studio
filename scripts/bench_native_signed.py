@@ -12,6 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+from shutil import disk_usage
 from math import ceil
 from pathlib import Path
 from random import Random
@@ -75,6 +76,7 @@ class Metrics:
         self.sample_times=[]
         self.sample_durations=[]
         self.sample_error=""
+        self.pool_waiters=[]
 
     @contextmanager
     def hooks(self):
@@ -135,6 +137,7 @@ class Metrics:
                                    AND l.relation=to_regclass('studio_workspace')) AS revision_tuple,
                             lower(a.query) LIKE '%%update studio_workspace%%' AS revision_query
                             FROM pg_stat_activity a WHERE a.pid=ANY(%s::int[])""",(pids,)).fetchall()
+                        self.pool_waiters.append(pool._connections.get_stats().get('requests_waiting',0))
                         self.sample_durations.append(time.perf_counter()-start)
                         self.sample_times.append(start)
                         for typ,event,revision_tuple,revision_query in rows:
@@ -196,7 +199,7 @@ class Metrics:
         result["pg_wait_sampling"]=dict(interval_target_ms=50,samples=dict(self.wait_samples),
             sampled_backend_observations=observed,
             fractions={k:round(v/observed,5) for k,v in self.wait_samples.items()} if observed else {},
-            observer_query=quantiles(self.sample_durations),
+            observer_query=quantiles(self.sample_durations),pool_waiters_max=max(self.pool_waiters,default=0),
             observer_interval=quantiles([b-a for a,b in zip(self.sample_times,self.sample_times[1:])]))
         result["by_kind"]={kind:dict(completed=sum(r["success"] for r in self.results if r["kind"]==kind),
             policy_rejections=sum("policy_rejection" in r for r in self.results if r["kind"]==kind),
@@ -244,6 +247,7 @@ class Fleet:
         clients=[]
         refs={}
         for low in range(0,self.n,12):
+            disk_guard(self.root)
             high=min(low+12,self.n)
             for i in range(low,high):
                 with org_store.database(self.workspace,write=True) as db:
@@ -274,6 +278,8 @@ class Fleet:
         # identity rows). Every actor uses signed reads in the measured phase.
         with org_store.database(self.workspace,write=True) as db:
             for i,a in enumerate(self.actors):
+                if not i%20:
+                    disk_guard(self.root)
                 for j in range(20):
                     body=("Private-only " if j%5 else "")+"release evidence "+sha256(f"{i}:{j}".encode()).hexdigest()
                     org_knowledge.remember(db,sector="engineering",kind="note", title=f"Release {i}-{j}",
@@ -551,6 +557,8 @@ def phase(fleet,*,workers,rounds,rate,stress):
     offsets=[x[0] for x in schedule]
     with metrics.hooks(),metrics.sample_server(fleet.workspace.pool),ThreadPoolExecutor(max_workers=workers) as executor:
         for dispatched,(offset,actor,kind) in enumerate(schedule):
+            if not dispatched%20:
+                disk_guard(fleet.root)
             # Stress is closed-loop offered work at dispatch, not 3000
             # artificial requests said to arrive simultaneously at time zero.
             due=time.perf_counter() if stress else start+offset
@@ -578,6 +586,21 @@ def phase(fleet,*,workers,rounds,rate,stress):
     return result
 
 
+def disk_guard(root):
+    # Test runner's own temporary storage only. The run must fail clearly
+    # before exhausting the machine's filesystem; never reduce the scenario.
+    if disk_usage(root).free < 256*1024**2:
+        raise RuntimeError("Disposable benchmark storage below 256 MiB reserve")
+
+
+def footprint(fleet):
+    with fleet.workspace.pool.connection() as pg:
+        size,=pg.execute("""SELECT coalesce(sum(pg_total_relation_size(c.oid)),0)
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname=current_schema() AND c.relkind='r'""").fetchone()
+    return dict(native_schema_bytes=int(size),actor_local_bytes=sum(p.stat().st_size
+        for p in fleet.root.rglob("*") if p.is_file()),free_temp_bytes=disk_usage(fleet.root).free)
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--sizes",type=int,nargs="+",choices=(10,100,1000),default=[10,100,1000])
@@ -593,7 +616,7 @@ def main():
             fleet=Fleet(workspace,Path(root),count)
             start=time.perf_counter();fleet.seed()
             print(json.dumps(dict(actors=count,seed_seconds=round(time.perf_counter()-start,2),
-                pool_max=workspace.pool._connections.max_size,acl_before=fleet.acl_race(),
+                pool_max=workspace.pool._connections.max_size,footprint=footprint(fleet),acl_before=fleet.acl_race(),
                 replay_order=fleet.replay_order_race(),serial_replay=fleet.same_serial_race())),flush=True)
             for index,kind in enumerate(sorted(set(MIX))):
                 fleet.actor_action(index%fleet.n,kind)
@@ -604,7 +627,7 @@ def main():
                     result=phase(fleet,workers=width,
                                  rounds=max(args.rounds,ceil(args.stress_min/count)) if stress else args.rounds,
                                  rate=args.rate,stress=stress)
-                    print(json.dumps(dict(configured_actors=count,**result)),flush=True)
+                    print(json.dumps(dict(configured_actors=count,footprint=footprint(fleet),**result)),flush=True)
                     if result["errors"] or result["actors"]!=count:
                         raise RuntimeError("Signed workload did not complete cleanly; do not report measured capacity.")
             print(json.dumps(dict(actors=count,acl_after=fleet.acl_race(),

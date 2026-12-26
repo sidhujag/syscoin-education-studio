@@ -30,7 +30,7 @@ def tool(db,author,name,steps,field="source_words"):
 
 def run(db,ident,actor="rpc",*,refs=PUBLIC,turn=0,call_id="",now=NOW):
     skills.call(db,actor,now,ident,1,refs,turn=turn,call_id=call_id)
-    return db.execute("""SELECT max(id) FROM org_skill_trials WHERE phase='run' AND actor=? AND skill=?""",
+    return db.execute("""SELECT max(id) FROM org_skill_trials WHERE phase='run' AND actor=%s AND skill=%s""",
                       (actor,ident)).fetchone()[0]
 
 

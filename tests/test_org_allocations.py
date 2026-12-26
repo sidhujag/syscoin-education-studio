@@ -27,6 +27,37 @@ class Allocation(TestCase):
             self.assertEqual(org_research._requirement("Study", "new", "Results", None), {})
 
 
+    def test_current_owner_cannot_verify_missing_prior_research_evidence(self):
+        from studio import organization, org_arrival_mail
+        from tests.test_peer_placement import Placement
+        f=Placement()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        with store.database(f.path) as db:
+            self.assertIn("coordinator",org_arrival_mail.external(db))
+            self.assertFalse(org_evidence.historical(db))
+            self.assertEqual(org_research.board(db),[])
+            before=tuple(db.execute("""SELECT
+                (SELECT count(*) FROM org_grant_claims),
+                (SELECT count(*) FROM org_turns),
+                (SELECT count(*) FROM org_receipts)""").fetchone())
+            version=store.settings(db)["version"]
+        for index,rule in enumerate((None,dict(trials.FOUR,benchmark_minimums={}))):
+            data=dict(action="research_scope",version=version,request_id="missing-proof-"+str(index),
+                      decision="verify",job=1,member_id="coordinator",scope_id=1,scope_revision=1,
+                      reason="Reviewed the original agreement.",trial_rule=rule)
+            with self.subTest(rule=rule), self.assertRaises(store.Conflict):
+                organization.act(f.service.swarm,data,now=f.now)
+        with store.database(f.path) as db:
+            self.assertEqual(org_research.board(db),[])
+            self.assertFalse(org_research.owner_check(db,1))
+            self.assertFalse(org_research.binding(db,1))
+            self.assertEqual(tuple(db.execute("""SELECT
+                (SELECT count(*) FROM org_grant_claims),
+                (SELECT count(*) FROM org_turns),
+                (SELECT count(*) FROM org_receipts)""").fetchone()),before)
+            self.assertFalse(org_evidence.historical(db))
+
     def test_unknown_original_terms_require_confirmation_even_without_runs(self):
         q = trials.q
         for rule in (None, dict(trials.FOUR, benchmark_minimums={})):

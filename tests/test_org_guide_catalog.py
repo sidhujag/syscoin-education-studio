@@ -271,9 +271,10 @@ class References(TestCase):
         self.assertEqual(client.resource(dict(request, operation="recheck"))["cards"], [])
 
     def test_unclaimed_departed_or_reading_seat_cannot_browse_public_cards(self):
-        old = self.f.root / "unclaimed"
-        old.write_bytes(org_founder.initial(None))
+        old=self.enterContext(native_workspace("independent",now=NOW))
         with store.database(old) as db:
+            from studio import org_founder
+            self.assertTrue(org_founder.pending(db))
             self.assertEqual(guides.references(db, NOW, "coordinator", "@guides"), [])
         with self.f.db() as db:
             db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (self.member,))

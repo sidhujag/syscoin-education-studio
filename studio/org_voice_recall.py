@@ -9,7 +9,7 @@ def _read(db, member_id, now, ids=None, *, own_notes=None, question=None):
     if not org_spoken.installed(db):
         return []
     member=db.execute("""SELECT id IN (SELECT member_id FROM org_reading),sector FROM org_members
-                         WHERE id=? AND active=1 AND EXISTS
+                         WHERE id=%s AND active=1 AND EXISTS
                          (SELECT 1 FROM org_calls WHERE actor=org_members.id)""", (member_id,)).fetchone()
     if not member:
         return []
@@ -19,7 +19,7 @@ def _read(db, member_id, now, ids=None, *, own_notes=None, question=None):
     source="org_notes n"
     args=()
     if ids is not None:
-        source="json_each(?) refs CROSS JOIN org_notes n ON n.id=refs.value"
+        source="jsonb_array_elements_text(%s::jsonb) refs(value) JOIN org_notes n ON n.id=refs.value::bigint"
         args=(org_store.compact(sorted(org_spoken.sources(db,ids))),)
     # Page at the question before limiting the window. Keep today's
     # withdrawals, lineage and speaker checks even on an older page.
@@ -28,12 +28,12 @@ def _read(db, member_id, now, ids=None, *, own_notes=None, question=None):
     through = min(now, question["at"]) if question else now
     before = question["id"] if question else None
     fragments=list(db.execute(f"""SELECT n.id,n.created_at,c.channel,s.speaker,n.body,c.id,s.after_event
-        FROM {source} CROSS JOIN org_spoken s ON s.note=n.id CROSS JOIN org_calls c ON c.id=s.call
-        WHERE n.sector=? AND n.member_id=? AND n.group_id='' AND c.actor=?
-          AND s.speaker!='draft' AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND n.created_at<=?
-          AND (? IS NULL OR s.after_event<? OR (c.channel='Meet' AND n.created_at<?))
+        FROM {source} JOIN org_spoken s ON s.note=n.id JOIN org_calls c ON c.id=s.call
+        WHERE n.sector=%s AND n.member_id=%s AND n.group_id='' AND c.actor=%s
+          AND s.speaker!='draft' AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND n.created_at<=%s
+          AND (%s::bigint IS NULL OR s.after_event<%s OR (c.channel='Meet' AND n.created_at<%s))
           AND {org_spoken.REPLY_WINDOW}
-        ORDER BY n.created_at DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT ?""",
+        ORDER BY n.created_at DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT %s""",
         (*args,member[1],member_id,member_id,through,before,before,through,own_notes,own_notes,_LIMIT)))
     hidden=org_lineage.Inputs().filter(db,now,"note",[row[0] for row in fragments])
     names=org_spoken.display_names(db,[r[0] for r in fragments if r[2]=="Meet" and r[3]=="user"])

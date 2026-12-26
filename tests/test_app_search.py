@@ -109,6 +109,7 @@ class Search(TestCase):
 
     def test_owner_and_signed_find_keep_literal_identifier_terms(self):
         for query,good,bad in (("HTTP logs","http_logs","server_logs"),
+                              ("HTTP logs","http_logs","logs_http"),
                               ("IT contacts","it_contacts","sales_contacts"),
                               ("US states","us_states","canada_states"),
                               ("branch IN","branch_in","branch_out")):

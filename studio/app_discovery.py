@@ -160,7 +160,7 @@ def _scores(items, query, semantic, inputs):
     # A technical name can contain ordinary function words. Retain this
     # literal evidence without rewriting the existing softer concept rank.
     omitted &= _omitted_mask(client_terms._identifier_words(_BOUNDARY.sub(" ",query)))
-    phrase = (_literal_key(query) if any(not (c.isalnum() or c.isspace() or c=="_") for c in query)
+    phrase = (_literal_key(query) if omitted or any(not (c.isalnum() or c.isspace() or c=="_") for c in query)
               else "")
     if semantic:
         from .app_semantics import key
@@ -222,7 +222,8 @@ def _scores(items, query, semantic, inputs):
             literal_only = bool(not subjects and omitted and (omitted & omitted_labels)==omitted)
             if not matched and not literal_only:
                 continue
-            literal_phrase = bool(phrase and any(_literal_key(label)==phrase for label in (*fields[:4],*operations) if label))
+            literal_phrase = bool(phrase and (omitted & omitted_labels)==omitted and
+                                  any(_literal_key(label)==phrase for label in (*fields[:4],*operations) if label))
             literal_rank = (literal_phrase,(omitted & omitted_labels).bit_count(),(omitted & omitted_terms).bit_count())
         # Keep exact and complete label matches first. A confident semantic
         # match can beat a single incidental word in a longer question.

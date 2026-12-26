@@ -93,6 +93,18 @@ class Directory(TestCase):
         self.assertEqual(names([dict(name="provider",_operations=["read_it_contacts"]),
                                 dict(name="other",_operations=["read_sales_contacts"])],"IT contacts")[0],"provider")
 
+    def test_explicit_identifier_phrase_order_beats_equal_literal_word_coverage(self):
+        rows=[dict(name="logs_http"),dict(name="http_logs")]
+        operations=[dict(name="A",_operations=["logs_http"]),dict(name="B",_operations=["http_logs"])]
+        for ordered in (rows,rows[::-1]):
+            with self.subTest(ordered=ordered):
+                self.assertEqual(names(ordered,"HTTP logs"),["http_logs","logs_http"])
+                self.assertEqual(names(ordered,"http_logs"),["http_logs","logs_http"])
+                self.assertEqual(names(ordered,"find the logs"),[row["name"] for row in ordered])
+        for ordered in (operations,operations[::-1]):
+            with self.subTest(ordered=ordered):
+                self.assertEqual(names(ordered,"HTTP logs"),["B","A"])
+
     def test_same_tool_different_providers_remains_a_choice(self):
         first = dict(app="river", name="report", title="Service report", provider="West", version="r1")
         second = dict(first, app="peak", provider="East", version="e1")

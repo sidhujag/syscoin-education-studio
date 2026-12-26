@@ -594,7 +594,10 @@ class Scenarios:
             self.assertEqual(current,prior)
             self.assertEqual(current["people"],public)
             self.assertFalse(any("SELECT joined_after FROM org_people_channels" in q for q in trace))
-            self.assertEqual(sum("c.joined_after AS after FROM org_people_channels" in q for q in trace),int(bool(public)))
+            # The native eager relation exists even for an empty room:
+            # one exact joined query proves emptiness without an N+1 lookup.
+            self.assertEqual(sum("c.joined_after AS after FROM org_people_channels" in q for q in trace),1)
+            self.assertFalse(any(q.lstrip().upper().startswith(("CREATE","ALTER","DROP")) for q in trace))
             return current
 
         def change(action, **data):
@@ -1190,6 +1193,8 @@ class Scenarios:
                 WHERE r.question IS NOT NULL) SELECT id FROM origins""",(key,))} for key in keys}
             class Count:
                 calls=0
+                def table_exists(self,name):
+                    return db.table_exists(name)
                 def execute(self,sql,args=()):
                     if "WITH RECURSIVE origins" in sql:
                         self.calls+=1
@@ -1267,7 +1272,7 @@ class Scenarios:
                     from studio.agent_store import digest
                     hub=org_apps.Hub().read()
                     view=cards._View(db,self.team.now,hub,actor)
-                    latest=next((row["seq"] for row in cards._rows(db,"1",(),"ORDER BY c.seq DESC")
+                    latest=next((row["seq"] for row in cards._rows(db,"TRUE",(),"ORDER BY c.seq DESC")
                                  if view.card(row)),0)
                     self.assertEqual(cards.stamp(db,self.team.now,hub,actor,None),
                                      digest([hub.policy(db,self.team.now,actor),latest]))

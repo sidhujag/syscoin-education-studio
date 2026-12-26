@@ -3,7 +3,7 @@ import json
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
-from tests import historical_brain_fixture as org_brain
+from tests import historical_delivery_fixture as archived_delivery
 from studio import cloud_view, org_chat, org_decisions, org_dialogue, org_store, org_work
 from tests import historical_workspace_fixture as runtime
 
@@ -12,6 +12,21 @@ NEWS="We reproduced the missing Spanish caption on two phones."
 
 def update(text=NEWS,**extra):
     return dict(to="owner",subject="Caption review",body=text,**extra)
+
+
+def visible_update_context(db,who,now):
+    """Retain precisely the observed historical mail and offered work IDs.
+
+    Current archive readers need no ambient hosted brain/model context.
+    """
+    messages,work,_=archived_delivery.packet(db,who["id"],now=now)
+    items=[*work.get("mine",()),work.get("inspect"),*work.get("also_attached",())]
+    ids=sorted({item["id"] for item in items if item and "id" in item})
+    work["revisable_ids"]=[r[0] for r in db.execute("""SELECT w.id FROM org_work w
+        WHERE w.member_id=%s AND w.id=ANY(%s::bigint[])
+        AND NOT EXISTS (SELECT 1 FROM org_work newer WHERE newer.root=w.root AND newer.version>w.version)
+        ORDER BY w.id DESC""",(who["id"],ids))] if ids else []
+    return dict(you=dict(id=who["id"]),messages=messages,my_work=work)
 
 
 class PrivateUpdates(TestCase):
@@ -40,7 +55,7 @@ class PrivateUpdates(TestCase):
             work=self.save_work(actor,spec)
         with org_store.database(f.path,write=True) as db:
             who=org_store.member(db,actor)
-            context=org_brain.prepare(db,who,[],f.now)[0]
+            context=visible_update_context(db,who,f.now)
             return [archived.owner_update(db,f.now,who,context,message,work)
                     for message in ([update()] if messages is None else messages)]
 
@@ -52,7 +67,7 @@ class PrivateUpdates(TestCase):
                                   attention=decision,work_id=work)
             if question:
                 org_chat.answer(db,actor,event,[dict(id=question,body="Recorded question")])
-                db.execute("UPDATE org_events SET unread=0 WHERE id=?",(question,))
+                db.execute("UPDATE org_events SET unread=0 WHERE id=%s",(question,))
             if decision:
                 archived.direct(db,f.now,event)
             return event
@@ -76,7 +91,7 @@ class PrivateUpdates(TestCase):
             self.assertFalse(any(m["text"]==NEWS for m in org_dialogue.rows(db,"engineering",f.now)))
             org_chat.seen(db,dict(thread="dm:coordinator",through=key))
             self.assertEqual(org_chat.inbox(db,f.now)["unread"],0)
-        self.assertFalse(f.rows("SELECT id FROM org_events WHERE unread OR attention"))
+        self.assertFalse(f.rows("SELECT id FROM org_events WHERE unread=1 OR attention=1"))
         f.request.assert_not_called()
 
     def test_read_does_not_trigger_reminders_and_does_not_clear_newer_updates(self):
@@ -99,7 +114,7 @@ class PrivateUpdates(TestCase):
         self.record_report("coordinator","The translation lead checked it.",question=question)
         self.assertEqual(len(self.notes()),1)
         self.assertEqual(self.f.one("""SELECT e.body FROM org_chat_answers a JOIN org_events e
-            ON e.id=a.report WHERE a.message=?""",question)[0],"The translation lead checked it.")
+            ON e.id=a.report WHERE a.message=%s""",question)[0],"The translation lead checked it.")
 
     def test_approval_stays_open_even_after_reading_the_update(self):
         f=self.f

@@ -42,8 +42,10 @@ class ContactScale(TestCase):
         contact={row["id"]:row for row in agents[1].chat.contacts()["items"]}[target]
         self.assertEqual(agents[1].chat.contacts(ids=[target,"missing"]),{"items":[contact]})
         receipt=agents[1].post(target,"Exact current pair.",operation="pair-proof")["result"]
-        self.assertEqual(receipt["observation"]["sender"],actor)
-        self.assertEqual(receipt["observation"]["id"],receipt["event"])
+        self.assertEqual(receipt["state"],"delivered")
+        delivered=next(m for m in agents[2].inbox()["result"]["messages"] if m["id"]==receipt["event"])
+        self.assertEqual(delivered["sender"],actor)
+        self.assertEqual(delivered["body"],"Exact current pair.")
         self.assertFalse(agents[1].inbox()["result"].get("contacts_partial",False))
         other.leave()
         self.assertEqual(agents[1].chat.contacts(ids=[target]),{"items":[]})

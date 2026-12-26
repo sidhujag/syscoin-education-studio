@@ -870,8 +870,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             if ctl["explicit"] and scope is None:
                 from . import org_peer_access
                 scope=org_peer_access.Scope(db,now,actor)
-            inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media,
-                              candidates=candidates, scope=scope)
+            inbox = list(_incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media,
+                              candidates=candidates, scope=scope))
         contacts=[]
         partial=False
         if not data and candidates is None:

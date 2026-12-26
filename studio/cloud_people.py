@@ -71,7 +71,7 @@ def route(service, user, op, data, member, *, current=None):
             raise PermissionError()
 
     path = service.swarm.db_path
-    with store.database(path, write=op=="channel-post") as db:
+    with store.database(path, write=op=="channel-post", current_media=op in ("channel-read","channel-preview")) as db:
         now = int(time.time())
         authorize(now)
         if op == "channel-list" and not member and not (set(data) - {"before"}):

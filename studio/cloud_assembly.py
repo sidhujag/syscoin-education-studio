@@ -233,7 +233,8 @@ def exchange(service,request):
         from . import cloud_apps
         return cloud_apps.signed(service, request)
     vector = _query_vector(service, request)
-    with store.database(service.swarm.db_path,write=not org_arrivals.read_only(request)) as db:
+    with store.database(service.swarm.db_path,write=not org_arrivals.read_only(request),
+                        scoped=org_arrivals.concurrent(request)) as db:
         row=current(db)
         if not row or row["state"]!="active":
             raise ValueError()

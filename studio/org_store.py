@@ -95,7 +95,7 @@ def compact(value):
 
 
 @contextmanager
-def database(workspace, write=False):
+def database(workspace, write=False, *, scoped=False, current_media=False):
     """Shared coordination always uses the native PostgreSQL workspace.
 
     The independent agent's local DB is a different store, not a local
@@ -103,7 +103,8 @@ def database(workspace, write=False):
     """
     if not hasattr(workspace, "org_database"):
         raise TypeError("Shared Studio requires a PostgreSQL workspace.")
-    with workspace.org_database(write=write) as db:
+    options = {"scoped": True} if scoped else {"current_media":True} if current_media else {}
+    with workspace.org_database(write=write, **options) as db:
         yield db
 
 
@@ -269,6 +270,7 @@ def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, atte
                         ORDER BY id DESC LIMIT 1) FROM org_reading WHERE member_id=%s""",(peer,peer)).fetchone()
         if prior and (kind in ("coach","recognize","hire","succession","review") or prior[0]=="passed"):
             notify = False
+    db.lock_scope("events")
     key = db.execute("""INSERT INTO org_events(member_id,peer_id,kind,title,body,
         created_at,unread,attention,sources,work_id,reply_to) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
         (actor, peer, kind, title, body, now, int(notify), int(attention),

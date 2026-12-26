@@ -91,11 +91,15 @@ class Workspace:
             return pg.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0]
 
     @contextmanager
-    def org_database(self, write=False):
+    def org_database(self, write=False, *, scoped=False, current_media=False):
         local = self.pool.local
         checkout = getattr(local, "portal_read", None)
         borrowed = getattr(local, "connection", None) is not None
         active = getattr(local, "org_scope", None)
+        if current_media and (write or checkout is not None or borrowed):
+            raise ValueError("Current media read requires its own read-only transaction.")
+        if scoped and not write:
+            raise ValueError("Scoped admission is a writer capability.")
         if write and (checkout is not None or active is not None):
             raise RuntimeError("Overlapping shared workspace edits are not allowed.")
         # Transfer a portal checkout once, after the shared lock and projection
@@ -110,12 +114,22 @@ class Workspace:
             # The server enforces READ ONLY even inside a savepoint after
             # a previous shared write. Rolling the read savepoint back restores
             # the outer transaction's mode and releases its own shared lock.
+            # A standalone or portal read is one real MVCC snapshot. A
+            # borrowed owner transaction keeps its existing lock/read-after-write
+            # semantics; scoped writes cannot join an existing owner transaction.
+            scoped = bool(scoped and not borrowed)
+            snapshot = not write and not current_media and (not borrowed or checkout is not None)
             with pg.transaction(force_rollback=not write):
-                if not write:
+                if snapshot and checkout is None:
+                    pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                elif not write:
                     pg.execute("SET LOCAL transaction_read_only=on")
-                _lock(pg, write)
+                if not snapshot:
+                    _lock(pg, write and not scoped)
+                if current_media:
+                    pg_org.fence(pg,"events",shared=True)
                 local.org_scope = write
-                db = pg_org.Database(pg, write=write,
+                db = pg_org.Database(pg, write=write, scoped=scoped,
                                      vectors=pg_vectors.Store(pg) if self.pgvector else None)
                 watched = None
                 try:

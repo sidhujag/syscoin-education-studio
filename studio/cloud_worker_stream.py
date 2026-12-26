@@ -91,7 +91,7 @@ def _changed(service, link, area, sequence):
     from . import org_arrival_mail, org_arrival_media
     hint = dict(type="changed", area=area)
     path = service.swarm.db_path
-    with store.database(path) as db:
+    with store.database(path,current_media=True) as db:
         key, applicant = _seat(db, link)
         options = link.get("capabilities", ())
         if (area not in ("chat", "all") or "inbox" not in options or applicant["sponsor"]

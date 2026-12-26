@@ -107,33 +107,19 @@ class NativeWorkspace(TestCase):
         with w.org_database() as db:
             self.assertEqual(org_store.settings(db)["budget"],0)
 
-    def test_shared_reader_holds_actual_writer_lock_until_scope_exit(self):
-        w = self.workspace()
-        starting = Event()
-        pid = []
+    def test_read_snapshot_does_not_block_actual_writer(self):
+        w=self.workspace()
         def write():
-            with self.pool.connection() as pg:
-                pid.append(pg.info.backend_pid)
-                starting.set()
-                with w.org_database(write=True) as db:
-                    db.execute("UPDATE org_control SET budget=7")
+            with w.org_database(write=True) as db:
+                db.execute("UPDATE org_control SET budget=7")
         with ThreadPoolExecutor(max_workers=1) as worker:
             with w.org_database() as db:
-                pending = worker.submit(write)
-                self.assertTrue(starting.wait(5))
-                deadline = monotonic()+5
-                while monotonic()<deadline:
-                    with self.pool._connections.connection() as observer:
-                        waiting = observer.execute("""SELECT 1 FROM pg_locks WHERE pid=%s
-                            AND locktype='advisory' AND NOT granted""",(pid[0],)).fetchone()
-                    if waiting:
-                        break
-                    sleep(.01)
-                self.assertTrue(waiting, "Writer must actually wait on the shared advisory lock")
                 self.assertEqual(org_store.settings(db)["budget"],0)
-            pending.result(timeout=5)
-        with w.org_database() as db:
-            self.assertEqual(org_store.settings(db)["budget"],7)
+                self.assertEqual(db.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
+                worker.submit(write).result(timeout=5)
+                self.assertEqual(org_store.settings(db)["budget"],0)
+            with w.org_database() as db:
+                self.assertEqual(org_store.settings(db)["budget"],7)
 
     def test_notification_and_receipt_commit_together(self):
         w = self.workspace()

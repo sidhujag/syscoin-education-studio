@@ -49,7 +49,7 @@ class Pool:
             checkout.callback(delattr, self.local, "connection")
             # Auth/session SELECTs and the first shared projection share a
             # server-enforced read-only transaction from its first statement.
-            self.local.connection.execute("SET TRANSACTION READ ONLY")
+            self.local.connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             yield self.local.connection
             return
         with self._connections.connection() as db:

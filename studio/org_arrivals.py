@@ -275,11 +275,38 @@ def read_only(request):
     return action in ("status", "welcome") or wire.host_probe(action, request.get("data"))
 
 
+def concurrent(request):
+    """Only explicit signed operations with their own transaction fences.
+
+    Everything else retains exclusive authority admission until its shared
+    invariants have a narrower lock contract. A malformed request grants none.
+    """
+    if not isinstance(request,dict) or not isinstance(data:=request.get("data"),dict):
+        return False
+    action=request.get("action")
+    if action in ("presence","events","history"):
+        return True
+    if action=="post":
+        return set(data)-{"supersedes"}=={"to","subject","body","needs_reply","operation"}
+    if action=="board":
+        if data.get("action") in ("task","task_history","sync","receipt"):
+            return "reference" not in data
+        if data.get("action")=="publish" and "reference" not in data:
+            item=data.get("item")
+            return (isinstance(item,dict) and "lease" not in item and
+                    item.get("kind") in ("opportunity","record","contribution") and
+                    not (item["kind"]=="record" and "target" in item))
+    if action=="resource" and data.get("action") in ("catalog","knowledge"):
+        return True
+    return False
+
+
 def application(db, request):
     """Check the workspace signature, application, key and monotone operation serial."""
     preview = isinstance(request, dict) and request.get("action") == "welcome"
     fields, request_id, signer = _verified(db, request, token_action="welcome" if preview else "join")
-    row = db.execute("SELECT * FROM org_arrivals WHERE reference=%s", (fields["reference"],)).fetchone()
+    row = db.execute("SELECT * FROM org_arrivals WHERE reference=%s"+(" FOR UPDATE" if db.write else ""),
+                     (fields["reference"],)).fetchone()
     if not row or (row["identity"] and
                    (row["identity"] != fields["identity"] or row["public_key"] != fields["public_key"])):
         raise ValueError(_DENIED)

@@ -469,6 +469,7 @@ class Board:
             raise ValueError("Check the kind and referenced work.")
         db, seat = self.scope.db, self.scope.seat(actor)
         from .org_agent_library import title_key
+        db.lock_scope("board-publication")
         entry = db.execute("""INSERT INTO org_peer_entries(
             goal,actor,seat,name,created,kind,target,audience,circle,details,state,title_key)
             VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
@@ -689,6 +690,15 @@ def exchange(db, now, row, request, state, *, signed=None):
     tag = data.pop("operator",None)
     principal = "signed:"+row["reference"]
     action = data.get("action")
+    if db.scoped:
+        # The all-board projection is stable while independent root writers
+        # share its admission fence. Each root's current stamp and transition
+        # are then serialized, without blocking unrelated event streams.
+        db.lock_scope("board", shared=action not in ("sync","receipt"))
+        target = data.get("item",{}).get("target") if action=="publish" else data.get("target")
+        if target is not None:
+            db.lock_scope("task", _id(target), shared=action=="task_history")
+
     if action=="receipt":
         # Even after departure an exact old operation may be reconciled.
         # Recover a dropped reservation only for its actual current holder.

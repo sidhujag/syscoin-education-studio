@@ -86,8 +86,9 @@ class Result:
 
 class Database:
     """Scoped connection; statements use psycopg's native SQL and parameters."""
-    def __init__(self, pg, *, write=False, vectors=None):
+    def __init__(self, pg, *, write=False, vectors=None, scoped=False):
         self._pg, self.write, self.vectors = pg, write, vectors
+        self.scoped = scoped
         self._valid = True
 
     def _check(self):
@@ -136,6 +137,16 @@ class Database:
     def transaction(self, *, force_rollback=False):
         self._check()
         return self._pg.transaction(force_rollback=force_rollback)
+
+    def lock_scope(self, family, *keys, shared=False):
+        """Native typed transaction fence within the shared authority admission.
+
+        The family and keys are called by trusted domain code, never SQL or a
+        client-supplied lock scope. Hash collisions only cause extra waiting.
+        """
+        if not self.scoped:
+            return
+        fence(self._pg, family, *keys, shared=shared)
 
     def table_exists(self, name):
         """Exact relation in this workspace's current schema, never another tenant."""

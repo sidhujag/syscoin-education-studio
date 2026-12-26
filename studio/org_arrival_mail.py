@@ -798,11 +798,14 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=%s AND deadline>%s
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
     if action == "events":
+        db.lock_scope("events", shared=True)
         from . import org_agent_history
         if busy or applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")
         return org_agent_history.events(db, now, applicant, data, scope=scope)
     if action == "history":
+        db.lock_scope("board")
+        db.lock_scope("events", shared=True)
         from . import org_arrival_context
         if not ctl["enabled"] or busy or applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")
@@ -889,6 +892,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     if action == "post" and set(data)-{"supersedes"} == {"to", "subject", "body", "needs_reply", "operation"}:
         key = "post:" + identifier(data["operation"])
         recipient = identifier(data["to"])
+        db.lock_scope("pair", *sorted((actor,recipient)))
         subject = _text(data["subject"], 125, optional=True) or "Team message"
         if recipient not in _contacts(db, who, ids=[recipient]) or type(data["needs_reply"]) is not bool:
             raise ValueError("Choose a current contact and whether to request a reply.")

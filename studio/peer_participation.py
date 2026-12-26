@@ -101,9 +101,22 @@ def summary_commitment(item):
 def card(row, actor, *, decide, pending_help=(), pending_review=()):
     """No grant, version pin, private authority, or executable material on a card."""
     task = row["task"]
-    items = sorted(task["commitments"],key=lambda i:(
-        i["member"]==actor, i.get("help_id") in pending_help,
-        i["member"] in pending_review, i["state"]=="submitted", bool(i.get("interest")), i["at"]),reverse=True)[:4]
+    def priority(i):
+        pending = i.get("help_id") in pending_help or i["member"] in pending_review
+        return (i["member"]==actor, pending, -i["at"] if pending else 0,
+                i["state"]=="submitted", bool(i.get("interest")), i["at"])
+    ranked = sorted(task["commitments"],key=priority,reverse=True)
+    items = ranked[:4]
+    # A bounded evidence page must not hide every recipient of a current
+    # decision behind other pending notices. Prefer an unconsidered review;
+    # when only help remains, keep one actual review action if available.
+    # All other slots remain available to pending evidence, and the existing
+    # settlement ledger considers only what this page actually displays.
+    if pending_help or pending_review:
+        actionable = pending_review or task["offers"].get("changes",())
+        if actionable and not any(i["member"] in actionable for i in items):
+            if candidate:=next((i for i in ranked if i["member"] in actionable),None):
+                items[-1] = candidate
     items = [summary_commitment(item) for item in items]
     result = dict(state=task["state"],commitments=items)
     for field in ("last","curation"):

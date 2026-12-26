@@ -149,6 +149,85 @@ class Progress(TestCase):
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.model.call_count,2)
 
+    def _mixed_help_and_review(self, *, private, reviewers=1, retire=False):
+        from tests.test_peer_tasks import chart, place
+        self.close_public()
+        applicants=[self.p.submit(name) for name in ("Eli","Fran","Gale","Hana")[:reviewers]]
+        def expanded(packet):
+            ids={r["name"]:r["application"] for r in packet["applications"]}
+            plan=chart(packet)
+            plan["placements"].extend(place(ids[name],ids["Ada"],"engineering",role="QA")
+                for name in ("Eli","Fran","Gale","Hana")[:reviewers])
+            return plan
+        self.p.call(self.p.decision("expand",expanded))
+        peers=[Client(a,self.p.exchange) for a in applicants]
+        helpers=[self.ada,self.bob,self.cam,self.dan]
+        self.key=self.post(self.aster,fixture.need(audience="team") if private else fixture.need())
+        for peer in helpers+peers:
+            self.act(peer,"volunteer")
+        self.manager()
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        for peer in helpers:
+            self.p.now+=1
+            self.update(peer,report(requested=True))
+        if private:
+            self.assertEqual(self.wake(),"waiting")
+        for peer in peers:
+            self.p.now+=1
+            self.act(peer,"submit")
+        if retire:
+            self.act(self.aster,"approve",peers[-1])
+            peers.pop()
+        wanted={peer.sync()["actor"] for peer in peers}
+        helping={peer.sync()["actor"] for peer in helpers}
+        self.assertEqual(set(self.view(self.aster)["offers"]["changes"]),wanted)
+        calls=self.model.call_count
+        observed_help=set()
+        observed_review=set()
+        oldest_help=helpers[0].sync()["actor"]
+        oldest_review=peers[0].sync()["actor"]
+        for i in range(5):
+            outcome=self.wake()
+            if outcome=="waiting":
+                break
+            self.assertEqual(outcome,"ready")
+            packet=json.loads(self.model.call_args.args[1])
+            task=next(r["task"] for r in packet["records"] if r["id"]==self.key)
+            self.assertLessEqual(len(task["commitments"]),4)
+            if private:
+                self.assertTrue(packet["team_only"])
+            visible={c["member"] for c in task["commitments"]}
+            offered=set(task["offers"].get("changes",()))
+            self.assertTrue(offered)
+            self.assertLessEqual(offered,visible)
+            self.assertLessEqual(offered,wanted)
+            if i==0:
+                self.assertIn(oldest_help,visible)
+                self.assertIn(oldest_review,offered)
+            observed_review.update(offered)
+            observed_help.update(c["member"] for c in task["commitments"] if c.get("help_id"))
+        self.assertEqual(observed_review,wanted)
+        self.assertEqual(observed_help,helping)
+        self.assertGreater(self.model.call_count,calls)
+        self.assertLessEqual(self.model.call_count-calls,4)
+        count=self.model.call_count
+        self.assertEqual([self.wake() for _ in range(3)],["waiting"]*3)
+        self.assertEqual(self.model.call_count,count)
+        self.assertEqual(set(self.view(self.aster)["offers"]["changes"]),wanted)
+
+    def test_mixed_help_and_one_review_private(self):
+        self._mixed_help_and_review(private=True)
+
+    def test_mixed_help_and_one_review_public(self):
+        self._mixed_help_and_review(private=False)
+
+    def test_mixed_help_and_four_reviews_private(self):
+        self._mixed_help_and_review(private=True,reviewers=4)
+
+    def test_mixed_help_and_retired_review_public(self):
+        self._mixed_help_and_review(private=False,reviewers=4,retire=True)
+
     def test_full_roster_status_remains_within_signed_board_envelope(self):
         from studio import org_peer_access, org_peer_tasks, org_roster
         self.key=self.post(self.bob,fixture.need()|dict(title="🎨"*100,body="🎨"*800,expected="🎨"*300))

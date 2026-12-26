@@ -92,7 +92,7 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
  .shelf-tabs .shelf-tab[aria-selected=true]{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
  /* The draft fields suppress their own outline; system colors remove the
     ordinary composer border change. Mark only the focused text field. */
- #send:has(#draft:focus-visible),
+ #send:has(#draft:focus-visible),.discussion-compose:has(#discussion-draft:focus-visible),
  #participant-home .ph-box:has(textarea:focus-visible){outline:2px solid Highlight;outline-offset:-2px}
 }
 #directory #filters{margin:8px 0 10px}
@@ -404,7 +404,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .chat-state.stale{color:#eccb85}
 #group-status p{margin:8px 0;font-size:14px}
 #group-status .buttons{gap:6px;flex-wrap:wrap}
-#group-status button{padding:6px 11px;font-size:13px}
+#group-status button{padding:6px 11px;font-size:13px;min-height:44px}
+#group-status button[aria-disabled=true]{opacity:.52;cursor:default}
+#group-status small[role=status]:empty{display:none}
 #quiet-list{max-height:35dvh;overflow:auto;margin-bottom:10px}
 #quiet-list small{display:block}
 .initiative .trace p{margin:4px 0 10px;white-space:pre-wrap}
@@ -527,9 +529,17 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .mine .message-head{justify-content:flex-end}
 .message-head strong{color:#b3d4c5;font-weight:550}
 .message-head time{font-size:11px}
-:is(.reply-action,.correction-action){background:none;border:0;font-size:17px;line-height:1;padding:4px 6px;color:var(--muted)}
-@media(hover:hover){:is(.reply-action,.correction-action){opacity:0}article:hover :is(.reply-action,.correction-action),:is(.reply-action,.correction-action):focus-visible{opacity:1}}
-.correction-action{font-size:12px}
+.message-more{display:grid;place-items:center;width:32px;height:32px;flex:none;padding:0;border:none;color:var(--muted);background:transparent;-webkit-tap-highlight-color:transparent}
+.message-more:is(:hover,:focus-visible,[aria-expanded=true]){background:#223a31;color:var(--fg)}
+.message-more svg,.message-actions svg{flex:none;height:18px;width:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.message-more svg{width:20px;height:20px;stroke-width:3.2}
+.message-actions{position:fixed;inset:auto;width:min(222px,100vw - 16px);max-height:calc(100dvh - 16px);margin:0;overflow:auto;
+ background:#172822;color:var(--fg);border:1px solid #395249;border-radius:13px;box-shadow:0 8px 26px #0005;
+ padding:5px;overscroll-behavior:contain;scrollbar-width:thin}
+.message-actions button{display:flex;align-items:center;gap:12px;text-align:left;min-height:44px;width:100%;padding:8px 10px;
+ color:inherit;border:0;background:transparent;overflow-wrap:anywhere;font-weight:500}
+.message-actions svg{color:var(--muted)}
+.message-actions button:is(:hover,:focus-visible){color:var(--fg);background:#263f35;outline-offset:-2px}
 .correction-reference{background:none;border:0;color:var(--mint);padding:4px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 .bubble{font-size:16px;line-height:1.52;overflow-wrap:anywhere}
 .mine .bubble{background:#244539;border-radius:20px 20px 5px 20px;padding:10px 15px}
@@ -547,8 +557,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #direct-mode label{display:flex;align-items:center;gap:7px;color:var(--muted);margin:0}
 #direct-mode input{margin:0;width:16px;height:16px}
 #direct-ask{padding:5px 8px}
-#send{position:relative;background:#1d312a;border:1px solid #355448;border-radius:25px;padding:5px;flex:none}
-#send:focus-within{border-color:#72a98e;box-shadow:0 0 0 2px #84d7aa12}
+#send,.discussion-compose{position:relative;border:1px solid #374942;border-radius:17px;padding:7px 8px;flex:none;background:#1b2723}
+#send:focus-within,.discussion-compose:focus-within{border-color:#6cc6a3;box-shadow:0 0 0 2px #84d7aa12}
 .composer-bar{display:flex;align-items:flex-end;gap:3px}
 #follow-up{display:block;max-width:100%;text-align:left;color:#a5b9b0;background:transparent;
  padding:7px 13px;font-size:14px;line-height:19px;border:0;border-radius:18px;overflow-wrap:anywhere}
@@ -556,12 +566,13 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 @media(hover:hover) and (min-width:600px){
  #follow-up::after{content:"Tab";font-size:11px;margin-left:8px;border:1px solid #50675e;border-radius:4px;padding:1px 4px}
 }
-#draft{background:none;resize:none;padding:8px 3px;min-height:38px;border:0;border-radius:0;line-height:max(22px,1.15em);
+:is(#draft,#discussion-draft){background:none;resize:none;padding:9px 3px;min-height:calc(1lh + 18px);border:0;border-radius:0;line-height:max(22px,1.15em);
  flex:1;field-sizing:content;outline:0;max-height:min(138px,21dvh);overflow-y:auto;scrollbar-width:thin}
-#draft::placeholder{color:#a5b9b0}
+:is(#draft,#discussion-draft)::placeholder{color:#95a99f;opacity:1}
 #detail #attach{font-size:26px}
-#post{width:38px;height:38px;flex:none;border:0;border-radius:50%;padding:0;display:flex;align-items:center;justify-content:center;font-size:0}
-#post::before{content:"";height:20px;width:20px;background:currentColor;clip-path:polygon(50% 1%,95% 46%,85% 56%,57% 28%,57% 97%,43% 97%,43% 28%,15% 56%,5% 46%)}
+#detail .send-arrow{width:40px;height:40px;flex:none;border:0;border-radius:13px;padding:0;display:flex;align-items:center;justify-content:center}
+#post{font-size:0}
+.send-arrow::before{content:"";height:17px;width:17px;background:currentColor;clip-path:polygon(50% 1%,95% 46%,85% 56%,57% 28%,57% 97%,43% 97%,43% 28%,15% 56%,5% 46%)}
 #receipt{font-size:12px;margin:0 10px}
 #reply-hold{font-size:13px;line-height:1.35;overflow-wrap:anywhere}
 #receipt:empty,#reply-hold:empty{display:none}
@@ -577,7 +588,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .membership{color:var(--muted);font-size:12px;text-align:center;margin:10px auto;max-width:90%;line-height:1.45}
 .quote{display:flex;align-items:center;justify-content:space-between;gap:10px;border:none;
  background:#0c171754;text-align:left;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
-#quote{border-radius:20px 20px 10px 10px;margin:0}
+#quote{border-radius:10px;margin:0 0 4px}
+#quote .icon{flex:none}
 .quoted{display:grid;gap:1px;flex:1;font-size:13px;border-left:2px solid #82d3a6;padding-left:9px;color:#c8dbd2}
 .quoted strong{color:var(--mint);font-weight:550}
 .quoted span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -671,6 +683,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .audio-file{display:grid;place-content:center;min-height:44px;font-size:13px;padding:6px 14px}
 .preview.audio-file span{position:static}
 .frames audio{width:290px;min-width:0;max-width:100%}
+/* WebKit's native audio element supplies its own minimum height. */
+.chat-file audio,.shelf-list audio{height:44px}
 
 /* One work toolbox, with optional evidence and receipt disclosures. */
 #activity .learn.panel,#work-tools{padding:16px clamp(16px,2vw,28px)}
@@ -847,14 +861,13 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-main{flex-direction:column;flex-basis:0}
 #chat-side{display:flex;flex-direction:column;order:2;min-height:0;flex:0 0 clamp(326px,34vw,402px);
  border-left:1px solid var(--hair);background:#142720}
-#chat-side .side-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 11px 7px 18px;
+#chat-side .side-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 6px 2px 16px;
  border-bottom:1px solid var(--hair)}
 .side-head h3{font-size:16px}
-#detail #side-close{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex-shrink:1;min-width:min-content;
- width:auto;min-height:32px;height:auto;max-width:65%;font-size:13px;line-height:1.4;border-radius:8px;padding:2px 5px}
+#detail #side-close{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:10px;padding:0}
 /* The short heading has only 2px of padding above the scrolling reader. */
 #detail #side-close:focus-visible{outline-offset:-2px}
-#side-title,#detail #side-close span{overflow-wrap:normal;min-width:auto}
+#side-title{overflow-wrap:anywhere}
 #chat-side :is(#person-more,#side-work,#side-shared){max-height:none;overflow:auto;min-height:0;
  flex:1 1 auto;padding:14px 18px 22px;scrollbar-width:thin;overscroll-behavior:contain;overflow-wrap:anywhere}
 #chat-side #person-more{border-bottom:0}
@@ -879,7 +892,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail.maximized #messages article:has(.chat-file){max-width:94%}
 #detail.maximized #messages .chat-file :is(video,img){max-width:100%;max-height:62dvh;object-fit:contain}
 #detail.maximized #messages .chat-file{width:min(780px,68vw);max-width:100%}
-#detail .side-trigger svg,.link-to-task svg{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+#detail .side-trigger svg{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 #detail .side-trigger[aria-expanded=true],#detail #expand-chat[aria-pressed=true]{color:var(--mint);background:#244236}
 #detail #open-work{display:flex;gap:5px;align-items:center;justify-content:center;width:auto;
  padding:0 11px 0 9px;border-radius:10px;font-size:14px}
@@ -887,12 +900,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #expand-chat[aria-pressed=true] path:first-child,#expand-chat[aria-pressed=false] path:last-child{display:none}
 #detail #profile-toggle{min-height:24px}
 #detail .identity{margin-left:5px}
-:is(#messages,.discussion-list) .link-to-task{display:inline-flex;align-items:center;justify-content:center;border:0;padding:4px;
- flex:none;width:25px;height:25px;background:transparent;color:var(--muted)}
-:is(#messages,.discussion-list) .link-to-task:hover{background:#204035;color:var(--mint)}
-@media(hover:hover){
- :is(#messages,.discussion-list) article:not(:hover,:focus-within) .link-to-task{opacity:0}
-}
 :is(#messages,.discussion-list) .linked-task{display:block;max-width:100%;padding:4px 8px;border:1px solid #355548;border-radius:7px;
  color:var(--mint);background:#17362b;margin-top:5px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :is(#messages,.discussion-list) .linked-task::before{content:"↗ ";margin-right:3px}
@@ -941,7 +948,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-report{margin:8px 0 16px;padding:12px 16px;background:var(--surface);border-radius:10px}
 .task-reporter{font-size:13px;font-weight:550;color:var(--mint)}
 .task-reporter time{color:var(--muted);font-weight:400}
-.task-next{margin:8px 0 0;white-space:pre-wrap}
+.task-next{margin:0 0 8px;white-space:pre-wrap}
 .task-next dd{unicode-bidi:plaintext}
 .task-report-text{display:block;white-space:pre-wrap;unicode-bidi:plaintext;text-align:start}
 .task-facts dt:has(+dd .task-contact){align-self:center}
@@ -969,10 +976,19 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  overflow:hidden;background:var(--bg);--inset:clamp(16px,4vw,32px)}
 #team-task>.row{padding:4px var(--inset);border-bottom:1px solid var(--hair);background:var(--surface)}
 #team-task-close{padding:8px 0;color:var(--mint)}
+#team-task-list{margin-inline-start:auto;padding:8px 0;color:var(--mint)}
 #team-task-work{overflow:auto;overscroll-behavior:contain;flex:1;padding:12px var(--inset) 24px}
 #team-task .task-page{font-size:15px}
 #team-task .task-title{font:400 clamp(26px,3vw,34px)/1.15 var(--serif);letter-spacing:-.035em;margin:8px 0 12px;width:fit-content}
-#team-task .task-page>.task-byline:has(+.task-title) time{margin-right:auto}
+#team-task .task-context{margin:-8px -10px 0 0;gap:6px}
+#team-task .task-context .task-byline{flex:1 1 10em;gap:4px 8px;justify-content:flex-start}
+#team-task .task-context .task-state{margin-inline-start:auto}
+#team-task .task-context .task-refresh{display:grid;place-items:center;margin:0;width:44px;height:44px}
+#team-task :is(.task-refresh,.task-contact) svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#team-task .task-contact{display:inline-flex;align-items:center;gap:8px;text-decoration:none;text-align:start}
+#team-task .task-context+.task-title{margin-top:4px}
+#team-task .task-report time{white-space:nowrap}
+#team-task .task-contact:hover bdi{text-decoration:underline}
 #team-task .task-facts{font-size:14px}
 #team-task .task-responsible{margin:0}
 #team-task :is(.task-responsible,.task-roles) dd{display:flex;align-items:center;gap:0 12px;flex-wrap:wrap}
@@ -1037,44 +1053,46 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 
 /* A reply stays with its source while the channel keeps its own position. */
-.thread-summary,.thread-open{display:flex;align-items:center;gap:7px;flex-wrap:wrap;
+.thread-summary{display:flex;align-items:center;gap:7px;flex-wrap:wrap;
  padding:4px 7px 4px 0;margin-top:4px;border:0;background:transparent;color:var(--mint);font-size:13px}
 .thread-summary{min-height:32px}
 .thread-summary strong{font-weight:600}
-.thread-summary time,.thread-open{color:var(--muted);font-size:12px}
-.thread-open{min-height:28px}
-.thread-open::before{content:"↳";font-size:15px;color:var(--mint)}
+.thread-summary time{color:var(--muted);font-size:12px}
 .thread-faces{display:flex;padding-left:4px}
 .thread-face{width:24px;height:24px;display:grid;place-items:center;background:#27473e;color:#bee6d3;
  border:2px solid #12221d;margin-left:-5px;border-radius:50%;font:600 10px/1 system-ui}
 .thread-face:nth-child(2){background:#444335;color:#f6d2a5}
 .thread-face:nth-child(3){background:#2c394a;color:#d3e1f9}
-.mine :is(.thread-summary,.thread-open){margin-left:auto}
+.mine .thread-summary{margin-left:auto}
 .thread-origin{border-left:2px solid #54796a;padding:4px 12px}
 .thread-excerpt{font-size:15px;line-height:1.45}
 #side-discussion{display:grid;grid-template-rows:minmax(0,1fr) auto auto;min-height:0;flex:1}
 .discussion-list{overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin;
  padding:4px 16px 10px;overflow-wrap:anywhere}
-.discussion-list article{margin:10px 0 17px;width:fit-content;max-width:100%}
+.discussion-list article{margin:8px 0 16px;width:fit-content;max-width:100%}
+.discussion-list .message-head{flex-wrap:nowrap}
+.discussion-list .message-head strong{color:var(--fg);font-size:14px;font-weight:600}
+.discussion-list .message-head time{font-size:12px}
 .discussion-list article.mine{margin-left:auto;max-width:94%}
 .discussion-list .bubble{font-size:15px;line-height:1.48}
 .discussion-list .target-message .bubble{outline:2px solid var(--mint);outline-offset:2px}
 .discussion-list .chat-file :is(img,video){max-height:40dvh;max-width:100%;object-fit:contain}
-.discussion-divider{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
- color:var(--muted);font-size:13px;border-block:1px solid var(--hair);padding:8px 0}
+.discussion-divider{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+.discussion-divider::after{content:"";flex:1;border-top:1px solid var(--hair)}
 .discussion-earlier{padding:4px 8px;font-size:13px}
-.discussion-compose{position:relative;display:flex;gap:8px;align-items:flex-end;padding:12px 12px 0;border-top:1px solid var(--hair)}
-#discussion-draft{flex:1;min-height:44px;max-height:min(22dvh,170px);padding:10px 12px;line-height:1.4;resize:none}
-#discussion-send{min-height:44px;padding:8px 13px}
-.discussion-status{padding:5px 14px max(11px,env(safe-area-inset-bottom));line-height:1.35;font-size:13px}
-.discussion-status button{min-height:44px;padding:6px 10px;scroll-margin-block:5px;outline-offset:-2px}
+.discussion-compose{margin:4px 12px 0}
+#discussion-send:not(.send-arrow){flex:none;padding:6px 10px;min-height:44px;max-width:48%;overflow-wrap:anywhere}
+.discussion-status{padding:0 14px max(12px,env(safe-area-inset-bottom));line-height:1.35;font-size:13px;outline-offset:-2px}
+.discussion-status:not(:empty,:has(>.sr)){padding-top:8px}
+/* Keep Check and Reply on the right, Restore on the left. A second
+   tap at the same point must never activate the newly available action. */
+.discussion-status:has(button){display:grid;grid-template-columns:.9fr 1.1fr;gap:8px;align-items:center}
+.discussion-status .discussion-restore{order:-1}
+.discussion-status button{min-height:44px;padding:6px 4px;scroll-margin-block:5px;outline-offset:-2px;color:var(--mint);border-color:var(--hair)}
 .discussion-status button[aria-disabled=true]{opacity:.52;cursor:default}
 @media(max-width:840px){
  #detail[data-side=discussion] #chat-main{display:none}
- .thread-summary,.thread-open{min-height:36px}
-}
-@media(pointer:fine) and (hover:hover){
- #messages article:not(:hover,:focus-within)>.thread-open{opacity:0}
+ .thread-summary{min-height:36px}
 }
 
 /* Navigation shares a single conversation and side panel. On phones the
@@ -1094,10 +1112,10 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #rail-start .task-empty{padding:32px 0}
 #detail.board-only>.chat-head,#detail.board-only>#chat-body{display:none}
 #detail .rail-head{min-height:64px;flex:none;margin-bottom:9px}
-#rail-home{display:flex;align-items:center;gap:10px;min-height:40px;padding:0 8px;letter-spacing:-.5px;
- font-size:20px;line-height:1.5;font-weight:620;color:inherit;background:transparent;border:0}
+#rail-home{display:flex;align-items:center;gap:6px;min-height:40px;padding:0 8px;letter-spacing:-.5px;
+ font-size:18px;line-height:1.5;font-weight:620;color:inherit;background:transparent;border:0}
 #chat-rail svg,#rail-toggle svg,.chat-exit svg{flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-#rail-home svg,#rail-toggle[aria-expanded=true] svg{color:#82ebbe}
+#rail-toggle[aria-expanded=true] svg{color:#82ebbe}
 #rail-toggle svg{color:var(--muted)}
 #rail-toggle .chats-back,#close span{display:none}
 #detail #rail-close{display:inline-flex;align-items:center;gap:7px;width:auto;padding:0 8px;
@@ -1248,8 +1266,10 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
   font-size:13px;font-weight:500;white-space:nowrap}
  #close span{display:block}
 }
-#detail .chat-head #manage-group{flex:none;background:transparent;color:var(--muted);border-color:var(--hair);font-size:13px}
-#detail #manage-group svg{display:none}
+#detail .chat-head #manage-group{display:grid;place-items:center;width:40px;height:40px;padding:0;flex:none;background:transparent;color:var(--muted);border:0}
+#detail .chat-head #manage-group:hover{background:#233f34}
+#detail #manage-group svg{width:20px;height:20px;fill:none;stroke:currentColor}
+#detail #manage-group span{display:none}
 #detail .chat-head #profile-toggle{font-size:17px}
 #detail .chat-head #sector{font-size:12px}
 /* Exact duplicate-name identity has its own compact line, rather than
@@ -1260,8 +1280,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #chat-member-key{flex:0 0 100%;min-width:0;color:var(--muted);overflow-wrap:anywhere;line-height:1.2;font-size:12px}
 #detail .chat-head #top-knowledge{
  display:flex;align-items:center;justify-content:center;gap:7px;min-width:max-content;width:auto;height:40px;padding:0 10px;
- color:var(--mint);font-size:14px}
-#detail #top-knowledge[aria-expanded=true]{background:#183d31}
+ color:var(--muted);font-size:14px}
+#detail .chat-head #top-knowledge[aria-expanded=true]{color:var(--mint);background:#183d31}
 #detail.channel-chat .chat-head #chat-avatar{display:none}
 #detail.channel-chat #person::before{content:"# "}
 #detail.channel-chat .chat-head .identity{margin-left:0}
@@ -1274,9 +1294,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail #open-work span{display:none}
  #detail .chat-head #open-work{width:36px;padding:0}
  #detail .chat-head #chat-avatar{display:none}
- #detail .chat-head #manage-group:has(svg){width:36px;height:38px;background:none;border:0;display:grid;place-items:center;padding:0}
- #detail #manage-group svg{display:block;width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7}
- #detail #manage-group:has(svg) span{display:none}
+ #detail .chat-head #manage-group:has(svg){width:36px;height:38px}
 }
 @container heading (max-width:459px) or (width < 24em){
  #detail .chat-head #top-knowledge span{display:none}
@@ -1368,35 +1386,27 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;
  margin:0 auto 8px;width:100%;max-width:740px;padding:9px 0 9px 44px;scroll-margin:12px}
 .message-post .post-face{position:absolute;left:0;top:9px}
-.message-post>:not(.post-face,.message-head,.thread-open){grid-column:1/-1}
-.message-post .message-head{justify-content:flex-start;column-gap:8px;min-height:22px}
+.message-post>:not(.post-face){grid-column:1/-1}
+.message-post .message-head{flex-wrap:nowrap;column-gap:8px;min-height:22px}
+.message-post .message-byline{margin-right:auto}
 .message-post .message-head strong{color:var(--fg);font-weight:600;font-size:14px}
 .message-post .message-head time{font-size:12px}
 .message-post .message-head time:not(.routed){white-space:nowrap;flex:none}
 .message-post .message-head small{white-space:nowrap}
-.message-post .message-head button{flex:none;order:0;margin-block:-2px}
-.message-post .thread-open{grid-column:2;grid-row:1;margin:0;align-self:center;min-height:24px;padding-block:0}
-.message-post .thread-open::before{color:var(--muted)}
-.message-post .thread-open:is(:hover,:focus-visible)::before{color:var(--mint)}
+.message-post .message-more{margin-block:-4px}
 #detail #messages .message-post :is(.thread-summary,.linked-task){margin-left:0;justify-self:start}
 .message-post .bubble,.message-post .thread-excerpt{
  margin-top:3px;background:none;padding:0;border-radius:0;color:#dce8e2;font-size:15px;line-height:1.5}
-#detail #send{max-width:780px;width:100%;margin-inline:auto;border-radius:17px;padding:7px 8px;background:#1b2723;border-color:#374942}
-#detail #send:focus-within{border-color:#6cc6a3}
-#detail #post{border-radius:13px;width:40px;height:40px}
-#detail #post::before{width:17px;height:17px}
+#detail #send{max-width:780px;width:100%;margin-inline:auto}
 @media(forced-colors:active){
  /* Preserve the clipped arrow's fill using the user's button text color. */
- #post::before{forced-color-adjust:none;color:ButtonText}
- #post:disabled::before{color:GrayText}
+ .send-arrow::before{forced-color-adjust:none;color:ButtonText}
+ .send-arrow:disabled::before{color:GrayText}
 }
-#detail #send:has(#attachments[hidden]) #draft:placeholder-shown~#post{background-color:#467965}
+#detail #send:has(#attachments[hidden]) #draft:placeholder-shown~#post,
+#detail #discussion-draft:placeholder-shown~.send-arrow{background-color:#467965}
 #detail #attach{color:var(--muted)}
-#detail #draft{border-radius:0;background:none;padding-block:9px;min-height:calc(1lh + 18px)}
-#detail #draft::placeholder{color:#95a99f}
 @container conversation (max-width:470px){
- .message-post .thread-open{font-size:0;padding-inline:5px;gap:0}
- .message-post .thread-open::before{font-size:19px}
  .message-post .message-head{column-gap:4px}
  .message-post .message-head time{font-size:11px}
 }
@@ -1406,20 +1416,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  .message-post .message-head{padding-left:44px;min-height:32px}
 }
 @media(any-pointer:coarse),(hover:none){
- .message-post .message-head{justify-content:flex-end}
- .message-post .message-byline{margin-right:auto}
- .message-post .message-head button{margin-block:0}
- .message-post .thread-open{align-self:end}
- @container conversation (max-width:410px){
-  .message-post:has(>.thread-open) .message-head:has(.correction-action) .message-byline{flex-basis:100%}
- }
- :is(#messages,.discussion-list) :is(.message-head button,.thread-open,.thread-summary,.discussion-earlier,.linked-task,.quote,.link-card){
+ .message-post .message-more{margin-block:0}
+ :is(#messages,.discussion-list) :is(.message-more,.correction-reference,.thread-summary,.discussion-earlier,.linked-task,.quote,.link-card){
   min-width:44px;min-height:44px}
- #messages .message-post :is(.reply-action,.correction-action,.link-to-task,.thread-open){
-  display:inline-flex;align-items:center;justify-content:center;width:auto;padding:0;color:var(--muted);line-height:1}
- #messages .message-post .correction-action{white-space:nowrap}
- #messages .message-post .thread-open{gap:0;font-size:0}
- #messages .message-post .thread-open::before{font-size:17px;color:inherit}
  /* Reserve the short log for the larger tap targets and the first text line. */
  @container chat (max-height:280px){
   .discussion-list article:first-child{margin-top:0}
@@ -1427,14 +1426,14 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 @container chat (max-height:540px){
  #detail .chat-head{min-height:0}
- #detail #post{width:38px;height:38px}
- #detail #send{padding:5px}
+ #detail .send-arrow{width:38px;height:38px}
+ #detail :is(#send,.discussion-compose){padding:5px}
 }
 /* Take the extra touch area from the outside padding. Keep a gap beside Emoji. */
 @media(any-pointer:coarse){
- #detail #post{width:44px;height:44px;margin:-2px -4px -2px 0;border:2px solid transparent;border-radius:15px;background-clip:padding-box}
+ #detail .send-arrow{width:44px;height:44px;margin:-2px -4px -2px 0;border:2px solid transparent;border-radius:15px;background-clip:padding-box}
  @container chat (max-height:540px){
-  #detail #post{margin:-3px -5px -3px -1px;border-width:3px;border-radius:16px}
+  #detail .send-arrow{margin:-3px -5px -3px -1px;border-width:3px;border-radius:16px}
  }
 }
 
@@ -1460,10 +1459,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail #chat-side .side-head{padding-block:2px}
  #detail #person-more{padding-block:4px;font-size:13px}
  #detail #chat-side #profile-work{padding:4px 6px;margin:5px 0}
- #detail #draft{align-self:center;padding-block:0;min-height:1lh;max-height:44px}
+ #detail :is(#draft,#discussion-draft){align-self:center;padding-block:0;min-height:1lh;max-height:44px}
  #detail #quote{padding-block:2px}
- #detail #quote .quoted{display:flex;gap:5px}
- #detail #quote strong{flex:none;max-width:35%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+ #detail #quote .quoted:not(:has(small)){display:flex;gap:5px}
+ #detail #quote .quoted:not(:has(small)) strong{flex:none;max-width:35%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+ #detail #quote .quoted:has(small) span{display:none}
  #detail #quote .icon{width:28px;height:28px}
  #detail #follow-up{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
  #detail #attachments{max-height:clamp(52px,16cqh,78px);overflow:auto;margin-block:0;padding-block:7px;gap:5px;align-items:flex-start}
@@ -1478,22 +1478,21 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  /* Keep each thread log readable and let the whole short pane reach its
     warning. The outer scrollport keeps mention suggestions above the form. */
  #detail[data-side=discussion] #chat-side{overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
- #detail[data-side=discussion] #side-discussion{grid-template-rows:minmax(min(100%,2em),1fr) auto auto}
+ #detail[data-side=discussion] #side-discussion{grid-template-rows:minmax(min(100%,max(44px,2em)),1fr) auto auto}
  #detail[data-team-task][data-side=discussion] #side-discussion{grid-template-rows:minmax(min(100%,max(95px,4em)),1fr) auto auto}
  #detail[data-side=discussion] .discussion-list{overscroll-behavior-y:auto}
  #detail[data-side=discussion] #chat-side .side-size{left:0}
- #detail .discussion-compose{padding-top:6px}
- #detail .discussion-compose :is(#discussion-draft,#discussion-send){scroll-margin-block:5px}
- #detail .discussion-status:empty{padding-block:0 max(6px,env(safe-area-inset-bottom))}
+ #detail .discussion-compose{scroll-margin-block:5px max(6px,env(safe-area-inset-bottom))}
+ @media(any-pointer:coarse){#detail #discussion-draft{min-height:max(44px,1lh)}}
+ #detail .discussion-status:is(:empty,:has(>.sr)){padding-block:0 max(6px,env(safe-area-inset-bottom))}
 }
 @container chat (max-height:280px){
  #detail[open] .chat-head:has(#rail-toggle),#detail #chat-side .side-head{padding-block:0}
  #detail #draft{max-height:1lh}
+ #detail .discussion-compose:has(+.discussion-status:not(:empty)){scroll-margin-block-end:2lh}
 }
 @container chat ((max-height:640px) and (max-width:500px)) or (max-height:540px){
  #detail[data-side=profile] #side-title{line-height:1.4}
- #detail[data-side=profile] #side-close{max-width:none}
- #detail[data-side=profile] #side-close svg{display:none}
 }
 @container chat (320px < height <= 540px) and (max-width:500px){
  #detail:not(.view-only)[data-side=profile] #chat-side{flex:0 1 clamp(110px,28cqh,145px)}
@@ -1527,7 +1526,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail:not(.view-only)[data-side=profile] #chat-side{
   order:2;flex:0 0 clamp(188px,34cqw,342px);max-height:none;border-left:1px solid var(--hair);border-bottom:0}
  #detail[data-side=profile] #chat-side .side-head{flex-wrap:wrap;padding-inline:4px;gap:0 2px}
- #detail[data-side=profile] #side-close{padding-inline:2px}
 }
 
 /* Fine adjustments stay local to the open page. Full screen keeps its own size. */

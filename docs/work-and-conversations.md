@@ -58,7 +58,7 @@ Choose a message under **Linked discussions** on Team or **Discussions** in Chat
 
 If the thread can’t load, **Reload thread** tries the same page again. When access is unchanged, Studio returns to the linked reply or the place you were reading. Reloading never sends your draft.
 
-If a channel needs to be restored, you can still draft a thread reply. **Restore to reply** reopens the channel and keeps your draft. Check who will receive it, then choose **Reply** to send it.
+You can draft a reply in an archived channel. When you arrive from an older task link, **Back to latest** in the thread shows newer replies. Choose **Check latest channel messages** beside your draft to check the channel without leaving the thread. If the channel is still archived, **Restore to reply** reopens it and keeps your draft. Check who will receive it, then choose **Reply** to send it.
 
 The link icon on a chat message lets you connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
 

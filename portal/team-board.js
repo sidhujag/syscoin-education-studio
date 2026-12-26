@@ -89,7 +89,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(reading?.width===innerWidth&&reading.height===innerHeight)remember();
   },{passive:true});
   function reflow(){
-    const before=reading;
+    // A wheel can move the page before the old layout reports scrolling.
+    const before=motion.focused()||carried?null:reading;
     if(vertical!==stacked.matches){vertical=stacked.matches;draw();}
     const current=document.activeElement;
     if(before?.full&&root.contains(current)&&marker(current)===before.id&&!elementPlacement(current)?.full)
@@ -376,7 +377,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   }
   async function refresh(change=null,retry=false){
     if(!visible()||document.hidden)return;
-    if(change||retry){motion.reset();carried=null;}
+    // The browser can scroll a focused pager into view before it delivers
+    // the scroll event. Capture the visible position at activation.
+    if(change||retry){motion.reset();carried=null;remember();}
     const bounds=localDay(now());
     if(day&&day!==bounds){
       // Yesterday's completions and every continuation cursor expire

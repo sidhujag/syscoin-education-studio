@@ -67,6 +67,7 @@ function restorePlain(key){
 }
 
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
+const channelRestores=new Map();
 let returnMember=null,returnChannel=null;
 let memberDetails=null;
 const owner=()=>session?.role==="owner";
@@ -240,8 +241,7 @@ const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabel
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
   posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
   version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
-  restoreChannel:group=>!messageCursor&&group.status?.archived&&group.status.checkpoint?
-    report=>changeGroupStatus(group,"restore_group",report):null,
+  restoreChannel,
   renderPost:chat.renderPost,seen:()=>inbox.seen(),validate:chat.validTags,
   // Center inside the thread log only. On a short screen the surrounding
   // panel scrolls independently to reach the composer and its warnings.
@@ -646,6 +646,7 @@ function portalStream(){
 }
 const stream=portalStream();
 function clean(){
+  channelRestores.clear();
   closeTeamTask(false);
   plainDrafts.clear();window.removeEventListener("beforeunload",draftWarning);
   workReturning=false;reviewContext=null;returnHistory=focusHistory=null;closeHistory(false);
@@ -1573,6 +1574,7 @@ function chatUnavailable(){
   };
   line.append("Couldn’t load messages.",retry);
   loading.replaceChildren(line);
+  refreshRestore();
   if(inboxTarget&&!inboxTarget.keepFocus&&document.activeElement===log)retry.focus({preventScroll:true});
   if(pager){
     pager.reader?.handoff(retry);pager.reader?.close();
@@ -1609,6 +1611,7 @@ function openConversation(fresh=false){
 }
 function requestHistory(fresh=false){
   openingHistory?.abort();
+  refreshRestore();
   // A DM draft also needs a fresh roster on Back to latest and Retry.
   if(!thread&&plainDrafts.has(conversation())&&!draftTouched)return refresh();
   if(!fresh&&hasRail()){
@@ -1641,18 +1644,61 @@ function showConversation(row,fresh=false,cursor=null){
 }
 const groupReceipts={restore:"Back in Channels.",archive:"Archived. Restore it anytime.",
   done:"Concluded.",vote:"Your agreement was recorded."};
-function changeGroupStatus(group,action,report){
+// Profile and thread share a single restore attempt. Only a latest-channel
+// read started after the POST settled can resolve it, even after a tab switch.
+function restoreChannel(group){
+  if(!group.status?.archived||!group.status.checkpoint)return null;
+  const attempt=channelRestores.get("group:"+group.id);
+  // A thread and its parent can be on different pages. openPage clears the
+  // parent cursor before the server has confirmed the new page.
+  const loading=$("messages").querySelector(".chat-loading");
+  const failed=loading?!!loading.querySelector(".read-retry"):attempt?.phase==="offline";
+  if(messageCursor||loading||failed)return {check:true,disabled:!!loading&&!failed,
+    message:failed?"Couldn’t load channel messages.":loading?"Checking channel…":"Channel archived.",
+    run:()=>openPage(null)};
+  const disabled=!!attempt&&attempt.phase!=="ready";
+  return {check:false,disabled,message:disabled?(attempt.phase==="posting"?"Restoring channel…":"Checking channel…"):
+    attempt?.error||"Channel archived.",run:()=>changeGroupStatus(group,"restore_group")};
+}
+function refreshRestore(){
+  $("group-status").querySelector("[data-restore]")?.sync();
+  tools.historyChanged();
+}
+function confirmRestore(room,seq,group){
+  const attempt=channelRestores.get(room);
+  if(!attempt||seq<=attempt.after||messageCursor)return;
+  if(!group){
+    attempt.phase="offline";refreshRestore();
+  }else if(group.status?.archived&&group.status.checkpoint===attempt.body.checkpoint&&group.revision===attempt.revision){
+    attempt.phase="ready";
+  }else channelRestores.delete(room);
+}
+function changeGroupStatus(group,action){
   if(busy||retired||!owner()||messageCursor||waitingRoster||selected!=="group:"+group.id)return;
+  const restore=action==="restore_group",prior=channelRestores.get(selected);
+  if(restore){
+    const option=restoreChannel(group);
+    if(!option||option.disabled||option.check)return;
+    if(prior&&(prior.revision!==group.revision||prior.body.checkpoint!==group.status.checkpoint))return;
+  }
+  // A lost response can follow a commit. Retry only by explicit action
+  // with the same receipt key and the entire original body, including version.
+  const body=restore&&prior?.uncertain?prior.body:
+    {action,group_id:group.id,checkpoint:group.status.checkpoint,version:state.version,request_id:crypto.randomUUID()};
+  const attempt=restore&&{body,revision:group.revision,phase:"posting",after:Infinity};
+  if(restore){channelRestores.set(selected,attempt);refreshRestore();}
   return change(async()=>{
     try{
-      const result=await api("group",{action,group_id:group.id,checkpoint:group.status.checkpoint,
-        version:state.version,request_id:crypto.randomUUID()});
+      const result=await api("group",body);
       if(selected==="group:"+group.id&&!chat.hasDraft()&&!tools.hasDraft()&&!pendingPost)
         text("receipt",action==="restore_group"?groupReceipts.restore:action==="archive_group"?
           groupReceipts.archive:result.concluded?groupReceipts.done:groupReceipts.vote);
     }catch(error){
-      if(!report)throw error;
-      report(error.status?error.message:"Restore not confirmed. Check the channel before retrying.");
+      if(!attempt)throw error;
+      attempt.uncertain=!error.status||error.status>=500||[408,429].includes(error.status);
+      attempt.error=attempt.uncertain?"Channel still archived. Try restoring again.":error.message;
+    }finally{
+      if(attempt){attempt.after=chatSequence;attempt.phase="checking";refreshRestore();}
     }
   });
 }
@@ -1669,7 +1715,7 @@ function groupStatus(group,paused){
   const waiting=s.waiting?.filter(id=>!paused.includes(id)).map(memberName).join(", ");
   const info=[waiting?"Waiting for "+waiting+".":"",s.reason,
     !s.concluded&&s.agreed?s.agreed+" of "+s.total+" agreed to conclude.":""].filter(Boolean).join(" ");
-  const signature=JSON.stringify([s,info,!!messageCursor]);
+  const signature=JSON.stringify([group.id,group.revision,s,info,!!messageCursor]);
   if(box.dataset.key===signature&&box.childNodes.length)return;
   box.dataset.key=signature;
   const actions=node("div","buttons");
@@ -1682,8 +1728,30 @@ function groupStatus(group,paused){
   function option(action,label){
     const button=node("button","",label);
     button.type="button";
-    button.onclick=()=>{if(box.dataset.key===signature)changeGroupStatus(group,action);};
-    actions.append(button);
+    const current=()=>box.contains(button)&&box.dataset.key===signature;
+    if(action==="restore_group"){
+      // Keep the read separate so an extra keypress cannot turn it into
+      // a new restore when the channel comes back online.
+      const note=node("small"),check=node("button","","Check latest channel messages");
+      check.type="button";check.hidden=true;
+      note.role="status";note.tabIndex=-1;
+      box.append(note);actions.append(button,check);
+      button.dataset.restore="";
+      button.sync=()=>{
+        const state=restoreChannel(group);
+        button.ariaDisabled=String(!state||state.disabled||state.check);
+        const message=channelRestores.has("group:"+group.id)?state?.message||"":"";
+        if(note.textContent!==message)note.textContent=message;
+        if(!state?.check&&document.activeElement===check)note.focus({preventScroll:true});
+        check.hidden=!state?.check;
+        check.ariaDisabled=String(!!state?.disabled);
+      };
+      check.onclick=()=>{
+        const state=current()&&restoreChannel(group);
+        if(state?.check&&!state.disabled)state.run();
+      };
+    }else actions.append(button);
+    button.onclick=()=>{if(current()&&button.ariaDisabled!=="true")changeGroupStatus(group,action);};
   }
   if(s.can_agree)option("conclude_group","Agree to conclude");
   if(s.archived)option("restore_group","Restore channel");
@@ -2690,6 +2758,7 @@ function drawMessages(list,auth=session){
     const next=$("messages");next.tabIndex=-1;retireHistoryFocus(pager,retiring,next);
   }
   pager?.reader?.close();
+  $("group-status").querySelector("[data-restore]")?.sync();
   tools.updateSide(list);
   apps?.check();
   inbox.seen();
@@ -2748,12 +2817,14 @@ async function readChat(user,signal){
       }
       shownSequence=seq;
       if(!thread)staleMember();
+      confirmRestore(room,seq,null);
       chatUnavailable();
     }
     throw error;
   }
   if(!current()||!currentSession(auth,auth!==session)||!currentSession(session))return;
   shownSequence=seq;
+  confirmRestore(room,seq,list.group);
   clearTimeout(meetReadTimer);
   meetRead=!thread&&!messageCursor&&list.member===member&&list.meet?.state==="connected"?
     {member,reference:list.meet.reference,until}:null;

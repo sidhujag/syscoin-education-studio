@@ -7,6 +7,27 @@ const {headers}=require("../vercel.json");
 
 const origin="https://studio.example.invalid";
 const now=1800000000;
+async function chooseMessageAction(p,id,name){
+  const row=p.locator('#messages article[data-message="'+id+'"]');
+  await row.getByRole("button",{name:"More actions for message "+id,exact:true}).click();
+  await row.getByRole("menuitem",{name,exact:true}).click();
+}
+// A top-layer menu can extend outside the transcript, but the focused item
+// must fit inside the visible menu and viewport even on a short phone.
+async function focusedMessageAction(row,name){
+  const action=row.getByRole("menuitem",{name,exact:true});
+  await action.waitFor();
+  const state=await action.evaluate(el=>{
+    const popover=el.closest(":popover-open"),menu=popover.getBoundingClientRect(),r=el.getBoundingClientRect();
+    return {viewport:[innerWidth,innerHeight],scroll:popover.scrollTop,menu:menu.toJSON(),button:r.toJSON(),
+      focused:el===document.activeElement&&el.matches(":focus-visible"),
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      inside:r.left>=Math.max(0,menu.left)-.5&&r.right<=Math.min(innerWidth,menu.right)+.5&&
+        r.top>=Math.max(0,menu.top)-.5&&r.bottom<=Math.min(innerHeight,menu.bottom)+.5};
+  });
+  assert.ok(state.focused&&state.hit&&state.inside,JSON.stringify({name,...state}));
+  return action;
+}
 function emptyTeamBoard(now,q){
   const midnight=new Date(now*1000);midnight.setHours(0,0,0,0);
   const start=midnight.getTime()/1000;
@@ -6307,7 +6328,7 @@ for(const width of [320,1180])test("Meet DM · one plain cue and server-only rec
     rows.push({id:8,member_id:"owner",body:body.body,created_at:now});
     return {event_id:8};
   };
-  await p.locator('#messages [data-message="7"] .reply-action').click();
+  await chooseMessageAction(p,7,"Quote in chat");
   const item=await send("The release is Thursday. Please correct the date.");
   assert.deepEqual(item,{op:"message",body:{body:"The release is Thursday. Please correct the date.",member_id:"coordinator",reply_to:7,
     meet_reference:current.reference,request_id:item.body.request_id,version:7}});
@@ -6347,7 +6368,7 @@ test("Meet DM · an older failed chat poll cannot override a newer reply and blo
   const old=p.waitForResponse(r=>r.url().includes("op=messages")&&r.status()===503);
   late.resolve({error:"Old read failed",status:503});
   await old;
-  await p.locator('#messages [data-message="9"] .reply-action').click();
+  await chooseMessageAction(p,9,"Quote in chat");
   const next=await send("¿Puedes aclarar la tercera fecha?");
   assert.equal(next.body.reply_to,9);
   assert.equal(next.body.meet_reference,current.reference);
@@ -6356,7 +6377,7 @@ test("Meet DM · an older failed chat poll cannot override a newer reply and blo
 
 test("Meet DM · an ordinary quoted draft follows refreshed reads of the same visit",async t=>{
   const {p,rows,current,send,posts}=await meetChat(t);
-  await p.locator('#messages [data-message="7"] .reply-action').click();
+  await chooseMessageAction(p,7,"Quote in chat");
   const note="El dato correcto es 0,025 SYS.";
   await p.fill("#draft",note);
   for(let i=0;i<4;i++){
@@ -7971,7 +7992,7 @@ for(const width of [320,1170])test("Compact chat, current call activity, links, 
   phase={label:"Speaking"};
   await p.clock.fastForward(3600);await p.waitForSelector("#sector:has-text('Speaking')");
   assert.equal(await p.locator("#typing").count(),0);
-  await p.click("#messages .reply-action");
+  await chooseMessageAction(p,3,"Quote in chat");
   await p.fill("#draft","OK !");
   await p.locator("#draft").evaluate(el=>el.setSelectionRange(3,3));
   await p.click("#emoji");await p.click("#emoji-tray :text('👍')");
@@ -7991,7 +8012,7 @@ for(const width of [320,1170])test("Compact chat, current call activity, links, 
 
 for(const [width,height] of [[320,340],[1180,760],[568,320]])for(const key of ["Enter","Space"])test("Pass54 Emoji disclosure native forward keyboard "+width+"x"+height+" "+key,async t=>{
  const {p,open,handlers,posts,reads}=await portal(t,{width});handlers.messages=member=>({member,items:[{id:3,member_id:"eng",body:"Synthetic message for a draft reply",created_at:now-20}]});
- await p.setViewportSize({width,height});await open();await p.click("#branches button");await p.waitForSelector("#messages article");await p.locator("#messages .reply-action").click();
+ await p.setViewportSize({width,height});await open();await p.click("#branches button");await p.waitForSelector("#messages article");await chooseMessageAction(p,3,"Quote in chat");
  const draft=p.locator("#draft"),launcher=p.locator("#emoji"),tray=p.locator("#emoji-tray");await draft.fill("Keep replace text");await draft.evaluate(e=>e.setSelectionRange(5,12));
  await pauseAfterSetup(p);const count=reads.length;await p.keyboard.press("Tab");assert.ok(await launcher.evaluate(e=>e===document.activeElement));await p.keyboard.press(key);await tray.waitFor();
  const geo=()=>tray.evaluate(e=>{const a=document.activeElement,r=a.getBoundingClientRect(),b=e.getBoundingClientRect(),f=e.closest("#send").getBoundingClientRect();return {focus:a.id||a.tagName,text:a.textContent,inside:e.contains(a),tray:[b.left,b.top,b.right,b.bottom],form:[f.left,f.top,f.right,f.bottom],rect:[r.left,r.top,r.right,r.bottom],hit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),viewport:[innerWidth,innerHeight]};});
@@ -8007,7 +8028,7 @@ for(const [width,height] of [[320,340],[1180,760],[568,320]])for(const key of ["
 
 for(const [width,height] of [[320,340],[568,320]])test("Pass54 Emoji disclosure native touch selection "+width+"x"+height,async t=>{
  const {p,open,handlers,posts,reads}=await portal(t,{width:320});handlers.messages=member=>({member,items:[{id:3,member_id:"eng",body:"Synthetic message for a draft reply",created_at:now-20}]});
- await p.setViewportSize({width,height});await open();await p.click("#branches button");await p.waitForSelector("#messages article");await p.locator("#messages .reply-action").click();
+ await p.setViewportSize({width,height});await open();await p.click("#branches button");await p.waitForSelector("#messages article");await chooseMessageAction(p,3,"Quote in chat");
  const draft=p.locator("#draft"),launcher=p.locator("#emoji"),tray=p.locator("#emoji-tray");await draft.fill("Keep replace text");await draft.evaluate(e=>e.setSelectionRange(5,12));await pauseAfterSetup(p);const count=reads.length;
  const tap=async locator=>{const point=await locator.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {x,y,hit:e.contains(document.elementFromPoint(x,y))};});assert.ok(point.hit,JSON.stringify(point));await p.touchscreen.tap(point.x,point.y);};
  await tap(launcher);await tray.waitFor();assert.equal(await launcher.getAttribute("aria-expanded"),"true");await tap(tray.locator("button").first());
@@ -8616,7 +8637,11 @@ test("All chats discovers older pages, pairs, empty groups and restored replies"
      ["https://example.org/wiki/Concept_(name)","https://example.org/extra"]);
   assert.equal(await p.locator("#messages .reply-action").count(),0);
   group.members=["eng"];group.revision++;
-  await p.clock.fastForward(4000);await p.waitForSelector("#messages .reply-action");
+  await p.clock.fastForward(4000);
+  const restored=p.locator('#messages article[data-message="50"]:has(.reply-action)');
+  await restored.locator(".message-more").press("Enter");
+  await restored.getByRole("menuitem",{name:"Quote in chat",exact:true}).waitFor();
+  await p.keyboard.press("Escape");
   assert.equal(await p.textContent("#sector"),"2 members");
   await p.click("#close");await enterHistory(p);await p.click('[data-kind="pair"]');
   await p.waitForSelector("#conversations :text('Prepare the example')");
@@ -12831,7 +12856,7 @@ for(const width of [320,1180])test("Role guidance · save and clear leave a quot
   const old=scope.current;
   assert.equal(await p.locator("#member-preferences,#member-voice,#member-recall").count(),0);
   assert.ok(await p.isDisabled("#role-save"));
-  await p.click("#messages .reply-action");await p.fill("#draft","This stays here.");
+  await chooseMessageAction(p,4,"Quote in chat");await p.fill("#draft","This stays here.");
   await p.fill("#role-brief","  Check who is waiting.  ");
   await p.clock.fastForward(3800);
   assert.equal(await p.inputValue("#role-brief"),"  Check who is waiting.  ");
@@ -13060,7 +13085,7 @@ async function preferenceChat(t,width=390){
 for(const width of [320,1180])test("Agent voice and memory stay actor-owned even when old preferences arrive "+width,async t=>{
   const {p,choices,handlers,posts,user}=await preferenceChat(t,width);
   const old=choices.eng;
-  await p.click("#messages .reply-action");await p.fill("#draft","Keep for copying");
+  await chooseMessageAction(p,4,"Quote in chat");await p.fill("#draft","Keep for copying");
   choices.eng=memberChoices("eng",2,"cedar",3);
   await p.clock.fastForward(4100);
   for(const id of ["#member-preferences","#member-voice","#member-recall"])assert.equal(await p.locator(id).count(),0);
@@ -15474,7 +15499,7 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   const {p,handlers,reads,posts}=await inspectionChat(t,width);
   const count=()=>reads.filter(op=>op==="member-inspection").length;
   handlers["member-inspection"]=member=>inspectionReceipt(member);
-  await p.click("#messages .reply-action");await p.fill("#draft","Check this first");
+  await chooseMessageAction(p,4,"Quote in chat");await p.fill("#draft","Check this first");
   await p.clock.fastForward(3800);
   assert.equal(count(),0);
   await p.click("#member-inspection > summary");
@@ -18177,7 +18202,7 @@ async function taskChat(t,width=1180,long=false){
     return {message_id:81,work:{...set,body:"Enable USB debugging on the test device."}};
   };
   await open();await p.click("#branches button");await p.waitForSelector("#messages .linked-task");
-  await p.click('[data-message="83"] .reply-action');
+  await chooseMessageAction(p,83,"Quote in chat");
   await p.fill("#draft","Keep this draft until the review.");
   shell.kept=async()=>{
     assert.equal(await p.inputValue("#draft"),"Keep this draft until the review.");
@@ -18223,7 +18248,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const kind of ["unlink","
  const scope=p.locator("#side-work");
  if(kind==="add"){
    await scope.locator(".task-unlink").click();await p.locator(".linked-task").waitFor({state:"hidden"});
-   await p.click("#side-close");await p.click('[data-message="81"] .link-to-task');await scope.locator(".task-card").waitFor();
+   await p.click("#side-close");await chooseMessageAction(p,81,"Link to task…");await scope.locator(".task-card").waitFor();
  }
  const control=scope.locator(kind==="add"?".task-card[data-key='peer:31']":".task-unlink");
  await control.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
@@ -18251,7 +18276,7 @@ for(const width of [320,1180])for(const mode of ["declined write","lost add conf
  const {p,kept,posts,handlers,reads}=await taskChat(t,width);await p.setViewportSize({width,height:340});
  await p.click(".linked-task");await p.waitForSelector("#side-work .task-unlink");const scope=p.locator("#side-work");
  const adding=mode==="lost add confirmation";
- if(adding){await scope.locator(".task-unlink").click();await p.locator(".linked-task").waitFor({state:"hidden"});await p.click("#side-close");await p.click('[data-message="81"] .link-to-task');await scope.locator(".task-card").waitFor();}
+ if(adding){await scope.locator(".task-unlink").click();await p.locator(".linked-task").waitFor({state:"hidden"});await p.click("#side-close");await chooseMessageAction(p,81,"Link to task…");await scope.locator(".task-card").waitFor();}
  const control=scope.locator(adding?".task-card[data-key='peer:31']":".task-unlink");
  const baseWrite=handlers["task-link"],baseRead=handlers.worklog,start=Promise.withResolvers(),postGate=Promise.withResolvers(),reading=Promise.withResolvers(),readGate=Promise.withResolvers();
  t.after(()=>{postGate.resolve();readGate.resolve();});
@@ -18365,7 +18390,7 @@ for(const width of [320,390,1180]){
     assert.match(await p.innerText(".task-target"),/The delay starts after the second batch/);
     await p.click(".task-back");await p.waitForSelector(".task-conversation");
     await p.click("#side-close");
-    await p.click('[data-message="81"] .link-to-task');
+    await chooseMessageAction(p,81,"Link to task…");
     const held=p.locator('.task-card[data-key="peer:31"]');
     await held.waitFor();assert.ok(await held.isDisabled());
     assert.equal(await held.locator(".task-choose").count(),0);
@@ -18387,7 +18412,7 @@ for(const width of [320,390,1180]){
     await p.click("#side-close");
     const submit=handlers["task-link"];
     handlers["task-link"]=body=>{submit(body);return "drop";};
-    await p.click('[data-message="81"] .link-to-task');
+    await chooseMessageAction(p,81,"Link to task…");
     await p.click(".task-card");
     await p.waitForSelector(".task-warning");
     await p.waitForSelector(".task-unlink");
@@ -20038,6 +20063,7 @@ test("Chat controls · phone targets leave room for enlarged names, timestamps a
   await enter();
   const sender=p.locator("#messages [data-message='4'] .message-head strong");
   assert.equal(await sender.innerText(),name);
+  const own=p.locator("#messages article[data-message='5']");
   for(const scale of [1,2]){
     if(scale===2)await p.locator("#messages .message-head *,#person,#sector").evaluateAll(els=>{
       const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
@@ -20062,6 +20088,27 @@ test("Chat controls · phone targets leave room for enlarged names, timestamps a
         return problems;
       });
       assert.deepEqual(issues,[],JSON.stringify({width,height,scale,issues}));
+      // The hidden commands no longer have boxes in the ordinary byline.
+      // Reach each with the keyboard and check its actual open target.
+      const more=own.locator(".message-more");
+      await more.press("Enter");
+      const labels=["Reply in thread","Quote in chat","Send correction…","Link to task…"];
+      for(const label of labels){
+        if(label!==labels[0])await p.keyboard.press("ArrowDown");
+        const item=await focusedMessageAction(own,label);
+        assert.ok(await item.evaluate(el=>{
+          const r=el.getBoundingClientRect();
+          return r.width>=44&&r.height>=44&&el.scrollWidth<=el.clientWidth+1;
+        }),JSON.stringify({width,height,scale,label}));
+      }
+      await p.keyboard.press("Escape");
+      assert.ok(await more.evaluate(el=>el.matches(":focus-visible")));
+      // Reopening a scrolled menu must reveal the chosen end, even when
+      // the previous visit left the other end in view.
+      for(const [key,label] of [["Enter",labels[0]],["ArrowUp",labels.at(-1)]]){
+        await p.keyboard.press(key);await focusedMessageAction(own,label);
+        await p.keyboard.press("Escape");assert.ok(await more.evaluate(el=>el.matches(":focus-visible")));
+      }
     }
   }
   assert.deepEqual(posts,[]);
@@ -20096,6 +20143,8 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[568,240,2],[1180,340
   // The suggestions intentionally open above the form. A new overflow on
   // the inner grid would clip them; exercise both actual input paths.
   await draft.focus();await p.keyboard.type("@Ari");await option.waitFor();assert.ok(await hit(option));
+  assert.equal(await send.and(p.getByRole("button",{name:"Reply",exact:true})).count(),1);
+  assert.ok(await send.evaluate(el=>!matchMedia("(any-pointer:coarse)").matches||el.offsetWidth>=44&&el.offsetHeight>=44));
   await p.keyboard.press("Enter");assert.equal(await draft.inputValue(),"@Ari Chen ");
   await draft.fill("");await draft.focus();await p.keyboard.type("@Ari");await option.waitFor();assert.ok(await hit(option));
   const choice=await option.boundingBox();await p.mouse.click(choice.x+choice.width/2,choice.y+choice.height/2);
@@ -20104,6 +20153,13 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[568,240,2],[1180,340
   await p.waitForSelector('#discussion-send:enabled:has-text("Review")');
   assert.equal(await draft.inputValue(),"Confirm the current device list");assert.ok(await draft.evaluate(el=>!el.readOnly));
   await p.keyboard.press("Tab");assert.ok(await send.evaluate(el=>el===document.activeElement));assert.ok(await hit(send));
+  // Enlarging text while Reply is an icon must not leave Review as an empty button.
+  assert.ok(await send.evaluate((el,scale)=>{
+    const range=new Range();range.selectNodeContents(el);
+    const g=range.getBoundingClientRect(),r=el.getBoundingClientRect();
+    return g.width>0&&g.height>=12*scale&&g.left>=r.left&&g.right<=r.right&&g.top>=r.top&&g.bottom<=r.bottom&&
+      el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2));
+  },scale));
   const sample=()=>p.evaluate(async()=>{
     const {elementPlacement}=await import("/ui.js"),port=document.querySelector("#chat-side"),log=port.querySelector(".discussion-list"),status=port.querySelector(".discussion-status");
     const clip=el=>{const {rect,clip}=elementPlacement(el);return {left:Math.max(clip.left,rect.left+el.clientLeft),right:Math.min(clip.right,rect.left+el.clientLeft+el.clientWidth),top:Math.max(clip.top,rect.top+el.clientTop),bottom:Math.min(clip.bottom,rect.top+el.clientTop+el.clientHeight)};};
@@ -20207,9 +20263,9 @@ for(const width of [320,1180])test("Channel threads · fold replies, keep a chan
   const summary=p.locator("#messages .thread-summary");
   assert.match(await summary.textContent(),/3 replies.*Last reply/);
   assert.deepEqual(await summary.locator(".thread-face").allTextContents(),["S","AR"]);
-  await p.click("#messages [data-message='4'] .reply-action");
+  await chooseMessageAction(p,4,"Quote in chat");
   await p.fill("#draft","Leave my original quote and draft here");
-  await p.click("#messages .thread-open");
+  await chooseMessageAction(p,5,"Reply in thread");
   await p.waitForSelector(".discussion-root:has-text('A separate question')");
   await p.waitForSelector(".discussion-divider:has-text('No replies yet')");
   assert.equal(await p.isVisible("#discussion-send"),true);
@@ -20352,7 +20408,7 @@ for(const switchRoot of [false,true])test("Channel threads · a late read respec
   };
   const link=await enter();await p.click("#messages .thread-summary");await until(()=>release);
   if(switchRoot){
-    await p.click("#messages .thread-open");
+    await chooseMessageAction(p,5,"Reply in thread");
     await p.waitForSelector(".discussion-root:has-text('A separate question')");
     release();
     await p.fill("#discussion-draft","A reply to the second question");
@@ -20399,7 +20455,7 @@ test("Channel threads · current people can be mentioned and historical names st
   await enter();
   assert.equal(await p.innerText("#messages [data-message='4'] .message-head strong"),"Robin Lee");
   assert.equal(await p.innerText(".thread-summary .thread-face:first-child"),"AC");
-  await p.click("#messages [data-message='4'] .reply-action");
+  await chooseMessageAction(p,4,"Quote in chat");
   assert.match(await p.innerText("#quote"),/Robin Lee/);
   await p.click("#quote button");
   await p.fill("#draft","@Ari");
@@ -21313,7 +21369,7 @@ for(const live of [false,true])test("Channel threads · tagged agent refusal kee
   assert.equal(await p.innerText(".discussion-status"),error);
   assert.equal(await p.inputValue("#discussion-draft"),body);
   await p.fill("#discussion-draft","");await p.click("#side-close");
-  await p.click("#messages [data-message='4'] .reply-action");
+  await chooseMessageAction(p,4,"Quote in chat");
   await p.fill("#draft",body);await p.click("#post");
   await p.waitForSelector("#receipt:has-text('Start a new channel post')");
   assert.equal(await p.innerText("#receipt"),error);
@@ -21482,7 +21538,7 @@ for(const width of [320,1180]){
     handlers.message=()=>({event_id:79});
     await start();await p.click(aster);await p.waitForSelector("#messages article");
     assert.ok(!await p.isVisible("#draft:focus"));
-    await p.click("#messages .reply-action");await p.fill("#draft","Confirm this.");
+    await chooseMessageAction(p,78,"Quote in chat");await p.fill("#draft","Confirm this.");
     await rail();await p.fill("#rail-search","alex");await p.keyboard.press("Escape");
     assert.equal(await p.inputValue("#rail-search"),"");
     await p.keyboard.press("Escape");await p.waitForSelector("#quote");
@@ -21566,7 +21622,7 @@ for(const width of [320,390,1180])test("Owner quotes · Back restores the reply,
   await p.waitForSelector("#messages [data-message='17'].target-message:focus");
   assert.deepEqual(reads.at(-1),["coordinator","18"]);
   await p.click("#newer:has-text('Back to reply')");await p.waitForSelector("#messages [data-message='122']:focus");
-  await p.click("#messages [data-message='108'] .reply-action");
+  await chooseMessageAction(p,108,"Quote in chat");
   await p.fill("#draft","Keep this review");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   const selector="#messages [data-message='"+anchor+"']",reply=p.locator(selector);
   const position=()=>reply.evaluate(row=>row.getBoundingClientRect().top-row.parentNode.getBoundingClientRect().top);
@@ -22791,7 +22847,7 @@ test("Chat controls · touch Send stays clear and the Knowledge label fits the a
 
 test("Chat controls · a tap at the edge of Emoji never sends a landscape draft",async t=>{
   const {p,posts}=await libraryDesk(t,390);
-  await p.click("#messages .reply-action");await p.click("#profile-toggle");
+  await chooseMessageAction(p,78,"Quote in chat");await p.click("#profile-toggle");
   await p.fill("#draft","Not ready to send.");
   await p.setViewportSize({width:568,height:320});
   const edge=await p.locator("#emoji").evaluate(el=>{
@@ -23104,7 +23160,7 @@ async function profileDraft(t,width,quote=false){
     (quote?"\nMonday 7:30?":"");
   await p.setViewportSize({width,height:width<500?844:820});await start();await p.click(aster);
   await p.waitForSelector("#messages [data-message='45']");
-  if(quote)await p.click("#messages [data-message='45'] .reply-action");
+  if(quote)await chooseMessageAction(p,45,"Quote in chat");
   await p.click("#profile-toggle");await p.fill("#draft",text);
   return {p,posts,handlers,items,text};
 }
@@ -23273,7 +23329,7 @@ for(const mode of ["citation","rejected citation","photo only","plain caption","
       await p.click("#top-knowledge");await row.getByRole("button",{name:"Cite",exact:true}).click();
       await p.waitForSelector("#knowledge",{state:"hidden"});
     };
-    await p.click("#messages [data-message='78'] .reply-action");
+    await chooseMessageAction(p,78,"Quote in chat");
     if(mode!=="photo only")await p.fill("#draft","Here is the original.");
     await pasteMedia(p);await p.waitForSelector("#attachments .thumb img[src]");
     if(cited)await cite();
@@ -23384,7 +23440,7 @@ test("Owner composer · parking a photo cannot restore a quote that is now on ho
   const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
   handlers.upload=()=>({ok:true});
   handlers.message=()=>{sent.resolve();return delivery.promise;};
-  await p.click("#messages [data-message='78'] .reply-action");
+  await chooseMessageAction(p,78,"Quote in chat");
   await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   await p.press("#draft","Enter");await sent.promise;
   await p.keyboard.type("Separate topic");delivery.resolve({status:409,error:"Check recipients."});
@@ -23506,7 +23562,7 @@ for(const [width,mode] of [[320,"Send"],[390,"mid-edit"],[1180,"Enter"],[1180,"B
     };
     handlers.message=()=>({event_id:123});
     await start();await p.click(aster);
-    await p.click("#messages [data-message='102'] .reply-action");
+    await chooseMessageAction(p,102,"Quote in chat");
     const mid=mode==="mid-edit";
     await p.fill("#draft",mid?"":"Do deploy.");
     await p.click("#messages [data-message='122'] button.quote");
@@ -23794,7 +23850,7 @@ for(const [width,height] of [[320,340],[390,370]])test("Knowledge · short viewp
 
 test("Knowledge · Escape from the composer keeps the edited selection and quoted message",async t=>{
   const {p,posts}=await libraryDesk(t,880);
-  await p.click("#messages .reply-action");await p.fill("#draft","Patch");
+  await chooseMessageAction(p,78,"Quote in chat");await p.fill("#draft","Patch");
   await p.press("#draft","Control+k");await p.waitForSelector("#side-knowledge #knowledge-search");
   await p.click("#emoji");await p.waitForSelector("#emoji-tray");await p.focus("#draft");await p.keyboard.press("Escape");
   assert.ok(await p.isHidden("#emoji-tray")&&await p.isVisible("#knowledge"));
@@ -23810,7 +23866,7 @@ test("Knowledge · Escape from the composer keeps the edited selection and quote
 test("Knowledge · Escape dismisses mentions before closing the dock",async t=>{
   const {p,start,channel,handlers}=await chatDesk(t,1220);
   handlers.knowledge=()=>({items:[],total:0,disputed:0});
-  await start();await p.click(channel);await p.waitForSelector("#messages .reply-action");
+  await start();await p.click(channel);await p.waitForSelector("#messages article:has(.reply-action) .message-more");
   await p.click("#top-knowledge");await p.waitForSelector("#side-knowledge #knowledge-search");
   await p.fill("#draft","@");await p.waitForSelector("#mentions");
   await p.keyboard.press("Escape");assert.ok(await p.isHidden("#mentions")&&await p.isVisible("#knowledge"));
@@ -23853,7 +23909,7 @@ for(const width of [320,390,860,1320]){
       if(named)assert.equal(await p.innerText("#close span"),back);
       else assert.ok(await p.isVisible("#close svg"));
       await deskActions(p,"#rail-toggle","#close");
-      await p.click("#messages .reply-action");await p.fill("#draft","Keep the quoted draft.");
+      await chooseMessageAction(p,78,"Quote in chat");await p.fill("#draft","Keep the quoted draft.");
       if(width<860){
         assert.equal(await p.getAttribute("#rail-toggle","aria-label"),"Back to Chats");
         await p.click("#rail-toggle");await p.waitForSelector(channel);
@@ -26430,15 +26486,15 @@ test("Live chat · Correct explicitly amends own message while Reply remains a q
   handlers.messages=member=>({member,items});
   handlers.message=()=>({event_id:11});
   await open();await ready();await p.click("#branches button");
-  await p.waitForSelector("#messages [data-message='9'] .correction-action");
+  await p.waitForSelector("#messages [data-message='9']:has(.correction-action) .message-more");
   assert.equal(await p.locator("#messages [data-message='10'] .correction-action").count(),0);
-  await p.click("#messages [data-message='9'] .reply-action");
+  await chooseMessageAction(p,9,"Quote in chat");
   await p.fill("#draft","A normal followup");await p.click("#post");
   await until(()=>requests("message").length===1);
   assert.equal(requests("message")[0].body.reply_to,9);
   assert.equal(requests("message")[0].body.supersedes,undefined);
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  await p.click("#messages [data-message='9'] .correction-action");
+  await chooseMessageAction(p,9,"Send correction…");
   await p.waitForSelector("#quote:has-text('Correcting your message')");
   await p.fill("#draft","New statement");await p.click("#post");
   await until(()=>requests("message").length===2);
@@ -26460,19 +26516,22 @@ for(const width of [320,390,1180])test("Correction qualification · visible text
     return {event_id:11};
   };
   await open();const link=await ready();await p.click("#branches button");
-  const correct=p.locator("#messages [data-message='9'] .correction-action");
-  await correct.waitFor();
+  const row=p.locator("#messages article[data-message='9']");
+  await row.locator(".message-more").press("Enter");
+  await focusedMessageAction(row,"Quote in chat");
+  await p.keyboard.press("ArrowDown");
+  const correct=await focusedMessageAction(row,"Send correction…");
+  assert.equal(await correct.innerText(),"Send correction…");
   const fits=await correct.evaluate(el=>{
-    const text=document.createRange();text.selectNodeContents(el);
+    // Measure just the label. The adjacent SVG has its own box.
+    const text=document.createRange();text.selectNodeContents(el.lastChild);
     const b=el.getBoundingClientRect(),r=text.getBoundingClientRect();
-    return {fits:r.left>=b.left-1&&r.right<=b.right+1,b:b.width,r:r.width};
+    return {fits:r.width>0&&r.left>=b.left-1&&r.right<=b.right+1,b:b.width,r:r.width,lines:text.getClientRects().length};
   });
   assert.ok(fits.fits,JSON.stringify(fits));
-  assert.equal(await correct.evaluate(el=>{
-    const range=document.createRange();range.selectNodeContents(el);return range.getClientRects().length;
-  }),1,"Correct must not split across lines");
+  assert.equal(fits.lines,1,"Send correction… must not split across lines");
   assert.equal(await p.locator("#messages [data-message='10'] .correction-action").count(),0);
-  await correct.focus();await p.keyboard.press("Enter");
+  await p.keyboard.press("Enter");
   await p.waitForSelector("#quote:has-text('Correcting your message')");
   assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
   await p.fill("#draft","New statement");
@@ -28988,7 +29047,7 @@ for(const width of [320,1180])for(const mode of ["failure-retry","newer success"
  // Repeated activation while the same original is pending must not request it again.
  if(pending.focus)await p.keyboard.press("Enter");assert.equal(count(),1);
  if(mode.startsWith("newer")||mode==="refocused success"){await draft.fill("A newer private draft");await draft.focus();if(mode==="refocused success")await preview.focus();}
- if(mode==="newer quote"){await p.click("#messages [data-message='81'] .reply-action");assert.ok(await p.isVisible("#quote"));await draft.fill("A newer quoted response");}
+ if(mode==="newer quote"){await chooseMessageAction(p,81,"Quote in chat");assert.ok(await p.isVisible("#quote"));await draft.fill("A newer quoted response");}
  if(mode.includes("wheel")){
   const feed=p.locator("#messages");await feed.evaluate(el=>el.scrollTop=el.scrollHeight);
   const priorY=await feed.evaluate(el=>el.scrollTop),bounds=await feed.boundingBox();
@@ -29098,7 +29157,7 @@ for(const width of [320,1180])for(const lost of [false,true])test("Owner compose
  const {p,handlers,posts,row,item}=await libraryDesk(t,width);
  const first=Promise.withResolvers(),started=Promise.withResolvers();
  handlers.message=()=>{started.resolve();return first.promise;};
- await p.click("#messages [data-message='78'] .reply-action");await p.fill("#draft","Earlier text with a reference.");
+ await chooseMessageAction(p,78,"Quote in chat");await p.fill("#draft","Earlier text with a reference.");
  await p.click("#top-knowledge");await row.getByRole("button",{name:"Cite",exact:true}).click();await p.waitForSelector("#knowledge",{state:"hidden"});
  const raw=await p.inputValue("#draft");assert.ok(raw.includes(item.citation));assert.ok(await p.isVisible("#quote"));
  await p.press("#draft","Enter");await started.promise;
@@ -29458,10 +29517,11 @@ for(const width of [320,1180])test("Team tasks · live work overrides assignment
  await open();await p.click("#branches .task-jump");
  const scope=p.locator("#team-task"),state=scope.locator(".task-state");
  await state.waitFor();assert.equal(await state.innerText(),"Blocked");
- assert.equal(await scope.locator(".task-responsible dd").innerText(),"Message Sam");
+ assert.equal(await scope.locator(".task-responsible dd").innerText(),"Sam");
+ assert.ok(await scope.getByRole("button",{name:"Message Sam",exact:true}).isVisible());
  assert.match(await scope.locator(".task-roles").textContent(),/Earlier contributorsAlex Reed/);
  assert.equal(await scope.locator(".task-reporter time").innerText(),"3m ago");
- assert.match(await scope.locator(".task-report").innerText(),/First pass complete[\s\S]*Missing the final transcript/);
+ assert.match(await scope.locator(".task-report").innerText(),/Missing the final transcript[\s\S]*First pass complete/);
  assert.doesNotMatch(await scope.innerText(),/Private receipt text/);
  await scope.locator(".task-conversation").click();await scope.locator(".task-target").waitFor();
  assert.equal(await scope.locator(".task-title").innerText(),"#Wallet beta");
@@ -31000,7 +31060,7 @@ for(const mode of ["wheel away","wheel return","wheel top","wheel middle","clipp
   handlers.messages=(member,before)=>{if(before){started.resolve();return pending.promise;}return page(member,before);};
   t.after(()=>pending.resolve(page("eng",true)));await open();await p.locator('[data-member="eng"]').first().click();await p.waitForSelector('#messages [data-message="42"]');
   const chat=p.locator("#chat"),draft=p.locator("#draft"),older=p.locator("#older"),pages=p.locator("#pages"),status=p.locator("#messages .chat-loading span");
-  await p.locator("#messages .reply-action").click();await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await chooseMessageAction(p,42,"Quote in chat");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   await chat.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>[n,parseFloat(getComputedStyle(n).fontSize)]);for(const [n,size] of sizes)n.style.setProperty("font-size",size*2+"px","important");});
   await draft.fill("Private draft.\n"+"Distinct continued text.\n".repeat(12));await draft.focus();
   for(let i=0;i<24&&!await older.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
@@ -31010,11 +31070,16 @@ for(const mode of ["wheel away","wheel return","wheel top","wheel middle","clipp
     return el.matches(selector)&&full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
   },selector);
   if(mode==="wheel top"){
-    // Wheel the transcript itself. Native Tab must reveal each entire action.
+    // Tab reveals the launcher, arrow keys reveal each action in the popover.
     const log=p.locator("#messages"),b=await log.boundingBox(),top=await log.evaluate(el=>el.scrollTop);
     await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,top>10?-80:80);
     await p.waitForFunction(y=>document.querySelector("#messages").scrollTop!==y,top);
-    for(const selector of [".reply-action",".link-to-task","#quote button","#attachments .remove","#attach","#draft","#emoji","#post"]){
+    const row=log.locator('[data-message="42"]');
+    await p.keyboard.press("Tab");assert.ok(await visibleFocus(".message-more"));
+    await p.keyboard.press("Enter");await focusedMessageAction(row,"Quote in chat");
+    await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Link to task…");
+    await p.keyboard.press("Escape");assert.ok(await visibleFocus(".message-more"));
+    for(const selector of ["#quote button","#attachments .remove","#attach","#draft","#emoji","#post"]){
       await p.keyboard.press("Tab");assert.ok(await visibleFocus(selector),selector);
     }
     for(let i=0;i<24&&!await older.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
@@ -31273,7 +31338,7 @@ for(const width of [320,1180])for(const mode of ["link","stale","retry","pages",
   if(mode==="directory"){
     p.once("dialog",d=>d.accept());await p.click("#close");
     await p.click('[data-view="activity"]');await p.click("#task-directory > summary");scope=p.locator("#directory-work");
-  }else await p.click('[data-message="83"] .link-to-task');
+  }else await chooseMessageAction(p,83,"Link to task…");
   const field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"}),old=scope.locator(".task-card[data-key='peer:101']");
   await old.waitFor();await field.waitFor();
   const initial=pages.length,identity=await field.elementHandle();
@@ -31449,7 +31514,7 @@ for(const [width,height] of [[320,240],[568,300]])test("Work task search · comp
   handlers.worklog=(member,cursor,job,q)=>{
     const data=base(member,cursor,job,q);return q.has("search")?{...data,search:q.get("search"),items:[card]}:data;
   };
-  await p.setViewportSize({width,height});await p.click('[data-message="83"] .link-to-task');
+  await p.setViewportSize({width,height});await chooseMessageAction(p,83,"Link to task…");
   const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});
   await scope.locator(".task-card").waitFor();await scope.evaluate(el=>{
     for(const [node,size] of [...el.querySelectorAll(".task-search,.task-search *")].map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]))node.style.setProperty("font-size",size*2+"px","important");
@@ -31490,7 +31555,7 @@ for(const width of [320,1180])for(const mode of ["duplicate","historical only","
   };
   handlers["task-link"]=body=>({...body,linked:true});
   if(mode==="read history")await p.click("#open-work");
-  else await p.click('[data-message="83"] .link-to-task');
+  else await chooseMessageAction(p,83,"Link to task…");
   const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});
   await scope.locator(".task-card").first().waitFor();await field.fill("wallet");await field.press("Enter");
   const historical=scope.locator('.task-card[data-key="peer:30"]'),current=scope.locator('.task-card[data-key="peer:31"]'),other=scope.locator('.task-card[data-key="peer:32"]');
@@ -31525,7 +31590,7 @@ for(const [width,height] of [[320,340],[568,300]])test("Work task search · long
     return q.has("search")?{...data,search:q.get("search"),items:rows,before:""}:data;
   };
   handlers["task-link"]=body=>({...body,linked:true});
-  await p.setViewportSize({width,height});await p.click('[data-message="83"] .link-to-task');
+  await p.setViewportSize({width,height});await chooseMessageAction(p,83,"Link to task…");
   const scope=p.locator("#side-work"),field=scope.getByRole("searchbox",{name:"Search tasks by title or ID"});await scope.locator(".task-card").first().waitFor();
   await field.fill("curriculum");await field.press("Enter");
   const first=scope.locator('[data-key="'+ids[0]+'"]'),second=scope.locator('[data-key="'+ids[1]+'"]');await second.waitFor();
@@ -31555,7 +31620,7 @@ for(const width of [320,1180])for(const mode of ["direct","channel","changed cha
     const read=handlers.messages;handlers.messages=member=>({...read(member),media_previews:member==="coordinator"});
   }
   await start();await p.click(source);await p.waitForSelector("#messages article");
-  if(mode==="quote")await p.locator("#messages article .reply-action").first().click();
+  if(mode==="quote")await chooseMessageAction(p,78,"Quote in chat");
   if(mode==="attachment"){await pasteMedia(p,false);await p.waitForSelector(".thumb img[src]");}
   const draft=mode==="mention"?"@Sam review the current evidence":"Keep this exact unfinished draft.";
   await p.fill("#draft",draft);await p.locator("#draft").evaluate(el=>el.setSelectionRange(5,16));
@@ -31701,7 +31766,7 @@ for(const width of [320,568,1180])for(const group of [false,true])for(const mode
     await p.click("#older");await p.waitForSelector('#messages article[data-message="30"]');
     assert.ok(await p.isVisible("#latest"));
   }
-  if(!group)await p.locator("#messages article .reply-action").first().click();
+  if(!group)await chooseMessageAction(p,mode==="history"?30:78,"Quote in chat");
   const draft="Keep the already open conversation draft with exact selection.";
   await p.fill("#draft",draft);await p.locator("#draft").evaluate(el=>el.setSelectionRange(4,17));
   // Freeze only periodic background refreshes so the exact requested read is
@@ -35441,7 +35506,9 @@ test("Channel thread reload · "+mode+" at "+width,async t=>{
     await p.evaluate(()=>{Object.defineProperty(document,"hidden",{value:true});document.dispatchEvent(new Event("visibilitychange"));});
   }else if(mode==="root"){
     await p.locator("#side-close").press("Enter");
-    await p.locator('#messages [data-root="5"]').press("Enter");
+    const row=p.locator('#messages article[data-message="5"]');
+    await row.locator(".message-more").press("Enter");
+    await focusedMessageAction(row,"Reply in thread");await p.keyboard.press("Enter");
     await side.locator('[data-message="5"]').waitFor();
     await p.fill("#discussion-draft","Only for the next thread");
   }else if(mode.includes("pointer")){
@@ -35803,7 +35870,11 @@ test("Team tasks · distinguish the thread exit from Back to task at "+width+"×
     });
     assert.ok(fits,"Both exits must remain visible at "+scale+"×");
     assert.equal((await back.innerText()).trim(),"Back to task");
-    assert.equal((await close.innerText()).trim(),"Close thread");
+    assert.equal((await close.innerText()).trim(),"");
+    assert.equal(await close.getAttribute("title"),"Close thread");
+    assert.ok(await close.locator("svg[aria-hidden=true]").isVisible());
+    assert.equal(await p.getByRole("button",{name:"Close thread",exact:true}).count(),1);
+    assert.ok(await close.evaluate(el=>el.offsetWidth===44&&el.offsetHeight===44));
     if(scale===1)assert.ok(await reply.locator(".bubble").evaluate(el=>{
       const r=el.getBoundingClientRect();
       return [r.top+2,r.bottom-2].every(y=>el.contains(document.elementFromPoint(r.x+r.width/2,y)));
@@ -36105,6 +36176,55 @@ test("Team Work · Tab to Retry during automatic recovery of page "+offset+" at 
   }));
 });
 
+for(const mode of ["keyboard","wheel","wheel return"])
+test("Team Work · resize before Next receives the scroll event, "+mode,async t=>{
+  const {p,next,press,requests,handlers,visible,settle}=await turningBoard(t,1180);
+  await p.setViewportSize({width:1180,height:400});
+  await press(next);
+  const held=Promise.withResolvers(),arrived=Promise.withResolvers(),original=handlers["team-board"];
+  handlers["team-board"]=async(...args)=>{
+    const page=original(...args);arrived.resolve();await held.promise;return page;
+  };
+  // WebKit can focus an offscreen pager, center it, then deliver the old
+  // scroll event too late for resize. Keep the geometry and input native.
+  assert.ok(await next.evaluate(el=>{
+    window.addEventListener("scroll",event=>{
+      if(innerWidth===1180)event.stopImmediatePropagation();
+    },true);
+    if(el.getBoundingClientRect().top<=innerHeight)return false;
+    el.focus({preventScroll:true});
+    el.scrollIntoView({block:"center",behavior:"instant"});
+    const r=el.getBoundingClientRect();
+    return r.top>=0&&r.bottom<=innerHeight;
+  }));
+  await p.keyboard.press("Enter");await arrived.promise;
+  try{
+    if(mode!=="keyboard"){
+      const y=await p.evaluate(()=>scrollY);
+      await p.mouse.move(160,180);await p.mouse.wheel(0,-360);
+      await p.waitForFunction(()=>document.activeElement.getBoundingClientRect().top>innerHeight,null,{polling:20});
+      if(mode==="wheel return"){
+        await p.mouse.wheel(0,360);
+        await p.waitForFunction(y=>Math.abs(scrollY-y)<1,y,{polling:20});
+      }
+    }
+    await p.setViewportSize({width:320,height:400});
+    await p.waitForSelector('#board-lanes .team-lane:first-child[data-lane="attention"]');
+    assert.ok(await next.evaluate(el=>el===document.activeElement));
+    if(mode==="wheel")assert.ok(await next.evaluate(el=>el.getBoundingClientRect().top>innerHeight));
+  }finally{held.resolve();}
+  await settle();
+  assert.deepEqual(requests,["peer:3","peer:15"]);
+  assert.equal((await visible())[3],"peer:16");
+  const focus=await p.evaluate(()=>{
+    const el=document.activeElement,b=el.getBoundingClientRect();
+    return {id:el.dataset.taskKey||el.dataset.boardAction,
+      shown:el.matches(":focus-visible")&&el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))};
+  });
+  assert.equal(focus.id,mode==="keyboard"?"peer:16":"ready-next",JSON.stringify(focus));
+  if(mode==="keyboard")assert.ok(focus.shown);
+});
+
 for(const width of [320,1180])for(const reason of ["activity","resize","failure","revisit"])
 test("Team Work · redraw during Next respects the keyboard after "+reason+" at "+width,async t=>{
   const {p,next,retry,press,requests,failures,handlers,entries,visible,zone,settle}=await turningBoard(t,width);
@@ -36188,7 +36308,9 @@ test("Chats exits · panel, search and return at "+width+"x"+height+" text="+sca
     }
     assert.equal(await close.getAttribute("aria-label"),label);
     assert.equal(await close.getAttribute("title"),label);
-    assert.equal((await close.innerText()).trim(),trigger==="open-work"?label:"Close");
+    assert.equal((await close.innerText()).trim(),"");
+    assert.ok(await close.locator("svg[aria-hidden=true]").isVisible());
+    assert.equal(await p.getByRole("button",{name:label,exact:true}).count(),1);
     assert.equal(await p.innerText("#side-title"),({"open-work":"Tasks","open-shared":"Shared","profile-toggle":"Profile"})[trigger]);
     assert.equal(await back.getAttribute("aria-label"),"Back to Team");
     if(width!==568)assert.equal((await back.innerText()).trim(),"Back to Team");
@@ -36466,12 +36588,14 @@ for(const width of [320,1180])test("Thread continuity · keyboard task links aft
   const {p,state,enter,posts}=await channelFixture(t,width);
   await pauseBeforeOpen(p,2);await enter();await p.locator("#messages .thread-summary").press("Enter");
   const log=p.locator(".discussion-list"),row=log.locator('[data-message="9"]');
-  const action=await tabToThreadAction(p,"Link message 9 to a task"),old=await action.elementHandle();
+  const action=await tabToThreadAction(p,"More actions for message 9"),old=await action.elementHandle();
   state.replies[1].tasks=[{key:"peer:79",title:"Check release"}];
   await pollOpenThread(p);
   const chip=row.locator(".linked-task");await chip.waitFor();
   assert.ok(!await old.evaluate(el=>el.isConnected));
   assert.ok(await action.evaluate(el=>el.matches(":focus-visible")));
+  await p.keyboard.press("Enter");await focusedMessageAction(row,"Link to task…");
+  await p.keyboard.press("Escape");assert.ok(await action.evaluate(el=>el.matches(":focus-visible")));
   await p.keyboard.press("Tab");assert.ok(await chip.evaluate(el=>el.matches(":focus-visible")));
   state.replies[1].tasks[0].title="Review release";
   await pollOpenThread(p);
@@ -36644,4 +36768,264 @@ test("Archived thread · one activation while restoration awaits a fresh channel
   await p.waitForTimeout(80);assert.deepEqual(posts.map(row=>row.op),["group"]);
   held.resolve();await p.waitForSelector("#discussion-send:enabled");assert.equal(await input.inputValue(),"Keep my selection.");
   assert.ok(await input.evaluate(el=>document.activeElement===el));assert.equal(posts.length,1);
+});
+
+for(const [width,height] of [[320,340],[568,300],[820,360],[1024,360]])
+test("Team Work · trusted taps stay on the selected tab and the goal remains reachable at "+width,async t=>{
+  const {p,ready,posts,handlers}=await boardDesk(t,320);hostingFixture(handlers);
+  await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce"});await ready();
+  async function tap(selector,target,edge){
+    const point=await p.locator(selector).evaluate((el,edge)=>{
+      el.scrollIntoView({block:"center",behavior:"instant"});
+      const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+      // Native touch adjustment can choose Settings even when elementFromPoint returns this tab.
+      window.teamTap=[];
+      for(const type of ["pointerdown","click"])document.addEventListener(type,e=>{
+        window.teamTap.push([e.type,e.target.closest("button,a")?.id,e.isTrusted]);
+      },{capture:true,once:true});
+      return {x:edge==="left"?r.left+.5:edge==="right"?r.right-.5:x,
+        y:edge==="top"?r.top+.5:edge==="inside"?r.top+1:edge==="bottom"?r.bottom-.5:y};
+    },edge);
+    await p.touchscreen.tap(point.x,point.y);
+    assert.deepEqual(await p.evaluate(()=>window.teamTap),[["pointerdown",target,true],["click",target,true]],
+      JSON.stringify({width,target,edge,point}));
+  }
+  for(const scale of [1,2]){
+    if(scale===2)await p.evaluate(()=>{
+      const sizes=[...document.querySelectorAll(".mast *,#team-summary *,#team-chat *,#directory .roster-mode *")]
+        .map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+      for(const [el,size] of sizes)el.style.fontSize=2*size+"px";
+    });
+    for(const edge of ["top","inside","left","right","bottom"])for(const id of ["team-people","team-work"]){
+      await tap("#"+id,id,edge);
+      await p.waitForSelector("#"+id+"[aria-pressed=true]");
+      if(id==="team-work")await p.waitForSelector("#team-board:not([aria-busy])");
+    }
+  }
+  await tap("#workspace-goal-text","workspace-goal-link","center");
+  await p.waitForSelector("#settings:visible");
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+async function archivedLink(t,width){
+  const desk=await linkedReplyDesk(t,width),{p,start,state,handlers,config}=desk;
+  const set=value=>state.group.status={archived:value,restore_required:value,checkpoint:value?"linked":"restored"};
+  set(true);handlers.group=()=>{set(false);return {version:config.version,archived:false};};
+  await start();await p.locator('.discussion-list [data-message="35"]').waitFor();
+  const status=p.locator(".discussion-status");
+  return {...desk,set,status,input:p.locator("#discussion-draft"),submit:p.locator("#discussion-send"),
+    check:status.getByRole("button",{name:"Check latest channel messages"}),restore:status.getByRole("button",{name:"Restore to reply"})};
+}
+
+for(const width of [320,390,1180])test("Linked archive · Work keeps the thread and draft through a separate check, restore and reply at "+width,async t=>{
+  const {p,state,handlers,posts,input,check,restore,submit,status}=await archivedLink(t,width);
+  const note="Wait for the second build.";
+  await input.fill(note);await input.press("Enter");assert.ok(await submit.isDisabled());
+  if(width===390){
+    await p.locator(".discussion-divider").getByRole("button",{name:"Back to latest"}).tap();
+    await p.locator('.discussion-list [data-message="36"]').waitFor();
+  }
+  const channel=handlers.conversation,reads=[];
+  handlers.conversation=(...args)=>{
+    if(!args[3].has("root"))reads.push([args[0],args[1]]);
+    return channel(...args);
+  };
+  await input.evaluate(el=>el.setSelectionRange(2,9,"backward"));
+  const old=await check.elementHandle(),box=await check.boundingBox();
+  assert.ok(box.height>=44&&box.x>=0&&box.x+box.width<=width);
+  if(width===1180){await input.press("Tab");assert.ok(await check.evaluate(el=>el.matches(":focus-visible")));await p.keyboard.press("Enter");}
+  else await check.tap();
+  await restore.waitFor();
+  if(width===320)await p.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+  if(width===1180){
+    assert.ok(await status.evaluate(el=>document.activeElement===el));
+    await p.keyboard.press("Enter");await p.keyboard.press("Tab");assert.ok(await restore.evaluate(el=>el.matches(":focus-visible")));
+  }
+  await old.evaluate(el=>el.click());
+  assert.equal(await p.locator('.discussion-list [data-message="36"]').isVisible(),width===390);
+  assert.deepEqual(await input.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),[note,2,9,"backward"]);
+  assert.deepEqual(reads,[["group:4",null]]);assert.deepEqual(posts,[]);assert.ok(await submit.isDisabled());
+  if(width===1180)await p.keyboard.press("Enter");else await restore.tap();
+  await p.waitForSelector("#discussion-send:enabled");assert.equal(await input.inputValue(),note);
+  assert.deepEqual(posts.map(({op,body})=>[op,body.action,body.checkpoint]),[["group","restore_group","linked"]]);
+  await submit.click();await p.locator('.discussion-list [data-message="37"]').waitFor();
+  assert.deepEqual(posts.slice(1).map(({op,body})=>[op,body.reply_to,body.body]),[["group-message",4,note]]);
+  assert.equal(state.replies.filter(row=>row.body===note).length,1);
+});
+
+test("Linked archive · failed and pending channel checks never offer an early restore",async t=>{
+  const {p,handlers,posts,input,check,restore,submit}=await archivedLink(t,320);
+  const hold=Promise.withResolvers(),started=Promise.withResolvers(),channel=handlers.conversation;
+  t.after(()=>hold.resolve());let latest=0;
+  handlers.conversation=async(...args)=>{
+    if(!args[1]&&!args[3].has("root")){
+      if(++latest===1)return {status:503,error:"Unavailable"};
+      started.resolve();await hold.promise;
+    }
+    return channel(...args);
+  };
+  await input.fill("First version.");await check.tap();
+  await p.locator(".discussion-status:has-text('Couldn’t load channel messages.')").waitFor();
+  assert.ok(await restore.isHidden());assert.ok(await submit.isDisabled());
+  await check.tap();await started.promise;
+  assert.ok(await check.isDisabled());await check.evaluate(el=>el.click());
+  await input.fill("Keep my newer reply.");await input.press("Enter");
+  assert.ok(await restore.isHidden());assert.ok(await submit.isDisabled());assert.deepEqual(posts,[]);
+  hold.resolve();await restore.waitFor();
+  assert.equal(latest,2);assert.equal(await input.inputValue(),"Keep my newer reply.");
+  assert.ok(await input.evaluate(el=>document.activeElement===el));assert.deepEqual(posts,[]);
+});
+
+test("Linked archive · if another person restored the channel a repeated Enter still cannot send",async t=>{
+  const {p,set,posts,input,status,check,submit}=await archivedLink(t,320);
+  await input.fill("Keep this local.");set(false);
+  await check.press("Enter");await p.waitForSelector("#discussion-send:enabled");
+  assert.ok(await status.evaluate(el=>el.matches(":focus-visible")&&!!el.textContent));
+  await p.keyboard.press("Enter");assert.deepEqual(posts,[]);assert.equal(await input.inputValue(),"Keep this local.");
+  await submit.tap();await p.locator('.discussion-list [data-message="37"]').waitFor();
+  assert.deepEqual(posts.map(row=>row.op),["group-message"]);
+});
+
+test("Linked archive · a delayed external restore keeps Reply clear of repeated taps",async t=>{
+  const {p,set,handlers,input,submit,check,status,posts}=await archivedLink(t,320);
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),read=handlers.conversation;
+  t.after(()=>held.resolve());let latest=0;
+  handlers.conversation=async(...args)=>{
+    if(!args[1]&&!args[3].has("root")){
+      latest++;started.resolve();await held.promise;
+    }
+    return read(...args);
+  };
+  await input.fill("Keep this reply.");
+  const box=await check.boundingBox(),tap=()=>p.touchscreen.tap(box.x+box.width-12,box.y+box.height/2);
+  await tap();await started.promise;await tap();assert.ok(await check.isDisabled());
+  set(false);held.resolve();await p.waitForSelector("#discussion-send:enabled");
+  assert.equal(await status.innerText(),"Channel open.");
+  const reply=await submit.boundingBox();
+  assert.ok(reply.y+reply.height<=box.y,"Reply stays above the previous Check target");
+  await tap();await tap();assert.deepEqual(posts,[]);assert.equal(latest,1);
+  assert.equal(await input.inputValue(),"Keep this reply.");
+  await input.fill("Now ready.");assert.equal(await status.innerText(),"");
+  await submit.tap();await p.locator('.discussion-list [data-message="37"]').waitFor();
+  assert.deepEqual(posts.map(({op,body})=>[op,body.reply_to,body.body]),[["group-message",4,"Now ready."]]);
+});
+
+for(const width of [320,1180])for(const mode of ["thread","profile","dropped","refused","offline","membership"]){
+  test("Archived thread · interrupted restore via "+mode+" at "+width,async t=>{
+    const {p,handlers,config,state,posts,set,input,submit,restore,notice}=await archivedThread(t,width);
+    const held=Promise.withResolvers(),started=Promise.withResolvers(),read=handlers.conversation;
+    t.after(()=>held.resolve());
+    const profile=mode==="profile",retry=mode==="dropped"||mode==="refused";
+    let calls=0,commits=0,reads=0;
+    handlers.group=()=>{
+      calls++;
+      if(commits||mode==="refused"&&calls===1)return {status:409,error:"Check the latest channel."};
+      if(mode==="dropped"&&calls===1){config.version++;return "drop";}
+      set(false);commits++;
+      return calls===1?"drop":{version:config.version,archived:false};
+    };
+    handlers.conversation=async(...args)=>{
+      if(!args[3].has("root")&&++reads===1){
+        started.resolve();await held.promise;
+        if(mode==="offline")return {status:503,error:"Unavailable"};
+      }
+      return read(...args);
+    };
+    const draft="Send after the channel is confirmed.";
+    if(!profile)await input.fill(draft);
+    await restore.press("Enter");await started.promise;
+    assert.ok(await restore.isDisabled()&&await submit.isDisabled());
+    if(profile){
+      await p.locator("#side-close").press("Enter");
+      if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+      const main=p.locator("#group-status").getByRole("button",{name:"Restore channel",exact:true});
+      await main.waitFor();assert.ok(await main.isDisabled());await main.focus();
+    }
+    await p.keyboard.press("Enter");await p.waitForTimeout(90);
+    assert.equal(reads,1);assert.equal(calls,1);
+    if(mode==="membership"){state.group.members=["eng"];state.group.revision++;}
+    held.resolve();
+    if(mode==="offline"){
+      const check=notice.getByRole("button",{name:"Check latest channel messages"});
+      await check.waitFor();assert.ok(await submit.isDisabled());await check.press("Enter");
+    }
+    if(retry){
+      await p.locator('.discussion-restore[aria-disabled="false"]').waitFor();
+      assert.equal(calls,1);assert.equal(commits,0);
+      assert.equal(await input.inputValue(),draft);
+      await restore.press("Enter");await p.waitForSelector("#discussion-send:enabled");
+      if(mode==="dropped")assert.deepEqual(posts[1],posts[0],"Retry must use the same receipt and version");
+      else assert.notEqual(posts[1].body.request_id,posts[0].body.request_id);
+    }
+    if(profile)await p.locator("#group-status").getByText("Archive channel",{exact:true}).waitFor();
+    else{
+      await p.waitForSelector("#discussion-send:enabled");
+      assert.equal(await input.inputValue(),draft);
+      if(mode==="membership"){
+        assert.equal(await submit.innerText(),"Review");
+        p.once("dialog",dialog=>dialog.accept());await submit.press("Enter");
+        assert.equal(await submit.innerText(),"Reply");
+      }
+    }
+    assert.equal(commits,1);
+    assert.deepEqual(posts.map(({op,body})=>[op,body.action,body.checkpoint]),
+      Array.from({length:retry?2:1},()=>["group","restore_group","shown"]));
+  });
+}
+
+test("Archived thread · a subsequent archive retires the old pending receipt",async t=>{
+  const {p,handlers,config,state,posts,set,input,submit,restore,notice}=await archivedThread(t,320);
+  handlers.group=()=>{config.version++;return "drop";};
+  await input.fill("Review the changed channel.");
+  await restore.press("Enter");await notice.getByText(/Channel still archived/).waitFor();
+  const old=await restore.elementHandle();
+  state.group.status.checkpoint="later";state.group.revision++;state.group.members=["eng"];
+  await pollOpenThread(p);
+  await restore.waitFor();assert.ok(await old.evaluate(el=>!el.isConnected));
+  await old.evaluate(el=>el.click());assert.equal(posts.length,1);
+  handlers.group=()=>{set(false);return {version:config.version,archived:false};};
+  await restore.tap();await p.waitForSelector("#discussion-send:enabled");
+  assert.equal(await submit.innerText(),"Review");
+  assert.deepEqual(posts.map(r=>r.body.checkpoint),["shown","later"]);
+  assert.notEqual(posts[1].body.request_id,posts[0].body.request_id);
+  assert.equal(await input.inputValue(),"Review the changed channel.");
+});
+
+test("Archived thread · an interrupted profile restore has a separate read-only recovery",async t=>{
+  const {p,handlers,posts,set}=await archivedThread(t,1180);
+  await p.locator("#side-close").press("Enter");
+  if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  const profile=p.locator("#group-status"),read=handlers.conversation;
+  const restore=profile.getByRole("button",{name:"Restore channel",exact:true});
+  const check=profile.getByRole("button",{name:"Check latest channel messages"});
+  handlers.group=()=>{set(false);return "drop";};
+  let reads=0;
+  handlers.conversation=(...args)=>++reads===1?{status:503,error:"Unavailable"}:read(...args);
+  await restore.press("Enter");await check.waitFor();
+  assert.ok(await restore.isDisabled());await restore.press("Enter");
+  await check.press("Enter");await profile.getByText("Archive channel",{exact:true}).waitFor();
+  assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);assert.equal(reads,2);
+});
+
+test("Archived thread · tab return cannot replay an unresolved restore or a stale receipt",async t=>{
+  const {p,handlers,posts,config,input,restore,submit,set,notice}=await archivedThread(t,320);
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),read=handlers.conversation;
+  t.after(()=>held.resolve());
+  let latest=0;
+  handlers.group=()=>{config.version++;return "drop";};
+  handlers.conversation=async(...args)=>{
+    if(!args[3].has("root")&&++latest===1){started.resolve();await held.promise;}
+    return read(...args);
+  };
+  await input.fill("Keep the original draft.");
+  const old=await restore.elementHandle();
+  await restore.press("Enter");await started.promise;
+  await setTeamHidden(p,true);await setTeamHidden(p,false);
+  await notice.getByText(/Channel still archived/).waitFor();
+  held.resolve();await old.evaluate(el=>el.click());
+  assert.equal(posts.length,1);assert.ok(await submit.isDisabled());
+  handlers.group=()=>{set(false);return {version:config.version,archived:false};};
+  await restore.tap();await p.waitForSelector("#discussion-send:enabled");
+  assert.equal(posts.length,2);assert.deepEqual(posts[0].body,posts[1].body);
+  assert.equal(await input.inputValue(),"Keep the original draft.");
 });

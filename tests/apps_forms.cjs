@@ -478,7 +478,9 @@ test("The discussion root stays in the blank review without sending the thread d
   const {p,log,card}=await mount(t,"owner",1320);
   card.destination={thread:"group:8",root:0};
   await p.locator('#chat-rail [data-thread="group:8"]').click();
-  await p.locator('#messages [data-message="38"] .thread-open').click();
+  const row=p.locator('#messages [data-message="38"]');
+  await row.locator(".message-more").click();
+  await row.getByRole("menuitem",{name:"Reply in thread",exact:true}).click();
   await p.locator("#discussion-draft").fill("Leave this out");
   await p.locator(".discussion-compose .apps-add").click();
   await p.locator(".apps-result").first().click();

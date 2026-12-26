@@ -19,7 +19,6 @@
  border:0;background:transparent;padding:0;color:#a2b4ac;font:400 26px/1 system-ui}
 #participant-home .ph-box .apps-add:hover,#detail .apps-add:hover{background:#284137;color:#edf6f1}
 #detail .composer-bar:has(.apps-add) #attach,#detail #send.steering .apps-add{display:none}
-#detail .discussion-compose .apps-add{margin-block:0}
 #detail .discussion-list .bubble:has(.apps-inline){background:none;padding:0}
 .apps-chooser{width:min(332px,100vw - 16px);margin:0;padding:8px;max-width:none;top:auto;right:auto;
  background:#16241f;box-shadow:0 12px 32px #0007;border:1px solid #3d564b;border-radius:14px;overflow:auto;overscroll-behavior:contain}

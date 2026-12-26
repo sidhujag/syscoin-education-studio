@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement } from "./ui.js";
+import { $, node, text, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
 // This belongs to the appointment, including independent workers whose
@@ -386,6 +386,90 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
   return {...draft,suggest,key,dismiss,clear(){draft.clear();dismiss();}};
 }
 
+// Each command stays with its authorized message. A native popover keeps
+// the menu above the two scrolling readers without moving the message.
+function messageMenu(article){
+  const trigger=node("button","message-more"),menu=node("div","message-actions");
+  trigger.type="button";trigger.title="More actions";
+  trigger.ariaLabel="More actions for message "+article.dataset.message;
+  trigger.ariaHasPopup="menu";trigger.ariaExpanded="false";
+  trigger.append(pathIcon("M5 12h.01M12 12h.01M19 12h.01"));
+  menu.popover="auto";menu.setAttribute("role","menu");menu.ariaLabel="Message actions";
+  trigger.popoverTargetElement=menu;
+  article.querySelector(".message-head").append(trigger,menu);
+  let listening;
+  const open=()=>menu.matches(":popover-open");
+  function dismiss(){
+    if(open())menu.hidePopover();
+    trigger.focus({preventScroll:true});
+  }
+  function place(){
+    if(!open()){stop();return;}
+    const rect=trigger.getBoundingClientRect(),w=menu.offsetWidth;
+    const top=visualViewport.offsetTop+8,bottom=top+visualViewport.height-16;
+    const above=rect.top-top-4,below=bottom-rect.bottom-4;
+    const h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,bottom-top);
+    // When there isn't room above or below, keep the trigger exposed.
+    // A second tap on it must never choose a command.
+    const beside=Math.max(above,below)<h&&rect.left>=w+12;
+    const up=below<h&&above>below;
+    const limit=beside?bottom-top:Math.max(above,below);
+    menu.style.maxHeight=Math.max(0,limit)+"px";
+    menu.style.left=Math.max(8,Math.min(innerWidth-w-8,beside?rect.left-w-4:rect.right-w))+"px";
+    menu.style.top=(beside?Math.max(top,Math.min(bottom-h,rect.top-h/2)):
+      up?rect.top-Math.min(limit,h)-4:rect.bottom+4)+"px";
+  }
+  function stop(){
+    trigger.ariaExpanded="false";
+    listening?.abort();listening=null;
+  }
+  function show(last=false){
+    if(!trigger.isConnected||!menu.childElementCount)return;
+    menu.showPopover({source:trigger});trigger.ariaExpanded="true";
+    listening=new AbortController();
+    const {signal}=listening;
+    const resize=new ResizeObserver(place);
+    resize.observe(menu);resize.observe(trigger);
+    signal.addEventListener("abort",()=>resize.disconnect());
+    addEventListener("resize",place,{signal});
+    visualViewport.addEventListener("resize",place,{signal});
+    visualViewport.addEventListener("scroll",place,{signal});
+    addEventListener("scroll",place,{signal,capture:true});
+    place();
+    menu.scrollTop=last?menu.scrollHeight:0;
+    (last?menu.lastElementChild:menu.firstElementChild).focus({preventScroll:true});
+  }
+  trigger.onclick=e=>{e.preventDefault();if(open())dismiss();else show();};
+  trigger.onkeydown=e=>{
+    if(["ArrowDown","ArrowUp"].includes(e.key)){
+      e.preventDefault();show(e.key==="ArrowUp");
+    }
+  };
+  menu.onbeforetoggle=e=>{if(e.newState==="closed")stop();};
+  menu.onkeydown=e=>{
+    const item=document.activeElement,first=menu.firstElementChild,last=menu.lastElementChild;
+    if(e.key==="Tab"){dismiss();return;}
+    if(e.key==="Escape"){e.preventDefault();e.stopPropagation();dismiss();return;}
+    const next={ArrowDown:item.nextElementSibling||first,ArrowUp:item.previousElementSibling||last,
+      Home:first,End:last}[e.key];
+    if(next){e.preventDefault();next.focus();}
+  };
+  menu.addEventListener("click",e=>{
+    const command=e.target.closest("button");
+    if(!command)return;
+    if(!open()||!article.isConnected){e.stopImmediatePropagation();return;}
+    dismiss();
+  },true);
+  return menu;
+}
+
+export function messageAction(article,item,icon,first=false){
+  const menu=article.querySelector(".message-actions")||messageMenu(article);
+  item.type="button";item.tabIndex=-1;item.setAttribute("role","menuitem");
+  item.prepend(pathIcon(icon));
+  if(first)menu.prepend(item);else menu.append(item);
+}
+
 export function chatPanel({api,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
@@ -552,8 +636,9 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       const clear=node("button","icon","×");
       clear.ariaLabel="Cancel reply";clear.type="button";
       clear.onclick=()=>reply(null);
-      if(item.correction)strip.append(node("small","","Correcting your message"));
-      strip.append(quote(item),clear);
+      const preview=item.correction?quote(item,()=>"Correcting your message"):quote(item);
+      if(item.correction)preview.append(node("small","","The original stays visible."));
+      strip.append(preview,clear);
     }
     if(focus)input.focus();
   }
@@ -718,16 +803,16 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     head.append(byline);
     const human=item.member_id?.startsWith("human-")&&item.subject==="Human participant: "+who;
     if(human)byline.append(node("small","","Human"));
+    article.append(head);
     if(item.id&&!item.held&&allowReply){
-      const choose=node("button","reply-action","↩");
-      choose.type="button";choose.title="Reply";choose.ariaLabel="Reply to "+author(item.member_id);
+      const choose=node("button","reply-action","Quote in chat");
       choose.onclick=()=>reply(item);
-      head.append(choose);
+      messageAction(article,choose,"M10 11H5v6h5v-6M5 11Q5 5 10 5m9 6h-5v6h5v-6m-5 0q0-6 5-6");
       if(mine&&!item.inferred&&!item.simulated&&!item.superseded_by&&!item.superseded&&!item.app_card&&(!item.kind||["message","group"].includes(item.kind))){
-        const correct=node("button","correction-action","Correct");
-        correct.type="button";correct.title="Amend your earlier message, preserving the original";
+        const correct=node("button","correction-action","Send correction…");
+        correct.title="The original message stays visible";
         correct.onclick=()=>reply({...item,correction:true});
-        head.append(correct);
+        messageAction(article,correct,"m4 16-1 5 5-1L21 7l-4-4zM14 6l4 4");
       }
     }
     const amended=item.superseded_by||item.superseded;
@@ -742,7 +827,6 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       }else mark.textContent=label;
       byline.append(mark);
     }
-    article.append(head);
     const bubble=node("div","bubble");
     if(item.subject&&!human)bubble.append(node("strong","",item.subject),node("br"));
     if(item.reply&&(!list.root||item.reply.id!==list.root.id)){
@@ -792,9 +876,17 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     link.type="button";link.setAttribute("aria-controls","side-discussion");link.dataset.root=id;
     link.onclick=()=>openDiscussion(id);
     if(!info?.count){
+      if(link.classList.contains("thread-open"))return;
       link.className="thread-open";
       link.textContent="Reply in thread";
+      messageAction(article,link,"M8 15H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3h-5l-5 5z",true);
     }else{
+      if(link.closest(".message-actions")){
+        const menu=link.parentElement;
+        if(document.activeElement===link)menu.previousElementSibling.focus({preventScroll:true});
+        if(menu.matches(":popover-open"))menu.hidePopover();
+        link.removeAttribute("role");link.removeAttribute("tabindex");article.append(link);
+      }
       const faces=node("span","thread-faces"),date=new Date(info.updated_at*1000);
       faces.ariaHidden="true";
       for(const who of info.participants){

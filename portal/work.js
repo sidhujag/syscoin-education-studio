@@ -489,7 +489,8 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
                     node("p","answer",data.work.body));
         content.append(work);
       }
-      const label=node("label","","Your answer to "+who);
+      const label=node("label","","Your answer");
+      input.ariaLabel="Your answer to "+who;
       label.append(input);
       const scope=node("small","","Private direction only. Permissions and external systems stay unchanged.");
       scope.id="decision-scope";

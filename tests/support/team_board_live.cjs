@@ -29,13 +29,14 @@ async function run(){
   async function capture(label){
     if(evidence)await p.screenshot({path:path.join(evidence,label+".png")});
   }
-  let loseBoard=true;
+  let loseBoard=true,lostRestore=false;
+  const releaseRead=Promise.withResolvers();
   p.on("pageerror",e=>errors.push(e.message));
   p.on("console",m=>{if(m.text().includes("Content Security Policy"))errors.push(m.text());});
   await p.context().addCookies([{...data.cookie,url:data.origin,secure:true,httpOnly:true,sameSite:"Strict"}]);
   // Exercise Studio's ordinary HTTP fallback without connecting a live stream.
   await p.routeWebSocket("**/*",ws=>ws.close());
-  await p.route("**/*",async route=>{
+  async function serve(route){
     const req=route.request(),url=new URL(req.url());
     try{
       assert.equal(url.origin,data.origin);
@@ -62,12 +63,31 @@ async function run(){
         loseBoard=false;
         return await route.abort("failed");
       }
+      // Drop the acknowledgement only after the real service commits.
+      // Hold the confirming read while the owner tries Restore a second time.
+      if(op==="group"&&req.postDataJSON().action==="restore_group"&&req.postDataJSON().group_id===data.release){
+        lostRestore=true;
+        return await route.abort("failed");
+      }
+      if(lostRestore&&op==="conversation"&&fields.member==="group:"+data.release&&!fields.root&&!fields.before)
+        await releaseRead.promise;
       await route.fulfill(reply);
     }catch(e){
       errors.push(e.message);
       await route.abort().catch(()=>{});
     }
+  }
+  const inflight=new Set();
+  await p.route("**/*",route=>{
+    const done=serve(route);
+    inflight.add(done);
+    return done.finally(()=>inflight.delete(done));
   });
+  async function drain(){
+    // Let Studio finish pending responses before Playwright removes interception.
+    while(inflight.size)await Promise.all(inflight);
+    await p.unrouteAll({behavior:"wait"});
+  }
 
   const board=p.locator("#team-board");
   const card=board.locator('.team-card[data-task-key="'+data.key+'"]');
@@ -309,8 +329,8 @@ async function run(){
     await capture("12-restored");
     await submit.click();
     await visible(p.locator(".discussion-list"),data.reply);
+    await discussion.getByText("2 replies",{exact:true}).waitFor();
     await capture("13-replied");
-    await p.unrouteAll({behavior:"wait"});
     assert.equal(await reply.inputValue(),"");
     assert.deepEqual(actions().map(r=>r.op),["group","group","group-message"]);
     const saved=actions()[2].body;
@@ -319,11 +339,74 @@ async function run(){
     assert.ok(posts.slice(start).filter(r=>r.op==="seen").every(r=>r.body.thread===native));
     assert.ok(reads.slice(previous).every(r=>r.op!=="messages"&&(r.op!=="conversation"||
       r.member===native&&(!r.root||r.root===String(data.root)))));
+
+    // An older Work link opens a historical channel and a historical thread.
+    // Stay on the phone until the owner has sent exactly one reply.
+    await p.locator("#side-close").click();
+    await p.locator("#close").click();
+    await card.waitFor();
+    await p.setViewportSize({width:320,height:690});
+    const channel="group:"+data.release, at=reads.length, initial=posts.length;
+    const writes=()=>posts.slice(initial).filter(r=>r.op!=="seen");
+    const discussionPage=p.locator("#side-discussion");
+    await card.tap();
+    await work.locator('[data-source="'+channel+':'+data.linked+'"]').tap();
+    await work.locator(".task-open").tap();
+    await discussionPage.locator('[data-message="'+data.linked+'"]').waitFor();
+    assert.ok(reads.slice(at).some(r=>r.op==="conversation"&&r.member===channel&&
+      r.before===String(data.linked+1)&&r.root===String(data.parent)));
+    await reply.fill(data.followup);
+    assert.ok(await submit.isDisabled());
+    await capture("14-linked-archived");
+    await discussionPage.getByRole("button",{name:"Back to latest",exact:true}).tap();
+    await visible(discussionPage,"Recheck before release.");
+    const replies=discussionPage.locator(".discussion-list");
+    assert.ok(await replies.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=1));
+    await capture("15-latest-thread");
+    const latest=reads.length;
+    const check=discussionPage.getByRole("button",{name:"Check latest channel messages",exact:true});
+    assert.ok(await check.isVisible(),"Channel recovery must be available from the latest thread page");
+    await check.tap();
+    await restore.waitFor();
+    assert.ok(reads.slice(latest).some(r=>r.op==="conversation"&&r.member===channel&&!r.root&&!r.before));
+    assert.ok(await submit.isDisabled());
+    assert.equal(await reply.inputValue(),data.followup);
+    assert.deepEqual(writes(),[]);
+    await capture("16-latest-channel");
+    const confirming=p.waitForRequest(req=>{
+      const q=new URL(req.url()).searchParams;
+      return lostRestore&&q.get("op")==="conversation"&&q.get("member")===channel&&!q.has("root")&&!q.has("before");
+    });
+    await restore.tap();await confirming;
+    assert.ok(await restore.isDisabled()&&await submit.isDisabled());
+    await restore.focus();await p.keyboard.press("Enter");
+    await capture("16a-restore-check");
+    assert.equal(writes().length,1);
+    releaseRead.resolve();
+    await p.locator("#discussion-send:enabled").waitFor();
+    assert.equal(await reply.inputValue(),data.followup);
+    assert.deepEqual(writes().map(r=>[r.op,r.body.action,r.body.group_id]),[["group","restore_group",data.release]]);
+    await capture("17-linked-restored");
+    await submit.tap();
+    await visible(discussionPage,data.followup);
+    await p.locator('#messages .thread-summary[data-root="'+data.parent+'"]')
+      .getByText("3 replies",{exact:true}).waitFor({state:"attached"});
+    await capture("18-linked-replied");
+    await drain();
+    assert.equal(await reply.inputValue(),"");
+    assert.deepEqual(writes().map(r=>r.op),["group","group-message"]);
+    const followup=writes()[1].body;
+    assert.deepEqual([followup.group_id,followup.revision,followup.reply_to,followup.body],
+      [data.release,data.release_revision,data.parent,data.followup]);
+    assert.ok(posts.slice(initial).filter(r=>r.op==="seen").every(r=>r.body.thread===channel));
+    assert.ok(reads.slice(at).every(r=>r.op!=="messages"&&(r.op!=="conversation"||
+      r.member===channel&&(!r.root||r.root===String(data.parent)))));
     assert.ok(reads.some(r=>r.op==="appearance-image"&&r.asset===data.asset));
     assert.deepEqual(errors,[]);
     console.error("Verified signed progress, board retry, exact task, decision, channel post and return.");
   }catch(e){
-    await p.unrouteAll({behavior:"wait"});
+    releaseRead.resolve();
+    await drain();
     await capture("failure");
     console.error({reads,posts:posts.map(r=>r.op),errors});
     throw e;

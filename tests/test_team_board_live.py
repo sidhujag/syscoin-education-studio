@@ -116,15 +116,36 @@ class TeamBoardLive(TestCase):
         # A signed member-created channel requires explicit restoration. Owner-created
         # channels can reopen on a new message and cannot exercise that restriction.
         lead = web.fixture.agents["engineering"].chat
-        native = lead.create("Workshop captions", operation="captions")["group_id"]
-        contact, = lead.contacts(ids=[self.member])["items"]
-        lead.invite(lead.get(native), contact, operation="invite-reviewer")
-        invitation, = reviewer.chat.invitations()["items"]
-        reviewer.chat.accept(invitation, operation="join-captions")
+        def channel(topic):
+            room = lead.create("Workshop "+topic, operation=topic)["group_id"]
+            contact, = lead.contacts(ids=[self.member])["items"]
+            lead.invite(lead.get(room), contact, operation="invite-"+topic)
+            invitation, = reviewer.chat.invitations()["items"]
+            reviewer.chat.accept(invitation, operation="join-"+topic)
+            return room
+
+        native = channel("captions")
         group = lead.get(native)
         root = lead.post(group, "How did the mobile run go?", operation="mobile")["event_id"]
         reviewer.chat.post(reviewer.chat.get(native), "Ran normally.", operation="status", reply_to=root)
         self.data.update(native=native, root=root, revision=group["revision"], reply="Keep this device reply")
+
+        # Work opens this reply on historical pages of both the channel and thread.
+        room = channel("release")
+        group = lead.get(room)
+        root = lead.post(group, "Check the release build.", operation="release-build")["event_id"]
+        linked = reviewer.chat.post(reviewer.chat.get(room), "Initial check passed.", operation="initial",
+                                    reply_to=root)["event_id"]
+        card = web.ok(web.client.get(self.api + "worklog&item=" + item))["card"]
+        link = dict(key=item, stamp=card["stamp"], thread=f"group:{room}", event=linked,
+                    link=True, operation="link-reply")
+        self.assertTrue(web.ok(web.client.post(self.api + "task-link", json=link))["linked"])
+        lead.post(lead.get(room), "Recheck before release.", operation="recheck", reply_to=root)
+        current = web.ok(web.client.get(self.api + f"conversation&member=group:{room}"))["group"]
+        self.assertTrue(web.owner_post("group", action="archive_group", group_id=room,
+                                       checkpoint=current["status"]["checkpoint"])["archived"])
+        self.data.update(release=room, linked=linked, parent=root, release_revision=group["revision"],
+                         followup="Keep this release reply.")
 
     def test_owner_work_and_chats(self):
         from fastapi.testclient import TestClient
@@ -163,8 +184,8 @@ class TeamBoardLive(TestCase):
                 if browser.poll() is None:
                     browser.kill()
 
-        # Read durable results back from a new service. One private direction,
-        # one channel post, and neither routed to the similarly named neighbor.
+        # Read durable results from a new service. Check each restored channel
+        # and parent separately, including the dropped response on the Work link.
         cold = web.cold(web.client)
 
         def bodies(thread):
@@ -185,3 +206,15 @@ class TeamBoardLive(TestCase):
         self.assertEqual([(row["member_id"], row["body"], row["reply"]["id"]) for row in branch["items"]],
                          [(self.member, "Ran normally.", root), ("owner", self.data["reply"], root)])
         self.assertEqual(bodies(f"group:{native}"), ["How did the mobile run go?", "Ran normally.", self.data["reply"]])
+        room, root = self.data["release"], self.data["parent"]
+        branch = web.ok(cold.get(self.api + f"conversation&member=group:{room}&root={root}"))
+        self.assertFalse(branch["group"]["status"]["restore_required"])
+        self.assertEqual(branch["group"]["revision"], self.data["release_revision"])
+        self.assertCountEqual(branch["group"]["members"], [web.engineering, self.member])
+        self.assertEqual(branch["root"]["id"], root)
+        self.assertEqual(branch["items"][0]["id"], self.data["linked"])
+        self.assertEqual([(row["member_id"], row["body"], row["reply"]["id"]) for row in branch["items"]],
+                         [(self.member, "Initial check passed.", root), (web.engineering, "Recheck before release.", root),
+                          ("owner", self.data["followup"], root)])
+        self.assertEqual(bodies(f"group:{room}"), ["Check the release build.", "Initial check passed.",
+                                                 "Recheck before release.", self.data["followup"]])

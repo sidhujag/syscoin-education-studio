@@ -743,9 +743,11 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
       let settle,check;
       state.wait=state.fail="call";state.status=verifyFirst?410:400;
       state.gate=new Promise(ok=>{settle=ok;});t.after(settle);
-      const calling=p.waitForRequest(operation("call"));
-      await button(p,"Run privately").click();
-      const request=await calling;
+      // The provider creates its review asynchronously. Start the request
+      // timer only once the deliberately clicked approval control exists.
+      const approve=button(p,"Run privately");await approve.waitFor({state:"visible"});
+      assert.ok(await approve.isEnabled());
+      const [request]=await Promise.all([p.waitForRequest(operation("call")),approve.click()]);
       await visibility(p,true);
       state.wait="view_check";state.gate=new Promise(ok=>{check=ok;});t.after(check);
       const checking=p.waitForRequest(operation("view_check"));

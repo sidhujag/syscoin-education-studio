@@ -771,7 +771,8 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   const mentions=mentionPicker({input,menu,members:()=>[...(group?.members||[]),...(group?.people||[]).map(p=>p.id)],
     author:id=>group?.people?.find(p=>p.id===id)?.name||name(id),
     ready:()=>current()&&ready()&&!input.readOnly&&!pending&&group?.revision===page?.group.revision,
-    changed:()=>{reviewed=reviewed??rememberAudience(group);notice="";controls();}});
+    changed:()=>{reviewed=reviewed??rememberAudience(group);notice="";controls();},
+    unavailable:()=>{notice="Mention choices are out of view. Edit the mention or press Escape to send normally.";controls();}});
   function remove(box,event,id){
     for(const file of box.querySelectorAll('article[data-message="'+Number(event)+'"] .chat-file')){
       if(file.dataset.file===String(id)){file.release();file.remove();}

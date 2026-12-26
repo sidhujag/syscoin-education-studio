@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, ownedReader } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, ownedReader, displayMark } from "./ui.js";
 import { appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -209,7 +209,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           seen.add(app.id);
           const row=action("",()=>launch(app,plus),"apps-result");
           row.dataset.app=String(app.id);
-          const mark=node("span","apps-letter",Array.from(app.name)[0]?.toUpperCase());
+          const mark=node("span","apps-letter",displayMark(app.name));
           mark.ariaHidden="true";
           row.append(mark,node("strong","",app.name),node("small","",appSource(app)));
           row.title=app.name+" · "+appSource(app);

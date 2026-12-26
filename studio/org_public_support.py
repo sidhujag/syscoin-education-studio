@@ -2,35 +2,28 @@
 from . import org_cases as cases, org_store as store
 
 
-REOPEN = """CREATE TRIGGER IF NOT EXISTS org_public_reopen
-        AFTER UPDATE OF status,reply_url ON org_case_threads WHEN OLD.status='answered' AND
-        (NEW.status!='answered' OR OLD.reply_url!=NEW.reply_url) BEGIN
+REOPEN = """CREATE FUNCTION org_public_reopened() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
         UPDATE org_public_questions SET confirmed=NULL,evidence='' WHERE source=OLD.thread;
-        END"""
+        RETURN NEW;
+    END
+    $$"""
 
 
 def install(db):
-    if installed(db):
-        return
     db.execute("""CREATE TABLE IF NOT EXISTS org_public_briefs(
-        case_id INTEGER PRIMARY KEY REFERENCES org_public_questions(case_id), connection INTEGER NOT NULL,
-        permission INTEGER NOT NULL, revision INTEGER NOT NULL, subject TEXT NOT NULL, language TEXT NOT NULL,
-        held INTEGER NOT NULL DEFAULT 0, draft_revision INTEGER, reply_key TEXT)""")
+        case_id BIGINT PRIMARY KEY REFERENCES org_public_questions(case_id), connection BIGINT NOT NULL,
+        permission BIGINT NOT NULL, revision BIGINT NOT NULL, subject TEXT NOT NULL, language TEXT NOT NULL,
+        held INTEGER NOT NULL DEFAULT 0, draft_revision BIGINT, reply_key TEXT)""")
     db.execute(REOPEN)
-    # Preserve pre-upgrade acknowledgements before the first correction clears
-    # their display. Older X URLs may contain a public handle.
-    for row in db.execute("""SELECT case_id,source,evidence,confirmed FROM org_public_questions
-            WHERE confirmed IS NOT NULL AND evidence!=''"""):
-        key,_,url=cases._public(row["evidence"])
-        if key.startswith("x:"):
-            url="https://x.com/i/web/status/"+key[2:]
-            db.execute("UPDATE org_public_questions SET evidence=? WHERE case_id=?",(url,row["case_id"]))
-        db.execute("INSERT OR IGNORE INTO org_case_sources VALUES(?,?,?,'reply',?)",
-                   (key,row["source"],url,row["confirmed"]))
+    db.execute("""CREATE TRIGGER org_public_reopen AFTER UPDATE OF status,reply_url ON org_case_threads
+        FOR EACH ROW WHEN (OLD.status='answered' AND
+            (NEW.status!='answered' OR OLD.reply_url IS DISTINCT FROM NEW.reply_url))
+        EXECUTE FUNCTION org_public_reopened()""")
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_public_briefs'").fetchone() is not None
+    return db.table_exists("org_public_briefs")
 
 
 def bind_reply(db,now,thread,source,url):
@@ -39,10 +32,10 @@ def bind_reply(db,now,thread,source,url):
         return False
     row=db.execute("""SELECT q.case_id,q.provider,a.handle,b.held,
         COALESCE(b.reply_key,(SELECT source FROM org_case_sources WHERE thread=q.source AND kind='reply'
-         ORDER BY rowid LIMIT 1)) AS original
+         ORDER BY ordinal LIMIT 1)) AS original
         FROM org_public_questions q LEFT JOIN org_public_briefs b USING(case_id)
         LEFT JOIN org_public_accounts a ON a.provider=q.provider AND a.account_id=q.account_id
-        WHERE q.source=?""",(thread,)).fetchone()
+        WHERE q.source=%s""",(thread,)).fetchone()
     if not row:
         return False
     if row["held"] or not row["handle"]:
@@ -54,10 +47,10 @@ def bind_reply(db,now,thread,source,url):
     # An observed mismatch still consumes the one native ID. The thread remains
     # uncertain until its text matches. A different URL must never invite a repost.
     if not row["original"] and not db.execute(
-            "INSERT OR IGNORE INTO org_case_sources VALUES(?,?,?,'reply',?)",
+            "INSERT INTO org_case_sources(source,thread,url,kind,created_at) VALUES(%s,%s,%s,'reply',%s) ON CONFLICT(source) DO NOTHING",
             (source,thread,url,now)).rowcount:
         raise store.Conflict("This reply already belongs to a public discussion.")
     db.execute("""INSERT INTO org_public_briefs(case_id,connection,permission,revision,subject,language,reply_key)
-        VALUES(?,0,0,0,'','',?) ON CONFLICT(case_id) DO UPDATE SET reply_key=excluded.reply_key""",
+        VALUES(%s,0,0,0,'','',%s) ON CONFLICT(case_id) DO UPDATE SET reply_key=excluded.reply_key""",
         (row["case_id"],source))
     return True

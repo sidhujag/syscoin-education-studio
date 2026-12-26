@@ -18,7 +18,7 @@ def install(db,now=None):
     from . import org_repairs, org_signoffs
     if now is None:
         now = int(time.time())
-    org_signoffs.upgrade(db,now)
+    org_signoffs.install(db)
     org_repairs.install(db)
     # Older workspaces allowed only one historical vote per milestone.
     # Preserve the existing row IDs and votes when a repair returns to use.

@@ -121,9 +121,9 @@ def install(db, now=None):
     """Fresh native schema. Each module owns its DDL and FK dependencies."""
     now = int(time.time() if now is None else now)
     from . import org_app_forms, org_chat, org_decisions, org_guide_catalog, org_signoffs
-    from . import org_readers, org_projects, org_growth, org_semantic, org_agenda, org_recall, org_inboxes
+    from . import org_readers, org_projects, org_growth, org_semantic, org_agenda, org_inboxes
     from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
-    from . import org_arrivals, org_peer_access, org_peers, org_shared_work, org_repairs
+    from . import org_arrivals, org_peer_access, org_peers, org_shared_work, org_repairs, org_storyboard
     from . import org_expenses, org_peer_methods, org_tool_review, org_worklog, org_field_reports
     from . import org_grants, org_requests, org_peer_services, org_people, org_spoken
     from . import org_portable_tools, agent_connector, org_agent_relay, org_skills
@@ -132,7 +132,7 @@ def install(db, now=None):
     # executescript, which previously committed a SQLite transaction).
     for schema in (knowledge.SCHEMA, org_readers.SCHEMA, org_projects.SCHEMA,
                    org_readers.ASSIGNMENTS, org_growth.SCHEMA, org_semantic.SCHEMA,
-                   org_agenda.SCHEMA, org_recall.SCHEMA, org_inboxes.SCHEMA,
+                   org_agenda.SCHEMA, org_inboxes.SCHEMA,
                    org_chat.SCHEMA, org_decisions.SCHEMA, org_coordination.SCHEMA, org_lineage.SCHEMA,
                    org_cases.SCHEMA, org_engineering.SCHEMA, org_weekly.SCHEMA, org_coding.SCHEMA,
                    org_improve.SCHEMA):
@@ -161,6 +161,7 @@ def install(db, now=None):
     org_app_forms.install(db)
     org_guide_catalog.install(db)
     org_repairs.install(db)
+    org_storyboard.install(db)
     org_signoffs.install(db)
     seed_core(db, now)
 

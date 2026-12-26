@@ -422,7 +422,7 @@ def _assignment(row, spec, invited, seen):
     offers = {k:v for k,v in task["offers"].items() if k in ("submit","update","decline")}
     brief = {k:row[k] for k in ("id","title","body","expected")}
     brief["task"] = dict(state=mine["state"],body=mine["body"],offers=offers)
-    for field in ("assignment_note","previous_submission","progress","progress_source"):
+    for field in ("assignment_note","previous_submission","revision_note","progress","progress_source"):
         if field in mine:
             brief["task"][field] = mine[field]
     return event,row,signal,brief

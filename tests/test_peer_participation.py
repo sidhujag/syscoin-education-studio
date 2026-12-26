@@ -174,6 +174,70 @@ class Personal(TestCase):
         self.assertEqual(self.status()["calls"],4)
         self.assertEqual(self.local.request.call_count,4)
 
+    def _revision_survives_progress(self, private):
+        self.invite(private=private)
+        worker=self.w.reopen(0)
+        with worker.store(write=True) as db:
+            ai.grant(db,worker.actor,route=personal.LOCAL,private=True,calls=8)
+        worker.prefer(personal.LOCAL)
+        self.approve(calls=8)
+        manager=self.w.founder.work
+        member=self.w.members[0]
+
+        def choose(step,body):
+            self.answer(decision(step,body))
+            self.assertEqual(self.wake(),"ready")
+            return self.wire()[0]
+
+        def review(body,operation):
+            page=manager.sync()
+            card=next(r for r in page["records"] if r["id"]==1)
+            manager.task(1,"changes",member=member,grant=page["grant"],operation=operation,
+                         stamp=card["task"]["stamp"],body=body)
+
+        def own(client):
+            view=client.task_history(1,grant=client.sync()["grant"])
+            return next(i for i in view["task"]["commitments"] if i["member"]==member)
+
+        choose("accept","I can compare the build profiles.")
+        choose("submit","Only the azure profile passed.")
+        review("Compare both build profiles.","first-revision")
+        choose("update_continue","First profile verified.")
+        for report in ("Second profile inspected.","Comparing final evidence."):
+            prompt=choose("update_continue",report)
+            self.assertIn("Compare both build profiles.",str(prompt))
+            if private:
+                self.assertIn("Only the azure profile passed.",str(prompt))
+            item=own(self.a)
+            self.assertEqual(item["revision_note"],"Compare both build profiles.")
+            self.assertEqual(item["previous_submission"],dict(body="Only the azure profile passed.",truncated=False))
+            self.assertNotIn("revision_note",own(self.b))
+            self.assertNotIn("previous_submission",own(self.b))
+        prompt=choose("submit","Both profiles passed now.")
+        self.assertIn("Compare both build profiles.",str(prompt))
+        for field in ("revision_note","previous_submission"):
+            self.assertNotIn(field,own(self.a))
+        review("Include the cold build checksum.","second-revision")
+        prompt=choose("update_continue","Collecting the checksum.")
+        self.assertIn("Include the cold build checksum.",str(prompt))
+        self.assertNotIn("Only the azure profile passed.",str(prompt))
+        item=own(self.a)
+        self.assertEqual(item["revision_note"],"Include the cold build checksum.")
+        self.assertEqual(item["previous_submission"],dict(body="Both profiles passed now.",truncated=False))
+        page=self.a.sync()
+        card=next(r for r in page["records"] if r["id"]==1)
+        self.a.task(1,"decline",grant=page["grant"],operation="withdraw-revision",
+                    stamp=card["task"]["stamp"],body="I cannot finish the remaining review.")
+        self.assertEqual(own(self.a)["state"],"declined")
+        for field in ("revision_note","previous_submission"):
+            self.assertNotIn(field,own(self.a))
+
+    def test_private_revision_survives_repeated_progress(self):
+        self._revision_survives_progress(True)
+
+    def test_public_revision_survives_repeated_progress(self):
+        self._revision_survives_progress(False)
+
     def test_concurrent_team_commitments_do_not_lose_assignment_or_revision(self):
         self.invite(private=True)
         self.grant()

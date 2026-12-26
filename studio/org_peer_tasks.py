@@ -227,6 +227,15 @@ def _project(board,entry,*,actions=True):
         # of the task's audience. A public commitment has the same self-work
         # scope as a team commitment, not a new permission.
         if member==scope.actor:
+            if status=="working" and row["step"]=="update":
+                prior=work.get(member,{})
+                # Progress reports advance the work, not the unanswered
+                # review. Only a new submission or ended commitment clears it.
+                revision=prior.get("body") if prior.get("state")=="changes" else prior.get("revision_note")
+                if revision:
+                    extra["revision_note"]=revision
+                if "previous_submission" in prior:
+                    extra["previous_submission"]=prior["previous_submission"]
             if status=="working" and row["step"] in ("accept","volunteer"):
                 acceptance.clear()
                 acceptance["accepted_id"] = row["id"]

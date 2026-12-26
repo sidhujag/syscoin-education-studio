@@ -307,9 +307,9 @@ class Reflections(TestCase):
                     self.assertNotIn("source",card)
                     self.turn(related,person=person,brief="")
                     card,=self.projection["reminders"]
-                    self.assertEqual(card["source"],result)
+                    self.assertNotIn("source",card)
                     for query in (instruction+" "+related, related+" "+instruction):
-                        self.turn(query,person=person,brief="Please check.")
+                        self.turn(query,person=person,brief="Town service guide.")
                         card,=self.projection["reminders"]
                         self.assertEqual((card["source"],card["earlier_request"]),(result,original))
                     row,=person.reflections()
@@ -339,6 +339,9 @@ class Reflections(TestCase):
                 if n==2:
                     self.turn("When is registration?",person=person,brief="")
                     card,=self.projection["reminders"]
+                    self.assertNotIn("source",card)
+                    self.turn(original,person=person,brief="Town service guide.")
+                    card,=self.projection["reminders"]
                     self.assertEqual(card["source"],result)
                 from studio import agent_recall
                 with person.store() as db:
@@ -364,6 +367,31 @@ class Reflections(TestCase):
                         self.assertIn(source,[link["id"] for link in reflection["links"]])
                         self.assertIn("Summary: Friday.",agent_recall.exact_record(db,source,person)["text"])
                 self.turn(original,brief="Please check.",person=person)
+                card,=self.projection["reminders"]
+                self.assertNotIn("source",card)
+                self.turn(original,brief="Town service guide.",person=person)
+                card,=self.projection["reminders"]
+                self.assertEqual(card["source"],"Summary: Friday.")
+
+    def test_repeated_objective_does_not_bypass_a_different_current_brief(self):
+        for index,prefix in enumerate(("Start with Summary.","Summary.")):
+            for joined in (False,True):
+                person=self.slot(f"Pair{index}{int(joined)}")
+                original=prefix+" When is registration?" if joined else prefix
+                brief="Town service guide." if joined else "When is registration?"
+                with patch(__name__+".ANSWER","Summary: Friday."):
+                    source=self.turn(original,lesson("Timing","Use the admissions office."),
+                                     brief=brief,person=person)
+                for later in ("Which choir performs today?","What is IT?","What is WHO?",""):
+                    self.turn(prefix,brief=later,person=person)
+                    card,=self.projection["reminders"]
+                    self.assertNotIn("source",card)
+                    from studio import agent_recall
+                    with person.store() as db:
+                        reflection=agent_recall.exact_record(db,card["source_id"],person)
+                        self.assertIn(source,[link["id"] for link in reflection["links"]])
+                        self.assertIn("Summary: Friday.",agent_recall.exact_record(db,source,person)["text"])
+                self.turn(original,brief=brief,person=person)
                 card,=self.projection["reminders"]
                 self.assertEqual(card["source"],"Summary: Friday.")
 
@@ -422,6 +450,9 @@ class Reflections(TestCase):
             self.assertTrue(card["source_id"].startswith("reflection:"))
             self.assertNotIn("source",card)
             self.turn(original,brief="Please check.",person=person)
+            card,=self.projection["reminders"]
+            self.assertNotIn("source",card)
+            self.turn("tram",brief="Please check.",person=person)
             card,=self.projection["reminders"]
             self.assertEqual(card["source"],"Tram 4.")
 

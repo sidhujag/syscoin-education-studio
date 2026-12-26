@@ -1182,12 +1182,16 @@ def _source_relevance(query, prior, auxiliary=""):
     inputs=[agent_recall._terms(s) for value in (original,brief)
             for s in client_terms._sentences(value)]
     evidence=agent_recall._terms(result)
+    corroborated=evidence & agent_recall._terms(original) & agent_recall._terms(brief)
     def literal(text):
         return " ".join(client_terms._words(text))
-    primary=literal(original)
     source_spans=[" "+literal(value)+" " for value in (original,brief)]
-    primary_spans={literal(value) for value in client_terms._sentences(original) if agent_recall._terms(value)}
-    def match(text, alone=False):
+    def clauses(*values):
+        return {span for value in values for sentence in client_terms._sentences(value)
+                if (span:=literal(sentence))}
+    source_clauses=clauses(original,brief)
+    covers_request=bool(source_clauses) and source_clauses <= clauses(query,auxiliary)
+    def match(text):
         related=anchored=False
         complete=True
         spans=[(sentence,focus,literal(sentence)) for sentence in client_terms._sentences(text)
@@ -1196,7 +1200,6 @@ def _source_relevance(query, prior, auxiliary=""):
         # partial match. The source spans need not be in the same order.
         whole=bool(spans) and all(any(" "+span+" " in source for source in source_spans)
                                   for _,_,span in spans)
-        covers_primary=bool(primary_spans) and primary_spans <= {span for _,_,span in spans}
         for sentence,focus,span in spans:
             reference=_labels(sentence)&named
             matches=bool(focus<=words or reference)
@@ -1206,18 +1209,20 @@ def _source_relevance(query, prior, auxiliary=""):
             # not its subject. Preserve the source pointer in ambiguous cases
             # instead of guessing the meaning of an unrelated new clause,
             # including one supplied separately in the current task brief.
-            anchored |= matches and bool(focus<=evidence and focus not in inputs
-                                         or (span==primary or whole and (alone or covers_primary or focus not in inputs)) and focus&evidence
+            anchored |= matches and bool(focus&corroborated
+                                         or focus<=evidence and focus not in inputs
+                                         or (covers_request or whole and focus not in inputs) and focus&evidence
                                          or reference and focus not in inputs)
         return related,complete,anchored
-    related,complete,anchored=match(query, alone=not agent_recall._terms(auxiliary))
+    related,complete,anchored=match(query)
     # A real task brief can clarify an otherwise unanchored objective.
     # An unrelated brief never grants raw access from repeated wording.
-    auxiliary_anchor=False
+    auxiliary_anchor=auxiliary_candidate=False
     if not anchored and auxiliary:
         _,qualified,anchor=match(auxiliary)
         auxiliary_anchor=qualified and anchor
-    return related or auxiliary_anchor, anchored or (complete and related and auxiliary_anchor)
+        auxiliary_candidate=qualified and bool(agent_recall._terms(auxiliary)&evidence)
+    return related or auxiliary_candidate or auxiliary_anchor, anchored or (complete and related and auxiliary_anchor)
 
 
 def _work(db, key):

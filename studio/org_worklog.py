@@ -115,7 +115,7 @@ def headlines(db, now):
     # receipt for each empty current opportunity. The exact same goal and
     # root predicates apply; UNION deduplicates roots before Board decides
     # the current branch, audience and assignment.
-    roots = [r[0] for r in db.execute("""WITH roots AS MATERIALIZED (
+    roots = [r[0] for r in db.execute("""WITH roots(id) AS MATERIALIZED (
         SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='opportunity')
         SELECT r.id FROM roots r JOIN org_peer_claims c ON c.entry=r.id
         UNION

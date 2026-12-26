@@ -21,17 +21,19 @@ silently importing or starting another workspace.
   runtime dual dialect. `pg_org.Database` returns immutable-style named and
   positional rows, exact order, explicit `RETURNING` IDs, native result cursor
   reads, and explicit transaction savepoints.
-* Shared writer acquires one exclusive transaction-scoped advisory lock for its
-  workspace; shared readers acquire the counterpart before any organization
-  query. READ COMMITTED + shared lock ensures one current coherent snapshot,
-  including current vector and native receipt authority. PostgreSQL enforces
-  read-only mode before session projection and within rollback-scoped nested
-  reads, even after an enclosing write. A borrowed idle Pool checkout begins its
-  outer transaction before creating a write savepoint. Never commit an enclosing
-  owner action from a nested workspace scope. No provider work under the lock.
-* Durable change revision is a wake hint only. Native row trigger advances once
-  per actual changed transaction; no-op, savepoint rollback, enclosing rollback
-  do not advance. Native scoped update journal keeps only typed affected refs and
+* Broad shared mutations retain one exclusive transaction-scoped authority
+  advisory lock; admitted bounded signed operations take the shared authority
+  counterpart and explicit applicant, pair, task/board and ordered publication
+  fences as required by their typed contracts. Ordinary standalone/portal reads
+  use a real read-only repeatable-read snapshot; a current media read retains
+  read-committed event/removal fencing. PostgreSQL enforces read-only mode
+  before session projection and within rollback-scoped nested reads, even after
+  an enclosing write. A borrowed idle Pool checkout begins its outer transaction
+  before creating a write savepoint. Never commit an enclosing owner action
+  from a nested workspace scope. No provider work under the lock.
+* Durable change revision is a wake hint only. Native deferred constraint
+  triggers advance once per actual changed outer transaction at commit; no-op,
+  savepoint rollback, enclosing rollback do not advance. Native scoped update journal keeps only typed affected refs and
   exact old required edge, rechecks current audience, then existing PG NOTIFY
   after actual commit. Notification failure cannot promote authorization.
 * Use bigint for IDs/timestamps/amounts and explicit native identity/RETURNING;
@@ -392,15 +394,39 @@ Preserve this coarse-lock baseline for the actual sustained 10/100/1000 mixed si
   triggers advance the durable revision once at actual outer commit.
   Benchmark comparisons must use identical workload and database settings;
   the separate full current-source race/authorization gate remains required.
-- The organization-wide active-member ceiling was removed from the current
-  source. Native signed placement uses complete server-side current graph
-  and authority stamps, bounded review pages and bounded mutations (not an
-  artificial organization cap); the current reference worker explicitly
-  chooses review navigation or application, without silently walking pages
-  or acknowledging unseen notices. Actual large Unicode, stale-page,
-  hierarchy and 1000-member signed onboarding/workload qualification remains
-  pending. The same necessary onboarding changes must be present in both
-  coarse and scoped benchmark sources.
+- The original scoped 100-participant saturated phase completed 500/500,
+  7.036 operations/s versus coarse 5.498 (+28.0%), p95 5.232 versus 6.541 s,
+  and 51% versus 79% advisory wait observations. Some smaller/concurrency
+  phases regressed; this is not a general performance guarantee. The additional
+  bounded inbox/explicit ACK scope candidate `6e4ad41` passed 14 actual native
+  cases. Paired 600-operation route diagnostics on each source cleared all
+  138 exclusive admissions, shared authority p95 fell 306 to 4.7 ms, sampled
+  advisory wait 51.1% to 38.7%, and 7.489 to 8.126 operations/s (+8.5%). The
+  ordered event fence remains necessary for replay; never lift it to improve
+  benchmark throughput without preserving commit-ordered cursor semantics.
+- Exact current actor/pair ancestry and signed directory optimization
+  `f98affce` passed 3/3 native tests: current ACL parity, genuine 35-member
+  Unicode placement, bounded search pages, exact recipient signed delivery,
+  stale cursor/retirement denial and typed model-selected search. An initial
+  generator-consumption regression on large inboxes was reproduced and fixed;
+  the same ordered deliveries now remain in the signed result. Current
+  directory output is intentionally bounded and explicit, not a roster cap.
+- The organization-wide active-member ceiling was removed. Native signed
+  placement uses complete server-side current graph and authority stamps,
+  bounded review pages and mutations; the reference worker explicitly chooses
+  navigation/application, without automatically walking pages or acknowledging
+  unseen notices. Actual 9/9 focused native formation checks passed, including
+  70/99 long Unicode intake and genuine signed 101st member preserving all
+  earlier 100 reviewed seats. The 1000-member same-current measured pair is
+  frozen: scoped `af60d6b` vs native exclusive control `66a8c30`, identical
+  benchmark script blob `1a6ad6d4`, same schema/uncap/current algorithms and only
+  one explicit signed-admission difference. Actual sustained pair pending.
+- Current combined runtime `a9c76b8` includes native Mac targeted fixes;
+  current broad 656-module native backend gate is underway. Independent Mac
+  corrected voice/Calendar/coordination/media/current grant receipt controls
+  passed their respective exact targeted cases. Prior broad gate retained red
+  fixtures and native transport/dialect errors; the whole current suite must
+  complete, including external SDK and browser qualification.
 - This draft is intentionally incomplete until full actual native backend,
   installed SDK, real browser and sustained mixed qualification finish.
   Remaining historical-only fixture/reader branches need verified

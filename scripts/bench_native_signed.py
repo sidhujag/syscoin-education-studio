@@ -70,7 +70,8 @@ class Metrics:
         self.mutex = Lock()
         self.results = []
         self.queued = []
-        self.inflight = []
+        self.running=0
+        self.active_max=0
         self.active_pids=set()
         self.wait_samples=Counter()
         self.sample_times=[]
@@ -166,6 +167,9 @@ class Metrics:
         start=time.perf_counter()
         r=defaultdict(list,actor=actor,kind=name,queue_wait=start-scheduled)
         self.local.record=r
+        with self.mutex:
+            self.running+=1
+            self.active_max=max(self.active_max,self.running)
         try:
             action()
             r["success"]=True
@@ -178,6 +182,7 @@ class Metrics:
             r.update(service=time.perf_counter()-start,total=time.perf_counter()-scheduled)
             del self.local.record
             with self.mutex:
+                self.running-=1
                 self.results.append(dict(r))
 
     def result(self, started, ended):
@@ -189,7 +194,7 @@ class Metrics:
                     errors=dict(Counter(r["error"] for r in self.results if "error" in r)),
                     policy_rejections=dict(Counter(r["policy_rejection"] for r in self.results if "policy_rejection" in r)),
                     signed_requests=dict(Counter(action for r in self.results for action in r.get("signed_requests",[]))),
-                    queue_max=max(self.queued,default=0),inflight_max=max(self.inflight,default=0),
+                    queue_max=max(self.queued,default=0),inflight_max=self.active_max,
                     end_to_end=quantiles([r["total"] for r in self.results]),
                     service=quantiles([r["service"] for r in self.results]),
                     queue_wait=quantiles([r["queue_wait"] for r in self.results]))
@@ -567,13 +572,16 @@ def phase(fleet,*,workers,rounds,rate,stress):
                 time.sleep(delay)
             # Deliberate finite scheduler, no queue of unbounded futures.
             # Preserve measured nominal arrival time even when backpressured.
+            # Keep scheduler accounting current even at low offered rate.
+            for future in tuple(pending):
+                if future.done():
+                    busy.remove(pending.pop(future)); future.result()
             while len(pending)>=workers or actor in busy:
                 for future in wait(tuple(pending),return_when=FIRST_COMPLETED).done:
                     busy.remove(pending.pop(future)); future.result()
             pending[executor.submit(metrics.execute,due,actor,kind,
                          lambda i=actor,k=kind:fleet.actor_action(i,k))]=actor
             busy.add(actor)
-            metrics.inflight.append(len(pending))
             # Count offered work not yet dispatched (including backpressure).
             metrics.queued.append(0 if stress else max(0,bisect_right(offsets,time.perf_counter()-start)-dispatched-1))
         for future in pending:

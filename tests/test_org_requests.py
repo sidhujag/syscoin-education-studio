@@ -131,7 +131,7 @@ class CurrentRequests(TestCase):
         from tests.test_peer_services import SignedServices
         service=SignedServices()
         self.addCleanup(service.doCleanups)
-        service.setUp(postgres=True)
+        service.setUp()
         service.prepare()
         return service
 

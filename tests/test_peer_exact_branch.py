@@ -6,26 +6,21 @@ from unittest.mock import patch
 
 from studio import org_peers, org_store as store
 from studio.agent_store import digest
+from tests.native_pg_metrics import measure_reads,index_exists
 from tests.test_peer_records import evidence, recipe, records
 from tests.test_agent_peer_tools import echo
 
 
 class ExactBranch(TestCase):
-    def fixture(self,postgres=False):
+    def fixture(self):
         from tests.test_peer_tasks import Tasks
         t=Tasks()
         self.addCleanup(t.doCleanups)
         t.setUp()
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=t.p.path.read_bytes()):
-                t.p.path=t.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
         return t
 
-    def check(self,postgres=False):
-        t=self.fixture(postgres)
+    def check(self):
+        t=self.fixture()
         ref=t.post(t.dan,recipe(t.key))
         t.post(t.bob,evidence(ref,"fail","Synthetic contrary evidence"))
         pending=t.post(t.dan,dict(recipe(t.key),format="tool",artifact=echo()))
@@ -41,19 +36,9 @@ class ExactBranch(TestCase):
         self.assertEqual(inspect()["artifact"],echo())
 
         def measured(read):
-            work=[]
-            database=store.database
-            @contextmanager
-            def count_work(path,write=False):
-                with database(path,write=write) as db:
-                    db.set_progress_handler(lambda:work.append(1) or 0,100)
-                    try:
-                        yield db
-                    finally:
-                        db.set_progress_handler(None,0)
-            with patch.object(store,"database",count_work):
+            with measure_reads() as work:
                 value=read()
-            return value,len(work)
+            return value,work.blocks
         reads=(fetch,inspect)
         before=[measured(read) for read in reads]
         t.archive_tasks()
@@ -63,7 +48,6 @@ class ExactBranch(TestCase):
             self.assertLessEqual(large,small+40)
         with t.p.db() as db:
             db.execute("DROP INDEX org_peer_references")
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
         # Pure historical read on a legacy image preserves the same output
         # without creating an optional index. The signed receiver has its
         # own ordinary existing writer/installation contract.
@@ -73,37 +57,25 @@ class ExactBranch(TestCase):
             self.assertEqual(org_peers._contribution_board(first,ref).fetch(ref),before[0][0])
             self.assertEqual(org_peers.methods.inspect(org_peers._contribution_board(reviewer,pending),
                                                       pending,digest(card["review"])),before[1][0])
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertFalse(index_exists(db,"org_peer_references"))
 
     def test_exact_fetch_and_review_do_not_project_unrelated_goal_archive(self):
         self.check()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_exact_fetch_and_review_do_not_project_unrelated_goal_archive_postgres(self):
-        self.check(postgres=True)
 
     def test_exact_signed_task_and_review_decisions_ignore_archive(self):
         self.check_decisions()
 
-    @skipUnless(os.getenv('STUDIO_TEST_PG_URL'),'Use isolated loopback PostgreSQL.')
-    def test_exact_signed_task_and_review_decisions_ignore_archive_postgres(self):
-        self.check_decisions(postgres=True)
 
-    def check_decisions(self,postgres=False):
+    def check_decisions(self):
         from studio import org_peer_methods as review, agent_wasm
         from studio.agent_peers import Client
         from tests.test_peer_signoffs import CASES
-        t=self.fixture(postgres);p=t.p;root=t.key
+        t=self.fixture();p=t.p;root=t.key
         def measured(read):
-            work=[];database=store.database
-            @contextmanager
-            def count(path,write=False):
-                with database(path,write=write) as db:
-                    db.set_progress_handler(lambda:work.append(1) or 0,100)
-                    try:yield db
-                    finally:db.set_progress_handler(None,0)
-            with patch.object(store,'database',count):value=read()
-            return value,len(work)
+            with measure_reads() as work:
+                value=read()
+            return value,work.blocks
         t.act(t.dan,'volunteer')
         output=t.post(t.dan,recipe(root));t.post(t.bob,evidence(output,'fail','Independent negative check'))
         request=t.request(t.ada,'changes',t.dan,body='Address the contrary result.')
@@ -116,7 +88,7 @@ class ExactBranch(TestCase):
         before=t.ada.task_history(root,grant=request['grant'])
         self.assertEqual(before['task']['stamp'],request['stamp'])
         t.archive_tasks()
-        with p.db() as db:db.execute('ANALYZE')
+        with p.db() as db:db.execute('ANALYZE org_peer_entries,org_peer_task_events,org_peer_artifacts')
         self.assertEqual(t.ada.task_history(root,grant=request['grant']),before)
         large,work=measured(native_read);self.assertEqual(large,source);self.assertLessEqual(work,small+100)
         def deny():
@@ -150,6 +122,6 @@ class ExactBranch(TestCase):
         self.assertEqual(t.bob.fetch(pending,grant=bob_grant)['artifact'],echo())
         self.assertTrue(t.bob.fetch(output,grant=bob_grant)['record']['contested'])
         with p.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_task_events WHERE target=? AND step='changes'",(root,)).fetchone()[0],1)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_task_events WHERE target=? AND step='release' AND output=?",(root,pending)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_task_events WHERE target=%s AND step='changes'",(root,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_task_events WHERE target=%s AND step='release' AND output=%s",(root,pending)).fetchone()[0],1)
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='peer_review'").fetchone()[0],1)

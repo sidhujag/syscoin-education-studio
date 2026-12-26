@@ -10,7 +10,7 @@ class ServiceReplay(TestCase):
     def setUp(self):
         self.f=f=SignedServices()
         self.addCleanup(f.doCleanups)
-        f.setUp(postgres=True)
+        f.setUp()
         f.prepare()
         self.request=f.call(f.request)
         self.assertTrue(f.tick())

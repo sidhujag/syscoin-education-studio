@@ -13,7 +13,7 @@ class Receipts(TestCase):
     def setUp(self):
         self.f=f=SignedServices()
         self.addCleanup(f.doCleanups)
-        f.setUp(postgres=True)
+        f.setUp()
         self.number=0
 
     def permit(self, action="service_read", **change):

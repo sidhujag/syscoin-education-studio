@@ -73,7 +73,6 @@ def _approval_scope(db,now,*,deployment=""):
 
 
 def _permissions(db,now,targets):
-    from . import org_initiative
     grants=org_grants.view(db,now)
     by_id={g["id"]:g for g in grants}
     for g in grants:
@@ -85,7 +84,6 @@ def _permissions(db,now,targets):
         g["available"]=any(t["action"]==g["action"] and t["target"]==g["target"]
             and t["minimum_micros"]<=g["max_micros"]
             and ("operator" not in t or t["operator"] in g["members"]) for t in targets)
-    org_initiative.annotate(db,grants,now)
     return grants
 
 

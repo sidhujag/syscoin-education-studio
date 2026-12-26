@@ -53,6 +53,8 @@ def install_extras(db):
         room BIGINT NOT NULL REFERENCES org_chat_groups(id), revision BIGINT NOT NULL,
         after_event BIGINT NOT NULL, created_at BIGINT NOT NULL, actor TEXT NOT NULL,
         action TEXT NOT NULL, members TEXT NOT NULL, PRIMARY KEY(room,revision))""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_chat_join_members ON org_chat_changes
+        USING GIN ((members::jsonb) jsonb_path_ops) WHERE action IN ('created','added')""")
 
 
 def suggest(db,event,text):

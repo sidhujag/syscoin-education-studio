@@ -19,12 +19,26 @@ def native(db, room):
             db.execute("SELECT * FROM org_agent_channels WHERE room=%s",(room,)).fetchone())
 
 
+def _joined_markers(db, room, actors):
+    # The membership writer serializes a canonical array of string IDs.
+    # Exact containment uses the indexed original marker, not a new stay.
+    return {row["actor"]:row for row in db.execute("""SELECT a.actor,j.revision,j.action
+        FROM unnest(%s::text[]) a(actor)
+        CROSS JOIN LATERAL (WITH matches AS MATERIALIZED (
+            SELECT c.revision,c.action FROM org_chat_changes c
+            WHERE c.room=%s AND c.action IN ('created','added')
+                AND c.members::jsonb @> jsonb_build_array(a.actor))
+            SELECT revision,action FROM matches ORDER BY revision DESC LIMIT 1) j""",(list(actors),room))}
+
+
 def _membership(db, room, actor, *, joined=False):
     if org_peer_access.installed(db,"org_chat_changes"):
+        if joined:
+            return _joined_markers(db,room,[actor]).get(actor)
         return db.execute("""SELECT c.revision,c.action FROM org_chat_changes c
-            WHERE c.room=%s AND (%s=0 OR c.action IN ('created','added')) AND
+            WHERE c.room=%s AND
             EXISTS(SELECT 1 FROM jsonb_array_elements_text(c.members::jsonb) WHERE value=%s)
-            ORDER BY c.revision DESC LIMIT 1""",(room,int(joined),actor)).fetchone()
+            ORDER BY c.revision DESC LIMIT 1""",(room,actor)).fetchone()
 
 
 def _member_after(db, room, actor):
@@ -66,20 +80,12 @@ def _room(db, now, room):
 
 
 def _member_stays(db, room, rows):
-    """Read the latest join marker per current member in one descending stream."""
+    """Read the latest exact join marker per current member."""
     pending = {row["id"]:row["joined_after"] for row in rows}
-    stays = {}
-    if pending and org_peer_access.installed(db,"org_chat_changes"):
-        for revision,actor in db.execute("""SELECT c.revision,m.value FROM org_chat_changes c
-                CROSS JOIN jsonb_array_elements_text(c.members::jsonb) m WHERE c.room=%s AND c.action IN ('created','added')
-                AND m.value IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb)) ORDER BY c.revision DESC""",
-                (room,store.compact(sorted(pending)))):
-            if actor in pending:
-                stays[actor] = _stay_stamp(room,actor,pending.pop(actor),revision)
-                if not pending:
-                    break
-    stays.update((actor,_stay_stamp(room,actor,after,0)) for actor,after in pending.items())
-    return stays
+    joined = (_joined_markers(db,room,pending) if pending and
+              org_peer_access.installed(db,"org_chat_changes") else {})
+    return {actor:_stay_stamp(room,actor,after,joined[actor]["revision"] if actor in joined else 0)
+            for actor,after in pending.items()}
 
 
 def _members(db, room, scope, *, capture=False):

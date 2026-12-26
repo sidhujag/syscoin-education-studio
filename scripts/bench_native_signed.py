@@ -16,7 +16,7 @@ from math import ceil
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
-from threading import Barrier, Event, Lock, local
+from threading import Barrier, Event, Lock, Thread, local
 import time
 from unittest.mock import patch
 
@@ -51,6 +51,11 @@ class Metrics:
         self.results = []
         self.queued = []
         self.inflight = []
+        self.active_pids=set()
+        self.wait_samples=Counter()
+        self.sample_times=[]
+        self.sample_durations=[]
+        self.sample_error=""
 
     @contextmanager
     def hooks(self):
@@ -68,12 +73,66 @@ class Metrics:
             borrowed = getattr(pool.local,"connection",None) is not None
             start=time.perf_counter()
             with outer_connection(pool) as pg:
-                if not borrowed and hasattr(self.local,"record"):
+                sampled=not borrowed and hasattr(self.local,"record")
+                if sampled:
                     self.local.record["pool_wait"].append(time.perf_counter()-start)
-                yield pg
+                    with self.mutex:
+                        self.active_pids.add(pg.info.backend_pid)
+                try:
+                    yield pg
+                finally:
+                    if sampled:
+                        with self.mutex:
+                            self.active_pids.discard(pg.info.backend_pid)
 
         with patch.object(pg_workspace,"_lock",measured), patch.object(Pool,"connection",connection):
             yield
+
+    @contextmanager
+    def sample_server(self,pool,interval=.05):
+        # One dedicated observer, identical cadence on baseline/candidate.
+        # Sampling is approximate and reports its own query time. Classify
+        # revision row waits by a blocked tuple relation or the explicit
+        # deferred UPDATE statement; transaction-id waits without that
+        # attribution remain separate, never silently labeled revision.
+        stop=Event()
+        def sample():
+            try:
+                with pool.listener() as pg:
+                    while not stop.wait(interval):
+                        with self.mutex:
+                            pids=list(self.active_pids)
+                        if not pids:
+                            continue
+                        start=time.perf_counter()
+                        rows=pg.execute("""SELECT a.wait_event_type,a.wait_event,
+                            EXISTS(SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.locktype='tuple'
+                                   AND l.relation=to_regclass('studio_workspace')) AS revision_tuple,
+                            lower(a.query) LIKE '%%update studio_workspace%%' AS revision_query
+                            FROM pg_stat_activity a WHERE a.pid=ANY(%s::int[])""",(pids,)).fetchall()
+                        self.sample_durations.append(time.perf_counter()-start)
+                        self.sample_times.append(start)
+                        for typ,event,revision_tuple,revision_query in rows:
+                            if typ=="Lock":
+                                key=("revision_row" if (revision_tuple or revision_query) and event!="advisory"
+                                     else "advisory" if event=="advisory"
+                                     else "transactionid_other" if event=="transactionid" else "other_lock")
+                            else:
+                                key="not_lock_wait"
+                            self.wait_samples[key]+=1
+            except Exception as exc:
+                self.sample_error=type(exc).__name__+": "+str(exc)[:160]
+        thread=Thread(target=sample,name="native-benchmark-activity-sampler")
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=10)
+            if thread.is_alive():
+                raise TimeoutError("Activity sampler did not stop")
+        if self.sample_error:
+            raise RuntimeError(self.sample_error)
 
     def execute(self, scheduled, actor, name, action):
         start=time.perf_counter()
@@ -104,6 +163,12 @@ class Metrics:
                     queue_wait=quantiles([r["queue_wait"] for r in self.results]))
         for key in ("write_lock","read_lock","pool_wait"):
             result[key]=quantiles([v for r in self.results for v in r.get(key,[])])
+        observed=sum(self.wait_samples.values())
+        result["pg_wait_sampling"]=dict(interval_target_ms=50,samples=dict(self.wait_samples),
+            sampled_backend_observations=observed,
+            fractions={k:round(v/observed,5) for k,v in self.wait_samples.items()} if observed else {},
+            observer_query=quantiles(self.sample_durations),
+            observer_interval=quantiles([b-a for a,b in zip(self.sample_times,self.sample_times[1:])]))
         result["by_kind"]={kind:dict(completed=sum(r["success"] for r in self.results if r["kind"]==kind),
             latency=quantiles([r["total"] for r in self.results if r["kind"]==kind])) for kind in kinds}
         return result
@@ -246,7 +311,7 @@ class Fleet:
             assert all("Private-only" not in str(row) for row in result["notes"])
         elif kind=="tool_discovery":
             result=c.history("Release evidence copier")
-            assert self.tool_id in {row["id"] for row in result["studio"]["library"]["tools"]}
+            assert self.tool_id in {row["id"] for row in result["library"]["tools"]}
         elif kind=="events":
             page=c.events(limit=20)
             assert isinstance(page["events"],list)
@@ -346,7 +411,8 @@ class Fleet:
                         premature=[]
                     release.set()
                     first.result(timeout=10); second.result(timeout=10)
-                    seen=before.result(timeout=10)+drain_events(receiver.client)
+                    cold=sdk.Client(receiver.client.path,self.send)
+                    seen=before.result(timeout=10)+drain_events(cold)
                 finally:
                     release.set()
             with org_store.database(self.workspace) as db:
@@ -429,7 +495,7 @@ def phase(fleet,*,workers,rounds,rate,stress):
     start=time.perf_counter()
     pending={}; busy=set()
     offsets=[x[0] for x in schedule]
-    with metrics.hooks(),ThreadPoolExecutor(max_workers=workers) as executor:
+    with metrics.hooks(),metrics.sample_server(fleet.workspace.pool),ThreadPoolExecutor(max_workers=workers) as executor:
         for dispatched,(offset,actor,kind) in enumerate(schedule):
             # Stress is closed-loop offered work at dispatch, not 3000
             # artificial requests said to arrive simultaneously at time zero.

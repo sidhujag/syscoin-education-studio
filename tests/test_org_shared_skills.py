@@ -144,7 +144,7 @@ class SharedSkills(TestCase):
             self.assertTrue(skills.current(db,"visual",result))
             self.assertFalse(skills.current(db,"marketing",result))
             self.assertFalse(skills.current(db,"operations",result))
-            db.execute("INSERT INTO org_skill_outputs VALUES(?,?,?)",(81,"once",store.compact(result)))
+            db.execute("INSERT INTO org_skill_outputs VALUES(%s,%s,%s)",(81,"once",store.compact(result)))
             self.assertTrue(skills.session_current(db,job))
             self.assertEqual(skills.session_tools(db,job),[pin])
             trial, = skills.recent(db,"visual",NOW)
@@ -173,8 +173,8 @@ class SharedSkills(TestCase):
             entry = eco.adopt(db,"visual",NOW,trial,"largest_gap","Used in a report.")
             allocate(db,entry)
             for actor in ("operations","engineering-team","visual"):
-                for sql in ("UPDATE org_members SET active=0,retired_at=1800000001 WHERE id=?",
-                            "INSERT INTO org_reading(member_id) VALUES(?)"):
+                for sql in ("UPDATE org_members SET active=0,retired_at=1800000001 WHERE id=%s",
+                            "INSERT INTO org_reading(member_id) VALUES(%s)"):
                     with self.subTest(actor=actor,sql=sql):
                         db.execute("SAVEPOINT control")
                         db.execute(sql,(actor,))
@@ -221,19 +221,29 @@ class SharedSkills(TestCase):
             self.assertEqual(len(eco.evidence(db,NOW)),2)
 
     def test_cross_team_compute_uses_only_consumers_own_current_receipts(self):
-        from studio import org_compute, org_fleet, org_knowledge
+        from hashlib import sha256
+        from studio import org_benchmark, org_compute, org_knowledge
         with store.database(self.f.path,write=True) as db:
             approved(db,proposal=dict(SHARE,field="lookup_speedup",steps=["max"],expected=10),
                      check=dict(CHECK,expected=9))
-            org_fleet.sample(db,"fixture",1,"Fixture CPU",NOW,{},offer=True)
-            actor = store.member(db,"marketing")
-            context = {}
-            org_compute.attach(db,actor,NOW,context,dict(required=[],properties={}))
-            job = org_compute.stage(db,actor,1,NOW,context,dict(action="cpu",program="lookup-v1",job=0,
-                  purpose="Synthetic local receipt",seed=42,inputs=[3],fresh=True))
-            self.assertEqual(org_compute.exchange(db,NOW,"fixture","cpu",{})["job"],job)
+            # This is an explicit retained, already-claimed numeric receipt.
+            # Current Studio must never admit another historical hosted job.
+            program=org_benchmark.source(42)
+            inputs=store.compact([3])
+            job=db.execute("""INSERT INTO org_compute(actor,turn,epoch,policy,created,device,purpose,
+                program,fingerprint,state,worker,started,deadline,fresh,seed,inputs,benchmark,image)
+                VALUES('marketing',1,%s,%s,%s,'cpu','Synthetic local receipt',%s,%s,
+                       'running','fixture',%s,%s,1,42,%s,%s,%s) RETURNING id""",
+                (store.settings(db)["epoch"],org_compute.policy(db)["revision"],NOW,program,
+                 sha256(store.compact(["cpu",program,42,inputs,org_benchmark.NAME]).encode()).hexdigest(),
+                 NOW,NOW+150,inputs,org_benchmark.NAME,"sha256:"+"0"*64)).fetchone()[0]
+            db.execute("UPDATE org_compute SET execution_id=%s WHERE id=%s",(job,job))
             numbers = [42,4096,256,7660639,7660639,3,12,0,1]+[4,2]*5
-            org_compute.exchange(db,NOW+1,"fixture","cpu",dict(job=job,output=json.dumps(numbers)))
+            self.assertEqual(org_compute.exchange(db,NOW+1,"fixture","cpu",dict(job=job,output=json.dumps(numbers)),
+                accept=False),{"ok":True})
+            receipt=org_compute.evidence(db,job)
+            self.assertEqual((receipt["actor"],receipt["execution_actor"],receipt["execution_id"],receipt["samples"]),
+                             ("marketing","marketing",job,1))
             for other in ("operations","engineering-team","visual","coordinator"):
                 with self.assertRaises(ValueError):
                     skills.call(db,other,NOW+2,1,1,[str(job)])
@@ -242,7 +252,7 @@ class SharedSkills(TestCase):
             self.assertTrue(credit["earned"])
             self.assertIsNone(skills.trial(db,"operations",trial))
             self.assertFalse(eco.recent(db,"operations",NOW+2))
-            note = db.execute("SELECT note FROM org_compute WHERE id=?",(job,)).fetchone()[0]
+            note = db.execute("SELECT note FROM org_compute WHERE id=%s",(job,)).fetchone()[0]
             org_knowledge.withdraw(db,note,now=NOW+3)
             self.assertFalse(eco.receipt(db,NOW+4,credit["id"])["earned"])
             self.assertFalse(skills.recent(db,"marketing",NOW+4))
@@ -262,12 +272,12 @@ class SharedSkills(TestCase):
                 self.assertEqual((result["passed"],result["checks"]),(6,6))
                 self.assertEqual(result["earned"],actor=="changes")
                 self.assertEqual(result["control_passed"]==result["control_checks"],actor=="changes")
-                task = db.execute("SELECT task FROM org_contributions WHERE trial=?",(ident,)).fetchone()[0]
+                task = db.execute("SELECT task FROM org_contributions WHERE trial=%s",(ident,)).fetchone()[0]
                 excluded = {tuple(sorted(x)) for x in (PROPOSE["example"],CHECK["example"],trial["inputs"])}
                 prior = checks.compare(trial,None,objective,task,excluded)
                 self.assertEqual(prior["outcome"],"adopted")
                 digest = eco._proof(trial,"visual","design",task,None,prior)
-                db.execute("UPDATE org_contributions SET measurement=?,proof=? WHERE trial=?",
+                db.execute("UPDATE org_contributions SET measurement=%s,proof=%s WHERE trial=%s",
                            (store.compact(prior),digest,ident))
             rows = [tuple(r) for r in db.execute("SELECT * FROM org_contributions ORDER BY id")]
         self.f.restart()

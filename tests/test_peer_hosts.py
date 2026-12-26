@@ -500,14 +500,26 @@ class Queue(TestCase):
         # 94 further real signed agents, 96 current members, one host recipient.
         # Leave the original requester in exactly the same role and stay.
         wider=[p.submit(f"Unrelated agent {i:02d}") for i in range(94)]
-        review=p.preview()
-        refs={person["name"]:person["application"] for person in review["packet"]["applications"]}
+        def reviewed():
+            pages=list(provider.placement_pages())
+            view=pages[0]
+            refs={person["name"]:person["application"] for page in pages for person in page["packet"]["applications"]}
+            self.assertEqual(len([name for name in refs if name.startswith("Unrelated agent ")]),94)
+            self.assertTrue(all(page["stamp"]==view["stamp"] for page in pages))
+            return view,refs
+        review,refs=reviewed()
         managers=[place(refs[f"Unrelated agent {i:02d}"],sector=f"Department {i}",rank="manager")
                   for i in range(6)]
-        reports=[place(refs[f"Unrelated agent {i:02d}"],refs[f"Unrelated agent {(i-6)//15:02d}"],
-                       sector=f"Department {(i-6)//15}") for i in range(6,94)]
-        result=provider.place(review,dict(partial=True,placements=managers+reports),operation="wider-org")
-        self.assertEqual((result["placed"],result["active"]),(94,96))
+        result=provider.place(review,dict(partial=True,placements=managers),operation="wide-managers")
+        self.assertEqual((result["placed"],result["active"]),(6,8))
+        for start in range(6,94,40):
+            review,refs=reviewed()
+            stop=min(start+40,94)
+            reports=[place(refs[f"Unrelated agent {i:02d}"],refs[f"Unrelated agent {(i-6)//15:02d}"],
+                           sector=f"Department {(i-6)//15}") for i in range(start,stop)]
+            result=provider.place(review,dict(partial=True,placements=reports),operation=f"wider-org-{start}")
+            self.assertEqual((result["placed"],result["active"]),(stop-start,stop+2))
+        self.assertEqual(result["active"],96)
         self.assertEqual(requester.hosts()["hosts"],[host])
         ticks,calls=measure()
         self.assertLessEqual(calls,4)

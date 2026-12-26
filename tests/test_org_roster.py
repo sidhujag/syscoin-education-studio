@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_projects, org_roster as roster, org_portraits, pg_org, pg_workspace
+from studio import org_arrivals, org_founder, org_projects, org_roster as roster, org_portraits, pg_org, pg_workspace
 from tests.pg_fixture import pg_pool
 from psycopg import errors
 from tests import seeded_roster
@@ -32,6 +32,8 @@ class RosterTests(TestCase):
         self.db=pg_org.Database(self.pg,write=True)
         roster.install(self.db)
         org_portraits.install(self.db)
+        org_arrivals.install(self.db)
+        org_founder.install(self.db)
         seeded_roster.bootstrap(self.db,100)
         self.pg.commit()
 
@@ -41,6 +43,8 @@ class RosterTests(TestCase):
         db=pg_org.Database(pg,write=True)
         roster.install(db)
         org_portraits.install(db)
+        org_arrivals.install(db)
+        org_founder.install(db)
         pg.commit()
         return pool,pg,db
 
@@ -258,10 +262,17 @@ class RosterTests(TestCase):
 
     def test_caller_rollback_releases_custom_and_generated_names(self):
         self.add("design", name="Élodie Rowe")
-        alias = self.member(self.add("design"))["name"]
+        original=self.member(self.add("design"))
+        alias=original["name"]
         self.pg.rollback()
+        self.assertIsNone(self.member(original["id"]))
+        self.assertIsNone(self.db.execute("SELECT 1 FROM org_reserved_names WHERE name_key=%s",
+                                        (roster._name_key(alias),)).fetchone())
         self.add("design", name="Elodie Rowe")
-        self.assertEqual(self.member(self.add("design"))["name"], alias)
+        retried=self.member(self.add("design"))
+        self.assertEqual(retried["name"],alias)
+        self.assertNotEqual(retried["id"],original["id"])
+        self.assertGreater(retried["ordinal"],original["ordinal"])
 
     def test_invalid_turnover_options_cannot_modify_members(self):
         before = self.members()
@@ -389,3 +400,33 @@ class RosterTests(TestCase):
         self.assertEqual(len(self.members()), target + 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM org_members").fetchone()[0], target + 3)
         self.check_tree()
+
+
+class NativeAliasConcurrency(TestCase):
+    def test_aborted_name_reservation_then_two_current_roster_writers_remain_distinct(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from studio import org_store as store
+        from tests.native_pg_fixture import native_workspace
+        workspace=self.enterContext(native_workspace("demo",now=100))
+        with self.assertRaises(InterruptedError),store.database(workspace,write=True) as db:
+            key=roster.add(db,"design","staff","","","",120)
+            aborted=tuple(db.execute("SELECT id,name,ordinal FROM org_members WHERE id=%s",(key,)).fetchone())
+            raise InterruptedError
+        barrier=Barrier(2)
+        def add(_):
+            barrier.wait(timeout=5)
+            with store.database(workspace,write=True) as db:
+                key=roster.add(db,"design","staff","","","",121)
+                return tuple(db.execute("SELECT id,name,ordinal FROM org_members WHERE id=%s",(key,)).fetchone())
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results=list(workers.map(add,range(2)))
+        self.assertIn(aborted[1],{row[1] for row in results})
+        self.assertEqual(len({row[1] for row in results}),2)
+        self.assertEqual(len({row[0] for row in results}),2)
+        self.assertTrue(all(row[0]!=aborted[0] and row[2]>aborted[2] for row in results))
+        with store.database(workspace) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=%s",(aborted[0],)).fetchone())
+            for key,name,_ in results:
+                self.assertTrue(db.execute("SELECT 1 FROM org_reserved_names WHERE name_key=%s",
+                                           (roster._name_key(name),)).fetchone())

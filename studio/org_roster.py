@@ -253,7 +253,12 @@ def _reserve_name(db, name, number):
 
 
 def _identity(db, name):
-    number = db.execute("SELECT coalesce(max(ordinal),0)+1 FROM org_members").fetchone()[0]
+    if name:
+        return _reserve_name(db, name, None)
+    # The display ordinal is a native sequence, whose gaps survive a rollback.
+    # Alias reservations are transactional and count retained identities, never
+    # such gaps. All current placement/retirement writers own the roster fence.
+    number = db.execute("SELECT count(*)+1 FROM org_members").fetchone()[0]
     return _reserve_name(db, name, number)
 
 

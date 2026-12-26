@@ -702,10 +702,12 @@ class Placement(TestCase):
                                      for i in range(16)],"report-seats")["placed"],16)
         agent_arrival.call(boss_agent,"status",{},wire)
         boss=agent_chat.Client(boss_agent,wire)
-        known=boss.contacts()["items"]
-        self.assertEqual(len(known),48)
-        self.assertGreater(len(placement.encode(known).encode()),24000)
+        # The default is the same bounded first page, not an aggregate.
+        # Independently bind all authorized IDs through the real signed seats.
+        expected={c.status()["member"] for c in clients.values()}|{"coordinator"}
+        self.assertEqual(len(expected),48)
         first=boss.contacts(after="")
+        self.assertEqual(boss.contacts(),first)
         self.assertTrue(first["after"])
         page=first
         items=[]
@@ -716,8 +718,18 @@ class Placement(TestCase):
             if not page["after"]:
                 break
             page=boss.contacts(after=page["after"],grant=page["grant"])
-        self.assertEqual(items,known)
-        self.assertEqual(len({item["id"] for item in items}),48)
+        known=items
+        self.assertEqual(len(known),48)
+        self.assertEqual({item["id"] for item in known},expected)
+        self.assertGreater(len(placement.encode(known).encode()),24000)
+        # An independently requested exact-ID read must resolve the same
+        # current seat pins, without an implicit full-directory fetch.
+        pins={item["id"]:item["seat"] for item in known}
+        keys=sorted(expected)
+        for offset in range(0,len(keys),16):
+            selected=keys[offset:offset+16]
+            exact=boss.contacts(ids=selected)["items"]
+            self.assertEqual({item["id"]:item["seat"] for item in exact},{key:pins[key] for key in selected})
         with self.assertRaises(ValueError):
             boss.contacts(after=first["after"],grant="f"*64)
         other=clients["Peer00"]

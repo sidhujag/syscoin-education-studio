@@ -1,13 +1,13 @@
 """Real workspace grants and discussion history, with no browser, mail or services."""
 import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase, skipUnless
 
 from studio import org_chat, org_people, org_people_chat, org_people_view as view, org_store as store
 from studio import org_task_threads
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_signed_checks import drop_discussion_triggers, measured, relations, schema as native_schema, assert_read_only
 
 
 OWNER = "owner@example.org"
@@ -19,7 +19,7 @@ def create(db, title, members=("coordinator","engineering")):
 
 
 def version(db, room):
-    return db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+    return db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
 
 
 def add(db, room, name="Sam Miller"):
@@ -40,8 +40,7 @@ def post(db, room, text, *, author="owner", parent=None, now=NOW):
 
 class Channel(TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory()))/"workspace"
-        seeded_roster.init(self.path,NOW)
+        self.path=seeded_roster.init(self,NOW)
         with store.database(self.path,write=True) as db:
             self.g = create(db,"Packaging")
             self.old = post(db,self.g,"Before either viewer arrived.")
@@ -55,7 +54,7 @@ class Channel(TestCase):
             grandchild = post(db,self.g,"Related answer.",parent=child)
             old_child = post(db,self.g,"Quoted earlier item.",parent=self.old)
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual(view.overview(db,NOW,self.sam)["channels"][0]["latest"],grandchild)
             second = view.overview(db,NOW,ren)
             self.assertEqual(second["channels"],[dict(id=self.g,title="Packaging",revision=3,
@@ -76,14 +75,14 @@ class Channel(TestCase):
             post(db,self.g,"Visible note.",author="engineering")
         def projection():
             with store.database(self.path) as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 return view.overview(db,NOW,self.sam),view.conversation(db,NOW,self.sam,self.g)
         before=projection()
         with store.database(self.path,write=True) as db:
             db.execute("DROP INDEX org_active_role")
         self.assertEqual(projection(),before)
         with store.database(self.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+            self.assertNotIn("org_active_role",relations(db,"i"))
 
     def test_no_group_authority_by_name_viewer_or_other_channel(self):
         with store.database(self.path,write=True) as db:
@@ -118,13 +117,13 @@ class Channel(TestCase):
                         post(db,room,"Ineligible older parent.",parent=old)
                     elif n%5==2:
                         held = post(db,room,"On hold.")
-                        db.execute("INSERT INTO org_held_events VALUES(?,?)",(held,NOW+10))
+                        db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(held,NOW+10))
                     elif n%5==3:
                         expected[room] = post(db,room,"Answer.",parent=key)
             remove(db,room,self.sam)
             del expected[room]
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             data = view.overview(db,NOW,self.sam)
             self.assertEqual(len(data["channels"]),65)
             self.assertEqual({c["id"]:c["latest"] for c in data["channels"]},expected)
@@ -163,52 +162,48 @@ class Channel(TestCase):
 
         path=self.path
         if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=path.read_bytes()):
-                path=pg_workspace.Workspace(pool,None)
+            path=reopen_workspace(self,path)
+            self.path.pool.close()
+            self.path=path
 
         recent=view._Room.recent
         def snapshot(expected_fallback=None):
             with store.database(path) as db:
-                db.execute("PRAGMA query_only=ON")
-                schema=db.execute("PRAGMA schema_version").fetchone()[0]
-                changes=db.total_changes
-                fallbacks,work=[],[]
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                before_schema=native_schema(db)
+                revision=db.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0]
+                fallbacks,work,queries=[],[],[]
                 def fallback(room,*args,**kw):
                     fallbacks.append(room.thread)
                     return recent(room,*args,**kw)
-                db.set_progress_handler(lambda:work.append(1) or 0,100)
-                try:
+                with measured(db,work=work,sql=queries):
                     with patch.object(view._Room,"recent",fallback), patch.object(
                             org_chat,"_held",wraps=org_chat._held) as held:
                         result=view.overview(db,NOW+10,self.sam)
-                finally:
-                    db.set_progress_handler(None,0)
-                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-                self.assertEqual(db.total_changes,changes)
+                assert_read_only(queries)
+                self.assertEqual(native_schema(db),before_schema)
+                self.assertEqual(db.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0],revision)
             if expected_fallback is not None:
                 self.assertCountEqual(fallbacks,expected_fallback)
-            return result, len(work), held.call_count
+            return result, sum(work), held.call_count
 
         expected,clean,checks=snapshot([])
         self.assertEqual(checks,1)
         # A corrected post elsewhere is not a change to these exact stays.
         with store.database(path,write=True) as db:
-            db.execute("UPDATE org_events SET created_at=? WHERE id=?",(NOW+1,elsewhere))
+            db.execute("UPDATE org_events SET created_at=%s WHERE id=%s",(NOW+1,elsewhere))
             self.assertFalse(org_discussions.indexed(db))
         same,unrelated,checks=snapshot([])
         self.assertEqual(same,expected)
         self.assertEqual(checks,1)
-        print(f"current participant heads VM100: clean {clean}, unrelated dirty {unrelated}")
+        print(f"current participant native executor rows: clean {clean}, unrelated dirty {unrelated}")
 
         # Only the actual dirty selected rooms need their original history.
         # A held latest post and a prejoin branch must not become visible.
         with store.database(path,write=True) as db:
-            db.execute("UPDATE org_events SET created_at=? WHERE id=?",(NOW+2,roots[0]))
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(dense_posts[-1],NOW+30))
-            db.execute("UPDATE org_events SET created_at=? WHERE id=?",(NOW+3,dense_posts[-1]))
+            db.execute("UPDATE org_events SET created_at=%s WHERE id=%s",(NOW+2,roots[0]))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(dense_posts[-1],NOW+30))
+            db.execute("UPDATE org_events SET created_at=%s WHERE id=%s",(NOW+3,dense_posts[-1]))
             hidden=post(db,dense,"Prejoin reply.",parent=prejoins[-1])
             self.assertFalse(org_discussions.indexed(db))
         dirty=[f"group:{rooms[0]}",f"group:{dense}"]
@@ -224,19 +219,17 @@ class Channel(TestCase):
         with store.database(path,write=True) as db:
             db.execute("DROP INDEX org_chat_history")
             # A writer might have repaired the dirty heads before this write.
-            db.execute("UPDATE org_events SET created_at=created_at WHERE id IN (?,?)",
+            db.execute("UPDATE org_events SET created_at=created_at WHERE id IN (%s,%s)",
                        (roots[0],dense_posts[-1]))
         self.assertEqual(snapshot(dirty)[0],current)
         with store.database(path,write=True) as db:
-            for name, in db.execute("""SELECT name FROM sqlite_master WHERE type='trigger'
-                                        AND name LIKE 'org_discussion_%'""").fetchall():
-                db.execute(f"DROP TRIGGER {name}")
+            drop_discussion_triggers(db)
             db.execute("DROP TABLE org_discussion_posts")
             db.execute("DROP TABLE org_discussion_rooms")
         self.assertEqual(snapshot()[0],current)
         with store.database(path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_chat_log') WHERE name='org_chat_history'").fetchone())
+            self.assertFalse(db.table_exists("org_discussion_rooms"))
+            self.assertNotIn("org_chat_history",relations(db,"i"))
 
     def test_only_dirty_selected_stays_need_individual_latest_reads(self):
         self._dirty_heads(False)
@@ -289,15 +282,15 @@ class Channel(TestCase):
             good = post(db,self.g,"Checked.",parent=root)
             hidden = post(db,self.g,"Held copy.",author="engineering",parent=root,now=NOW+1)
             following = post(db,self.g,"A reply about that copy.",parent=hidden,now=NOW+2)
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(hidden,NOW+99))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(hidden,NOW+99))
             simulated = post(db,self.g,"Simulated.")
-            db.execute("INSERT INTO org_simulated_events VALUES(?)",(simulated,))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(simulated,))
             inferred = post(db,self.g,"Inferred.")
-            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=?",(inferred,))
+            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(inferred,))
             work = post(db,self.g,"Work packet.")
-            db.execute("UPDATE org_events SET work_id=99 WHERE id=?",(work,))
+            db.execute("UPDATE org_events SET work_id=99 WHERE id=%s",(work,))
             future = post(db,self.g,"Not yet.",now=NOW+5)
-            db.execute("UPDATE org_events SET sources='[\"private-file\"]' WHERE id=?",(root,))
+            db.execute("UPDATE org_events SET sources='[\"private-file\"]' WHERE id=%s",(root,))
         with store.database(self.path) as db:
             page = view.conversation(db,NOW+2,self.sam,self.g)
             self.assertEqual([item["id"] for item in page["items"]],[root,good])
@@ -318,7 +311,7 @@ class Channel(TestCase):
             for actor in ("coordinator","engineering"):
                 key = post(db,self.g,"Review privately.",author=actor)
                 post(db,self.g,"A dependent reply.",parent=key)
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id='engineering'",(NOW,))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='engineering'",(NOW,))
             db.execute("INSERT INTO org_reading(member_id) VALUES('coordinator')")
             page = view.conversation(db,NOW,self.sam,self.g)
             self.assertEqual((page["names"],page["items"],page["group"]["members"]),({},[],[]))
@@ -334,7 +327,7 @@ class Channel(TestCase):
             other = post(db,self.g,"Workshop notes.")
             project = archived.brief(db,NOW,dict(track="engineering",title="Owner scope",
                                                       body="Check a proposal."))["project_id"]
-            db.execute("INSERT INTO org_brief_links VALUES('event',?,?)",(head,project))
+            db.execute("INSERT INTO org_brief_links VALUES('event',%s,%s)",(head,project))
             data = dict(group_id=self.g,revision=2,request_id="followup",body="Thanks.",reply_to=child)
             self.assertRaises(store.Conflict,org_people_chat.post,db,NOW,self.sam,data)
             result = org_people_chat.post(db,NOW,self.sam,dict(data,reply_to=other))
@@ -347,7 +340,7 @@ class Channel(TestCase):
         with store.database(self.path,write=True) as db:
             for i in range(512):
                 key = store.event(db,NOW,"owner","group","Packaging",f"Post {i}.")
-                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(key,f"group:{self.g}"))
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",(key,f"group:{self.g}"))
             checked = []
             held = org_chat._held
             def track(db,now,ids):
@@ -413,7 +406,7 @@ class PublicTasks(TestCase):
 
     def test_real_commitments_project_only_the_public_task_and_authorized_link(self):
         with store.database(self.t.p.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             data = view.overview(db,NOW,self.sam)
             self.assertEqual(set(data),{"id","name","channels","members","tasks","portrait","owner_portrait"})
             self.assertEqual((data["portrait"],data["owner_portrait"]), ("",""))
@@ -436,7 +429,7 @@ class PublicTasks(TestCase):
 
     def test_recheck_task_and_chat_separately_on_hold_pause_and_revocation(self):
         with self.t.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(self.item,NOW+99))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(self.item,NOW+99))
             self.assertFalse(view.overview(db,NOW,self.sam)["tasks"][0]["links"])
             self.assertRaises(store.Conflict,view.conversation,db,NOW,self.sam,self.g,root=self.item)
         self.t.p.share(False)
@@ -460,7 +453,7 @@ class PublicTasks(TestCase):
             child = post(db,self.g,"Newest, with a hidden parent.",parent=posts[-1])
             for event in [*posts,child]:
                 org_task_threads.bind(db,NOW,"owner",self.key,self.thread,event)
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(posts[-1],NOW+3))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(posts[-1],NOW+3))
             card, = view.overview(db,NOW,self.sam)["tasks"]
             self.assertEqual(card["links"],[dict(thread=self.thread,id=e) for e in reversed(posts[:-1])])
 
@@ -472,7 +465,7 @@ class PublicTasks(TestCase):
             return client.publish(dict(need(),title=f"Build {n}"),grant=grant,operation=f"board-{n}")["id"]
         def read(**query):
             with store.database(self.t.p.path) as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 return view.overview(db,NOW+2,self.sam,**query)
         ids = [self.t.key]+[publish(n) for n in range(39)]
         exact = read()
@@ -496,7 +489,7 @@ class PublicTasks(TestCase):
                          [[dict(thread=self.thread,id=self.item)]])
         self.assertEqual(first["channels"],third["channels"])
         with self.t.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(self.item,NOW+99))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(self.item,NOW+99))
         self.assertEqual(read(before=second["before"])["tasks"][-1]["links"],[])
         self.t.p.share(False)
         paused = read(before=first["before"])
@@ -517,12 +510,12 @@ class PublicTasks(TestCase):
 class ReviewedSource(TestCase):
     def test_actual_withdrawal_invalidates_discussion_and_reply_authority(self):
         from studio import org_review_links
-        from tests import test_org_review_handoff as handoff
-        case = handoff.Handoffs()
+        from tests import test_cloud_direct_review as archived_review
+        case=archived_review.DirectReview()
         self.addCleanup(case.doCleanups)
         case.setUp()
-        now = case.f.now + 5
-        claim = handoff.fixture.FACT
+        now=case.f.now+5
+        claim=archived_review.FACT
         with store.database(case.f.path,write=True) as db:
             room = create(db,"Results")
             sam = add(db,room)
@@ -530,7 +523,7 @@ class ReviewedSource(TestCase):
             org_review_links.bind(db,head,{case.job})
             child = post(db,room,"Following up on this report.",parent=head,now=now)
             self.assertEqual(view.conversation(db,now,sam,room,root=child)["root"]["body"],claim)
-        case.t.withdraw(case.source)
+        case.withdraw()
         with store.database(case.f.path) as db:
             self.assertEqual(view.overview(db,now,sam)["channels"][0]["latest"],0)
             self.assertEqual(view.conversation(db,now,sam,room)["items"],[])

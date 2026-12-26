@@ -291,8 +291,15 @@ class PublicIndex(TestCase):
             self.assertEqual(semantic._pending(db, "guide", 6, None), [])
             self.assertEqual(semantic.lessons(db, self.vector), [256,255,254,253,252,251])
             # Native canonical reference lookup has a concrete composite index.
-            self.assertTrue(db.execute("""SELECT 1 FROM pg_indexes
-                WHERE schemaname=current_schema() AND tablename='org_vectors'
-                AND indexdef LIKE '%%(family, ref, part)%%'""").fetchone())
+            # Inspect only this workspace relation's ordered, valid index
+            # keys. pg_indexes invokes pg_get_indexdef on catalog relations,
+            # including other concurrently disposed test schemas.
+            self.assertTrue(db.execute("""SELECT 1 FROM pg_index i
+                CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum,pos)
+                JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum
+                WHERE i.indrelid=to_regclass('org_vectors') AND i.indisvalid
+                AND i.indnkeyatts=3 AND k.pos<=i.indnkeyatts
+                GROUP BY i.indexrelid
+                HAVING array_agg(a.attname::text ORDER BY k.pos)=ARRAY['family','ref','part']""").fetchone())
         self.assertEqual(self.index.update(self.path), 0)
         self.assertEqual(semantic.Index(Encoder(), public=True).update(self.path), 0)

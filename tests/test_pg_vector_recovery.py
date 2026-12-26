@@ -25,16 +25,22 @@ class Recovery(TestCase):
 
     def compare(self, query, encode, limit):
         f = self.f
-        def top(site):
-            index = f.new_index()
-            index.encoder.encode = lambda texts: [(index.encoder.tag, encode(t)) for t in texts]
-            index.update(site, 1200)
-            with site.org_database() as db:
-                vector = index.encoder.tag, query
-                hits = semantic.notes(db, "n.member_id=?", ("auxpow",), vector, limit)
-                return list(hits.items())
-        expected = top(f.open(False))
-        self.assertEqual(top(f.site), expected)
+        index = f.new_index()
+        index.encoder.encode = lambda texts: [(index.encoder.tag, encode(t)) for t in texts]
+        index.update(f.site, 1200)
+        vector=index.encoder.tag, query
+        # Exhaustive Python reference over the exact authorized source windows,
+        # independent of native ranking/prefilter/cache.
+        with f.site.org_database() as db:
+            rows=list(db.execute("SELECT id,title,body FROM org_notes WHERE member_id=%s AND withdrawn_at IS NULL AND superseded_by IS NULL",("auxpow",)))
+            expected=list(semantic._best(((r["id"],part,encode(body)) for r in rows
+                for part,body in semantic._parts("note",r)),vector,limit).items())
+            self.assertEqual(list(semantic.notes(db,"n.member_id=%s",("auxpow",),vector,limit).items()),expected)
+        from tests.native_pg_fixture import reopen_workspace
+        with patch.dict(os.environ,STUDIO_PGVECTOR="1"):
+            cold=reopen_workspace(self,f.site)
+        with cold.org_database() as db:
+            self.assertEqual(list(semantic.notes(db,"n.member_id=%s",("auxpow",),vector,limit).items()),expected)
         return [key for key, _ in expected]
 
     def test_dense_reordered_equal_scores(self):
@@ -87,7 +93,7 @@ class Recovery(TestCase):
             self.assertEqual(f.rows(), 2)
             self.assertEqual(list(workers.map(f.ids, (f.site, other))), [[key], [key]])
             with other.org_database(write=True) as db:
-                db.execute("UPDATE org_notes SET withdrawn_at=106 WHERE id=?", (key,))
+                db.execute("UPDATE org_notes SET withdrawn_at=106 WHERE id=%s", (key,))
             self.assertEqual(list(workers.map(f.ids, (f.site, other))), [[], []])
             self.assertEqual(f.rows(), 0)
 
@@ -98,14 +104,17 @@ class Recovery(TestCase):
         self.assertEqual(f.index.update(f.site), 2)
         with f.site.org_database(write=True) as db:
             links = dict(db.execute("SELECT ref,vector FROM org_vectors WHERE family='note'"))
-            db.execute("UPDATE org_vectors SET vector=? WHERE family='note' AND ref=?",
-                       (links[owner], visible))
-        self.assertEqual(f.rows(), 4)
+            from psycopg import IntegrityError
+            with self.assertRaises(IntegrityError),db.transaction():
+                db.execute("UPDATE org_vectors SET vector=%s WHERE family='note' AND ref=%s",
+                           (links[str(owner)], str(visible)))
+            db.execute("DELETE FROM studio_vectors WHERE doc=%s",(links[str(visible)],))
+        self.assertEqual(f.rows(), 2)
         self.assertEqual(f.new_index().update(f.open()), 1)
         with f.site.org_database() as db:
             repaired = dict(db.execute("SELECT ref,vector FROM org_vectors WHERE family='note'"))
-            self.assertEqual(repaired[owner], links[owner])
-            self.assertNotIn(repaired[visible], links.values())
+            self.assertEqual(repaired[str(owner)], links[str(owner)])
+            self.assertNotIn(repaired[str(visible)], links.values())
         self.assertEqual(f.ids(), [visible])
         self.assertEqual(f.rows(), 4)
         self.assertEqual(f.new_index().update(f.open()), 0)
@@ -115,14 +124,17 @@ class Recovery(TestCase):
         f = self.f
         first = f.note("Summit")
         self.assertEqual(f.index.update(f.site), 1)
-        old = f.open(False)
+        old = f.open()
         with old.org_database(write=True) as db:
-            db.execute("UPDATE org_notes SET body='sleet' WHERE id=?", (first,))
+            db.execute("UPDATE org_notes SET body='sleet' WHERE id=%s", (first,))
         self.assertEqual(f.ids(), [])
         second = f.note("Snowfall")
-        self.assertEqual(f.new_index().update(old), 2)
-        self.assertEqual(f.ids(old), [second])
-        # The legacy worker has drained. No documents remain pending in its
+        rotated=f.new_index()
+        rotated.encoder.tag += "-next"
+        self.assertEqual(rotated.update(old), 2)
+        with old.org_database() as db:
+            self.assertEqual([r["id"] for r in org_knowledge.search(db,"iceberg",sector="engineering",member_id="auxpow",vector=rotated.query("iceberg"))],[second])
+        # The other native format worker has drained. No documents remain pending in its
         # format, yet the surviving native worker must still rebuild once.
         self.assertEqual(f.index.update(f.site), 0)
         self.assertEqual(f.index.update(f.site), 2)
@@ -132,11 +144,11 @@ class Recovery(TestCase):
     def test_rollback_during_encoding_never_publishes_stale_batch(self):
         f = self.f
         key = f.note("Mountain")
-        old = f.open(False)
+        old = f.open()
         encode = f.index.encoder.encode
         def rollback(texts):
             with old.org_database(write=True) as db:
-                db.execute("UPDATE org_notes SET body='sleet' WHERE id=?", (key,))
+                db.execute("UPDATE org_notes SET body='sleet' WHERE id=%s", (key,))
             self.assertEqual(f.new_index().update(old), 1)
             return encode(texts)
         with patch.object(f.index.encoder, "encode", side_effect=rollback):

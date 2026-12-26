@@ -203,7 +203,7 @@ def _resolve(db,requests,offered=None):
             alias=org_compute.evidence(db,request)
             if not alias or _facts(alias)!=facts:
                 return
-        origin=db.execute("SELECT note FROM org_compute WHERE id=? AND worker!=''",(run["id"],)).fetchone()
+        origin=db.execute("SELECT note FROM org_compute WHERE id=%s AND worker!=''",(run["id"],)).fetchone()
         if not origin or not origin[0]:
             return
         pins.append((request,run["id"],origin[0],_digest(facts)))
@@ -451,7 +451,7 @@ def _pins(db,job):
     if not installed(db):
         return []
     return [tuple(r) for r in db.execute("""SELECT request,execution,source_note,digest FROM org_task_runs
-        WHERE job=? ORDER BY request""",(job,))]
+        WHERE job=%s ORDER BY request""",(job,))]
 
 
 def current(db,job):
@@ -802,19 +802,20 @@ def _already_credited(db,author,observations):
 
 
 def indexed(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_review_keys'").fetchone())
+    return db.table_exists("org_review_keys")
 
 
 def route_held(db,job):
-    return (indexed(db) and bool(db.execute("SELECT 1 FROM org_review_keys WHERE job=? AND held",
+    return (indexed(db) and bool(db.execute("SELECT 1 FROM org_review_keys WHERE job=%s AND held=1",
                                            (job,)).fetchone())) or bool(legacy_trial_holds(db,job))
 
 
 def _trial_indexed(db):
     # Earlier workspaces checked only the total. Revalidate the objective
     # and its execution counts even before the first write.
-    return db.execute("""SELECT count(*) FROM sqlite_master WHERE type='trigger'
-        AND name IN ('org_freeze_trial_rule_v5','org_freeze_research_trial_v1',
+    return db.execute("""SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+        WHERE c.relnamespace=current_schema()::regnamespace AND NOT t.tgisinternal
+        AND t.tgname IN ('org_freeze_trial_rule_v5','org_freeze_research_trial_v1',
                      'org_freeze_research_objective','org_freeze_trial_objective')""").fetchone()[0]==4
 
 
@@ -830,7 +831,7 @@ def legacy_trial_holds(db,job=None,*,unconfirmed=None):
         if not historical(db):
             return []
         return [r[0] for r in db.execute("""SELECT job FROM org_evidence_checks
-            WHERE coalesce(accepted,0)=0 AND job=coalesce(?,job)""",(job,))]
+            WHERE coalesce(accepted,0)=0 AND job=coalesce(%s::bigint,job)""",(job,))]
     from . import org_research
     held=[]
     for row in db.execute("""SELECT s.id,s.state,s.title,s.kind,s.verify,coalesce(prior.brief,s.brief) AS brief,
@@ -838,7 +839,7 @@ def legacy_trial_holds(db,job=None,*,unconfirmed=None):
             FROM org_task_provenance p JOIN org_sessions s ON s.id=p.job
             JOIN org_task_tests t ON t.job=p.job LEFT JOIN org_quality q ON q.job=p.job
             LEFT JOIN org_quality parent ON parent.followup=s.id LEFT JOIN org_sessions prior ON prior.id=parent.job
-            WHERE (s.state='queued' OR q.status='met') AND s.id=coalesce(?,s.id)""",(job,)):
+            WHERE (s.state='queued' OR q.status='met') AND s.id=coalesce(%s::bigint,s.id)""",(job,)):
         ident=row["id"]
         queued=row["state"]=="queued"
         try:

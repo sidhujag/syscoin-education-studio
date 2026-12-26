@@ -193,7 +193,24 @@ class GroupSources(TestCase):
         self.t.withdraw(other)
         with store.database(self.f.path) as db:
             self.assertTrue(org_group_sources.current(db,watch))
-        self.f.update("""UPDATE org_quality SET checks='{"failed":1}' WHERE job=%s""",self.job)
+        # An immutable archived invalidation marker is already on record.
+        # The current read path must hold this exact title even without an
+        # old quality writer/trigger or an ordinary note withdrawal.
+        with store.database(self.f.path,write=True) as db:
+            db.execute("""CREATE TABLE org_task_provenance(
+                job BIGINT PRIMARY KEY REFERENCES org_task_tests(job), declared BIGINT NOT NULL,
+                observed TEXT NOT NULL DEFAULT '{}', credit TEXT NOT NULL DEFAULT '',
+                trial_rule TEXT NOT NULL DEFAULT '{}')""")
+            db.execute("""CREATE TABLE org_task_runs(
+                job BIGINT NOT NULL REFERENCES org_task_tests(job), request BIGINT NOT NULL,
+                execution BIGINT NOT NULL, source_note BIGINT NOT NULL, digest TEXT NOT NULL,
+                PRIMARY KEY(job,request), UNIQUE(job,execution))""")
+            db.execute("INSERT INTO org_task_provenance(job,declared) VALUES(%s,%s)",
+                       (self.job,self.f.now))
+            db.execute("INSERT INTO org_task_runs VALUES(%s,%s,%s,%s,'')",
+                       (self.job,1,1,self.source))
+            self.assertIsNone(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=%s",
+                                         (self.source,)).fetchone()[0])
         with store.database(self.f.path) as db:
             self.assertFalse(org_group_sources.current(db,watch))
         self.assertNotIn(memory.FACT,str(self.history()))

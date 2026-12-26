@@ -1,7 +1,7 @@
 """Cold, local acceptance run. Supply problems and budgets, then tick normal personal workers.
 
 No Studio account, paid endpoint, scripted model answer, hand-picked tool or offer list.
-Requires GNU make, a C compiler and the agent's optional tools extra.
+Requires a disposable loopback STUDIO_TEST_PG_URL, GNU make, a C compiler and the optional tools extra.
 """
 import argparse
 from contextlib import closing
@@ -16,8 +16,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
-from studio import agent_inference, agent_models, agent_tools, client_expenses, org_expenses, org_store
-from tests import seeded_roster
+from studio import agent_inference, agent_models, client_expenses, org_expenses, org_portable_tools, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio
 from studio.agent_cooperation import Challenge, Problem
@@ -94,19 +93,17 @@ class CompileCheck:
         return receipt
 
 
-def prepare(root):
+def prepare(root,workspace):
     root.mkdir(mode=0o700)
-    path = root / "studio.db"
-    seeded_roster.init(path)
-    with org_store.database(path, write=True) as db:
-        db.execute("UPDATE org_control SET goal=?", (OBJECTIVE,))
+    with org_store.database(workspace, write=True) as db:
+        db.execute("UPDATE org_control SET goal=%s", (OBJECTIVE,))
     for member, name in NAMES.items():
         agent = Agent.create(root / (member + ".db"), name, actor=member)
         if member in LIMITS:
             with agent.store(write=True) as db:
                 for route in agent_models.LOCAL:
                     agent_inference.grant(db, member, route=route, calls=LIMITS[member], private=True)
-            Studio(path, member).authorize(agent, kinds=["tool", "read", "use", "relay", "review"],
+            Studio(workspace, member).authorize(agent, kinds=["tool", "read", "use", "relay", "review"],
                          peers=list(LIMITS.keys() - {member}), expires=int(time.time()) + 3600)
     # Labels for historical and newer jobs are available to one contributor.
     # Both get the same unseen inputs. The assessor retains separate holdouts.
@@ -125,19 +122,19 @@ def prepare(root):
     _write(root / "fixture.json", fixture)
 
 
-def workshop(root):
+def workshop(root,workspace):
     fixture = json.loads((root / "fixture.json").read_text())
     people = []
     for member, calls in LIMITS.items():
         person = Agent(root / (member + ".db"))
-        person.connect(Studio(root / "studio.db", member), reconcile=False)
+        person.connect(Studio(workspace, member), reconcile=False)
         people.append(Volunteer(person, calls, fixture["examples"].get(member, {})))
     problems = {case: Problem(**item) for case, item in fixture["problems"].items()}
     return Challenge(Agent(root / "coordinator.db"), "build", objective=OBJECTIVE,
                      problems=problems, volunteers=people, limit=CAP, witness=CompileCheck(root, problems))
 
 
-def _ledger(root):
+def _ledger(root,workspace):
     # These are fresh, dedicated stores. Report model tokens and every Wasm
     # receipt, including transfer, independent evaluation and regression runs.
     portions = {}
@@ -146,7 +143,7 @@ def _ledger(root):
         for member in [*LIMITS, "studio"]:
             path = root / (member + ".db")
             ledger = org_expenses if member == "studio" else client_expenses
-            with (org_store.database(path) if member == "studio" else Agent(path).store()) as db:
+            with (org_store.database(workspace) if member == "studio" else Agent(path).store()) as db:
                 portions[member] = ledger.summary(db, objective)
                 for goal, kind, actor, ref, bill, price, state, inputs, outputs in ledger.portable(db):
                     # The user of a shared method and its host both retain the
@@ -157,37 +154,43 @@ def _ledger(root):
         return dict(stores=portions, combined=client_expenses.summary(merged, objective))
 
 
-def scripted_vote(root, event):
+def scripted_vote(root, workspace, event):
     """One simulated management turn in the new, isolated demo workspace."""
     actor, key, version = event["awaiting"], event["tool"], event["version"]
-    with org_store.database(root / "studio.db", write=True) as db:
+    with org_store.database(workspace, write=True) as db:
         now = int(time.time())
-        card, = agent_tools.versions(db, actor, review=True, now=now)
+        card, = org_portable_tools.versions(db, actor, review=True, now=now)
         if (card["id"], card["version"]) != (key, version) or not card["evaluation"]["ok"]:
             raise ValueError("The example review needs a checked candidate.")
-        agent_tools.approve(db, actor, key, version, reason="Demo holdouts match.", now=now)
+        org_portable_tools.approve(db, actor, key, version, reason="Demo holdouts match.", now=now)
 
 
-def run(root):
-    prepare(root)
+def run(root,workspace):
+    prepare(root,workspace)
+    with workspace.pool.connection() as pg:
+        schema,=pg.execute("SELECT current_schema()").fetchone()
+    # The child opens precisely the parent's disposable loopback test schema;
+    # no shared image or connection credentials are written to the report.
+    env=dict(os.environ, STUDIO_TEST_PG_URL=workspace.pool.fixture_dsn,
+             STUDIO_BUILD_TEST_SCHEMA=schema)
     wakes = []
     for _ in range(CAP * 6 + 6):
         raw = subprocess.check_output([sys.executable, "-B", "-m", "scripts.autonomous_build",
-                                       str(root), "--tick"], text=True, timeout=90)
+                                       str(root), "--tick"], text=True, timeout=90,env=env)
         wake = json.loads(raw)
         wakes.append(wake)
         if wake["state"] == "review":
-            scripted_vote(root, wake)
+            scripted_vote(root, workspace, wake)
             continue
         if wake["state"] not in ("ready", "inconclusive", "verified", "rejected"):
             break
-    return _report(root, wakes)
+    return _report(root, workspace, wakes)
 
 
-def _report(root, wakes):
-    study = workshop(root)
+def _report(root, workspace, wakes):
+    study = workshop(root,workspace)
     before = study.board.inspect()
-    expenses = _ledger(root)
+    expenses = _ledger(root,workspace)
     # A worker can spend a call before the board receives its result. Count
     # the original usage even on a hold. Only a committed review earns delivery.
     kinds = expenses["combined"]["kinds"]
@@ -198,8 +201,8 @@ def _report(root, wakes):
     # A hold is resumable. Never retire its previously acknowledged answers.
     if successes and wakes[-1]["state"] == "completed" and not before["missing"]:
         study.withdraw(successes[-1]["operation"], "The witness has retired this answer check.")
-    after = workshop(root).board.inspect()
-    if _ledger(root) != expenses:
+    after = workshop(root,workspace).board.inspect()
+    if _ledger(root,workspace) != expenses:
         raise ValueError("Withdrawal changed the execution ledger.")
     result = dict(objective=OBJECTIVE, state=wakes[-1]["state"], workers=wakes,
                   calls=calls, allowances=LIMITS,
@@ -214,9 +217,22 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path, help="A new private directory for synthetic evidence")
     parser.add_argument("--tick", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    from tests.native_pg_fixture import native_workspace,SOURCES
     if args.tick:
-        step = workshop(args.directory).tick()
+        from psycopg.conninfo import conninfo_to_dict
+        from studio import pg_workspace
+        from studio.pg_store import Pool
+        dsn=os.environ["STUDIO_TEST_PG_URL"]
+        schema=os.environ["STUDIO_BUILD_TEST_SCHEMA"]
+        params=conninfo_to_dict(dsn)
+        if (params.get("hostaddr") not in ("127.0.0.1","::1") or params.get("service")
+                or not re.fullmatch(r"test_[0-9a-f]{32}",schema)):
+            raise ValueError("Use an isolated local test workspace.")
+        with closing(Pool(dsn,schema=schema)) as pool:
+            workspace=pg_workspace.Workspace(pool,SOURCES)
+            step = workshop(args.directory,workspace).tick()
         print(json.dumps(dict(pid=os.getpid(), state=step["state"], operation=step.get("operation"),
                               **{k: step[k] for k in ("awaiting", "tool", "version") if k in step})))
     else:
-        print(json.dumps(run(args.directory.resolve()), indent=2))
+        with native_workspace("demo") as workspace:
+            print(json.dumps(run(args.directory.resolve(),workspace), indent=2))

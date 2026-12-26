@@ -565,9 +565,10 @@ class Cooperation(_NativeCharter,TestCase):
         from scripts import autonomous_build as pilot
         # Run the exact scenario with new private handles on each wake. The
         # CLI also creates a fresh OS process each time.
-        pilot.prepare(self.home / "pilot")
+        workspace=seeded_roster.init(self)
+        pilot.prepare(self.home / "pilot",workspace)
         root = self.home / "pilot"
-        report = advance(lambda: pilot.workshop(root))
+        report = advance(lambda: pilot.workshop(root,workspace))
         passes = [j for j in report["jobs"] if j["state"] == "verified"]
         self.assertEqual(len(passes), 4)
         self.assertTrue(all(json.loads((root / f'verify-{j["operation"]}.json').read_text())["passed"]
@@ -575,7 +576,7 @@ class Cooperation(_NativeCharter,TestCase):
         self.assertTrue(any(r["state"] == "rejected" for r in report["jobs"]))
         self.assertEqual(sum(j["interventions"] for j in report["jobs"]), 0)
         self.assertLessEqual(sum(j["calls"] for j in report["jobs"]), pilot.CAP)
-        ledger = pilot._ledger(root)
+        ledger = pilot._ledger(root,workspace)
         self.assertEqual(ledger["combined"]["kinds"]["ordinary"], sum(j["calls"] for j in report["jobs"]))
         self.assertLess(ledger["combined"]["charges"], sum(r["charges"] for r in ledger["stores"].values()))
         self.assertGreater(ledger["combined"]["unknown"], 0)

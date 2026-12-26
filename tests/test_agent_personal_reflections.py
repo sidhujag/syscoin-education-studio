@@ -302,7 +302,13 @@ class Reflections(TestCase):
                             opened=agent_recall.exact_record(db,card["source_id"],person)
                             self.assertIn(goal,[link["id"] for link in opened["links"]])
                             self.assertIn(result,agent_recall.exact_record(db,goal,person)["text"])
-                    for query in (related, instruction+" "+related, related+" "+instruction):
+                    self.turn(related,person=person,brief="Please check.")
+                    card,=self.projection["reminders"]
+                    self.assertNotIn("source",card)
+                    self.turn(related,person=person,brief="")
+                    card,=self.projection["reminders"]
+                    self.assertEqual(card["source"],result)
+                    for query in (instruction+" "+related, related+" "+instruction):
                         self.turn(query,person=person,brief="Please check.")
                         card,=self.projection["reminders"]
                         self.assertEqual((card["source"],card["earlier_request"]),(result,original))
@@ -329,15 +335,37 @@ class Reflections(TestCase):
                 self.turn("When is registration?",person=person,brief="Please check.")
                 card,=self.projection["reminders"]
                 self.assertEqual(card["thought"],"Use the admissions office.")
+                self.assertNotIn("source",card)
                 if n==2:
+                    self.turn("When is registration?",person=person,brief="")
+                    card,=self.projection["reminders"]
                     self.assertEqual(card["source"],result)
-                else:
-                    self.assertNotIn("source",card)
                 from studio import agent_recall
                 with person.store() as db:
                     reflection=agent_recall.exact_record(db,card["source_id"],person)
                     self.assertIn(source,[link["id"] for link in reflection["links"]])
                     self.assertIn(result,agent_recall.exact_record(db,source,person)["text"])
+
+    def test_repeated_partial_objective_considers_the_actual_current_brief(self):
+        for index,prefix in enumerate(("Start with Summary.","Summary.")):
+            for reverse in (False,True):
+                person=self.slot(f"BriefSubject{index}{int(reverse)}")
+                original=" ".join(("When is registration?",prefix) if reverse else (prefix,"When is registration?"))
+                with patch(__name__+".ANSWER","Summary: Friday."):
+                    source=self.turn(original,lesson("Timing","Use the admissions office."),
+                                     brief="Town service guide.",person=person)
+                for brief in ("Which choir performs today?","Please check."):
+                    self.turn(prefix,brief=brief,person=person)
+                    card,=self.projection["reminders"]
+                    self.assertNotIn("source",card)
+                    from studio import agent_recall
+                    with person.store() as db:
+                        reflection=agent_recall.exact_record(db,card["source_id"],person)
+                        self.assertIn(source,[link["id"] for link in reflection["links"]])
+                        self.assertIn("Summary: Friday.",agent_recall.exact_record(db,source,person)["text"])
+                self.turn(original,brief="Please check.",person=person)
+                card,=self.projection["reminders"]
+                self.assertEqual(card["source"],"Summary: Friday.")
 
     def test_ambiguous_terse_answer_can_be_opened_by_agent_from_its_pointer(self):
         with patch(__name__+".ANSWER","Friday."):

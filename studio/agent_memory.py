@@ -1186,7 +1186,8 @@ def _source_relevance(query, prior, auxiliary=""):
         return " ".join(client_terms._words(text))
     primary=literal(original)
     source_spans=[" "+literal(value)+" " for value in (original,brief)]
-    def match(text):
+    primary_spans={literal(value) for value in client_terms._sentences(original) if agent_recall._terms(value)}
+    def match(text, alone=False):
         related=anchored=False
         complete=True
         spans=[(sentence,focus,literal(sentence)) for sentence in client_terms._sentences(text)
@@ -1195,6 +1196,7 @@ def _source_relevance(query, prior, auxiliary=""):
         # partial match. The source spans need not be in the same order.
         whole=bool(spans) and all(any(" "+span+" " in source for source in source_spans)
                                   for _,_,span in spans)
+        covers_primary=bool(primary_spans) and primary_spans <= {span for _,_,span in spans}
         for sentence,focus,span in spans:
             reference=_labels(sentence)&named
             matches=bool(focus<=words or reference)
@@ -1202,12 +1204,13 @@ def _source_relevance(query, prior, auxiliary=""):
             complete &= matches
             # A lone overlap in a partial earlier request may be formatting,
             # not its subject. Preserve the source pointer in ambiguous cases
-            # instead of guessing the meaning of an unrelated new clause.
+            # instead of guessing the meaning of an unrelated new clause,
+            # including one supplied separately in the current task brief.
             anchored |= matches and bool(focus<=evidence and focus not in inputs
-                                         or (whole or span==primary) and focus&evidence
+                                         or (span==primary or whole and (alone or covers_primary or focus not in inputs)) and focus&evidence
                                          or reference and focus not in inputs)
         return related,complete,anchored
-    related,complete,anchored=match(query)
+    related,complete,anchored=match(query, alone=not agent_recall._terms(auxiliary))
     # A real task brief can clarify an otherwise unanchored objective.
     # An unrelated brief never grants raw access from repeated wording.
     auxiliary_anchor=False

@@ -127,6 +127,80 @@ class MixedPrivacy(TestCase):
             self.assertEqual(model.call_count,2)
         self.assertFalse(self.sent)
 
+    def _unspent_source(self, retirement):
+        from studio import agent_cloud
+        from studio.agent import Agent
+        from tests.test_agent_hiring import NOW
+        self.populate()
+        route="llama:attention-predispatch-binding"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own")
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=0,
+            observation_sources=["studio_chat","personal_mail"],observation_wake=True))
+        self.assertEqual(attention.wake(self.agent),"ready")
+        infer=agent_inference.infer
+        read=agent_cloud._read
+        def unavailable(db,label,kind):
+            return "" if (label,kind)==("mail","agentmail") else read(db,label,kind)
+        def before_reservation(*args,**kwargs):
+            # The original offer is already persisted, but the real
+            # reservation and its exact before-send guard have not run.
+            if retirement:
+                retirement()
+                return infer(*args,**kwargs)
+            with patch.object(agent_cloud,"_read",side_effect=unavailable):
+                return infer(*args,**kwargs)
+        seen=[]
+        def decide(route,prompt,**kw):
+            rows=json.loads(prompt)["local_observations"]
+            seen.append({r["source"] for r in rows})
+            return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
+                consider=[dict(id=r["id"],retain=True) for r in rows])),(40,12)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            with patch.object(agent_inference,"infer",side_effect=before_reservation):
+                held=self.agent.run()
+            self.assertEqual(held["state"],"held")
+            with self.agent.store() as db:
+                self.assertIsNone(agent_inference.receipt(db,self.agent.actor,held["request_id"]))
+                self.assertEqual(tuple(db.execute("SELECT step,lease FROM goals WHERE id=?",
+                                                  (held["goal"],)).fetchone()),(0,""))
+            model.assert_not_called()
+            with self.f.f.db() as db:
+                event=org_store.event(db,NOW,"owner","message","New note","Unrelated current chat.",
+                                      peer="coordinator",notify=True)
+            self.assertEqual(agent_messages.catch_up(self.agent,self.f.f.send),"caught_up")
+            self.assertIn(event,[r["id"] for r in agent_messages.observations(self.agent)["items"]])
+            cold=Agent(self.agent.path)
+            if retirement:
+                self.assertEqual(attention.wake(cold),"ready")
+                self.assertEqual(attention.wake(cold),"idle")
+                self.assertEqual(cold.run()["state"],"completed")
+                self.assertEqual(seen,[{"studio_chat"}])
+                self.assertEqual(attention.wake(cold),"idle")
+                self.assertEqual(cold.run(goal=held["goal"])["state"],"held")
+                model.assert_called_once()
+            else:
+                # An unavailable but unchanged original permission cannot
+                # release a held allocation. It remains explicitly resumable.
+                self.assertEqual(attention.wake(cold),"idle")
+                model.assert_not_called()
+                self.assertEqual(cold.run(goal=held["goal"])["state"],"completed")
+                self.assertEqual(seen,[{"studio_chat","personal_mail"}])
+                model.assert_called_once()
+        self.assertFalse(self.sent)
+
+    def test_unspent_retired_page_does_not_strand_current_observations(self):
+        self._unspent_source(self.mailbox_replace)
+
+    def test_unspent_revoked_page_does_not_strand_current_observations(self):
+        from studio import agent_cloud
+        self._unspent_source(lambda:self.assertTrue(
+            agent_cloud.forget_secret(self.agent,"mail","agentmail")))
+
+    def test_unspent_current_page_is_not_bypassed(self):
+        self._unspent_source(None)
+
     def test_missing_or_paused_mailbox_is_not_positive_retirement(self):
         from studio import agent_cloud
         self.populate()

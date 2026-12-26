@@ -63,9 +63,9 @@ def _index_threads(db):
     # DM. These are only candidates; the message checks below still decide
     # eligibility. A larger index keeps the ordinary event-order scan.
     keys = [r[0] for r in db.execute("""WITH RECURSIVE threads(thread,ceiling) AS (
-        (SELECT min(thread),'group;' FROM org_chat_log WHERE thread>'group:' AND thread<'group;'
+        (SELECT min(thread),'group;' COLLATE "C" FROM org_chat_log WHERE thread>'group:' AND thread<'group;'
         UNION ALL
-        SELECT min(thread),'pair;' FROM org_chat_log WHERE thread>'pair:' AND thread<'pair;')
+        SELECT min(thread),'pair;' COLLATE "C" FROM org_chat_log WHERE thread>'pair:' AND thread<'pair;')
         UNION ALL
         SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread AND l.thread<t.ceiling),t.ceiling
         FROM threads t WHERE t.thread IS NOT NULL

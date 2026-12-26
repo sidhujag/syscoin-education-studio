@@ -719,6 +719,7 @@ class Context(TestCase):
         self.f.owner(body="Private Amethyst files.")
         pair = "pair:"+":".join(sorted(("coordinator",self.f.member)))
         mail.post(self.p.agent,self.f.member,"Saffron carton sealed.",self.p.exchange,operation="packing")
+        expected={f"group:{room}":"Saffron shipment ready.",pair:"Saffron carton sealed."}
         for action, text in (("search","saffron"),("search",""),("thread",f"group:{room}"),("thread",pair)):
             self.f.owner(member_id="coordinator",body="Anything to report?")
             self.model.side_effect = [decision(action,text),decision("answer","A shipment is ready.")]
@@ -726,7 +727,10 @@ class Context(TestCase):
                 reply = mail.run_one(Agent(self.p.agent.path),self.p.exchange,mail_tools=True)
                 self.assertEqual(reply["state"],state)
             page = json.loads(self.model.call_args.args[1])["page"]
-            self.assertIn("Saffron",str(page))
+            # Both canonical prefix ranges must work even in a non-binary
+            # database locale; a single surviving thread is not sufficient.
+            actual={item["thread"]:item["text"] for item in page["items"]}
+            self.assertEqual(actual,expected if action=="search" else {text:expected[text]},(action,text))
             self.assertNotIn("Amethyst",str(self.model.call_args))
             self.assertEqual(self.requests("deliver")[-1]["lookup"],
                 dict(action="conversations",**{"query" if action=="search" else "thread":text}))

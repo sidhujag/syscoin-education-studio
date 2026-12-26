@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -74,7 +74,7 @@ const identity=app=>({app:app.id,revision:app.revision});
 const when=time=>time?new Date(time*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}):"";
 const timestamp=value=>Number.isSafeInteger(value)&&value>0&&value<8640000000000;
 const receiptRef=r=>r.request_id?"#"+r.request_id.slice(-8):"";
-const logo=name=>node("span","ap-mark",Array.from(name.trim()||"A")[0].toUpperCase());
+const logo=name=>node("span","ap-mark",displayMark(name.trim()||"A"));
 const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
 const findKind={person:"Person",method:"Method",tool:"Tool",guide:"Guide",note:"Note",
   solution:"Lesson",app:"App",operation:"Operation"};

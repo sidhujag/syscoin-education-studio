@@ -21569,6 +21569,29 @@ for(const [width,height,scale,forced,scheme] of [
   assert.equal(reads.filter(op=>op==="knowledge").length,1);
   assert.deepEqual(posts,[]);
 });
+// Exact passive portrait-picker styling with fictional native radio controls.
+// Keep a complete focused proxy and ring in the clipped scrollport, including
+// short enlarged-text windows. No mounted app, assets, or network requests.
+for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]])for(const scale of [1,2])for(const forcedColors of ["none","active"])test(`Portrait picker · complete focused option ${width}x${height} text=${scale} ${forcedColors}`,async t=>{
+ const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block"});
+ const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});t.after(()=>p.close());
+ await p.emulateMedia({forcedColors,reducedMotion:"reduce"});
+ const fs=require("node:fs"),css=["style","portraits"].map(name=>fs.readFileSync(path.join(__dirname,"../portal",name+".css"),"utf8")).join("\n");
+ const choices=Array.from({length:16},(_,i)=>`<label class="portrait-option"><input type="radio" name="fictional" aria-label="Example ${i+1}" ${i===0?"checked autofocus":""}><span aria-hidden="true">${i+1}</span></label>`).join("");
+ await p.setContent(`<!doctype html><style>${css}</style><dialog class="portrait-picker" aria-labelledby="portrait-heading"><div class="portrait-heading"><span class="portrait-preview">S</span><div><small class="eyebrow">Profile picture</small><h2 id="portrait-heading">Your portrait</h2></div></div><div class="portrait-options" role="radiogroup" aria-label="Portrait"><small class="portrait-help">People in your workspace will see this picture. You can switch back to initials anytime.</small><div class="portrait-grid">${choices}</div><label class="portrait-initials"><input type="radio" name="fictional">Use initials</label></div><small class="portrait-note" role="status">Portrait 1</small><div class="buttons"><button class="primary" disabled>Save portrait</button><button id="cancel">Cancel</button></div></dialog>`);
+ await p.locator("dialog").evaluate((el,scale)=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));el.showModal();},scale);
+ await p.keyboard.press("ArrowRight");await p.keyboard.press("ArrowLeft");
+ const measure=()=>p.evaluate(()=>{
+  const d=document.querySelector("dialog"),port=d.querySelector(".portrait-options"),radio=document.activeElement,proxy=radio.nextElementSibling,s=getComputedStyle(proxy),r=proxy.getBoundingClientRect(),q=port.getBoundingClientRect(),z=d.getBoundingClientRect();
+  const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset);
+  return {focus:radio.matches(":focus-visible"),label:radio.getAttribute("aria-label"),visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),proxy:r.height,clip:bottom-top};
+ });
+ const first=await measure();for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
+ await p.keyboard.press("Tab");const cancel=await p.locator("#cancel").evaluate(el=>{const r=el.getBoundingClientRect(),q=el.closest("dialog").getBoundingClientRect();return el===document.activeElement&&r.top>=Math.max(q.top,0)-1&&r.bottom<=Math.min(q.bottom,innerHeight)+1;});
+ assert.deepEqual(requests,[]);assert.ok(cancel,"Cancel remains keyboard-reachable and visible");
+ for(const [m,label] of [[first,"Example 1"],[last,"Example 16"]]){assert.equal(m.label,label);assert.ok(m.focus&&m.outline==="solid"&&m.width===2);assert.ok(m.visible,`Focused proxy ${m.proxy}px + ring must fit within ${m.clip}px`);}
+});
+
 // Static native controls only: do not mount the application, load a page,
 // activate a filter or invoke any operation. The actual stylesheet supplies
 // all selected-state, focus and typography behavior.
@@ -21614,6 +21637,32 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const [scale,fo
    assert.equal(await p.locator("#"+id).getAttribute(attr),"true");assert.equal(await p.locator("#"+id+"-other").getAttribute(attr),"false");
  }
  assert.deepEqual(requests,[]);
+});
+
+// Passive popup sizing only: fictional option text and inert native controls.
+// The existing presentation scroll-to-option behavior must expose its label.
+for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]])for(const scale of [1,2])for(const forcedColors of ["none","active"])test(`Suggestion menu · full two-line label ${width}x${height} text=${scale} ${forcedColors}`,async t=>{
+ const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block"});
+ const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});t.after(()=>p.close());
+ await p.emulateMedia({forcedColors,reducedMotion:"reduce"});
+ const css=require("node:fs").readFileSync(path.join(__dirname,"../portal/style.css"),"utf8");
+ const options=Array.from({length:8},(_,i)=>`<button type="button" role="option">@Example Person · fictional-label-${i+1}</button>`).join("");
+ const symbols=Array.from({length:16},()=>'<button type="button">●</button>').join("");
+ await p.setContent(`<!doctype html><style>${css}</style><dialog id="detail"><header class="chat-head"><span id="chat-avatar">S</span><div class="identity"><h2 id="person">Sample</h2><small id="sector">Fictional</small></div><button type="button" class="icon">×</button></header><div id="chat-body"><div id="chat-main"><section id="chat"><div id="messages"><article>Example</article></div><form id="send"><div id="mentions" role="listbox">${options}</div><div class="composer-bar"><button type="button" id="attach" class="icon">+</button><textarea id="draft" rows="1"></textarea><button type="button" class="icon" id="emoji">●</button><div id="emoji-tray" hidden>${symbols}</div><button type="button" id="post">Sample</button></div></form></section></div></div></dialog>`);
+ await p.locator("dialog").evaluate((el,scale)=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));el.showModal();},scale);
+ const measure=async el=>el.evaluate(e=>{
+  e.scrollIntoView({block:"nearest"});const o=e.parentElement,r=e.getBoundingClientRect(),port=o.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();
+  const top=Math.max(0,port.top+o.clientTop,d.top),bottom=Math.min(innerHeight,port.top+o.clientTop+o.clientHeight,d.bottom),left=Math.max(0,port.left+o.clientLeft,d.left),right=Math.min(innerWidth,port.left+o.clientLeft+o.clientWidth,d.right),range=document.createRange(),text=e.firstChild;
+  let total=0,visible=0;for(let i=0;i<text.length;i++)if(/\S/.test(text.textContent[i])){total++;range.setStart(text,i);range.setEnd(text,i+1);const g=range.getBoundingClientRect();if(g.top>=top-.5&&g.bottom<=bottom+.5&&g.left>=left-.5&&g.right<=right+.5)visible++;}
+  const hit=node=>{const q=node.getBoundingClientRect(),at=document.elementFromPoint(q.x+q.width/2,q.y+q.height/2);return at===node||node.contains(at);};
+  return {total,visible,clip:bottom-top,height:r.height,hit:hit(e),post:hit(document.querySelector("#post")),attach:hit(document.querySelector("#attach"))};
+ });
+ const rows=[];for(const i of [0,7])rows.push(await measure(p.locator("#mentions button").nth(i)));
+ await p.evaluate(()=>{document.querySelector("#mentions").hidden=true;document.querySelector("#emoji-tray").hidden=false;});
+ const tray=[];for(const i of [0,15])tray.push(await measure(p.locator("#emoji-tray button").nth(i)));
+ assert.deepEqual(requests,[]);for(const m of [...rows,...tray])assert.ok(m.hit&&m.post&&m.attach,"Popup and independent composer control centers remain reachable");
+ for(const m of tray)assert.equal(m.visible,m.total,"Emoji-tray display unchanged");
+ for(const m of rows){assert.equal(m.total,32);assert.equal(m.visible,m.total,`Full option glyphs fit ${m.clip}px scrollport (row ${m.height}px)`);}
 });
 
 for(const width of [320,1180])test("Knowledge · category empty state describes only the selected type at "+width,async t=>{
@@ -27429,6 +27478,22 @@ for(const width of [320,1180])for(const clipped of [true,false])test("History pa
   assert.deepEqual(posts,[]);
 });
 
+// Passive directional text: use the actual header span from the authored
+// HTML, the established rail channel dir policy and exact Worklog CSS.
+// Text selection is local to fictional markup, not a clipboard write.
+for(const width of [320,568,1180])for(const scale of [1,2])for(const forcedColors of ["none","active"])for(const [name,prose,channel,rtl] of [["Hebrew","שלום!","שלום ABC",true],["Arabic","مرحبا!","مرحبا 12!",true],["Latin","Hello!","Sample 12!",false],["mixed","Hello مرحبا!","Sample שלום!",false]])test(`Passive bidi text · ${name} at ${width} text=${scale} ${forcedColors}`,async t=>{
+ const p=await browser.newPage({viewport:{width,height:640},offline:true,serviceWorkers:"block"});
+ const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});t.after(()=>p.close());
+ await p.emulateMedia({forcedColors,reducedMotion:"reduce"});
+ const fs=require("node:fs"),css=fs.readFileSync(path.join(__dirname,"../portal/style.css"),"utf8"),html=fs.readFileSync(path.join(__dirname,"../portal/index.html"),"utf8"),person=html.match(/<span\b[^>]*\bid="person"[^>]*><\/span>/)?.[0];assert.ok(person,"Authored header identity span exists");
+ await p.setContent(`<!doctype html><style>${css}\nbody{padding:12px}</style><main class="task-page"><p class="task-copy" id="prose"></p></main><div class="chat-head"><div class="identity"><h2><button id="profile-toggle" type="button">${person}</button></h2></div></div><div id="chat-rail"><button class="rail-link" type="button"><span class="rail-name" dir="auto"></span></button></div>`);
+ await p.evaluate(({prose,channel,scale})=>{for(const [sel,value] of [["#prose",prose],["#person",channel],[".rail-name",channel]]){const e=document.querySelector(sel);e.textContent=value;e.style.setProperty("font-size",parseFloat(getComputedStyle(e).fontSize)*scale+"px","important");}},{prose,channel,scale});
+ const measure=el=>el.evaluate(e=>{const n=e.firstChild,q=document.createRange(),box=e.getBoundingClientRect(),chars=[];for(let i=0;i<n.length;i++){if(!/\S/.test(n.textContent[i]))continue;q.setStart(n,i);q.setEnd(n,i+1);const r=q.getBoundingClientRect();chars.push({i,left:r.left,right:r.right});}const punctuation=chars.at(-1),words=chars.slice(0,-1);q.selectNodeContents(e);const selection=getSelection();selection.removeAllRanges();selection.addRange(q);const selected=selection.toString();selection.removeAllRanges();return {order:chars.slice().sort((a,b)=>a.left-b.left||a.i-b.i).map(c=>c.i),punctLeft:punctuation.right<=Math.min(...words.map(c=>c.left))+1,punctRight:punctuation.left>=Math.max(...words.map(c=>c.right))-1,contained:chars.every(r=>r.left>=box.left-.5&&r.right<=box.right+.5),text:e.textContent,selected};});
+ const copy=await measure(p.locator("#prose")),header=await measure(p.locator("#person")),rail=await measure(p.locator(".rail-name"));
+ assert.deepEqual(requests,[]);assert.deepEqual([copy.text,copy.selected],[prose,prose]);assert.deepEqual([header.text,header.selected,rail.text,rail.selected],[channel,channel,channel,channel]);assert.ok(copy.contained&&header.contained&&rail.contained,"All short samples remain horizontally within their text boxes");
+ assert.deepEqual({punctuation:rtl?copy.punctLeft:copy.punctRight,channelOrder:header.order.join(",")===rail.order.join(",")},{punctuation:true,channelOrder:true});
+});
+
 for(const width of [320,1180])test("Workspace history · Back and Forward retain a safe visible Team or Work launcher at "+width,async t=>{
   const {p,open,handlers,user,posts}=await portal(t,{width});
   user.briefing=true;handlers.briefing=()=>({retired:[],items:[],threads:[]});
@@ -29756,6 +29821,21 @@ for(const width of [320,1180])test("Paused permission CTA · temporary hosting r
  assert.equal(await draft.inputValue(),"Keep the exact permission draft");assert.equal(reads.filter(r=>r==="learning").length,count);assert.deepEqual(posts,[]);
 });
 
+// Passive adjacent Work disclosures: verify actual coarse-pointer target
+// boxes and keyboard focus without opening a disclosure or mounting Studio.
+for(const [width,height] of [[320,340],[521,340],[860,340],[1180,760]])for(const scale of [1,2])for(const touch of [false,true])test(`Passive trace target spacing · ${width}x${height} text=${scale} ${touch?"coarse":"fine"}`,async t=>{
+ const p=await browser.newPage({viewport:{width,height},hasTouch:touch,isMobile:touch,offline:true,serviceWorkers:"block"}),requests=[];
+ await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});t.after(()=>p.close());
+ const css=require("node:fs").readFileSync(path.join(__dirname,"../portal/style.css"),"utf8");
+ await p.setContent(`<!doctype html><meta name=viewport content="width=device-width, initial-scale=1"><style>${css}</style><main class="shell"><div class="columns" id="briefing"><section class="panel"><h2 id="initiatives-title">Work updates</h2><details class="trace" id="owner-wait"><summary>Example waiting</summary></details><details class="trace learn" id="research-scopes"><summary>Example reading</summary></details><div id="initiatives"></div></section></div></main>`);
+ await p.locator("summary").evaluateAll((nodes,scale)=>{const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const geometry=await p.evaluate(()=>{const els=[...document.querySelectorAll("summary")],rs=els.map(e=>e.getBoundingClientRect());return {coarse:matchMedia("(any-pointer:coarse)").matches,heights:rs.map(r=>r.height),lineHeights:els.map(e=>parseFloat(getComputedStyle(e).lineHeight)),minHeights:els.map(e=>getComputedStyle(e).minHeight),gap:rs[1].top-rs[0].bottom,dist:rs[1].y+rs[1].height/2-rs[0].y-rs[0].height/2,hits:els.map((e,i)=>{const r=rs[i],hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return hit===e||e.contains(hit);})};});
+ for(const id of ["owner-wait","research-scopes"]){await p.keyboard.press("Tab");assert.ok(await p.locator("#"+id+">summary").evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));}
+ assert.deepEqual(requests,[]);assert.equal(geometry.coarse,touch);assert.deepEqual(geometry.hits,[true,true]);assert.equal(geometry.gap,0);assert.equal(await p.locator("details[open]").count(),0);
+ if(touch){assert.ok(geometry.heights.every(h=>h>=24-.1)&&geometry.dist>=24-.1,JSON.stringify(geometry));}
+ else geometry.heights.forEach((h,i)=>{const line=geometry.lineHeights[i];assert.ok(["auto","0px"].includes(geometry.minHeights[i])&&Math.abs(h-Math.round(h/line)*line)<.1,"Fine-pointer summary retains its existing natural line height(s)");});
+});
+
 for(const width of [320,1180])for(const mode of ["visible","clipped","newer","wheel","return","refocus","raw"])test("Work contact · passive collision label preserves reader at "+width+" "+mode,async t=>{
   const {p,posts,reads,roles,scope,handlers}=await workContactFixture(t,width);
   const target=roles.locator('[data-work-control="detail:contact:responsible:dev-1"]');
@@ -30847,6 +30927,35 @@ for(const width of [320,1180])for(const scale of [1,2])for(const mode of ["empty
  }else assert.deepEqual(queryReads,["",oldQuery,...(mode==="superseded"?[newQuery]:mode==="error retry"?[oldQuery]:[])]);
  assert.equal(await scope.locator(".task-card[data-key='peer:31']").count(),mode==="superseded"||mode==="empty"?0:1);
  assert.ok(reads.filter(op=>op==="worklog").length===queryReads.length);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
+});
+
+// Passive text renderers only; extract their exact small source functions,
+// exercise fictional values in native Chromium and never navigate a link.
+const graphemeDisplayCases=["a".repeat(100),"a".repeat(90),"a".repeat(89)+"😀z","a".repeat(88)+"e\u0301z","a".repeat(89)+"e\u0301z","a".repeat(87)+"👨‍👩‍👧‍👦z","a".repeat(89)+"🇦🇺z","a".repeat(89)+"漢z","a".repeat(89)+"مُz","a".repeat(88)+"👍🏽z"];
+const graphemeMarkCases=["École","E\u0301cole","🇦🇺 Atlas","👩‍💻 Studio","👍🏽 Mark","👨‍👩‍👧‍👦 Family","✈️ Flight","A Team","ß Studio","漢字","  École",""];
+function graphemeDisplaySource(){
+ const read=name=>require("node:fs").readFileSync(path.join(__dirname,"../portal",name+".js"),"utf8"),ui=read("ui"),chat=read("chat"),apps=read("apps"),shell=read("apps-shell");
+ const prefix=ui.match(/const (?:initials|display)Segmenter=[\s\S]*?\nexport function graphemePrefix\(text,count\)\{[\s\S]*?\n\}/)[0].replace("export ",""),budget=ui.match(/export function graphemeBudget\(text,limit\)\{[\s\S]*?\n\}/)?.[0].replace("export ","")||"",mark=ui.match(/export (?:const displayMark=[^\n]+|function displayMark\([^\n]+\{[^\n]+\})/)?.[0].replace("export ","")||"";
+ return {helpers:prefix+"\n"+budget+"\n"+mark+"\n"+ui.match(/function citationTitle\(value\)\{[\s\S]*?\n\}/)[0],preview:chat.match(/function linkPreview\(body\)\{[\s\S]*?\n\}/)[0],logo:apps.match(/const logo=name=>[^\n]+/)[0],chooser:shell.match(/const mark=node\("span","apps-letter",[^\n]+/)[0]};
+}
+async function graphemeDisplayPage(t,locale){
+ const p=await browser.newPage({locale,offline:true,serviceWorkers:"block"}),requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});t.after(()=>p.close());return {p,requests};
+}
+for(const locale of ["en-US","ar-EG","ja-JP"])for(const [i,value] of graphemeDisplayCases.entries())test(`Passive grapheme budget · link ${i} ${locale}`,async t=>{
+ const {p,requests}=await graphemeDisplayPage(t,locale),result=await p.evaluate(({source,value})=>{
+  const node=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;e.textContent=text??"";return e;},h=Function(source.helpers+";return typeof graphemeBudget==='undefined'?null:graphemeBudget")(),preview=Function("node","graphemeBudget",source.preview+";return linkPreview")(node,h),body=document.createElement("div"),a=document.createElement("a");a.className="citation";a.href="https://example.invalid/"+encodeURIComponent(value);body.append(a);const card=preview(body);
+  let expected="";for(const {segment} of new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(value)){if(expected.length+segment.length>90)break;expected+=segment;}return {actual:card.querySelector("small").textContent,expected,href:card.href,original:a.href};
+ },{source:graphemeDisplaySource(),value});assert.deepEqual(requests,[]);assert.equal(result.href,result.original);assert.ok(result.actual.length<=90);assert.equal(result.actual,result.expected);
+});
+for(const locale of ["en-US","ar-EG","ja-JP"])for(const [i,name] of graphemeMarkCases.entries())test(`Passive grapheme budget · marks ${i} ${locale}`,async t=>{
+ const {p,requests}=await graphemeDisplayPage(t,locale),result=await p.evaluate(({source,name})=>{
+  const node=(tag,cls,text)=>{const e=document.createElement(tag);e.className=cls;e.textContent=text??"";return e;},h=Function(source.helpers+";return typeof displayMark==='undefined'?null:displayMark")(),logo=Function("node","displayMark",source.logo+";return logo")(node,h),chooser=Function("node","displayMark","app",source.chooser+";return mark")(node,h,{name});const first=s=>new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(s)[Symbol.iterator]().next().value?.segment.toUpperCase()??"";return {actual:[logo(name).textContent,chooser.textContent],expected:[first(name.trim()||"A"),first(name)]};
+ },{source:graphemeDisplaySource(),name});assert.deepEqual(requests,[]);assert.deepEqual(result.actual,result.expected);
+});
+for(const fallback of [false,true])for(const [i,value] of graphemeDisplayCases.entries())test(`Passive grapheme budget · citation ${i} fallback=${fallback}`,async t=>{
+ const {p,requests}=await graphemeDisplayPage(t,"en-US"),result=await p.evaluate(({source,value,fallback})=>{
+  const text="  "+"b".repeat(50)+value+"  ",clean=text.trim(),title=Function("Intl",source.helpers+";return citationTitle")(fallback?{}:Intl);let expected="";const parts=fallback?[...clean]:[...new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(clean)].map(p=>p.segment);for(const part of parts){if(expected.length+part.length>140)break;expected+=part;}return {actual:title(text),expected};
+ },{source:graphemeDisplaySource(),value,fallback});assert.deepEqual(requests,[]);assert.ok(result.actual.length<=140);assert.equal(result.actual,result.expected);
 });
 
 for(const width of [320,1180])test("Work task search · pending input and passive reader preserve exact draft at "+width,async t=>{

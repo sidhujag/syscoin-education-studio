@@ -967,30 +967,27 @@ for(const role of ["owner","participant"])for(const width of [320,1320])for(cons
  await search.press("ArrowDown");await p.keyboard.press("Tab");assert.ok(await rows.nth(1).evaluate(el=>document.activeElement===el));await rows.nth(1).scrollIntoViewIfNeeded();
  const measure=()=>chooser.evaluate(e=>{const list=e.querySelector(".apps-found"),focus=document.activeElement,r=focus.getBoundingClientRect(),l=list?.getBoundingClientRect();return {focus:focus.id||focus.className||focus.tagName,activeText:focus.textContent?.slice(0,80),name:focus.querySelector("strong")?.textContent,query:e.querySelector("input")?.value,listY:list?.scrollTop,max:list?list.scrollHeight-list.clientHeight:0,menuY:e.scrollTop,menuMax:e.scrollHeight-e.clientHeight,open:e.open,full:!!l&&r.top>=Math.max(0,l.top)-1&&r.bottom<=Math.min(innerHeight,l.bottom)+1};});
  if(mode==="clipped"){
-   const start=(await measure()).listY;
-   const wheel=async()=>{
-     const point=await list.evaluate(el=>{
-       const r=el.getBoundingClientRect(),menu=el.closest("dialog").getBoundingClientRect();
-       const left=Math.max(0,r.left,menu.left),right=Math.min(innerWidth,r.right,menu.right);
-       const top=Math.max(0,r.top,menu.top),bottom=Math.min(innerHeight,r.bottom,menu.bottom);
-       const x=(left+right)/2,y=(top+bottom)/2;
-       return right>left&&bottom>top&&el.contains(document.elementFromPoint(x,y))?{x,y}:null;
-     });
-     assert.ok(point,"The native wheel must hit the visible results scrollport");
-     await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,1000);
-   };
-   await wheel();
-   let moved=false;
-   for(let i=0;i<30;i++){
-     await p.waitForTimeout(30);const g=await measure();
-     if(g.listY!==start)moved=true;
-     if(g.listY===g.max)break;
-     // The compositor can miss the first genuine gesture. Retry only an
-     // unchanged scroll position, once, within the original settling window.
-     if(i===9&&!moved)await wheel();
-   }
-   await p.waitForTimeout(50);
+   const point=await list.evaluate(el=>{
+     const r=el.getBoundingClientRect(),menu=el.closest("dialog").getBoundingClientRect();
+     const left=Math.max(0,r.left,menu.left),right=Math.min(innerWidth,r.right,menu.right);
+     const top=Math.max(0,r.top,menu.top),bottom=Math.min(innerHeight,r.bottom,menu.bottom);
+     const x=(left+right)/2,y=(top+bottom)/2;
+     if(!(right>left&&bottom>top&&el.contains(document.elementFromPoint(x,y))))return null;
+     window.chooserNativeWheel=false;
+     el.addEventListener("wheel",e=>{if(e.isTrusted)window.chooserNativeWheel=true;},{passive:true});
+     return {x,y};
+   });
+   assert.ok(point,"The native wheel must hit the visible results scrollport");
+   const session=await p.context().newCDPSession(p),deadline=performance.now()+900;
+   // A paced native mouse gesture emits a wheel sequence rather than two
+   // discrete events that the compositor can miss before scrolling starts.
+   try{await session.send("Input.synthesizeScrollGesture",{...point,yDistance:-1000,speed:6000,gestureSourceType:"mouse"});}
+   finally{await session.detach();}
+   const remaining=deadline-performance.now();
+   assert.ok(remaining>0,"The native gesture must finish within the original settling window");
+   await p.waitForFunction(()=>{const el=document.querySelector(".apps-found");return window.chooserNativeWheel&&el.scrollTop===el.scrollHeight-el.clientHeight;},null,{timeout:remaining});
  }
+
  const before=await measure();assert.equal(before.name,items[1].name);if(mode==="clipped")assert.ok(!before.full&&before.listY===before.max&&before.max>0,JSON.stringify(before));else assert.ok(before.full,JSON.stringify(before));
  const n=requests.filter(d=>d.action==="catalog").length,first=hold();channel.app_revision++;await p.clock.fastForward(6500);assert.deepEqual(await first.started.promise,{action:"catalog",query:""});const pending=await measure();assert.equal(await rows.count(),0);
  if(mode==="newer"||mode==="refocus"||mode==="blur"){

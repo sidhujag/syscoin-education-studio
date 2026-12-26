@@ -265,18 +265,19 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
 }
 
 // These are display-only fallback glyphs, not member identifiers.
-const initialsSegmenter=typeof Intl.Segmenter==="function"?new Intl.Segmenter(undefined,{granularity:"grapheme"}):null;
+const displaySegmenter=typeof Intl.Segmenter==="function"?new Intl.Segmenter(undefined,{granularity:"grapheme"}):null;
 export function graphemePrefix(text,count){
   // Ordinary ASCII initials do not need grapheme segmentation.
   if(/^[\x00-\x7f]*$/.test(text))return text.slice(0,count);
-  if(!initialsSegmenter)return [...text].slice(0,count).join("");
+  if(!displaySegmenter)return [...text].slice(0,count).join("");
   let result="";
-  for(const {segment} of initialsSegmenter.segment(text)){
+  for(const {segment} of displaySegmenter.segment(text)){
     result+=segment;
     if(--count===0)break;
   }
   return result;
 }
+export const displayMark=name=>graphemePrefix(name,1).toUpperCase();
 export function avatarInitials(name){
   const [first,second]=name.trim().split(/\s+/u,2);
   const letters=second?graphemePrefix(first,1)+graphemePrefix(second,1):graphemePrefix(first,2);
@@ -524,18 +525,19 @@ export function waitTime(seconds){
 
 // Retain the existing display budget without cutting a translated character,
 // accent or emoji in half. Older browsers still never split a surrogate pair.
-function citationTitle(value){
-  const title=typeof value==="string"?value.trim():"";
-  if(title.length<=140)return title;
-  const segments=typeof Intl.Segmenter==="function"?
-    new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(title):title;
+export function graphemeBudget(text,limit){
+  if(text.length<=limit)return text;
+  const segments=displaySegmenter?displaySegmenter.segment(text):text;
   let end=0;
   for(const part of segments){
     const piece=typeof part==="string"?part:part.segment;
-    if(end+piece.length>140)break;
+    if(end+piece.length>limit)break;
     end+=piece.length;
   }
-  return title.slice(0,end);
+  return text.slice(0,end);
+}
+function citationTitle(value){
+  return graphemeBudget(typeof value==="string"?value.trim():"",140);
 }
 export function citation(raw,title=""){
   if(typeof raw!=="string"||raw.length>2048||!/^https?:\/\//i.test(raw))return;

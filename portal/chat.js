@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, showProgress, rememberPosition, pageListOption } from "./ui.js";
+import { $, node, text, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
 // This belongs to the appointment, including independent workers whose
@@ -136,7 +136,7 @@ function linkPreview(body){
   let path=url.pathname.split("/").filter(Boolean).at(-1)||"";
   try{path=decodeURIComponent(path).replace(/[-_]+/g," ");}catch{}
   card.append(node("strong","",url.host+" ↗"));
-  if(path)card.append(node("small","",path.slice(0,90)));
+  if(path)card.append(node("small","",graphemeBudget(path,90)));
   return card;
 }
 

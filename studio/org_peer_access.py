@@ -10,21 +10,29 @@ UNQUALIFIED_OPERATORS = frozenset(("hosted", "unattributed"))
 
 
 def installed(db, table="org_peer_entries"):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
+    return db.table_exists(table)
 
 
 def install(db):
     # A move back into an old seat must not reopen a previous claim. A change
     # to a manager also changes the effective ancestry of every report.
-    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_positions(
-        actor TEXT PRIMARY KEY, revision INTEGER NOT NULL)""")
-    db.execute("""CREATE TRIGGER IF NOT EXISTS org_peer_position
-        AFTER UPDATE OF parent_id,sector,rank,role,active ON org_members
-        WHEN OLD.parent_id IS NOT NEW.parent_id OR OLD.sector!=NEW.sector OR OLD.rank!=NEW.rank
-          OR OLD.role!=NEW.role OR OLD.active!=NEW.active
-        BEGIN INSERT INTO org_peer_positions VALUES(NEW.id,1)
-          ON CONFLICT(actor) DO UPDATE SET revision=revision+1; END""")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_operators(
+    if installed(db, "org_peer_positions"):
+        return
+    db.execute("""CREATE TABLE org_peer_positions(
+        actor TEXT PRIMARY KEY, revision BIGINT NOT NULL)""")
+    db.execute("""CREATE FUNCTION org_peer_position_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO org_peer_positions VALUES(NEW.id,1)
+            ON CONFLICT(actor) DO UPDATE SET revision=org_peer_positions.revision+1;
+          RETURN NEW;
+        END
+        $$""")
+    db.execute("""CREATE TRIGGER org_peer_position
+        AFTER UPDATE OF parent_id,sector,rank,role,active ON org_members FOR EACH ROW
+        WHEN (OLD.parent_id IS DISTINCT FROM NEW.parent_id OR OLD.sector IS DISTINCT FROM NEW.sector
+              OR OLD.rank IS DISTINCT FROM NEW.rank OR OLD.role IS DISTINCT FROM NEW.role OR OLD.active IS DISTINCT FROM NEW.active)
+        EXECUTE FUNCTION org_peer_position_changed()""")
+    db.execute("""CREATE TABLE org_peer_operators(
         identity TEXT PRIMARY KEY, operator TEXT NOT NULL)""")
 
 
@@ -34,8 +42,8 @@ def register(db, applicant, tag):
         return
     if not isinstance(tag,str) or len(tag)!=64 or set(tag)-set("0123456789abcdef"):
         raise ValueError("Use the original operator binding.")
-    db.execute("INSERT OR IGNORE INTO org_peer_operators VALUES(?,?)", (applicant["identity"], tag))
-    if db.execute("SELECT operator FROM org_peer_operators WHERE identity=?",
+    db.execute("INSERT INTO org_peer_operators VALUES(%s,%s) ON CONFLICT(identity) DO NOTHING", (applicant["identity"], tag))
+    if db.execute("SELECT operator FROM org_peer_operators WHERE identity=%s",
                   (applicant["identity"],)).fetchone()[0]!=tag:
         raise store.Conflict("Check the original operator binding.")
 
@@ -48,13 +56,13 @@ def _placements(db, actors):
     Historical root attribution has its own exact receipt path.
     """
     query = ("LEFT JOIN org_peer_operators o ON o.identity=a.identity"
-             if installed(db, "org_peer_operators") else "LEFT JOIN (SELECT NULL operator) o ON 1")
+             if installed(db, "org_peer_operators") else "LEFT JOIN (SELECT NULL::text operator) o ON TRUE")
     arrivals, operators = {}, {}
     for member, identity, ref, state, sponsor, tag in db.execute(
             f"""SELECT a.member,a.identity,a.reference,a.state,a.sponsor,o.operator
-                FROM org_arrivals a JOIN org_members m ON m.id=a.member AND m.active
+                FROM org_arrivals a JOIN org_members m ON m.id=a.member AND m.active=1
                 {query} WHERE a.id IN (SELECT max(id) FROM org_arrivals
-                    WHERE member IN (SELECT value FROM json_each(?)) GROUP BY member)
+                    WHERE member IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb)) GROUP BY member)
                 ORDER BY a.id""", (store.compact(list(actors)),)):
         arrivals[member] = identity,ref,state
         operators[member] = "hosted" if sponsor else tag if tag and tag!="0"*64 else "unattributed"
@@ -66,7 +74,7 @@ def position_revisions(db, actors=None):
     if not installed(db, "org_peer_positions"):
         return {}
     where, params = ("", ()) if actors is None else (
-        " WHERE actor IN (SELECT value FROM json_each(?))", (store.compact(list(actors)),))
+        " WHERE actor IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))", (store.compact(list(actors)),))
     return dict(db.execute("SELECT actor,revision FROM org_peer_positions"+where,params))
 
 
@@ -120,11 +128,11 @@ class Scope:
         self._members = ({r["id"]:r for r in _lineage} if narrow else
                          {r["id"]:r for r in db.execute(
                              f"""SELECT id,name,rank,role,parent_id,sector,created_at
-                                 FROM {org_roster.active_source(db)} WHERE active=1 ORDER BY rowid""")})
+                                 FROM {org_roster.active_source(db)} WHERE active=1 ORDER BY ordinal""")})
         self._arrivals, self._ops = _placements(db, self._members)
         self._changes = position_revisions(db,self._members)
         self._readers = {r[0] for r in db.execute("""SELECT member_id FROM org_reading
-            WHERE member_id IN (SELECT value FROM json_each(?))""",(store.compact(list(self._members)),))}
+            WHERE member_id IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(self._members)),))}
         if not owner:
             # A paused collaboration grant stops work and chat mutations, not
             # passive replay of authored conversations for a current member.
@@ -219,7 +227,7 @@ class Scope:
             keys = self._historical_keys[actor] = set()
             if seat and not seat.reader and installed(self.db,"org_succession_history"):
                 old_by_new = dict(self.db.execute(
-                    "SELECT new_key,old_key FROM org_succession_history WHERE actor=?",(actor,)))
+                    "SELECT new_key,old_key FROM org_succession_history WHERE actor=%s",(actor,)))
                 cursor = seat.key
                 while cursor in old_by_new and old_by_new[cursor] not in keys:
                     cursor = old_by_new[cursor]

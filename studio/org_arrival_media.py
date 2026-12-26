@@ -25,38 +25,38 @@ def advertise(db, applicant, enabled):
     if applicant["sponsor"] or type(enabled) is not bool:
         raise ValueError("Choose whether this independent worker can receive previews.")
     db.execute("""CREATE TABLE IF NOT EXISTS org_preview_workers(
-        applicant INTEGER PRIMARY KEY REFERENCES org_arrivals(id) ON DELETE CASCADE)""")
+        applicant BIGINT PRIMARY KEY REFERENCES org_arrivals(id) ON DELETE CASCADE)""")
     if enabled:
-        db.execute("INSERT OR IGNORE INTO org_preview_workers VALUES(?)", (applicant["id"],))
+        db.execute("INSERT INTO org_preview_workers VALUES(%s) ON CONFLICT(applicant) DO NOTHING", (applicant["id"],))
     else:
-        db.execute("DELETE FROM org_preview_workers WHERE applicant=?", (applicant["id"],))
+        db.execute("DELETE FROM org_preview_workers WHERE applicant=%s", (applicant["id"],))
 
 
 def available(db, member, *, applicant=None):
     return bool(org_peer_access.installed(db, "org_preview_workers") and db.execute("""
         SELECT 1 FROM org_preview_workers p JOIN org_arrivals a ON a.id=p.applicant
-        JOIN org_members m ON m.id=a.member WHERE a.member=? AND a.sponsor=''
-        AND a.state='placed' AND (? IS NULL OR a.id=?) AND m.active AND NOT EXISTS(
+        JOIN org_members m ON m.id=a.member WHERE a.member=%s AND a.sponsor=''
+        AND a.state='placed' AND (%s::bigint IS NULL OR a.id=%s) AND m.active=1 AND NOT EXISTS(
             SELECT 1 FROM org_reading WHERE member_id=m.id)""", (member, applicant, applicant)).fetchone())
 
 
 def mark(db, event):
     # Keep even removed attachments and their replies out of Meet. Neither the
-    # bytes nor the Postgres attachment IDs belong in the workspace image.
+    # bytes nor the attachment IDs belong in the ordinary chat projection.
     db.execute("""CREATE TABLE IF NOT EXISTS org_private_media(
-        event INTEGER PRIMARY KEY REFERENCES org_events(id) ON DELETE CASCADE)""")
-    db.execute("INSERT OR IGNORE INTO org_private_media VALUES(?)", (event,))
+        event BIGINT PRIMARY KEY REFERENCES org_events(id) ON DELETE CASCADE)""")
+    db.execute("INSERT INTO org_private_media VALUES(%s) ON CONFLICT(event) DO NOTHING", (event,))
 
 
 def attached(db, event):
     return bool(org_peer_access.installed(db, "org_private_media") and db.execute(
-        "SELECT 1 FROM org_private_media WHERE event=?", (event,)).fetchone())
+        "SELECT 1 FROM org_private_media WHERE event=%s", (event,)).fetchone())
 
 
 def _marked(db, ids):
     if ids and org_peer_access.installed(db, "org_private_media"):
         return {r[0] for r in db.execute("""SELECT event FROM org_private_media
-            WHERE event IN (SELECT value FROM json_each(?))""", (store.compact(ids),))}
+            WHERE event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(ids),))}
     return set()
 
 
@@ -74,7 +74,7 @@ def _without_voice(db, ids):
     for table in ("org_meet_chat", "org_voice_followups"):
         if ids and org_peer_access.installed(db, table):
             ids.difference_update(r[0] for r in db.execute(
-                f"SELECT message FROM {table} WHERE message IN (SELECT value FROM json_each(?))",
+                f"SELECT message FROM {table} WHERE message IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))",
                 (store.compact(sorted(ids)),)))
     return ids
 
@@ -90,10 +90,10 @@ def addressed(db, now, actor, shared, *, placed=0):
     from . import org_people_view as view
     rooms = {}
     for event, room, after in db.execute("""SELECT e.id,r.room,c.joined_after
-          FROM json_each(?) j CROSS JOIN org_events e ON e.id=j.value
-          JOIN org_chat_routes r ON r.event=e.id AND r.member=? AND r.answer IS NULL
+          FROM jsonb_array_elements_text(%s::jsonb) j JOIN org_events e ON e.id=j.value::bigint
+          JOIN org_chat_routes r ON r.event=e.id AND r.member=%s AND r.answer IS NULL
           JOIN org_chat_members c ON c.group_id=r.room AND c.member_id=r.member
-          WHERE e.member_id='owner' AND e.kind='group' AND e.created_at>=?
+          WHERE e.member_id='owner' AND e.kind='group' AND e.created_at>=%s
             AND r.question IS NULL AND r.voice IS NULL AND c.joined_after<e.id""",
           (store.compact(sorted(shared)),actor,placed)):
         rooms.setdefault((room,after), []).append(event)
@@ -107,7 +107,7 @@ def addressed(db, now, actor, shared, *, placed=0):
             allowed.update(view._Room(db,now,grant,names).discussion.visible(events))
     if allowed and org_peer_access.installed(db, "org_clip_access"):
         allowed.difference_update(r[0] for r in db.execute("""SELECT event FROM org_clip_access
-            WHERE event IN (SELECT value FROM json_each(?))""", (store.compact(sorted(allowed)),)))
+            WHERE event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(sorted(allowed)),)))
     return _without_voice(db, allowed)
 
 
@@ -149,7 +149,7 @@ class Previews:
         if not ids:
             return
         ids = {row[0] for row in db.execute("""SELECT id FROM org_events WHERE member_id='owner'
-            AND kind='message' AND peer_id=? AND created_at>=? AND id IN (SELECT value FROM json_each(?))""",
+            AND kind='message' AND peer_id=%s AND created_at>=%s AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
             (applicant["member"], applicant["placed"], store.compact(sorted(ids))))}
         enabled = available(db, applicant["member"], applicant=applicant["id"])
         self._bind(db, owner, _without_voice(db, ids), enabled=enabled, history=history)
@@ -160,7 +160,7 @@ class Previews:
         blocked = set()
         if not channel and org_peer_access.installed(db, "org_clip_access"):
             blocked = {r[0] for r in db.execute("""SELECT event FROM org_clip_access
-                WHERE event IN (SELECT value FROM json_each(?))""", (store.compact(sorted(ids)),))}
+                WHERE event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(sorted(ids)),))}
         files = {}
         for event, slot, mime, size, preview in _rows(self.path, sorted(ids)):
             if event not in ids or not 0 <= slot < cloud_media.MAX_FILES:

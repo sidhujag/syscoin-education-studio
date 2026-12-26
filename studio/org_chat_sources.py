@@ -3,7 +3,7 @@ from . import org_store as store
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_corrections'").fetchone()
+    return db.table_exists("org_chat_corrections")
 
 
 def add(db, now, actor, event, target):
@@ -11,9 +11,9 @@ def add(db, now, actor, event, target):
     from . import org_chat, org_task_threads
     target=store.integer(target,1,event-1,"message")
     row=db.execute("""SELECT l.thread FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
-        JOIN org_chat_log n ON n.event_id=? AND n.thread=l.thread
+        JOIN org_chat_log n ON n.event_id=%s AND n.thread=l.thread
         JOIN org_events v ON v.id=n.event_id AND v.member_id=e.member_id
-        WHERE e.id=? AND e.member_id=? AND NOT l.inferred AND NOT n.inferred
+        WHERE e.id=%s AND e.member_id=%s AND l.inferred=0 AND n.inferred=0
           AND e.kind IN ('message','group','handoff','progress')
           AND v.kind IN ('message','group','handoff','progress')
           AND e.work_id IS NULL AND v.work_id IS NULL
@@ -21,38 +21,38 @@ def add(db, now, actor, event, target):
           AND v.id NOT IN (SELECT id FROM org_simulated_events)""",(event,target,actor)).fetchone()
     if not row or org_chat._held(db,now,[target]) or not org_task_threads._messages(db,now,actor,[target],history=True,wire=actor!="owner"):
         raise store.Conflict("Choose your own available message in this conversation.")
-    if (db.execute("SELECT 1 FROM sqlite_master WHERE name='org_app_cards'").fetchone()
-            and db.execute("SELECT 1 FROM org_app_cards WHERE event=?",(target,)).fetchone()):
+    if (db.table_exists("org_app_cards")
+            and db.execute("SELECT 1 FROM org_app_cards WHERE event=%s",(target,)).fetchone()):
         raise store.Conflict("Use the card action to update a structured record.")
     thread=row[0]
     if thread.startswith("group:"):
         # A correction cannot reveal a message from before any current listener joined.
         from . import org_agent_chat, org_replies
         room=int(thread[6:])
-        after=db.execute("SELECT coalesce(max(joined_after),0) FROM org_chat_members WHERE group_id=?",(room,)).fetchone()[0]
+        after=db.execute("SELECT coalesce(max(joined_after),0) FROM org_chat_members WHERE group_id=%s",(room,)).fetchone()[0]
         if org_agent_chat.native(db,room):
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_people_channels'").fetchone():
-                after=max(after,db.execute("SELECT coalesce(max(joined_after),0) FROM org_people_channels WHERE group_id=?",(room,)).fetchone()[0])
+            if db.table_exists("org_people_channels"):
+                after=max(after,db.execute("SELECT coalesce(max(joined_after),0) FROM org_people_channels WHERE group_id=%s",(room,)).fetchone()[0])
         if not org_replies.visible_parent(db,now,room,target,after):
             raise store.Conflict("Choose a message visible to the whole current audience.")
     db.execute("""CREATE TABLE IF NOT EXISTS org_chat_corrections(
-        event INTEGER PRIMARY KEY REFERENCES org_events(id),
-        target INTEGER NOT NULL UNIQUE REFERENCES org_events(id))""")
-    if db.execute("SELECT 1 FROM org_chat_corrections WHERE target=?",(target,)).fetchone():
+        event BIGINT PRIMARY KEY REFERENCES org_events(id),
+        target BIGINT NOT NULL UNIQUE REFERENCES org_events(id))""")
+    if db.execute("SELECT 1 FROM org_chat_corrections WHERE target=%s",(target,)).fetchone():
         raise store.Conflict("Amend the latest message instead.")
-    db.execute("INSERT INTO org_chat_corrections VALUES(?,?)",(event,target))
+    db.execute("INSERT INTO org_chat_corrections VALUES(%s,%s)",(event,target))
 
 
 def amendment(db, event):
     return installed(db) and db.execute(
-        "SELECT target FROM org_chat_corrections WHERE event=?",(event,)).fetchone()
+        "SELECT target FROM org_chat_corrections WHERE event=%s",(event,)).fetchone()
 
 
 def replaced(db, ids):
     if not ids or not installed(db):
         return set()
     return {r[0] for r in db.execute("""SELECT target FROM org_chat_corrections
-        WHERE target IN (SELECT value FROM json_each(?))""",(store.compact(list(ids)),))}
+        WHERE target IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(ids)),))}
 
 
 def annotate(db, now, actor, items, *, task=False):
@@ -62,7 +62,7 @@ def annotate(db, now, actor, items, *, task=False):
         return
     ids={i["id"]:i for i in items}
     rows=list(db.execute("""SELECT event,target FROM org_chat_corrections WHERE
-        event IN (SELECT value FROM json_each(:ids)) OR target IN (SELECT value FROM json_each(:ids))""",
+        event IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb)) OR target IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb))""",
         dict(ids=store.compact(list(ids)))))
     other={i for pair in rows for i in pair}
     visible=org_task_threads._messages(db,now,actor,other,history=None if task else True,wire=not task and actor!="owner")

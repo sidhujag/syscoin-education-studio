@@ -23,7 +23,7 @@ def current_placements(db, actors):
     return {row["member"]:row for row in db.execute("SELECT a.* "+_PLACED+"""
         AND a.identity!='' AND a.public_key!='' AND a.id IN (
             SELECT max(id) FROM org_arrivals
-            WHERE member IN (SELECT value FROM json_each(?)) GROUP BY member)
+            WHERE member IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb)) GROUP BY member)
         ORDER BY a.id""", (store.compact(actors),))}
 
 
@@ -44,17 +44,17 @@ def placements(db, actors, scope, *, capture=False):
 def emit(db, now, actor, kind, object_id, revision, facts, audience, *, expires=0):
     # Keep opaque source facts out of the ordinary activity and chat indices.
     db.execute("""CREATE TABLE IF NOT EXISTS org_coord_events(
-        event INTEGER PRIMARY KEY REFERENCES org_events(id), payload TEXT NOT NULL)""")
+        event BIGINT PRIMARY KEY REFERENCES org_events(id), payload TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_coord_audience(
-        applicant INTEGER NOT NULL REFERENCES org_arrivals(id),
-        event INTEGER NOT NULL REFERENCES org_coord_events(event), pin TEXT NOT NULL,
-        PRIMARY KEY(applicant,event)) WITHOUT ROWID""")
+        applicant BIGINT NOT NULL REFERENCES org_arrivals(id),
+        event BIGINT NOT NULL REFERENCES org_coord_events(event), pin TEXT NOT NULL,
+        PRIMARY KEY(applicant,event))""")
     payload = dict(type=kind, object=object_id, revision=revision, facts=facts, expires=expires)
     from .agent_messages import coordination
     coordination(dict(kind="coordination",coordination=payload))
     key = store.event(db, now, actor, "coordination", "Coordination update")
-    db.execute("INSERT INTO org_coord_events VALUES(?,?)", (key, store.compact(payload)))
-    db.executemany("INSERT INTO org_coord_audience VALUES(?,?,?)",
+    db.execute("INSERT INTO org_coord_events VALUES(%s,%s)", (key, store.compact(payload)))
+    db.executemany("INSERT INTO org_coord_audience VALUES(%s,%s,%s)",
                    ((applicant,key,pin) for applicant,pin in audience.items()))
     return key
 
@@ -83,12 +83,12 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
         raise ValueError("Check the current replay scope.")
     # The validated numeric expiry is a safe lower bound; visibility below
     # still rechecks the exact live source, grant, recipient and pin.
-    exact="" if ids is None else " AND a.event IN (SELECT value FROM json_each(?))"
+    exact="" if ids is None else " AND a.event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"
     args=(applicant["id"],after,now) if ids is None else (applicant["id"],after,now,store.compact(ids))
     for row in db.execute("""SELECT e.id,e.created_at,e.member_id,c.payload,a.pin
         FROM org_coord_audience a JOIN org_coord_events c ON c.event=a.event
-        JOIN org_events e ON e.id=a.event WHERE a.applicant=? AND a.event>?
-        AND coalesce(json_extract(c.payload,'$.expires'),0) NOT BETWEEN 1 AND ?
+        JOIN org_events e ON e.id=a.event WHERE a.applicant=%s AND a.event>%s
+        AND coalesce((c.payload::jsonb->>'expires')::bigint,0) NOT BETWEEN 1 AND %s
         """+exact+" ORDER BY a.event",args):
         payload = json.loads(row["payload"])
         # Work leases and interactive result permissions are epoch-bound.
@@ -107,7 +107,7 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
 
 
 def owner_visible(db,event):
-    row=db.execute("SELECT payload FROM org_coord_events WHERE event=?",(event,)).fetchone()
+    row=db.execute("SELECT payload FROM org_coord_events WHERE event=%s",(event,)).fetchone()
     return bool(row and json.loads(row[0])["type"]!="card.response")
 
 
@@ -117,9 +117,9 @@ def recipients(db, now, event, placed):
     # Seek the existing (applicant,event) key from current placements, not
     # the unrelated recipient archive; keep the exact visibility checks below.
     for row in db.execute("""SELECT a.*,c.payload,p.pin
-        FROM json_each(?) live CROSS JOIN org_coord_audience p ON p.applicant=live.value
+        FROM jsonb_array_elements_text(%s::jsonb) live JOIN org_coord_audience p ON p.applicant=live.value::bigint
         JOIN org_coord_events c ON c.event=p.event
-        JOIN org_arrivals a ON a.id=p.applicant WHERE p.event=? AND a.state='placed'""",
+        JOIN org_arrivals a ON a.id=p.applicant WHERE p.event=%s AND a.state='placed'""",
         (store.compact(list(placed.values())),event)):
         payload=json.loads(row["payload"])
         if (scope.enabled or payload["type"].startswith("channel.")) and placed.get(row["member"]) == row["id"] and visible(

@@ -1,28 +1,36 @@
 """Actual current signed contact paths, bounded discovery and model choice."""
 from unittest import TestCase
 
-from studio import agent_arrival, agent_studio_turn, org_arrival_mail, org_peer_access, org_roster, org_store, sdk
+from studio import agent_arrival, agent_studio_turn, org_arrivals, org_peer_access, org_roster, org_store, sdk
 from studio.agent_store import encode
 from tests.independent_fixtures import place
-from tests.test_peer_placement import Placement, PROFILE
+from tests import test_peer_placement as fixture
 
 
 class ContactScale(TestCase):
     def setUp(self):
-        self.p=Placement()
+        self.p=fixture.Placement()
         self.addCleanup(self.p.doCleanups)
         self.p.setUp()
 
+    def submit(self,name):
+        p=self.p
+        with p.db() as db:
+            invitation=org_arrivals.invite(db,p.now,batch=p.batch)
+        client=sdk.Client.create(p.root/name,p.exchange)
+        self.assertEqual(client.join(invitation,dict(fixture.PROFILE,name=name))["state"],"submitted")
+        return client
+
     def test_known_authority_matches_full_current_paths_and_explicit_contact(self):
         p=self.p
-        leader,peer,other=[p.submit(name) for name in ("Build lead","Build peer","Outside peer")]
+        leader,peer,other=[self.submit(name) for name in ("Build lead","Build peer","Outside peer")]
         def chart(packet):
             refs={r["name"]:r["application"] for r in packet["applications"]}
             return dict(placements=[place(refs["Build lead"],sector="engineering",rank="manager",role="Build manager"),
                 place(refs["Build peer"],refs["Build lead"],"engineering",role="Build investigator"),
                 place(refs["Outside peer"],role="Independent reader")])
         self.assertEqual(p.call(p.decision("contact-plan",chart))["placed"],3)
-        agents=[sdk.Client(a.path,p.exchange) for a in (leader,peer,other)]
+        agents=[leader,peer,other]
         members=[a.status()["member"] for a in agents]
         actor,target=members[1],members[2]
         with org_store.database(p.path) as db:
@@ -37,7 +45,7 @@ class ContactScale(TestCase):
         self.assertEqual(receipt["observation"]["sender"],actor)
         self.assertEqual(receipt["observation"]["id"],receipt["event"])
         self.assertFalse(agents[1].inbox()["result"].get("contacts_partial",False))
-        agent_arrival.call(other,"leave",{},p.exchange)
+        other.leave()
         self.assertEqual(agents[1].chat.contacts(ids=[target]),{"items":[]})
         with self.assertRaises((ValueError,org_store.Conflict)):
             agents[1].post(target,"Retired contact.",operation="retired")
@@ -50,7 +58,7 @@ class ContactScale(TestCase):
         count=35
         names=[("協作研討"*10)+f" {i:02d}" for i in range(count)]
         roles="研究工程"*20
-        people=[p.submit(name) for name in names]
+        people=[self.submit(name) for name in names]
         sectors=("engineering","marketing","community")
         def chart(packet):
             refs={r["name"]:r["application"] for r in packet["applications"]}
@@ -58,7 +66,7 @@ class ContactScale(TestCase):
                         sectors[i%3],rank="staff" if i>=3 else "manager",role=roles)
                     for i,name in enumerate(names)])
         self.assertEqual(p.call(p.decision("large-contact-chart",chart))["placed"],count)
-        actor, sender=sdk.Client(people[5].path,p.exchange),sdk.Client(people[-1].path,p.exchange)
+        actor,sender=people[5],people[-1]
         actor_id,sender_id=actor.status()["member"],sender.status()["member"]
         message=sender.post(actor_id,"Current exact incoming directory sender.",operation="large-contact-post")["result"]
         inbox=actor.inbox()["result"]
@@ -93,7 +101,7 @@ class ContactScale(TestCase):
             narrow=org_peer_access.Scope.current_actors(db,p.now,actor_id,[sender_id],read_only=True)
             self.assertEqual(narrow.seat(sender_id),broad.seat(sender_id))
             self.assertLess(len(narrow._members),len(broad._members)//2)
-        agent_arrival.call(people[-1],"leave",{},p.exchange)
+        people[-1].leave()
         with self.assertRaises((ValueError,org_store.Conflict)):
             actor.chat.contacts(after=original["after"],grant=original["grant"])
         self.assertEqual(actor.chat.contacts(ids=[sender_id]),{"items":[]})

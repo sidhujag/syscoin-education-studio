@@ -1540,23 +1540,31 @@ function loadingMessages(){
   return showProgress(node("div","chat-loading"),"Loading messages…","Still loading messages…");
 }
 function chatUnavailable(){
-  const loading=$("messages").querySelector(".chat-loading");
-  if(!loading)return;
+  const log=$("messages"),loading=log.querySelector(".chat-loading");
+  if(!loading||loading.querySelector(".read-retry"))return;
   const pager=historyPager?.loading===loading&&historyPager.current()?historyPager:null;
-  if(pager&&loading.querySelector(".read-retry"))return;
   const retiring=retiringHistoryFocus(pager);
   pager?.reader?.beforeApply();
   const line=node("div","read-retry"),retry=node("button","","Retry");
   retry.type="button";
   retry.onclick=e=>{
-    if(pager&&(!loading.isConnected||!pager.current()))return;
+    if(!log.contains(retry)||pager&&!pager.current())return;
     const next=loadingMessages();
     if(pager)parkHistoryPage(pager.preferred,e.detail===0?retry:null,next,pager.current,()=>loading.before(next),()=>loading.remove());
-    else loading.replaceWith(next);
+    else{
+      // Tabbing to Retry crosses other controls. Activating it resumes the
+      // original link. A later focus move or edit can still supersede it.
+      if(document.activeElement===retry&&inboxTarget?.thread===conversation()){
+        log.tabIndex=-1;log.focus({preventScroll:true});
+        inboxTarget={...inboxTarget,keepFocus:false};
+      }
+      loading.replaceWith(next);
+    }
     requestHistory();
   };
   line.append("Couldn’t load messages.",retry);
   loading.replaceChildren(line);
+  if(inboxTarget&&!inboxTarget.keepFocus&&document.activeElement===log)retry.focus({preventScroll:true});
   if(pager){
     pager.reader?.handoff(retry);pager.reader?.close();
     // A newer focus on the retiring status gets a nonrevealing Retry, not
@@ -2628,29 +2636,9 @@ function drawMessages(list,auth=session){
   };
   $("latest").onclick=e=>openPage(null,[],$("latest"),e.detail===0);
   const last=list.reports?.[0];
-  const expanded=$("recent").querySelector(".learning")?.open;
   $("recent").replaceChildren();
   if(!thread&&list.email)$("recent").append(node("p","member-email",list.email));
   if(last)$("recent").append(node("h3","","Latest report · "+elapsed(last.created_at)),node("p","",last.title));
-  if (!thread && list.learning?.length) {
-    const detail=node("details","learning");
-    detail.open=!!expanded;
-    detail.append(node("summary","","Goals and reflections"));
-    for(const entry of list.learning){
-      const view=node("article","viewpoint");
-      view.append(node("strong","",entry.title),node("p","",entry.body));
-      if(entry.previous)view.append(node("small","","Previously · "+entry.previous));
-      if(entry.action){
-        view.append(node("p","","Next step · "+entry.action.step));
-        if(entry.action.lesson)view.append(node("small","",entry.action.applied?
-          "Team lesson cited by "+entry.action.applied+(entry.action.applied===1?" teammate":" teammates"):
-          "Shared a team lesson"));
-      }
-      view.append(node("small","",[entry.attention,entry.source,elapsed(entry.created_at)].filter(Boolean).join(" · ")));
-      detail.append(view);
-    }
-    $("recent").append(detail);
-  }
   if(inboxTarget?.thread===conversation()&&!waitingRoster){
     const id=inboxTarget.id;
     // A busy chat can push even the row above the reply off the latest
@@ -2734,6 +2722,7 @@ async function readChat(user,signal){
     if(seq<shownSequence&&(!error.status||error.status>=500))return;
     if(current()){
       if(error.status===403||error.status===404||error.status===409){
+        inboxTarget=null;
         forgetPlain(conversation());if(thread?.startsWith("group:"))chat.channelIdentity("");
       }
       shownSequence=seq;

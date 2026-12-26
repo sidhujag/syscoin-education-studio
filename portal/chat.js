@@ -462,17 +462,21 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
   let measured=null,restoreScroll=null;
   function fitDraft(){
     if(!active?.owner||!input.clientWidth){measured=null;return;}
-    const width=input.offsetWidth,padding=getComputedStyle(input).paddingTop;
+    const width=input.offsetWidth,style=getComputedStyle(input),padding=style.paddingTop,font=style.fontSize;
     const placeholder=active.group?"Message #"+active.title:"Message "+active.title.split(" ")[0]+"…";
-    if(measured&&measured.width===width&&measured.padding===padding&&
+    if(measured&&measured.width===width&&measured.padding===padding&&measured.font===font&&
        measured.placeholder===placeholder&&measured.value===input.value)return;
-    measured={width,padding,placeholder,value:input.value};
+    measured={width,padding,font,placeholder,value:input.value};
     // The temporary shrink can clamp even a deliberately scrolled log.
     const top=box.scrollTop,pinned=box.scrollHeight-box.clientHeight-top<1;
-    input.style.height="0";
+    const native=style.fieldSizing==="content";
+    if(!native||!input.value)input.style.height="0";
     if(input.placeholder!==placeholder)input.placeholder=placeholder;
     if(!input.value&&input.scrollHeight>input.clientHeight+1)input.placeholder="Message…";
-    input.style.height=Math.min(138,input.scrollHeight)+"px";
+    // Native sizing follows text-only zoom even when the pane width and
+    // previous line count stay fixed. Keep the measured fallback elsewhere.
+    if(native)input.style.removeProperty("height");
+    else input.style.height=Math.min(138,input.scrollHeight)+"px";
     if(restoreScroll!==null){input.scrollTop=restoreScroll;restoreScroll=null;}
     box.scrollTop=pinned?box.scrollHeight:top;
   }

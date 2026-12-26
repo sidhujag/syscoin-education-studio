@@ -21,11 +21,14 @@ const localDay=now=>{
 function copy(tag,cls,value){
   const el=node(tag,cls,value);el.dir="auto";return el;
 }
-function showWhen(el,at,elapsed){
-  el.textContent=elapsed(at);
+function showWhen(el,at,elapsed,label="Updated",explicit=false){
+  const age=elapsed(at);
+  const description=label+" "+(age==="Just now"?"just now":age);
+  el.textContent=explicit?description:age;
+  el.ariaLabel=description;
   if(at){
     el.dateTime=new Date(at*1000).toISOString();
-    el.title="Updated "+localTimestamp(at);
+    el.title=label+" "+localTimestamp(at);
   }
   return el;
 }
@@ -37,15 +40,15 @@ function reason(item,name){
   if(state==="needs_assignment")return "Needs a new lead.";
   if(state==="needs_decision")return blocker||next||"A decision is needed.";
   if(state==="blocked")return by+(blocker||next||update||"Waiting for help.");
-  if(state==="help_requested")return by+line("Help requested",item.commitments.find(c=>c.member===reporter)?.progress?.intervention?.when||next||update);
+  if(state==="help_requested")return by+line("Help requested",item.help_when||next||update);
   if(state==="changes"||state==="revise")return line("Changes requested"+(reporter?" by "+name(reporter):""),update);
-  if(state==="question")return line("Needs clarification",update);
+  if(state==="question")return line("Needs clarification"+(reporter?" from "+name(reporter):""),update);
   if(reviewer)return reviewer==="owner"?"Waiting for your review.":"Waiting for "+name(reviewer)+" to review.";
   if(state==="accepted"&&!item.closed)return "Accepted. No update yet.";
   if(state==="claimed")return "Claimed. No update yet.";
   if(state==="approved")return "Contribution approved. Task still open.";
   if(state==="submitted")return "Submitted for review.";
-  if(state==="offered"||!assignees.length&&item.commitments.some(c=>c.state==="offered"))return "Awaiting acceptance.";
+  if(state==="offered")return "Awaiting acceptance.";
   if(update||next)return by+(update||next);
   if(state==="open")return assignees.length?"No update yet.":"Open for someone to take.";
   if(state==="working")return "Progress reported.";
@@ -54,12 +57,30 @@ function reason(item,name){
 
 export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,decision}){
   const root=$("team-board"),status=$("board-status"),questions=$("board-questions"),columns=$("board-lanes");
-  let latest,day,flight,again=false,showQuestions=false;
+  let latest,day,flight,again=false,showQuestions=false,questionPage=0;
   const pages=new Map();
   // Keep keyboard and screen-reader order in step with the visual order
   // when a window narrows, including while a task is open.
   const stacked=matchMedia("(max-width:819px)");
-  stacked.addEventListener("change",()=>draw());
+  let vertical=stacked.matches,reading;
+  function remember(){
+    const el=document.activeElement;
+    reading=root.contains(el)?{id:marker(el),width:innerWidth,height:innerHeight,full:elementPlacement(el)?.full}:null;
+  }
+  root.addEventListener("focusin",remember);
+  root.addEventListener("focusout",()=>{reading=null;});
+  window.addEventListener("scroll",()=>{
+    // The browser can scroll the new layout before dispatching resize.
+    if(reading?.width===innerWidth&&reading.height===innerHeight)remember();
+  },{passive:true});
+  window.addEventListener("resize",()=>{
+    const before=reading;
+    if(vertical!==stacked.matches){vertical=stacked.matches;draw();}
+    const current=document.activeElement;
+    if(before?.full&&root.contains(current)&&marker(current)===before.id&&!elementPlacement(current)?.full)
+      current.scrollIntoView({block:"nearest",behavior:"instant"});
+    remember();
+  });
   // Display only one continuation per lane at a time. Even a very large
   // workspace has a bounded overview, keyboard order and refresh cost.
   function cancel(){
@@ -76,26 +97,40 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   function card(item,names){
     const who=id=>person(id)?contact(person(id),true):Object.hasOwn(names,id)?names[id]:"Former member";
     const assigned=item.assignees.filter(Boolean);
-    const owners=assigned.map(who);
+    const owners=assigned.map(who),total=item.assignee_count??owners.length;
     const people=assigned.map(person).filter(Boolean);
     const place=assigned.length?people:[person(item.creator)].filter(Boolean);
     const sectors=[...new Set(place.map(p=>departmentName(p.sector)).filter(Boolean))];
-    const location=sectors.length>1?sectors.length+" departments":sectors[0]||"";
+    const departments=total>owners.length?item.department_count:sectors.length;
+    const location=departments>1?departments+" departments":departments===1?sectors[0]||"":"";
     const b=button("",()=>task(item.key,b),"team-card");
     b.dataset.taskKey=item.key;b.setAttribute("aria-haspopup","dialog");
     const title=copy("strong","team-objective",item.title);
     const note=copy("span","team-progress",reason(item,who));
     title.title=title.textContent;note.title=note.textContent;
+    const summary=node("span","team-update");
+    summary.append(note);
+    // An unrelated update from another contributor can be much newer than
+    // the blocker or report that still describes the task. Show both clocks.
+    const distinct=item.reported_at&&item.updated>item.reported_at&&elapsed(item.reported_at)!==elapsed(item.updated);
+    if(distinct)summary.append(showWhen(node("time","team-reported"),item.reported_at,elapsed,"Reported",true));
     const faces=node("span","team-faces");
     if(!assigned.length)faces.append(pathIcon(unassigned));
     for(const member of people.slice(0,2))faces.append(avatar(member));
     const worker=node("span","team-owner");
-    const label=owners.length>2?owners[0]+" +"+(owners.length-1):owners.join(" & ")||"Unassigned";
-    worker.append(faces,copy("b","",label));
-    if(owners.length>1)worker.ariaLabel=worker.title=owners.join(", ");
-    const sector=copy("span","team-place",location);
-    sector.title=(!assigned.length&&location?"Created in ":"")+sectors.join(", ");
-    b.append(title,note,worker,sector,showWhen(node("time"),item.updated,elapsed));
+    const label=total>2?owners[0]+" +"+(total-1):owners.join(" & ")||"Unassigned";
+    const description=owners.join(", ")+(total>owners.length?" and "+(total-owners.length)+" more":"");
+    const owner=copy("b","",label);
+    if(description)owner.title=description;
+    worker.append(faces,owner);
+    const meta=node("span","team-meta");
+    if(location){
+      const sector=copy("span","team-place",location);
+      sector.title=total>owners.length?location:(!assigned.length?"Created in ":"")+sectors.join(", ");
+      meta.append(sector);
+    }
+    meta.append(showWhen(node("time","team-updated"),item.updated,elapsed,item.closed?"Completed":"Updated",distinct));
+    b.append(title,summary,worker,meta);
     return b;
   }
   function question(item,names){
@@ -113,9 +148,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     b.setAttribute("aria-haspopup","dialog");
     if(lead)b.append(avatar(lead));
     const by=node("span","decision-who");
-    const text=copy("b","",label+" needs your decision");
+    const text=node("b"),name=copy("bdi","decision-name",label);
+    name.title=label;
+    text.append(name," needs your decision");
     by.append(text,node("span","",line(lead&&departmentName(lead.sector),elapsed(item.updated_at))));
-    b.title=item.title;
+    b.title=line(label,item.title);
     const review=node("span","decision-review","Review");
     review.append(node("span",""," question"),pathIcon("m9 5 7 7-7 7"));
     const prompt=copy("strong","decision-prompt",item.question||item.title);
@@ -138,11 +175,18 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(key==="decisions"&&group.count>1){
       add("expand",showQuestions?"Show fewer questions":(group.count-1)+" more question"+(group.count>2?"s":""),()=>{
         showQuestions=!showQuestions;
-        if(!showQuestions)pages.delete(key);
+        if(!showQuestions){
+          // A delayed page from the previous expansion must stay retired,
+          // even if the owner expands the questions again before it arrives.
+          questionPage++;
+          pages.delete(key);
+          latest.extra.delete(key);
+        }
         draw();
       });
       if(!showQuestions)return buttons;
     }
+    if(latest.pendingDay)return buttons;
     const trail=pages.get(key)||[];
     if(trail.length)add("previous",trail.length===1?"Show less":"Previous",()=>turn(key,trail.slice(0,-1)));
     if(more?.before)add("next","Next",()=>turn(key,[...trail,more.before]));
@@ -155,13 +199,15 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const el=node("section","team-lane");
     el.dataset.lane=key;
     const questions=key==="decisions";
+    const pending=key==="done"&&latest.pendingDay;
     const [heading,icon]=questions?["Your decisions"]:lanes[key];
     el.setAttribute("aria-label",heading);
     if(!questions){
       const bar=node("div","lane-title"),h=node("h2","lane-heading");
       const count=node("span","lane-count",group.count);
       count.ariaLabel=group.count+(group.count===1?" task":" tasks");
-      h.append(pathIcon(icon),node("span","",heading),count);
+      h.append(pathIcon(icon),node("span","",heading));
+      if(!pending)h.append(count);
       bar.append(h);el.append(bar);
       const queue=overview.lanes.find(g=>g.id==="ready");
       if(key==="attention"&&stacked.matches&&queue.count){
@@ -190,7 +236,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
         (more.offset+1)+"–"+(more.offset+more.items.length)+" of "+more.count));
       append(more.items,extra.names);
     }
-    if(!group.count&&!questions)entries.append(node("p","empty-lane",
+    if(!group.count&&!questions)entries.append(node("p","empty-lane",pending?"Not updated yet":
       ({working:"No progress reported",attention:"Nothing blocked",ready:"Nothing queued",review:"Nothing to review",done:"Nothing completed yet"})[key]));
     el.append(entries);
     if(group.before||more||questions&&group.count>1)el.append(controls(key,group,more));
@@ -201,24 +247,38 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   function maintain(draw,move){
     const prior=root.contains(document.activeElement)?document.activeElement:null;
     const focus=marker(prior),place=elementPlacement(prior);
-    const first=!prior&&scrollY>0&&[...root.querySelectorAll(".team-card,.board-decision")].find(el=>{
-      const r=el.getBoundingClientRect();return r.bottom>0&&r.top<innerHeight;
-    });
-    const anchor=first&&[marker(first),first.getBoundingClientRect().top];
-    draw();
-    if(!prior&&!first)return;
-    const controls=[...root.querySelectorAll("button")];
-    if(!prior){
-      const next=controls.find(b=>marker(b)===anchor[0]);
-      if(next)scrollBy({top:next.getBoundingClientRect().top-anchor[1],behavior:"instant"});
-      return;
+    const lane=prior?.closest("[data-lane]")?.dataset.lane;
+    // A wheel or touch reader can leave keyboard focus behind. Keep the
+    // visible rows in place even if that offscreen control changes lanes.
+    const anchors=[];
+    if(!place?.visible&&scrollY>0){
+      const vp=window.visualViewport,top=vp?.offsetTop||0,bottom=top+(vp?.height||innerHeight);
+      for(const el of root.querySelectorAll(".team-card,.board-decision")){
+        const r=el.getBoundingClientRect();
+        if(r.bottom>top&&r.top<bottom)anchors.push({id:marker(el),lane:el.closest("[data-lane]").dataset.lane,top:r.top});
+      }
     }
-    const target=(move&&move())||controls.find(b=>focus&&marker(b)===focus)||root.querySelector(".board-retry")||$("team-work");
-    if(document.activeElement!==target)target.focus({preventScroll:true});
-    if(document.activeElement!==target)return;
-    if(!move&&place&&marker(target)===focus)
-      scrollBy({top:target.getBoundingClientRect().top-place.rect.top,behavior:"instant"});
-    if((move||place?.full)&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
+    draw();
+    if(!prior&&!anchors.length)return;
+    const controls=[...root.querySelectorAll("button")];
+    const align=(el,top)=>{
+      const delta=el.getBoundingClientRect().top-top;
+      if(Math.abs(delta)>.5)scrollBy({top:delta,behavior:"instant"});
+    };
+    if(prior){
+      const target=(place?.visible&&move&&move())||controls.find(b=>focus&&marker(b)===focus)||
+        root.querySelector(".board-retry")||controls.find(b=>b.dataset.boardAction===lane+"-next")||$("team-work");
+      if(document.activeElement!==target)target.focus({preventScroll:true});
+      if(document.activeElement!==target)return;
+      if(place?.visible){
+        if(!move&&marker(target)===focus)align(target,place.rect.top);
+        if((move||place.full)&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
+      }
+    }
+    for(const anchor of anchors){
+      const next=controls.find(b=>marker(b)===anchor.id);
+      if(next?.closest("[data-lane]")?.dataset.lane===anchor.lane){align(next,anchor.top);break;}
+    }
   }
   function draw(move){
     if(!visible()||!latest)return;
@@ -230,7 +290,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
         const next=section("decisions",overview,extra.get("decisions"));
         if(!questions.firstChild?.isEqualNode(next))questions.replaceChildren(next);
       }else if(questions.childNodes.length)questions.replaceChildren();
-      const empty=!overview.lanes.some(l=>l.count);
+      const empty=!latest.pendingDay&&!overview.lanes.some(l=>l.count);
       $("board-times").hidden=empty;
       if(empty){
         if(!columns.querySelector(".empty-board")){
@@ -261,12 +321,22 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(!visible())return;
     // A direct user request takes precedence over a passive read.
     cancel();
-    refresh({key,trail});
+    refresh({key,trail,action:document.activeElement.dataset.boardAction});
   }
   async function refresh(change=null,retry=false){
     if(!visible()||document.hidden)return;
     const bounds=localDay(now());
-    if(day&&day!==bounds)clear();
+    if(day&&day!==bounds){
+      // Yesterday's completions and every continuation cursor expire
+      // together. Keep open work and questions while the new day loads.
+      cancel();pages.clear();change=null;
+      if(latest){
+        latest.pendingDay=true;
+        latest.extra.delete("done");
+        Object.assign(latest.overview.lanes.find(g=>g.id==="done"),{count:0,items:[],before:""});
+        draw();
+      }
+    }
     if(flight){again=true;return;}
     day=bounds;
     const controller=flight=new AbortController();
@@ -278,7 +348,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       status.hidden=false;
       showProgress(status,"Loading work…","Still loading work…");
     }
-    const active=new Map(pages);
+    const active=new Map(pages),requestedPage=questionPage;
     if(change){
       if(change.trail.length)active.set(change.key,change.trail);else active.delete(change.key);
     }
@@ -293,6 +363,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       const identities=new Set([...overview.lanes,overview.decisions].flatMap(g=>g.items.map(item=>item.key||item.id)));
       await Promise.all([...active].map(async([key,trail])=>{
         const base=group(overview,key);
+        if(key==="decisions"&&requestedPage!==questionPage)return;
         if(!base.before||base.before!==trail[0]){active.delete(key);return;}
         try{
           const body=await read(key,trail.at(-1));
@@ -306,14 +377,17 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
         }catch(e){
           if(e.status===403||e.status===401)throw e;
           if(e.status===400||e.status===409)active.delete(key);
-          else error="Couldn’t load additional tasks or questions.";
+          else if(key!=="decisions"||requestedPage===questionPage)error="Couldn’t load additional tasks or questions.";
         }
       }));
       if(!current())return;
+      if(requestedPage!==questionPage){
+        active.delete("decisions");extra.delete("decisions");
+      }
       pages.clear();for(const [key,trail] of active)pages.set(key,trail);
       latest={overview,extra};
       const origin=document.activeElement;
-      const clicked=change&&origin.dataset.boardAction?.startsWith(change.key+"-");
+      const clicked=change&&origin.dataset.boardAction===change.action&&change.action?.startsWith(change.key+"-");
       draw(clicked?()=>{
         const section=root.querySelector('[data-lane="'+change.key+'"]');
         const rows=section?.querySelectorAll(".lane-items button");

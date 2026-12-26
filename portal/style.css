@@ -374,11 +374,6 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 @container workspace-stats (max-width:14em){
  #workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:grid;flex:1 1 0;align-self:stretch;align-items:start;grid-template-rows:1fr auto;gap:4px}
 }
-.learning{margin:.6rem 0 1rem}
-.learning summary{font-weight:600;cursor:pointer}
-.viewpoint{padding:.8rem 0;overflow-wrap:anywhere;border-bottom:1px solid var(--hair)}
-.viewpoint p{white-space:pre-wrap;margin:.35rem 0}
-.viewpoint small{display:block;margin-top:.4rem;line-height:1.45}
 #call-bar{justify-content:flex-start;flex-wrap:wrap;gap:.6rem;margin-block:1rem}
 #call-bar:not(.live):has(#call-status:empty):has(#hangup[hidden]){display:none}
 #call-status{flex:1 1 125px}
@@ -554,8 +549,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 @media(hover:hover) and (min-width:600px){
  #follow-up::after{content:"Tab";font-size:11px;margin-left:8px;border:1px solid #50675e;border-radius:4px;padding:1px 4px}
 }
-#draft{background:none;resize:none;padding:8px 3px;min-height:38px;border:0;border-radius:0;line-height:22px;
- flex:1;outline:0;max-height:min(138px,21dvh);overflow-y:auto;scrollbar-width:thin}
+#draft{background:none;resize:none;padding:8px 3px;min-height:38px;border:0;border-radius:0;line-height:max(22px,1.15em);
+ flex:1;field-sizing:content;outline:0;max-height:min(138px,21dvh);overflow-y:auto;scrollbar-width:thin}
 #draft::placeholder{color:#a5b9b0}
 #detail #attach{font-size:26px}
 #post{width:38px;height:38px;flex:none;border:0;border-radius:50%;padding:0;display:flex;align-items:center;justify-content:center;font-size:0}
@@ -582,17 +577,22 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #attachments{padding:3px 8px}
 #attachments small{font-size:11px}
 .thumb{position:relative;display:block}
-.thumb span{position:absolute;inset:auto auto 0 4px;text-shadow:0 1px 2px #000}
+.thumb span{position:absolute;inset:auto auto 2px 2px;font-size:10px;line-height:1;pointer-events:none;text-shadow:0 1px 2px #000}
 .thumb img{display:block;border-radius:9px;width:60px;height:52px;object-fit:cover;font-size:10px}
-.thumb .remove{padding:0;position:absolute;right:-6px;top:-6px;width:24px;height:24px;border-radius:50%;background:#0b1c19;font-size:16px}
+.thumb .remove{display:grid;place-content:center;position:absolute;right:-4px;top:-4px;width:44px;height:44px;
+ padding:0;border:10px solid transparent;border-radius:50%;background:#0b1c19 padding-box;font-size:16px;line-height:1}
+.thumb .remove:hover:enabled{border-color:transparent;background:var(--mint) padding-box;color:var(--bg)}
 .chat-file{position:relative;max-width:100%}
 /* The preview and native controls never share a hit area with Remove. */
 .frames .chat-file{display:flex;align-items:center;gap:4px}
-.delete-file{flex:none;padding:0;width:44px;height:44px;border:0;border-radius:50%;color:var(--muted);background:#101e1a;font-size:20px}
+.delete-file{flex:none;padding:0;width:44px;height:44px;border:0;border-radius:50%;color:var(--muted);background:#101e1a;font-size:20px;line-height:1}
 @media(hover:hover){.chat-file:not(:hover):not(:focus-within) .delete-file{opacity:0}}
 .preview{display:block;background:#10251e;border:0;position:relative;max-width:100%;min-width:110px;padding:0;border-radius:14px;overflow:hidden}
 :is(.preview,.shelf-save)[aria-disabled=true]{opacity:.52;cursor:default}
-.preview img,.frames video{display:block;object-fit:contain;max-width:100%;width:min(320px,100%);max-height:30dvh;min-height:90px;border-radius:12px}
+.preview img,.frames video{display:block;object-fit:contain;max-width:100%;max-height:30dvh;min-height:90px;border-radius:12px}
+.preview img{width:min(320px,100%)}
+/* Give native controls their own width even when a tall video is height-limited. */
+.frames video{width:320px}
 .preview span{position:absolute;right:9px;bottom:9px;font-size:12px;border-radius:13px;color:white;background:#101e1ae0;padding:3px 9px}
 /* Small or unusually shaped originals must leave a visible Close target. */
 #photo-view{padding:0;width:fit-content;border:none;background:#0a100e;max-width:96vw;min-width:min(96px,96vw);min-height:min(96px,88dvh)}
@@ -829,6 +829,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-list .preview img{width:100%;height:100%;min-height:0;max-height:none;aspect-ratio:1;object-fit:cover;border-radius:8px;font-size:11px}
 .shelf-list .preview span{bottom:5px;right:5px;padding:3px 6px}
 .shelf-list .preview span:empty{display:none}
+.shelf-list .audio-file{padding:4px}
 .shelf-list .audio-file span{font-size:13px;color:var(--mint);background:none;padding:2px}
 .shelf-entry:has(video,audio){grid-column:1/-1}
 .shelf-list :is(video,audio){display:block;width:100%;max-height:40dvh;border-radius:8px}
@@ -987,6 +988,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
   #detail[data-side=profile] #messages{flex-basis:128px}
   #detail[data-side=profile] #draft{max-height:min(16cqh,138px)}
   #detail[data-side=profile] #attachments{max-height:16cqh;overflow:auto;padding-top:7px;margin-top:2px}
+  #detail[data-side=profile] #attachments small{flex:1 1 84px}
  }
  #detail:is([data-side=work],[data-side=shared]) #chat-main{order:-1;flex:0 0 auto}
  #detail:is([data-side=work],[data-side=shared]) #chat{display:none}
@@ -1248,7 +1250,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 @container heading (min-width:530px){
  #detail.channel-chat .chat-head #sector::after{content:" · Studio channel"}
 }
-@container heading (max-width:580px){
+/* Allow room for the identity when the owner enlarges text. Keep the same
+   labelled controls and use the compact icons before the status wraps. */
+@container heading (max-width:580px) or (width < 34em){
  #detail #open-work span{display:none}
  #detail .chat-head #open-work{width:36px;padding:0}
  #detail .chat-head #chat-avatar{display:none}
@@ -1256,7 +1260,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail #manage-group svg{display:block;width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7}
  #detail #manage-group:has(svg) span{display:none}
 }
-@container heading (max-width:459px){
+@container heading (max-width:459px) or (width < 20em){
  #detail .chat-head #top-knowledge span{display:none}
  #detail .chat-head #top-knowledge{width:36px;padding:0}
 }
@@ -1320,7 +1324,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail #post::before{width:17px;height:17px}
 #detail #send:has(#attachments[hidden]) #draft:placeholder-shown~#post{background-color:#467965}
 #detail #attach{color:var(--muted)}
-#detail #draft{border-radius:0;background:none;padding-block:9px;min-height:40px}
+#detail #draft{border-radius:0;background:none;padding-block:9px;min-height:calc(1lh + 18px)}
 #detail #draft::placeholder{color:#95a99f}
 @container conversation (max-width:470px){
  .message-post .thread-open{font-size:0;padding-inline:5px;gap:0}
@@ -1385,7 +1389,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail #chat-side .side-head{padding-block:2px}
  #detail #person-more{padding-block:4px;font-size:13px}
  #detail #chat-side #profile-work{padding-block:4px;margin:5px 0 0}
- #detail #draft{align-self:center;padding-block:0;min-height:22px;max-height:44px}
+ #detail #draft{align-self:center;padding-block:0;min-height:1lh;max-height:44px}
  #detail #quote{padding-block:2px}
  #detail #quote .quoted{display:flex;gap:5px}
  #detail #quote strong{flex:none;max-width:35%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
@@ -1393,7 +1397,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail #follow-up{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
  #detail #attachments{max-height:clamp(52px,16cqh,78px);overflow:auto;margin-block:0;padding-block:7px;gap:5px;align-items:flex-start}
  #detail:not([data-side=profile]) #attachments{max-height:min(30cqh,112px)}
- #detail #attachments img{width:34px;height:36px}
+ #detail #attachments img{width:44px;height:36px}
  #detail #attachments small{flex:1 1 84px;line-height:1.25}
  #detail :is(#emoji-tray,#mentions){bottom:54px;max-height:clamp(82px,30cqh,144px);overflow:auto}
  /* Reserve two text lines plus row/menu padding and borders, within the same cap. */
@@ -1411,7 +1415,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 @container chat (max-height:280px){
  #detail[open] .chat-head:has(#rail-toggle),#detail #chat-side .side-head{padding-block:0}
- #detail #draft{max-height:22px}
+ #detail #draft{max-height:1lh}
 }
 @container chat (max-height:540px) and (max-width:500px){
  #detail:not(.view-only)[data-side=profile] #chat-side{flex:0 1 clamp(90px,28cqh,145px)}

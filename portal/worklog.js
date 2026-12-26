@@ -15,9 +15,12 @@ const workState=card=>!card.closed&&!card.historical&&typeof card.work_state==="
 function responsibleMembers(card){
   const state=workState(card);
   if(state==="needs_assignment")return [];
-  if(!state||!Array.isArray(card.work_assignees))return card.assignees;
-  const selected=new Set(card.work_assignees);
-  return card.assignees.filter(id=>selected.has(id));
+  // Closed shared tasks can have volunteers whose work wasn't part of the
+  // approved delivery. They still appear under People and participation.
+  const delivered=card.closed&&!card.historical&&card.key?.startsWith("peer:");
+  if((!state&&!delivered)||!Array.isArray(card.work_assignees))return card.assignees;
+  const participants=new Set(card.assignees);
+  return card.work_assignees.filter(id=>participants.has(id));
 }
 const button=(caption,run,cls="task-action")=>control(caption,run,cls);
 function relativeTime(at,now){
@@ -82,7 +85,7 @@ function query(fields){
 export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   let page,request,busy=false,linking=false,signature="",lastRead=0,member="",selection=null;
   const team=root.id==="team-task-work";
-  let suspended;
+  let suspended,pendingReturn;
   const display=(names,key)=>names?.[key]||name(key)||key;
   const embedded=root.id==="directory-work";
   const scroller=embedded?document.scrollingElement:root;
@@ -238,7 +241,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   }
   function reset(){
     if(team&&page?.message)text("team-task-close","‹ Back to Team");
-    request?.abort();suspended=request=page=null;
+    request?.abort();suspended=request=page=pendingReturn=null;
     signature="";busy=linking=false;lastRead=0;selection=null;member="";
     taskQuery.value="";clearSearchStatus();root.replaceChildren();root.removeAttribute("aria-busy");
   }
@@ -387,7 +390,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const list=facts([
       ["Created by",people("creator",card.creator?[card.creator]:[])],
       ...(team?[]:[responsible]),
-      [workState(card)==="needs_assignment"?"Previous lead":"Earlier contributors",previous.join(", ")],
+      [workState(card)==="needs_assignment"?"Previous lead":card.closed?"Other participants":"Earlier contributors",previous.join(", ")],
       ["Supervisor",people("supervisor",card.supervisor?[card.supervisor]:[])],
       ["Shared with",card.audience==="team"?"Team":card.audience==="studio"?"Studio":""]
     ],"task-facts");
@@ -627,7 +630,17 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       searchStatus.textContent="";
       render(showProgress(node("p","task-caption"),"Loading…","Still loading…"));
       signature="";
+      pendingReturn=team&&next.item&&at?{page:next,at,target:document.activeElement}:null;
     }
+    // A work notification can replace an in-flight return to this task.
+    // Keep its coordinates through fresh reads only while focus stays put.
+    const returning=pendingReturn?.page===next?pendingReturn:null;
+    if(returning){
+      at=returning.at;quiet=false;
+      returning.target.addEventListener("blur",()=>{pendingReturn=null;},{once:true,signal:cycle.signal});
+    }
+    const ownsFocus=focus=>returning?pendingReturn===returning&&focus===returning.target&&document.hasFocus():
+      focus===origin||focus===document.body;
     root.setAttribute("aria-busy","true");
     try{
       // The Knowledge dialog closes on a successful handoff. Capture its
@@ -666,7 +679,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         "No tasks matched this search.";
       if(!searchBar.contains(document.activeElement)){
         if(quiet&&!active)root.scrollTop=top;
-        else if(!firstIndex&&(quiet||focus===origin||focus===document.body))position(box,active||at,focusPage,reveal);
+        else if(!firstIndex&&(quiet||ownsFocus(focus)))position(box,active||at,focusPage,reveal);
       }
       signature=mark;
     }catch(e){
@@ -682,11 +695,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         resultNotice="Could not search tasks. Use Retry to check the same query.";
         if(searchBar.contains(document.activeElement))return;
         if(owned)focusControl(back&&focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);
-        else if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(actions,null,focusPage);
+        else if(!firstIndex&&!quiet&&ownsFocus(document.activeElement))position(actions,null,focusPage);
       }
     }finally{
       if(valid()){
-        busy=false;root.removeAttribute("aria-busy");
+        pendingReturn=null;busy=false;root.removeAttribute("aria-busy");
         // The stable live region reports only this explicit, still-owned
         // search after the current result is no longer busy.
         if(resultNotice!==undefined)searchStatus.textContent=announceSearch!==null&&announceSearch===searchVersion&&
@@ -865,7 +878,11 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     }catch{
       if(request!==read||!current())return;
       suspend();
-      log.append(button("Reload thread",()=>load(cursor,focus),"discussion-earlier"));
+      const retry=button("Reload thread",()=>{
+        if(focus&&document.activeElement===retry)log.focus({preventScroll:true});
+        load(cursor,focus);
+      },"discussion-earlier");
+      log.append(retry);
       notice="Couldn’t load the thread.";controls();
     }finally{
       if(request===read){

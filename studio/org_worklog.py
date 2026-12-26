@@ -110,11 +110,20 @@ def headlines(db, now):
     view = View(db,now,"owner")
     # Only roots with an assignment signal can headline an agent. The native
     # indexes are installed at bootstrap; all reads share current board scope.
-    assigned = """EXISTS (SELECT 1 FROM org_peer_claims c WHERE c.entry=e.id)
-        OR EXISTS (SELECT 1 FROM org_peer_entries r WHERE r.goal=e.goal AND r.kind='contribution' AND r.target=e.id)
-        OR EXISTS (SELECT 1 FROM org_peer_task_events t WHERE t.target=e.id)"""
-    roots = [r[0] for r in db.execute("SELECT id FROM org_peer_entries e WHERE goal=%(goal)s AND kind='opportunity' AND ("+assigned+")",
-                                     {"goal":view._scope.goal})]
+    # Join each positive assignment signal independently. In particular,
+    # a missing optional task-target index must not rescan every archived
+    # receipt for each empty current opportunity. The exact same goal and
+    # root predicates apply; UNION deduplicates roots before Board decides
+    # the current branch, audience and assignment.
+    roots = [r[0] for r in db.execute("""WITH roots AS MATERIALIZED (
+        SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='opportunity')
+        SELECT r.id FROM roots r JOIN org_peer_claims c ON c.entry=r.id
+        UNION
+        SELECT r.id FROM roots r JOIN org_peer_entries c ON c.target=r.id
+          WHERE c.goal=%(goal)s AND c.kind='contribution'
+        UNION
+        SELECT r.id FROM roots r JOIN org_peer_task_events t ON t.target=r.id""",
+        {"goal":view._scope.goal})]
     if not roots:
         return {}
     board = org_peers.Board(view._scope, opportunities=roots, task_order=True)

@@ -60,7 +60,10 @@ class Stream(TestCase):
 
     def serials(self):
         with self.agent.store() as db, self.f.db() as shared:
-            return wire._link(db)["serial"], shared.execute("SELECT serial FROM org_arrivals").fetchone()[0]
+            link=wire._link(db)
+            serial=shared.execute("SELECT serial FROM org_arrivals WHERE reference=%s",
+                                  (link["reference"],)).fetchone()[0]
+            return link["serial"],serial
 
     def test_bidirectional_signed_mail_and_hints(self):
         f = self.f
@@ -197,6 +200,15 @@ class Stream(TestCase):
             other = Agent.create(self.f.root / "other", "Una")
             code = self.f.api(dict(action="invite", batch=self.f.api()["batch"]))["invitation"]
             welcome = wire._request(other, "join", dict(PROFILE, name="Una"), code, self.origin)
+            def unrelated():
+                with self.f.db() as db:
+                    return tuple(db.execute("SELECT * FROM org_arrivals WHERE reference=%s",
+                                            (welcome["reference"],)).fetchone())
+            invited=unrelated()
+            with self.f.db() as db:
+                state,serial,identity=db.execute("SELECT state,serial,identity FROM org_arrivals WHERE reference=%s",
+                                                 (welcome["reference"],)).fetchone()
+                self.assertEqual((state,serial,identity),("invited",0,""))
             with patch.object(cloud_assembly, "exchange") as dispatch:
                 for n, invalid in enumerate((welcome, dict(request, action="welcome"),
                                              dict(request, identity="3"*32)), 1):
@@ -214,6 +226,7 @@ class Stream(TestCase):
                 elif n==4:
                     self.assertNotIn("code",reply["data"])
             self.assertEqual(self.serials(), (before[0], before[0]))
+            self.assertEqual(unrelated(),invited)
             ws.send_json(dict(type="request", id=6, message=request))
             with self.assertRaises(WebSocketDisconnect):
                 ws.receive_json()

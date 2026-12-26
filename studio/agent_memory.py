@@ -710,6 +710,8 @@ def _recalled_labels(db,origins,memo=None):
 
 def _origin(card):
     """The direct observation, independent of its accumulated dependencies."""
+    if direct:=card.get("direct_origin"):
+        return direct
     sources = card["origins"]
     if work := sources.get("work"):
         return "work", work[0]  # personal() prepends this goal
@@ -728,11 +730,164 @@ def _experience(*items):
     return digest(["\n".join(x.splitlines()).strip() if isinstance(x, str) else x for x in items])
 
 
-def _observed(card, reports):
+def _observed(card, reports, contents, kind):
     """Compare the underlying reports, including those behind a prior view."""
-    kind, key = _origin(card)
-    return dict(card, observation=reports[key],
-                observations=frozenset(reports[k] for k in card["origins"][kind]))
+    keys=card["origins"][kind]
+    key=keys[0] if kind=="work" else max(keys,key=int)
+    return dict(card, direct_origin=(kind,key), observation=reports[key],
+                observations=frozenset(reports[k] for k in card["origins"][kind]),
+                identity_content=contents[key],
+                identity_contents=frozenset(contents[k] for k in card["origins"][kind] if contents[k]))
+
+
+def _substance(value):
+    """Presentation-only equivalence, not a semantic judgment."""
+    return digest(" ".join(value.split())) if isinstance(value,str) and value.strip() else ""
+
+
+def _work_substance(objective, brief):
+    # A task can supply its actual input as the objective alone. Do not
+    # treat the objective's title as another report when a brief was supplied.
+    return _substance(brief) or _substance(objective)
+
+
+def _observation_witnesses(db, card):
+    """Existing current, retained source items, not hashes of their page packing."""
+    from types import SimpleNamespace
+    from . import agent_observation_turn as attention
+    identity,actor=db.execute("SELECT identity,actor FROM person").fetchone()
+    agent=SimpleNamespace(identity=identity,actor=actor,path=None)
+    def witness(item):
+        body=item["body"]
+        if body.get("withheld") or body.get("superseded"):
+            return None
+        if body.get("direction")=="incoming":
+            content=_substance(body.get("text"))
+        elif item["source"]=="studio_callbacks" and body.get("direction")=="observed":
+            values=body.get("coordination",{}).get("facts",{}).get("values",{})
+            content=_substance(encode(values)) if values else ""
+        else:
+            return None
+        if not content:
+            return None
+        logical=item["id"]
+        if item["source"] in attention._CALL_CHANNELS:
+            # Native timed deltas do not establish independent utterances.
+            raw=attention._row(db,agent,item)
+            if not raw or not raw["payload"]:
+                return None
+            source=json.loads(raw["payload"])
+            if not source.get("ticket") or not source.get("session"):
+                return None
+            logical=digest([item["scope"],source["ticket"],source["session"]])
+        return item["id"],logical,content
+    support=set()
+    for page in card["origins"].get("observations",{}).values():
+        for pin in page["items"]:
+            if (fresh:=attention.open_observation(db,agent,pin,retained=True)) and (proof:=witness(fresh)):
+                support.add(proof)
+    exposed=set(support)
+    # Recent input is also a dependency of the prior identity, but is not an
+    # independently retained experience merely because the model saw it.
+    keys=[key for key in card["origins"].get("local_records",{})
+          if key.partition(":")[0] in attention.SOURCES]
+    for i in range(0,len(keys),128):
+        for fresh in attention.open_ids(db,agent,keys[i:i+128]):
+            if proof:=witness(fresh):
+                exposed.add(proof)
+    return support,exposed
+
+
+def identity_evidence(db, parents, prior=None, memo=None):
+    """Every identity parent needs a distinct fresh receipt or experience.
+
+    An observation page may carry other parents' evidence; require an item
+    unique to each selected parent, not a new arbitrary page hash.
+    """
+    if len(parents)<2 or any(not c.get("key") or c["view"].get("aspect")=="identity" for c in parents):
+        return False
+    previous=prior["origins"] if prior else {}
+    legacy=[]
+    observed=[]
+    for card in parents:
+        origin=_origin(card)
+        if origin and origin[0] in ("work","events") and not card.get("observation_lineage"):
+            if (origin[1] in previous.get(origin[0],()) or
+                    prior and card.get("observation") in prior.get("observations",())):
+                return False
+            legacy.append(card)
+        elif card["origins"].get("observations"):
+            observed.append(card)
+        else:
+            return False
+    if (len({_origin(c) for c in legacy})!=len(legacy) or
+            len({c.get("observation",_origin(c)) for c in legacy})!=len(legacy)):
+        return False
+    # A literal report copied from an owner message into a private task is
+    # still one experience. Same-kind provenance retains its existing test.
+    for i,card in enumerate(legacy):
+        if card.get("identity_content") and any(_origin(card)[0]!=_origin(other)[0]
+                and card["identity_content"]==other.get("identity_content") for other in legacy[i+1:]):
+            return False
+    memo={} if memo is None else memo
+    def work_contents(card):
+        # Owner reopen supplied only signed event content; its accumulated
+        # original local work is still current and may contain the same report.
+        work=card["origins"].get("work",())
+        if not work:
+            return ()
+        key=("work_contents",card["key"])
+        if key not in memo:
+            memo[key]=frozenset(filter(None,(_work_substance(*r) for r in db.execute(
+                "SELECT objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",(encode(work),)))))
+        return memo[key]
+    if prior:
+        for card in legacy:
+            kind,_=_origin(card)
+            content=card.get("identity_content")
+            if content and ((kind=="events" and content in work_contents(prior))
+                    or kind=="work" and _origin(prior) and _origin(prior)[0]=="events"
+                    and content in prior.get("identity_contents",())):
+                return False
+    if not observed and not (prior and (previous.get("observations") or previous.get("local_records"))):
+        return True  # Original private work/signed conversation evidence.
+    def evidence(card):
+        key=card["key"]
+        if key not in memo:
+            memo[key]=_observation_witnesses(db,card)
+        return memo[key]
+    # A signed owner event and the same central replay observation may have
+    # different presentation labels. Their current scoped event ID is equal.
+    from . import agent_messages,agent_observation_turn as attention
+    scope=agent_messages._scope(db)
+    owner_scope=owner(db)
+    if prior:
+        old=evidence(prior)[1]
+        old_ids={item[0] for item in old}
+        old_text={item[2] for item in old}
+        for card in legacy:
+            kind,key=_origin(card)
+            if (card.get("identity_content") in old_text or kind=="events" and scope
+                    and attention.qualify("studio_chat",int(key),scope,{}) in old_ids):
+                return False
+    for card in observed:
+        others=[c for c in parents if c is not card]+([prior] if prior else [])
+        known=[proof for c in others for proof in evidence(c)[1]]
+        ids={p[0] for p in known}
+        groups={p[1] for p in known}
+        contents={p[2] for p in known}
+        for other in others:
+            ids.update(other["origins"].get("local_records",{}))
+            if scope and other.get("scope")==owner_scope:
+                ids.update(attention.qualify("studio_chat",int(event),scope,{})
+                           for event in other["origins"].get("events",{}))
+            contents.update(other.get("identity_contents",()))
+            if other["origins"].get("events"):
+                contents.update(work_contents(other))
+        if not any(ident not in ids and logical not in groups and content not in contents
+                   for ident,logical,content in evidence(card)[0]):
+            return False
+    return True
 
 
 def _add_origins(origins, cards):
@@ -811,7 +966,7 @@ class Context:
                 "Keep it out of memories and tool inputs. Check Studio work separately."))
         return context
 
-    def candidate(self, draft):
+    def candidate(self, db, draft):
         """Only references to actually supplied cards have meaning."""
         if not isinstance(draft, dict) or not self.source:
             return {}
@@ -853,20 +1008,8 @@ class Context:
                 if (aspect == "identity") != (prior["view"]["aspect"] == "identity"):
                     return {}
             if aspect == "identity":
-                # A change of identity needs fresh experiences, not two retellings,
-                # operator notes or the previous identity counted as evidence.
-                if importance != 2 or len(parents) < 2 or any(not c.get("key") for c in parents):
+                if importance != 2 or not identity_evidence(db,parents,prior if replaces else None):
                     return {}
-                if replaces and any(c["key"] == prior["key"] for c in parents):
-                    return {}
-                previous = prior["origins"] if replaces else {}
-                for card in parents:
-                    origin = _origin(card)
-                    if (not origin or origin[0] not in ("work", "events")
-                            or origin[1] in previous.get(origin[0], ())
-                            or replaces and card.get("observation") in prior.get("observations", ())
-                            or card["view"].get("aspect") == "identity"):
-                        return {}
         except (TypeError, ValueError):
             return {}
         draft = dict(used=[c["key"] for c in used if c.get("key")])
@@ -894,7 +1037,7 @@ class Context:
             source = json.loads(self.source)
             lookup = ("Studio conversation" if source.get("events") else "Personal work")
             return dict(draft, topic=lookup, insight="", summary="", importance=1, parents=[], origins=source)
-        if parents:
+        if parents and aspect!="identity":
             # Two retellings of one report are not independent support.
             roots = {_origin(c) for c in parents}
             reports = {c.get("observation", _origin(c)) for c in parents}
@@ -1164,10 +1307,29 @@ def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_
     # Only fingerprint sources already verified by _ranked. Keep these private.
     keys = {k for c in cards for k in c["origins"].get("work", ())}
     if keys:
-        reports = {k:_experience(task_title(request), body) for k, request, body in db.execute(
-            "SELECT id,objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",
-            (encode(sorted(keys)),))}
-        cards = [_observed(c, reports) if c["origins"].get("work") else c for c in cards]
+        rows=list(db.execute("SELECT id,objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",
+                             (encode(sorted(keys)),)))
+        reports={k:_experience(task_title(request),body) for k,request,body in rows}
+        contents={k:_work_substance(request,body) for k,request,body in rows}
+        mixed={c["origins"]["work"][0] for c in cards
+               if c["origins"].get("observations") and c["origins"].get("work")}
+        direct={}
+        if mixed:
+            from . import agent_local
+            identity=db.execute("SELECT identity FROM person").fetchone()[0]
+            direct={k:digest(["reflection",agent_local.decision_key(identity,k,step)
+                              if phase in ("decision","iterate") else digest([identity,k,step])])
+                    for k,step,phase in db.execute("""SELECT g.id,c.step,c.phase FROM goals g
+                        JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
+                        WHERE g.id IN (SELECT value FROM json_each(?))""",(encode(sorted(mixed)),))}
+        for i,card in enumerate(cards):
+            if work:=card["origins"].get("work"):
+                if card["origins"].get("observations") and card["key"]!=direct.get(work[0]):
+                    # Observation attention can inherit work; the exact
+                    # completed goal receipt did not create this reflection.
+                    cards[i]=dict(_observed(card,reports,contents,"work"),observation_lineage=True)
+                else:
+                    cards[i]=_observed(card,reports,contents,"work")
     cards.extend(_retained_sources(db,query,focus,links,terms,origins,min(2,7-len(cards))))
     return tuple(cards)
 
@@ -1338,6 +1500,7 @@ def opened(plan, items, check):
     # substance private and use it only to distinguish independent experiences.
     reports = {k:_experience(item.get("thread"), item.get("sender"), item.get("text"),
                               item.get("media_check"), item.get("speech")) for k, item in live.items()}
+    contents={k:_substance(item.get("text")) for k,item in live.items()}
     for card in plan.cards:
         origins = card["origins"].get("events", {})
         # An explicit lookup pointer is bound only to the item it saw.
@@ -1364,7 +1527,7 @@ def opened(plan, items, check):
         for key, document in documents.items():
             sources[key] = (visible[key] is live[key], view, document)
         if origins:
-            card = _observed(card, reports)
+            card = _observed(card,reports,contents,"events")
         fresh.append(dict(card, view=view))
     for _, view, document in sources.values():
         view.setdefault("sources", []).append(document)
@@ -1511,7 +1674,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
         return
     if not frame.source:
         return
-    candidate = frame.candidate(draft)
+    candidate = frame.candidate(db,draft)
     # A source can be discarded during a later inference. Its earlier
     # checkpoint is absent from the current frame, but still underlies the
     # proposed lesson. Preserve the settled receipt and pins, not new prose.

@@ -40,7 +40,10 @@ class OwnerMemory(TestCase):
         with self.c.actor.store(write=True) as db:
             agent_inference.grant(db,self.c.actor.actor,route="llama:test",private=True,calls=20)
         progress = []
+        earlier=set()
         for revision, reports in enumerate(editions):
+            novel=not earlier.intersection(reports)
+            earlier.update(reports)
             lessons = []
             for description in reports:
                 self.ask(description)
@@ -53,9 +56,9 @@ class OwnerMemory(TestCase):
                 numbers = {r["thought"]:r["number"] for r in cards}
                 prior = [r["number"] for r in cards if r.get("aspect")=="identity"]
                 fields = options["schema"]["properties"]["reflection"]["properties"]
-                self.assertIn("identity", fields["aspect"]["enum"])
-                draft = dict(topic="Access", insight=f"My approach after visit {revision}.", summary="",
-                             importance="high", aspect="identity", feeling="", performance=None, replaces=prior[0] if prior else 0,
+                self.assertEqual("identity" in fields["aspect"]["enum"],novel)
+                draft = dict(topic="Access", insight=f"My approach after visit {revision}." if novel else "", summary="",
+                             importance="high", aspect="identity" if novel else "lesson", feeling="", performance=None, replaces=prior[0] if novel and prior else 0,
                              used=[], parents=[numbers[x] for x in lessons])
                 return json.dumps(dict(action="answer", text="I can review access.",
                                        reflection={k:draft[k] for k in fields})), (21,13)
@@ -66,6 +69,69 @@ class OwnerMemory(TestCase):
                        if r.get("aspect")=="identity" and not r["revised"]]
             progress.append(active)
         return progress
+
+    def _mixed_owner_reflection(self,duplicate=False,*,objective_only=False,title_match=False):
+        actor=self.c.actor
+        with actor.store(write=True) as db:
+            agent_inference.grant(db,actor.actor,route="llama:test",private=True,calls=20)
+        actor.prefer("llama:test")
+        report="Review the Magnolia compiler."
+        goal=(actor.goal(report,context="private") if objective_only else
+              actor.goal("Magnolia compiler",text=report,context="private"))
+        self.model.return_value=json.dumps(dict(text="Compiler checked.",reflection=dict(
+            topic="Magnolia compiler",insight="I checked the Magnolia compiler.",summary="",importance="high",
+            aspect="lesson",feeling="",performance=None,used=[],parents=[]))),(20,15)
+        self.assertEqual(actor.run(goal=goal)["state"],"completed")
+        event=self.ask(report if duplicate else "Magnolia compiler" if title_match else "Magnolia compiler needs a new check.")
+        self.model.return_value=offer(topic="Magnolia compiler",lesson="The new check informs my working view.",importance="high")
+        self.wake()
+        mixed,=[r for r in self.c.actor.reflections(limit=10) if r["events"]==[event]]
+        self.assertEqual(mixed["work"],[goal])
+        self.assertTrue(mixed["parents"])
+        question=self.ask("What about Magnolia compiler?")
+        offered=[]
+        def identity_model(route,prompt,**kw):
+            cards=json.loads(prompt)["your_memory"]["reminders"]
+            fields=kw["schema"]["properties"]["reflection"]["properties"]
+            numbers={c.get("thought"):c["number"] for c in cards}
+            parents=[numbers["I checked the Magnolia compiler."],numbers["The new check informs my working view."]]
+            offered.append("identity" in fields["aspect"]["enum"])
+            draft=dict(topic="Magnolia approach",insight="My working view changed.",summary="",importance="high",
+                       aspect="identity",feeling="",performance=None,parents=parents,used=[],replaces=0)
+            return json.dumps(dict(action="answer",text="I can review that.",reflection={k:draft[k] for k in fields})),(20,15)
+        self.model.side_effect=identity_model
+        count=self.model.call_count
+        self.wake()
+        self.model.side_effect=None
+        self.assertEqual(self.model.call_count,count+1)
+        self.assertEqual(any(r.get("aspect")=="identity" for r in self.c.actor.reflections(limit=10)),not duplicate)
+        self.assertEqual(offered,[not duplicate])
+        packet=self.packet()
+        self.assertIn("The new check informs my working view.",str(packet))
+        self.assertIn("I checked the Magnolia compiler.",str(packet))
+        payload=[r["data"] for r in self.p.sent if r["action"]=="deliver"][-1]
+        self.assertEqual(payload["event"],question)
+        self.assertIn(event,payload["recall"])
+        self.assertNotIn(goal,str(payload))
+        self.assertNotIn("The new check informs my working view.",str(payload))
+        # The cold worker does not pay again for the settled owner answer.
+        self.assertEqual(self.c.wake(cold=True),"idle")
+        self.assertEqual(self.model.call_count,count+1)
+
+    def test_owner_reopens_mixed_private_work_and_signed_event_reflection(self):
+        self._mixed_owner_reflection()
+
+    def test_owner_identity_cannot_count_exact_private_work_copy_twice(self):
+        self._mixed_owner_reflection(duplicate=True)
+
+    def test_owner_reopens_distinct_objective_only_work_and_signed_event(self):
+        self._mixed_owner_reflection(objective_only=True)
+
+    def test_owner_identity_cannot_count_exact_objective_only_work_copy_twice(self):
+        self._mixed_owner_reflection(duplicate=True,objective_only=True)
+
+    def test_owner_identity_does_not_confuse_task_title_with_report(self):
+        self._mixed_owner_reflection(title_match=True)
 
     def test_reissued_reports_do_not_change_a_disposition_twice(self):
         reports = ["The west ramp is open.", "The north door still sticks."]

@@ -2,12 +2,13 @@
 from unittest import TestCase
 
 from studio import org_knowledge, org_review_links, org_store as store
-from tests import test_org_public as social, test_org_review_memory as review
+from tests import test_org_review_memory as review
 from tests.archived_review_fixture import ArchivedReview
 from tests import historical_session_fixture as receipts
 
 
-QUOTE=review.FACT+" "+social.COPY
+COPY="Try a local example before connecting to a test network."
+QUOTE=review.FACT+" "+COPY
 OTHER=review.q.EVIDENCE[2]["quote"]
 
 
@@ -29,7 +30,7 @@ class PublicEvidence(TestCase):
                 context=dict(direct_history=[dict(id=self.event,title=title,body=body)])
                 return set(org_review_links.copied(db,context,QUOTE))
             self.assertEqual(copied("«"+review.FACT.upper()+"»"),{self.job})
-            self.assertFalse(copied(social.COPY))
+            self.assertFalse(copied(COPY))
             self.assertFalse(copied("a block hash.","Red v12 returned"))
             self.assertFalse(copied("Infra"+review.FACT))
             self.assertFalse(set(org_review_links.copied(db,self.context,OTHER)))
@@ -64,7 +65,7 @@ class PublicEvidence(TestCase):
             event=store.event(db,self.f.now,self.review.boss,"handoff","Reviewed evidence",short,peer="marketing")
             org_review_links.bind(db,event,{job})
             context=dict(messages=[*self.context["messages"],dict(id=event,kind="handoff",body=short)])
-            found=set(org_review_links.copied(db,context,"Another observed result. «"+short+"» "+social.COPY))
+            found=set(org_review_links.copied(db,context,"Another observed result. «"+short+"» "+COPY))
             self.assertEqual(found,{job})
             copy=store.event(db,self.f.now,"marketing","handoff","Exact short quote",short,peer="community")
             org_review_links.bind(db,copy,found)

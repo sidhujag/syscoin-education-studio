@@ -459,7 +459,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     $("project-permissions").hidden=!connected;
     text("project-current",a?[a.handle,a.state,a.provider+":"+a.account_id,a.subreddit&&"r/"+a.subreddit,
       "Operator "+name(a.member_id),"Custodian "+a.custodian].filter(Boolean).join(" · "):"No project account connected.");
-    text("project-next","Independent agents manage their project accounts. Existing Studio receipts and connection withdrawal remain available.");
+    text("project-next","Independent agents manage their project accounts. Distribution receipts are read-only here.");
     const counts=a?.outcomes,measures=$("project-measures");
     $("project-totals").hidden=!counts;
     if(counts){

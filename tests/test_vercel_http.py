@@ -114,7 +114,7 @@ class VercelHTTP(TestCase):
                 with self.subTest(action=action):
                     self.assertEqual(anonymous.post(API+"public",json=data).status_code,401)
                     self.assertEqual(viewer.post(API+"public",json=data).status_code,403)
-                    with self.assertRaisesRegex(ValueError,"Confirm the exact media handoff"):
+                    with self.assertRaisesRegex(ValueError,r"^Project accounts are managed by independent agents\.$"):
                         cloud_public.edit(self.service,data)
                     result=self.client.post(API+"public",json=data)
                     self.assertEqual(result.status_code,400,result.text)

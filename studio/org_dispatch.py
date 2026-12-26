@@ -9,17 +9,18 @@ from . import org_store as store
 
 
 def _installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_pending_sends'").fetchone()
+    return db.table_exists("org_pending_sends")
 
 
 def retire(db, actor):
     # The successor has a separate identity and queue. Leave all usage intact.
     if _installed(db):
-        db.execute("DELETE FROM org_pending_sends WHERE member_id=?", (actor,))
+        db.execute("DELETE FROM org_pending_sends WHERE member_id=%s", (actor,))
 
 
 def _has_lookup(db):
-    return db.execute("SELECT 1 FROM pragma_table_info('org_pending_sends') WHERE name='lookup'").fetchone()
+    return db.execute("""SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema()
+        AND table_name='org_pending_sends' AND column_name='lookup'""").fetchone()
 
 
 def answers(db, now, *, turn=None):
@@ -31,10 +32,10 @@ def answers(db, now, *, turn=None):
     """
     if not _has_lookup(db):
         return 0
-    return db.execute("""SELECT coalesce(sum(s.lookup + CASE WHEN t.status='preparing' AND s.follows_lookup
-            AND ? IS NOT NULL AND t.id!=? THEN 1 ELSE 0 END),0)
+    return db.execute("""SELECT coalesce(sum(s.lookup + CASE WHEN t.status='preparing' AND s.follows_lookup=1
+            AND %s::bigint IS NOT NULL AND t.id!=%s THEN 1 ELSE 0 END),0)
         FROM org_pending_sends s JOIN org_turns t ON t.id=s.turn_id
-        WHERE t.epoch=(SELECT epoch FROM org_control WHERE id=1) AND t.deadline>?
+        WHERE t.epoch=(SELECT epoch FROM org_control WHERE id=1) AND t.deadline>%s
         AND t.status IN ('preparing','working')""",(turn,turn,now)).fetchone()[0]
 
 
@@ -44,8 +45,8 @@ def settle(db, key, now, *, completed):
     if _installed(db):
         # Even an unspent failure on step two loses the first paid response.
         # Stop preserves the queue, but a new Start cannot silently replay it.
-        db.execute("""DELETE FROM org_pending_sends WHERE turn_id=? AND (? OR NOT follows_lookup)
-            AND EXISTS (SELECT 1 FROM org_turns WHERE id=? AND deadline>? AND status!='expired'
+        db.execute("""DELETE FROM org_pending_sends WHERE turn_id=%s AND (%s OR follows_lookup=0)
+            AND EXISTS (SELECT 1 FROM org_turns WHERE id=%s AND deadline>%s AND status!='expired'
                         AND epoch=(SELECT epoch FROM org_control WHERE id=1))""",
                    (key,completed,key,now))
 
@@ -54,8 +55,8 @@ def _step_detail(db,row):
     """Owner-only status from this exact attempt. Never echo arbitrary result text."""
     from . import cloud_provider as api, model as contract
     selected=None
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_route_uses'").fetchone():
-        old=db.execute("SELECT route FROM org_route_uses WHERE turn=?",(row["turn_id"],)).fetchone()
+    if db.table_exists("org_route_uses"):
+        old=db.execute("SELECT route FROM org_route_uses WHERE turn=%s",(row["turn_id"],)).fetchone()
         selected=old[0] if old else None
     private=selected or row["reason"]=="Private inference via the member's model."
     step="Private check" if private else "Final reply"
@@ -84,8 +85,8 @@ def held(db, now):
     rows=db.execute("""SELECT p.turn_id,p.member_id,m.name,p.follows_lookup,t.status,t.result,
         t.model,t.charged,t.input_tokens,t.output_tokens,r.reason
         FROM org_pending_sends p JOIN org_members m ON m.id=p.member_id
-        JOIN org_turns t ON t.id=p.turn_id LEFT JOIN org_reasoning r ON r.turn_id=t.id WHERE m.active AND
-          (t.status='expired' OR t.finished_at IS NOT NULL OR t.deadline<=?)
+        JOIN org_turns t ON t.id=p.turn_id LEFT JOIN org_reasoning r ON r.turn_id=t.id WHERE m.active=1 AND
+          (t.status='expired' OR t.finished_at IS NOT NULL OR t.deadline<=%s)
         ORDER BY p.turn_id""", (now,))
     result=[]
     for row in rows:

@@ -44,7 +44,7 @@ def _challenge(service, origin):
 
 def _seat(db, link):
     key = _active(db)
-    row = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (link["reference"],)).fetchone()
+    row = db.execute("SELECT * FROM org_arrivals WHERE reference=%s", (link["reference"],)).fetchone()
     if (wire._public(key) != link["workspace"] or not row or org_arrivals._state(db, row) != "placed"
             or any(row[k] != link[k] for k in _PLACEMENT)):
         raise ValueError
@@ -99,7 +99,7 @@ def _changed(service, link, area, sequence):
                 or applicant["batch"] != cloud_assembly.current(db)["batch"]):
             return hint
         try:
-            db.execute("PRAGMA query_only=ON")
+            # The native workspace projection is a read-only transaction.
             now = int(time.time())
             media = org_arrival_media.Previews(path, {})
             poll = org_arrival_mail.handle(db, now, applicant, "poll", {}, media=media)

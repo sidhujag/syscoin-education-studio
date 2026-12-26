@@ -62,7 +62,9 @@ class Email(TestCase):
         self.smtp=self.enterContext(patch.object(mail.smtplib,"SMTP_SSL"))
         self.relay=self.smtp.return_value
         self.relay.mail.return_value=self.relay.rcpt.return_value=self.relay.data.return_value=(250,b"ok")
-        self.user=SimpleNamespace(role="owner")
+        self.user=SimpleNamespace(role="owner",email="owner@example.invalid",
+                                  expires_at=self.now+3600,fresh_until=self.now+600)
+        self.session=uuid4().hex
         self.service=cloud.Service.__new__(cloud.Service)
         self.service.swarm=SimpleNamespace(db_path=self.path)
         self.service.config=SimpleNamespace(origin=ORIGIN,alias="",deployment="build",model="",
@@ -70,8 +72,17 @@ class Email(TestCase):
         self.service.identity=MagicMock()
         self.service.identity.validate.return_value=self.user
         self.service.pool=self.path.pool
+        def confirm(token,expected,pg,*,fresh=True):
+            from psycopg.pq import TransactionStatus
+            self.assertIs(self.service.pool.local.connection,pg)
+            self.assertFalse(pg.autocommit)
+            self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
+            return (token==self.session and expected==self.user and expected.role=="owner"
+                    and self.service.identity.validate(token,fresh=fresh)==expected)
+        self.service.identity.confirm_owner_commit.side_effect=confirm
         self.service.vault=SimpleNamespace(metadata=lambda:dict(revision=1,configured=False))
         self.http=self.enterContext(TestClient(cloud.routes(self.service),base_url=ORIGIN))
+        self.http.cookies.set(cloud.SESSION,self.session)
         self.founder=Agent.create(self.root/"founder","Aster")
         if claim:
             initial=assembly.status(self.service)
@@ -165,8 +176,16 @@ class Email(TestCase):
             self.assertEqual(ack,agent_arrival.call(Agent(self.agent.path),"status",{},self.send))
         with self.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0],2)
-            for private in (token,proof,ADDRESS,ENV["CLOUD_INVITE_SMTP_PASSWORD"]):
-                self.assertNotIn(private.encode(),db.serialize())
+            # Inspect every actual shared fixture relation (TEXT and BYTEA),
+            # not an obsolete serialized SQLite image or a mocked store.
+            from psycopg import sql
+            tables=[r[0] for r in db.execute("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname=current_schema()")]
+            for table in tables:
+                for row in db.execute(sql.SQL("SELECT * FROM {}").format(sql.Identifier(table))):
+                    for value in row:
+                        stored=value if isinstance(value,bytes) else str(value).encode()
+                        for private in (token,proof,ADDRESS,ENV["CLOUD_INVITE_SMTP_PASSWORD"]):
+                            self.assertNotIn(private.encode(),stored,table)
 
     def test_portal_authorization_and_shape(self):
         data=action(email=ADDRESS)
@@ -190,6 +209,13 @@ class Email(TestCase):
         self.service.identity.validate.side_effect=[self.user,self.user,self.user,None]
         self.api(data,428)
         self.service.identity.validate.side_effect=None
+        self.assertEqual(self.board()["invites"],[])
+        with self.db() as db:
+            self.assertFalse(mail.due(db,self.service,self.now))
+        # Also deny only at the final exact borrowed native transaction check,
+        # after all preliminary fresh checks succeeded.
+        with patch.object(self.service.identity,"confirm_owner_commit",return_value=False,side_effect=None):
+            self.api(data,428)
         self.assertEqual(self.board()["invites"],[])
         with self.db() as db:
             self.assertFalse(mail.due(db,self.service,self.now))

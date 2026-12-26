@@ -107,7 +107,7 @@ def transfer(service, pg, data, *, upload):
         raise ValueError("Invalid attachment.")
     event = org_store.integer(data["event_id"],1,2**63-1,"message")
     with org_store.database(service.swarm.db_path) as db:
-        if (not db.execute("SELECT 1 FROM org_chat_log WHERE event_id=?",(event,)).fetchone()
+        if (not db.execute("SELECT 1 FROM org_chat_log WHERE event_id=%s",(event,)).fetchone()
                 or org_chat._held(db,int(time.time()),[event])):
             raise ValueError("Unavailable attachment.")
         row = pg.execute("""SELECT CASE WHEN %s=-1 THEN f.preview ELSE p.data END FROM studio_media f

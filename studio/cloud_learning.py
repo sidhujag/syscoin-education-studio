@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 import re
 
-from . import org_grants, org_learning, org_public, org_store as store
+from . import org_grants, org_learning, org_store as store
 
 
 def _digest(data):
@@ -104,16 +104,6 @@ def _outcomes(db,now,studies):
             contributions=_count(earned,"verified contribution")
             allocations=_count(len(score["allocations"]),"active priority allocation")
             yield dict(title="Shared tools",source="Studio",status="verified",detail=f"{contributions} · {allocations}")
-    for provider in org_public.PROVIDERS:
-        a=org_public.account(db,provider)
-        if not a or a["state"]=="disconnected":
-            continue
-        counts=org_public.outcomes(db,now,a)
-        if counts["questions"] or counts["accepted"] or counts["uncertain"]:
-            yield dict(title=f"Project account · {org_public.target(a)}",source=provider,status="observed",
-                detail=f"Last 30 days · Questions {counts['questions']} · Requester confirmations "
-                       f"{counts['requester_confirmed']} · Accepted posts {counts['accepted']} · "
-                       f"Unconfirmed posts {counts['uncertain']}")
 
 
 def _grant(db,now,data,*,deployment=""):
@@ -152,9 +142,6 @@ def _apply(db,now,data,*,deployment=""):
     if action=="service_review":
         from . import org_service_receipts
         return org_service_receipts.record(db,now,data)
-    if action in ("mail_contact","mail_withdraw","mail_cancel"):
-        from . import org_correspondence
-        return org_correspondence.edit(db,now,data)
     if action=="grant":
         return _grant(db,now,data,deployment=deployment)
     if action in ("pause","revoke") and set(data)=={"action","id","revision"}:
@@ -185,7 +172,7 @@ def decide(db,now,data,*,deployment=""):
 
 def view(db,now,*,deployment=""):
     """Always read current state, including after a retry of an older decision."""
-    from . import org_correspondence, org_cost_sources, org_outcome_costs, org_service_receipts, org_peer_services
+    from . import org_cost_sources, org_outcome_costs, org_service_receipts, org_peer_services
     board,approval=_approval_scope(db,now,deployment=deployment)
     grants=_permissions(db,now,board["targets"])
     stale=org_peer_services.stale_approvals(db,now,deployment,
@@ -201,6 +188,6 @@ def view(db,now,*,deployment=""):
     return dict(now=now,**board,actions=list(org_grants.ACTIONS),costs=costs,
                 objectives=objectives,**receipts.view(),
                 progress=org_outcome_costs.progress(db,now,studies),
-                mail=org_correspondence.view(db,now),service_reviews=org_service_receipts.reviews(db),
+                mail=dict(inquiries=[],contacts=[],items=[]),service_reviews=org_service_receipts.reviews(db),
                 studies=[_study(s,db) for s in owner_page],
                 grants=grants,outcomes=list(_outcomes(db,now,studies)))

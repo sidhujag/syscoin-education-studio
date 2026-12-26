@@ -36,12 +36,12 @@ def service_status(service,db,now):
 
 
 def _installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_arrivals'").fetchone()
+    return db.table_exists("org_arrivals")
 
 
 def _placement(db,member):
     if _installed(db):
-        return db.execute("""SELECT max(id) FROM org_arrivals WHERE member=? AND state='placed'
+        return db.execute("""SELECT max(id) FROM org_arrivals WHERE member=%s AND state='placed'
                            HAVING count(*)=1""",(member,)).fetchone()
 
 
@@ -75,13 +75,13 @@ def _page(db,actor,after,member):
                WHERE state='placed' GROUP BY member HAVING count(*)=1""" if _installed(db)
             else "SELECT '' AS member,NULL AS receipt,NULL AS placed,0 AS external WHERE 0")
     cursor=db.execute(f"""WITH RECURSIVE branch(id,rank) AS (
-            SELECT id,rank FROM org_members WHERE id=? AND active
+            SELECT id,rank FROM org_members WHERE id=%s AND active=1
             UNION SELECT m.id,m.rank FROM org_members m JOIN branch b ON m.parent_id=b.id
-              WHERE b.rank!='staff' AND m.active)
+              WHERE b.rank!='staff' AND m.active=1)
         SELECT m.id,m.name,m.role,m.parent_id AS manager,p.receipt,p.external
         FROM branch JOIN org_members m USING(id) LEFT JOIN ({placed}) p ON p.member=m.id
         WHERE NOT EXISTS(SELECT 1 FROM org_reading r WHERE r.member_id=m.id)
-          AND (? IS NULL OR m.id=?)
+          AND (%s::text IS NULL OR m.id=%s)
         ORDER BY coalesce(nullif(p.placed,0),m.created_at) DESC,p.receipt DESC,m.id""",
         (actor,None if after else member,member))
     if after and not any(row["id"]==member for row in cursor):

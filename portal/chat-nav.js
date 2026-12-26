@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon } from "./ui.js";
+import { $, node, text, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -7,9 +7,11 @@ import { knowledge } from "./knowledge.js";
 export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason,identifyChannel,contact}){
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
+  const summary=$("rail-summary"),priority=$("rail-priority"),inbox=$("rail-inbox");
+  inbox.hidden=true;
   const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
   let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map(),failed=null;
-  let hidden=false,showList=false,restore,expanded=false;
+  let hidden=false,showList=false,restore,expanded=false,attention;
   const sections=rail.querySelectorAll(".rail-label h3 button"),more=$("rail-expand"),retry=$("rail-retry");
   const rowKeys=new WeakMap();
   function expand(button,open){
@@ -48,7 +50,8 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   }
   function labelExit(button,resume=false){
     const tab=document.querySelector("[data-view][aria-current=page]");
-    const label=resume?"Resume chat":tab?"Back to "+tab.firstChild.textContent.trim():"Close chats";
+    const label=resume?"Resume chat":modal.hasAttribute("data-team-task")?"Back to task":
+      tab?"Back to "+tab.firstChild.textContent.trim():"Close chats";
     if(button.title===label)return;
     button.title=button.ariaLabel=label;
     button.firstElementChild.textContent=label;
@@ -102,15 +105,18 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       seen();
     }
   }
+  function face(person){
+    const mark=node("span","rail-face",avatarInitials(person.name));
+    mark.ariaHidden="true";
+    mark.dataset.hue=avatarHue(person.id);
+    return paintPortrait(mark,person.portrait);
+  }
   function button(row,person,detail){
     const b=node("button","rail-link");
     b.type="button";b.dataset.thread=row.thread;
     if(person){
-      const mark=node("span","rail-face",avatarInitials(person.name));
-      mark.ariaHidden="true";
-      mark.dataset.hue=avatarHue(person.id);
       b.dataset.sector=person.sector;
-      b.append(paintPortrait(mark,person.portrait));b.title=person.name+" · "+(detail||memberRole(person));
+      b.append(face(person));b.title=person.name+" · "+(detail||memberRole(person));
     }else{
       const mark=pathIcon("M10 3 6 21M18 3l-4 18M3 9h18M2 15h18");
       mark.setAttribute("width","19");mark.setAttribute("height","19");
@@ -155,18 +161,119 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       }
       return;
     }
+    reconcile(target,desired);
+  }
+  function reconcile(target,desired){
     const keep=new Set(desired);
     for(const child of [...target.children])if(!keep.has(child))child.remove();
     desired.forEach((item,i)=>{
       if(target.children[i]!==item)target.insertBefore(item,target.children[i]||null);
     });
   }
+  // Only the existing snapshot supplies unread heads and decision identities.
+  // Recent DMs come from the authorized navigation page, never a guessed
+  // roster order. Reading this overview opens no messages or tasks.
+  function drawInbox(people,term){
+    if(thread())return;
+    const narrow=phone.matches,target=narrow?priority:summary;
+    const active=document.activeElement,owned=summary.contains(active)||priority.contains(active);
+    const reveal=owned&&elementPlacement(active)?.full;
+    const previous=new Map([...target.children].map(el=>[rowKeys.get(el),el]));
+    const desired=[];
+    function add(key,create){
+      const el=previous.get(key)||create();
+      rowKeys.set(el,key);desired.push(el);
+    }
+    function line(label,tag="h4"){
+      add(tag+label,()=>node(tag,"",label));
+    }
+    function entry(row,sender,title,info,recent=false){
+      const person=people.get(row.sender);
+      const key=JSON.stringify([row.thread,row.id,row.kind,row.sender,person?.portrait,title,info]);
+      add(key,()=>{
+        const b=node("button","inbox-entry"),copy=node("span","copy");
+        b.type="button";b.dataset.inbox=row.thread;
+        if(!recent)b.dataset.head=row.id;
+        copy.append(node("strong","",title),node("small","",info));
+        b.append(face(person||{name:sender,id:row.sender}),copy);
+        b.onclick=e=>{
+          if(!current()||thread()||!b.isConnected||blocked(switchReason))return;
+          if(recent)choose(row,!e.detail);
+          else attention.jump(row);
+        };
+        return b;
+      });
+    }
+    if(!attention){
+      line("Inbox unavailable. You can still find a channel or person.","p");
+    }else if(!narrow||!term){
+      const {decisions,messages,rows,offpage,name}=attention;
+      if(decisions.length&&!narrow)line("Needs your decision · "+decisions.length);
+      for(const row of narrow?decisions.slice(0,1):decisions){
+        const sender=name(row.sender);
+        entry(row,sender,narrow?sender+" needs your decision":sender,
+          [row.title,"Decision #"+row.thread.slice(9)].filter(Boolean).join(" · "));
+      }
+      if(narrow&&decisions.length>1){
+        add("more"+decisions.length,()=>{
+          const more=node("button","quiet","View all "+decisions.length+" decisions");
+          more.type="button";more.onclick=()=>inbox.click();
+          return more;
+        });
+      }
+      if(!narrow&&messages){
+        line("Unread messages · "+messages);
+        const rooms=new Map((page?.channels||[]).map(c=>[String(c.id),{id:String(c.id),title:c.title}]));
+        for(const row of rows)if(row.thread.startsWith("group:")){
+          const id=row.thread.slice(6);
+          rooms.set(id,{id,title:row.title||""});
+        }
+        const roomKeys=channelDisambiguators(rooms.values());
+        for(const row of rows){
+          if(row.kind==="decision")continue;
+          const sender=name(row.sender),direct=row.kind==="dm";
+          const room=row.title&&authoredDisplayName(row.title);
+          const title=direct?sender:[room?"#"+room:"",roomKeys.get(row.thread.slice(6))].filter(Boolean).join(" · ");
+          const why=direct?"Direct message":sender+(row.kind==="mention"?" mentioned you":" replied to you");
+          entry(row,sender,title,why+" · "+row.count+" unread");
+        }
+        if(offpage)line(offpage+" more unread message"+(offpage===1?"":"s")+" in other conversations.","p");
+      }
+      if(!narrow&&!messages&&!decisions.length){
+        line("You’re caught up.","p");
+        const recent=term?[]:(page?.recent||[]).filter(id=>people.has(id)).slice(0,5);
+        if(recent.length){
+          line("Recent direct messages");
+          for(const id of recent){
+            const person=people.get(id);
+            entry({thread:"dm:"+id,sender:id,title:person.name},person.name,name(id),memberRole(person),true);
+          }
+        }else line("Choose a channel or person to start a conversation.","p");
+      }
+    }
+    const anchor=!narrow&&summary.scrollTop&&desired.find(el=>previous.has(rowKeys.get(el))&&elementPlacement(el)?.visible);
+    const top=anchor&&anchor.getBoundingClientRect().top;
+    (narrow?summary:priority).replaceChildren();
+    reconcile(target,desired);
+    if(anchor)summary.scrollTop+=anchor.getBoundingClientRect().top-top;
+    if(owned){
+      // A changed label or phone layout can replace the button. Recover
+      // only the same event, never a new decision for the same thread.
+      const same=active.dataset.inbox&&desired.find(el=>el.dataset.inbox===active.dataset.inbox&&
+        el.dataset.head===active.dataset.head);
+      const next=active.isConnected?active:same||(inbox.hidden?exit:inbox);
+      if(next!==document.activeElement)next.focus({preventScroll:true});
+      if(reveal&&!elementPlacement(next)?.full)next.scrollIntoView({block:"nearest"});
+    }
+  }
   function highlight(){
     for(const b of rail.querySelectorAll("[data-thread]")){
       if(thread()===b.dataset.thread)b.setAttribute("aria-current","true");
       else b.removeAttribute("aria-current");
     }
-    $("rail-tasks").classList.toggle("current",!thread()&&$("rail-board").hasChildNodes());
+    const board=$("rail-board").hasChildNodes();
+    $("rail-tasks").classList.toggle("current",!thread()&&board);
+    inbox.classList.toggle("current",!thread()&&!board&&!phone.matches);
   }
   function draw(firstContact){
     if(!visible())return;
@@ -175,7 +282,8 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matchesMember(p,term));
     const list=contacts.slice(0,limit);
     const labels=memberDisambiguators(people.values()),detail=p=>labels.get(p.id)||"";
-    const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait,detail(p)]),contacts.length,[...counts],failed]);
+    const heads=!thread()&&attention?.rows.map(r=>[r,attention.name(r.sender),people.get(r.sender)?.portrait]);
+    const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait,detail(p)]),contacts.length,[...counts],failed,heads,attention?.offpage,phone.matches]);
     if(next===signature){highlight();return;}
     signature=next;
     const items=Array.from(rail.querySelectorAll("[data-thread]"));
@@ -190,6 +298,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     const top=scroller.getBoundingClientRect().top;
     const anchor=scroller.scrollTop&&items.find(b=>b.getClientRects().length&&b.getBoundingClientRect().bottom>top);
     const y=anchor&&anchor.getBoundingClientRect().top;
+    drawInbox(people,term);
     const rooms=page?.channels||[];
     const recent=rooms.filter((c,i)=>i<6||thread()==="group:"+c.id);
     const extra=rooms.length-recent.length;
@@ -209,7 +318,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     $("rail-newer").hidden=!stack.length;
     $("rail-contacts").hidden=contacts.length<=limit;
     retry.hidden=!failed;
-    drawRows($("rail-dms"),list.map(p=>[{thread:"dm:"+p.id,title:p.name},p,detail(p)]),"No matching people");
+    drawRows($("rail-dms"),list.map(p=>[{thread:"dm:"+p.id,title:p.name},p,detail(p)]),term?"No matching people":"No people yet");
     highlight();
     let restored;
     for(const b of rail.querySelectorAll("[data-thread]")){
@@ -293,16 +402,20 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     resetSearch();draw();
     timer=setTimeout(()=>load(),150);
   };
+  query.onkeydown=e=>{
+    if(e.key!=="ArrowDown"||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+    const first=rail.querySelector("#rail-room-list:not([hidden]) [data-thread],#rail-person-list:not([hidden]) [data-thread]");
+    if(first){e.preventDefault();first.focus();}
+  };
   $("rail-more").onclick=()=>{if(page?.before)load([...stack,page.before]);};
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));
   $("rail-contacts").onclick=()=>{const first=limit;limit+=40;draw(first);};
   retry.onclick=()=>{if(!request&&failed)load(failed);};
   $("rail-home").onclick=()=>{if(current()&&!blocked(switchReason))team();};
-  const shortcut=$("rail-shortcut"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
-  shortcut.firstElementChild.textContent=key;
+  const shortcut=$("rail-knowledge"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
+  shortcut.querySelector("kbd").textContent=key;
   shortcut.title="Search Knowledge ("+key+")";
-  shortcut.onclick=()=>{if(current())library.find();};
-  $("rail-inbox").onclick=()=>{if(current())$("open-inbox").click();};
+  inbox.onclick=()=>{if(current()&&attention)$("open-inbox").click();};
   $("rail-history").onclick=()=>{if(current())history();};
   $("rail-new").onclick=()=>{if(current()&&!blocked(createReason))create();};
   $("rail-tasks").onclick=()=>{
@@ -311,6 +424,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(thread())tools.tasks();
     else{
       text("rail-board-title","Tasks");
+      inbox.classList.remove("current");
       $("rail-tasks").classList.add("current");tools.board(true);
     }
   };
@@ -338,7 +452,8 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     resetSearch();
     restore=null;showList=hidden=false;
     query.value="";
-    tools.clearBoard();text("rail-board-title","Chats");
+    tools.clearBoard();text("rail-board-title","Inbox");
+    summary.replaceChildren();priority.replaceChildren();text("rail-outcome","");
     text("rail-channels","");text("rail-dms","");blocked(null);
     more.hidden=true;more.textContent="";
     modal.classList.remove("with-rail","rail-only","board-only");
@@ -356,14 +471,22 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       if(!allowed())return clear();
       library.chatChanged();
       showList=false;restore=null;
-      tools.clearBoard();text("rail-board-title","Chats");blocked(null);
+      tools.clearBoard();text("rail-board-title","Inbox");blocked(null);
+      summary.replaceChildren();priority.replaceChildren();text("rail-outcome","");
       if(fresh||!page)resetSearch();
       else {cancelRead();failed=null;}
       if(fresh)query.value="";
       layout();draw();
     },
-    unread(total,rows){
-      counts=new Map(rows.map(row=>[row.thread,row.count]));
+    unread(next){
+      attention=next;
+      const total=next?.messages||0;
+      counts=new Map((next?.rows||[]).filter(r=>r.kind!=="decision").map(row=>[row.thread,row.count]));
+      const chats=$("show-chats");
+      chats.title=chats.ariaLabel=total?"Chats, "+total+" unread message"+(total===1?"":"s"):"Chats";
+      if(!next&&document.activeElement===inbox&&visible())exit.focus({preventScroll:true});
+      inbox.hidden=!next;
+      inbox.title=inbox.ariaLabel=next?.label||"Inbox";
       for(const id of ["chat-count","rail-count"]){$(id).hidden=!total;text(id,total>99?"99+":total||"");}
       draw();
     },

@@ -21,3 +21,24 @@ Use [Impeccable](https://github.com/pbakaus/impeccable)'s critique/audit distinc
 3. **Use:** Exercise the real route with pointer, keyboard and phone layout (at least 320 CSS px). Include focus-visible, readable labels, useful disabled/error states, reduced motion and long-content wrapping. Only data that genuinely needs two-dimensional layout may scroll horizontally within its own container.
 4. **Continue:** Exercise polling, delayed and failed reads, changed membership/authorization, reordering and navigation back. Preserve unchanged DOM, drafts, focus and scroll for the same current authorized identity. If an action changed or disappeared, return focus to a safe heading or launcher, not a neighboring action. No background update should send a message, open a private read or commit a decision.
 5. **Prove:** Save an ordinary-use, failure/recovery and relevant responsive/accessibility regression. Check the exact integrated candidate offline using `tests/cloud_portal.cjs` and the feature-specific browser suites. Describe what remains untested; do not count a blocked run as a clean pass.
+
+## Reproduce Team and Chats
+
+Use a clean copy of the candidate and a fresh evidence directory. Install the cloud and tools dependencies, Node with `playwright-core` and matching Chromium. Set `STUDIO_TEST_PG_URL` to a disposable PostgreSQL instance on loopback as in [the PostgreSQL guide](agent-postgres.md). Keep test output outside the checkout.
+
+```sh
+evidence=$(mktemp -d)
+git rev-parse HEAD 'HEAD^{tree}'
+STUDIO_TEST_SHOTS="$evidence/portal" node --test \
+  --test-name-pattern='^(Team Work ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·|Linked plain draft ·|Plain draft sizing ·|Recording attachment and local playback|A group recording does not request)' \
+  tests/cloud_portal.cjs
+python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_scale
+STUDIO_TEST_TEAM_BOARD=1 STUDIO_TEAM_BOARD_EVIDENCE="$evidence/flow" \
+  python -m unittest -v tests.test_team_board_live
+```
+
+Inspect the screenshots before reading the fixture. Identify the question that needs the owner, who is blocked, what would unblock them and which work can start. Follow a task to the exact discussion and back using just the keyboard. Check that an unrelated private conversation stays unread. Compare a paused read, a failed read followed by Retry and a removed permission. Only the first two can restore the same private data.
+
+Keep the original observations separate from the current assertions. In particular, the original route opened a private chat on task selection. The updated check requires a task reader and a separate, deliberate trip to the conversation. At a linked older message the composer stays blank and a saved draft is indicated. Back to latest restores it after access is confirmed. An audience change requires a new review.
+
+The first command uses offline browser fixtures. The signed workflow uses Studio’s in-process HTTP service, a test sign-in, signed work and a seeded question. It exercises polling, delivery and database readback. A passing run provides no evidence about live identity providers, streaming or physical devices. For projection timings and concurrent updates, use `python -m scripts.bench_team_board` separately from correctness tests.

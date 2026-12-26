@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="/portraits.css">
 <link rel="stylesheet" href="/call-media.css">
 <link rel="stylesheet" href="/stage.css">
+<link rel="stylesheet" href="/team-board.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -45,24 +46,35 @@
 <button type="button" class="primary" id="setup-coordinator">Open invitations</button>
 </section>
 <div id="directory">
+<div id="team-summary" hidden>
+<button type="button" id="team-working" aria-controls="people" hidden></button>
+</div>
 <div class="row team-chat" id="team-chat" hidden>
 <button class="primary" id="ask-aster">Message coordinator</button>
 <button class="quiet" id="team-sharing" hidden>Goal &amp; invitations</button>
-<button class="quiet" id="team-threads">Conversation history<span class="count" id="team-count" aria-hidden="true" hidden></span></button>
+<button class="quiet" id="team-threads">Conversation history</button>
 </div>
 <div class="row roster-toolbar">
 <label class="search"><input id="find" type="search" aria-label="Search by name, role or department" aria-controls="people" placeholder="Name, role or department"></label>
 <div class="segments roster-mode" role="group" aria-label="Team view">
+<button type="button" id="team-work" aria-controls="team-board" aria-pressed="false" hidden>Work</button>
 <button type="button" id="team-hierarchy" aria-controls="team-map" aria-pressed="true">Hierarchy</button>
-<button type="button" id="team-people" aria-controls="people" aria-pressed="false">People</button>
+<button type="button" id="team-people" aria-controls="people" aria-pressed="false">People<span id="team-size" hidden></span></button>
 </div></div>
-<div id="filters" class="segments" role="group" aria-label="Departments"></div>
+<section id="team-board" aria-label="Current work" hidden>
+<div id="board-status" hidden></div>
+<div id="board-questions"></div>
+<div id="board-lanes"></div>
+</section>
+<div id="roster-query"><div id="filters" class="segments" role="group" aria-label="Departments"></div></div>
 <p id="department-purpose" hidden></p>
-<div class="row directory-results"><p id="directory-count" role="status" aria-atomic="true"></p><button class="quiet" id="directory-clear" type="button" hidden>Clear search and filters</button></div>
+<div class="row directory-results"><p id="directory-count" role="status" aria-atomic="true"></p><button class="quiet" id="directory-clear" aria-label="Clear search and filters" type="button" hidden>Clear<span> search and filters</span></button></div>
 <section class="map" id="team-map" aria-label="Reporting structure">
 <div id="root"></div><div id="branches"></div>
 </section>
-<div id="people" class="cards" hidden></div></div>
+<div id="people" class="cards" hidden></div>
+<div id="team-all" hidden><span id="board-times">Times show the last update</span></div>
+</div>
 </section>
 <section id="channels" hidden></section>
 <section id="activity" hidden>
@@ -362,6 +374,7 @@
 <p id="history-notice" role="status" hidden></p><button class="quiet" id="chat-back" hidden>Newer conversations</button><div id="conversations"></div><button class="quiet" id="chat-more" hidden>Show more</button></section></dialog>
 <dialog id="chat-inbox" aria-labelledby="inbox-title">
 <div class="row"><h2 id="inbox-title">Inbox</h2><button id="inbox-close" class="icon" aria-label="Close inbox">×</button></div>
+<small id="inbox-stale" role="status" hidden>Reconnecting. These items may have changed.</small>
 <small id="inbox-window" role="status" hidden></small>
 <div id="inbox-items"></div>
 <div class="row"><small id="inbox-hint" role="status" tabindex="-1"></small><button id="inbox-notify" type="button">Enable alerts</button></div>
@@ -397,6 +410,12 @@
 <section id="knowledge-detail" aria-label="Knowledge details" tabindex="-1"></section>
 </div>
 </dialog>
+<dialog id="team-task" aria-label="Team tasks">
+<div class="row">
+<button type="button" id="team-task-close" class="quiet">‹ Back to Team</button>
+</div>
+<div id="team-task-work"></div>
+</dialog>
 <dialog id="detail" aria-labelledby="person">
 <aside id="chat-rail" aria-label="Chats" hidden>
 <div class="row rail-head">
@@ -407,10 +426,10 @@
 <div class="rail-find">
 <label class="rail-search" title="Find a channel or person">
 <svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"/></svg>
-<input type="search" id="rail-search" aria-label="Search channels and people" placeholder="Find chats" maxlength="128" autocomplete="off"></label>
-<button id="rail-shortcut" type="button" aria-label="Search Knowledge" aria-haspopup="dialog" aria-keyshortcuts="Control+k Meta+k"><kbd>Ctrl K</kbd></button>
+<input type="search" id="rail-search" aria-label="Search channels and people" aria-controls="rail-channels rail-dms" placeholder="Find chats" maxlength="128" autocomplete="off"></label>
 </div>
 <div class="rail-scroll" id="rail-scroll">
+<div id="rail-priority"></div>
 <div class="row rail-label"><h3><button type="button" aria-expanded="true" aria-controls="rail-room-list">Channels</button></h3>
 <button id="rail-new" type="button" class="icon" aria-label="New channel" title="New channel"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button></div>
 <div id="rail-room-list">
@@ -426,17 +445,20 @@
 </div>
 </div>
 <p id="rail-notice" role="status"></p>
+<p id="rail-stale" role="status" hidden>Reconnecting. Chats may have changed.</p>
+<p id="rail-outcome" role="status"></p>
 <div id="rail-shortcuts">
-<button type="button" id="rail-inbox" title="Inbox"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 13 6 4h12l3 9v6H3zM3 13h5l2 3h4l2-3h5"/></svg><span>Inbox</span><span id="rail-count" class="count" hidden></span></button>
-<button type="button" id="rail-tasks" title="Tasks"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 6-7"/></svg><span>Tasks</span></button>
-<button id="rail-knowledge" type="button" aria-haspopup="dialog" title="Knowledge"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q6 3 2 5v14q5-2 10 1 5-3 10-1V5q-4-2-10 1v14"/></svg><span>Knowledge</span></button>
+<button type="button" id="rail-inbox" title="Inbox" aria-haspopup="dialog"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 13 6 4h12l3 9v6H3zM3 13h5l2 3h4l2-3h5"/></svg><span>Inbox</span><span id="rail-count" class="count" aria-hidden="true" hidden></span></button>
+<button type="button" id="rail-tasks" title="All tasks"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 6-7"/></svg><span>All tasks</span></button>
+<button id="rail-knowledge" type="button" aria-haspopup="dialog" title="Knowledge" aria-keyshortcuts="Control+k Meta+k"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q6 3 2 5v14q5-2 10 1 5-3 10-1V5q-4-2-10 1v14"/></svg><span>Knowledge</span><kbd aria-hidden="true">Ctrl K</kbd></button>
 <button type="button" id="rail-history" title="Conversation history" aria-label="Conversation history"><svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v5h5M3 9a9 9 0 1 1 .3 7M12 7v5l3 2"/></svg><span>History</span></button>
 </div>
 </aside>
 <section id="rail-start" hidden>
 <div class="row"><button class="quiet" type="button" id="rail-back">‹ Chats</button>
-<h3 id="rail-board-title">Chats</h3></div>
-<div id="rail-board"></div><p id="rail-board-empty" class="empty">Choose a chat to start.</p>
+<h3 id="rail-board-title">Inbox</h3></div>
+<div id="rail-board"></div>
+<div id="rail-summary" role="region" aria-labelledby="rail-board-title"></div>
 </section>
 <div class="chat-head">
 <button id="rail-toggle" type="button" class="icon" aria-label="Open chats" title="Chats" aria-controls="chat-rail" aria-expanded="false" hidden>
@@ -450,9 +472,9 @@
 </div>
 <button id="top-knowledge" class="icon side-trigger" type="button" aria-controls="knowledge" aria-label="Knowledge" aria-expanded="false" title="Search knowledge" hidden>
 <svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg><span>Knowledge</span></button>
-<button id="open-work" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="Tasks" title="Tasks and discussions" hidden>
+<button id="open-work" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="All tasks" title="All tasks" hidden>
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M9 5V3h6v2M8 13l3 3 5-6"/></svg>
-<span>Tasks</span>
+<span>All tasks</span>
 </button>
 <button id="open-shared" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="Media, files and links" title="Media, files and links" hidden>
 <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 5"/></svg>

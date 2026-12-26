@@ -13,7 +13,7 @@ from studio import cloud_snapshot
 ASSETS = {"index.html","app.js","chat.js","chat-nav.js","chat-size.js","knowledge.js","knowledge.css","oversight.js","hosting.js","public.js","research.js","community.js","inbox.js","learning.js","media.js","groups.js","ui.js","work.js","storyboard.js","voice.js","turn.js",
           "portraits.js","portraits.css","portrait-image.js","p01.png","team.png",
           "call-media.js","call-media.css","stage.js","stage.css","presence.js",
-          "engineering.js","resources.js","peers.js","peer-compute.js","worklog.js","thread-files.js",
+          "engineering.js","resources.js","peers.js","peer-compute.js","worklog.js","thread-files.js","team-board.js","team-board.css",
           "style.css","participants.js","participants.css","apps.js","apps.css","apps-shell.js","apps-shell.css",
           "syscoin.svg","signin.html","signin.js","app-sandbox.html","app-view.js"}
 

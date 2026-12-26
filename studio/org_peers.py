@@ -127,7 +127,7 @@ class Board:
     def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None, formats=None, task_order=False, defer_tasks=False):
         self.scope = scope
         self._defer_tasks = defer_tasks
-        # Only owner headlines need receipt order beyond the shared projection.
+        # Owner headlines and Work labels need exact current receipt order.
         self.task_receipts = {} if task_order and scope.owner else None
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
@@ -168,8 +168,10 @@ class Board:
                 SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='evidence'
                 AND target IN (SELECT id FROM outputs))"""
         hidden = []
+        # Only opportunities can be reserved. A null key avoids a claim
+        # index lookup for every contribution and evidence row in a branch.
         for row in scope.db.execute(f"""SELECT e.*, c.actor claimant,c."grant" claim_grant,c.lease,c.until
-                FROM org_peer_entries e LEFT JOIN org_peer_claims c ON c.entry=e.id
+                FROM org_peer_entries e LEFT JOIN org_peer_claims c ON c.entry=CASE WHEN e.kind='opportunity' THEN e.id END
                 WHERE e.goal=%(goal)s {branch} ORDER BY e.id""", params):
             item, author = row["id"], row["actor"]
             circle = json.loads(row["circle"])

@@ -1,6 +1,6 @@
 # Recheck a historical project approval
 
-An unconfirmed link lets the owner inspect the record in **Work**. It cannot support an author's acceptance, a manager's review, a promotion, higher default effort, engineer selection or a model choice earned by review. The performance review lists unsupported awards for reassessment. A member's ordinary model permissions and a separately commissioned specialist role follow their own rules.
+An unconfirmed link lets the owner inspect the record in **Team → All work & history**. It cannot support an author's acceptance, a manager's review, a promotion, higher default effort, engineer selection or a model choice earned by review. The performance review lists unsupported awards for reassessment. A member's ordinary model permissions and a separately commissioned specialist role follow their own rules.
 
 ## Check a native PostgreSQL workspace
 
@@ -30,7 +30,7 @@ If the manager also requests a separate task in the same turn, its budget or res
 
 ## Request a fresh review
 
-1. Open the project's **Details** in **Work**. Compare the brief with the linked revision. If the item is wrong or unavailable, ask the lead for corrected work.
+1. Open the project's **Details** in **Team → All work & history**. Compare the brief with the linked revision. If the item is wrong or unavailable, ask the lead for corrected work.
 2. **Draft resubmission request** opens an editable private message to the original author when that author is still the lead and the revision is available. Review it before sending. The author checks the assignment and explicitly attaches the current revision in a new update. This reopens a completed project.
 3. Open **Details** again and check the new work ID and version, especially if the author revised the work. **Draft review request** asks the current manager to examine that exact submission. Only an independent reviewer can complete it for credit. If responsibilities changed, request fresh work from the current lead instead.
 4. The next regular performance review can use the new milestone to restore an unsupported award. Repeating an approval with no new submission cannot restore it. Restoring an award preserves its prior receipt in `org_advance_history`. A previous model selection stays with its original evidence.

@@ -323,7 +323,10 @@ export function mediaViewer(api,hint,refresh,{root=$("messages"),readOnly=false,
         if(video||audio){
           const player=node(audio?"audio":"video");
           player.controls=true;player.playsInline=true;player.src=url;
+          player.ariaLabel=audio?"Audio recording":"Video recording";
+          const focused=document.activeElement===button;
           button.replaceWith(player);
+          if(focused)player.focus({preventScroll:true});
           player.play().catch(()=>{});
         }else{
           // The original is cached for another explicit Open if the reader

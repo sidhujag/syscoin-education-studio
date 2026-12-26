@@ -6,6 +6,19 @@ import { sizeChat } from "./chat-size.js";
 import { repairLabel, repairScope, reviewRepair } from "./oversight.js";
 
 const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",job:"Engineering",case:"Support",research:"Research"};
+// The assignment receipt calls acceptance "working". Only a current Work
+// projection distinguishes that from progress, a blocker or pending help.
+const workLabels={working:"In progress",offered:"Awaiting acceptance",submitted:"Submitted for review",
+  approved:"Contribution approved · Task open",contested:"Evidence disputed"};
+const attention=new Set(["blocked","help_requested","changes","contested","question","revise","paused","needs_decision","needs_assignment"]);
+const workState=card=>!card.closed&&!card.historical&&typeof card.work_state==="string"&&card.work_state;
+function responsibleMembers(card){
+  const state=workState(card);
+  if(state==="needs_assignment")return [];
+  if(!state||!Array.isArray(card.work_assignees))return card.assignees;
+  const selected=new Set(card.work_assignees);
+  return card.assignees.filter(id=>selected.has(id));
+}
 const button=(caption,run,cls="task-action")=>control(caption,run,cls);
 function relativeTime(at,now){
   const date=new Date(at*1000),s=Math.max(0,now-at);
@@ -16,6 +29,10 @@ function time(at,now){
   const date=new Date(at*1000),t=node("time","",relativeTime(at,now));
   t.dateTime=date.toISOString();t.title=date.toLocaleString();t.dataset.taskTime=at;
   return t;
+}
+function validReport(source){
+  return Number.isSafeInteger(source?.id)&&source.id>0&&Number.isSafeInteger(source.at)&&source.at>0&&
+    Number.isFinite(new Date(source.at*1000).getTime());
 }
 // A commitment report describes an actor's stated plan, not a verified
 // scheduler state. Preserve null (unknown) versus an explicit empty field.
@@ -36,8 +53,7 @@ function commitmentProgress(progress,source,now){
     }
   }
   let provenance="Report source unavailable";
-  if(Number.isSafeInteger(source?.id)&&source.id>0&&Number.isSafeInteger(source.at)&&source.at>0&&
-     Number.isFinite(new Date(source.at*1000).getTime())){
+  if(validReport(source)){
     provenance=document.createDocumentFragment();
     provenance.append("Agent-reported · Report #"+source.id+" · ",time(source.at,now));
   }
@@ -63,8 +79,10 @@ function query(fields){
 
 // One browser is also used on Work. Only a selected task or one page is held.
 // No background task edits, drafts, work records or messages in browser storage.
-function browser({root,api,name,openChat,current,changed,contact}){
+export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   let page,request,busy=false,linking=false,signature="",lastRead=0,member="",selection=null;
+  const team=root.id==="team-task-work";
+  let suspended;
   const display=(names,key)=>names?.[key]||name(key)||key;
   const embedded=root.id==="directory-work";
   const scroller=embedded?document.scrollingElement:root;
@@ -157,7 +175,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
   }
   function anchor(el){
     const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
-    const detailControl=action?.startsWith("detail:")||
+    const detailControl=action?.startsWith("detail:")||team&&at.source||
       (page?.item&&!signature.startsWith("error:")&&(action==="refresh"||action==="back"||/^(links|outputs|events):(older|newer):/.test(action||"")));
     if(detailControl)at.reading=readingFocus(el);
     if(at.reading?.offscreen)at.article=outputAnchor();
@@ -193,7 +211,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
       if(reveal&&(y>=height||y+row.offsetHeight<=0))row.scrollIntoView({block:"nearest",behavior:"instant"});
       return;
     }
-    if(at?.action){
+    if(at?.action||team&&at?.source){
       // Removed or changed controls are not interchangeable. Keep one safe
       // way to continue reading rather than selecting another action.
       const safe=box.querySelector(".task-refresh");
@@ -212,16 +230,45 @@ function browser({root,api,name,openChat,current,changed,contact}){
         if(target.tagName!=="BUTTON")target.tabIndex=-1;
         // An explicit new task or Retry can focus a title below the compact
         // toolbar. Reveal that owned title, not a previous reading anchor.
-        if(root.id==="side-work"&&!at&&focusPage&&reveal&&target.matches(".task-title"))
+        if((team||root.id==="side-work")&&!at&&focusPage&&reveal&&target.matches(".task-title"))
           focusReading(target,{fullyVisible:true});
         else target.focus({preventScroll:true});
       }
     }
   }
   function reset(){
-    request?.abort();request=page=null;
+    if(team&&page?.message)text("team-task-close","‹ Back to Team");
+    request?.abort();suspended=request=page=null;
     signature="";busy=linking=false;lastRead=0;selection=null;member="";
     taskQuery.value="";clearSearchStatus();root.replaceChildren();root.removeAttribute("aria-busy");
+  }
+  // A chat or hidden tab can outlive both the assignment and permissions.
+  // Keep navigation coordinates only. A discussion returns through a fresh
+  // task read and an exact source match, never cached message content.
+  function suspend(){
+    if(!page)return;
+    const focused=document.activeElement;
+    const at=page.message?page.anchor:root.contains(focused)&&focused.matches(".task-card,.task-conversation,[data-work-control]")?anchor(focused):null;
+    const saved={member,page:page.message?page.parent:page,at,query:taskQuery.value};
+    reset();suspended=saved;
+  }
+  function offline(){
+    if(linking||!current()||root.querySelector("[data-work-control=resume]"))return;
+    const owned=root.contains(document.activeElement);
+    suspend();
+    const retry=action("Retry",()=>{if(current()&&root.contains(retry))changed();},"resume");
+    const warning=node("p","task-warning","Couldn’t check your access. Reconnecting…");
+    warning.setAttribute("role","status");
+    root.replaceChildren(warning,retry);
+    if(owned)retry.focus({preventScroll:true});
+  }
+  function resume(){
+    if(!suspended||!current())return;
+    const saved=suspended;
+    member=saved.member;suspended=null;
+    const read=load(saved.page,false,saved.at);
+    if(!saved.page.item)taskQuery.value=saved.query;
+    return read;
   }
   const home=(who=member,search="")=>({filter:who,path:[],...(search?{search}:{})});
   function controls(parent,previous,next,caption="Older",scope="path"){
@@ -238,12 +285,22 @@ function browser({root,api,name,openChat,current,changed,contact}){
     return head;
   }
   function status(card){
-    const badge=node("span","task-state",label(card.state));
+    const state=workState(card);
+    const badge=node("span","task-state",state&&Object.hasOwn(workLabels,state)?workLabels[state]:label(state||card.state));
     badge.classList.toggle("closed",card.closed);
+    badge.classList.toggle("attention",!card.historical&&!card.closed&&attention.has(state||card.state));
     return badge;
   }
+  function backCaption(here){
+    if(!team)return "‹ "+(here.back?"Knowledge":here.message?"Task":"Tasks");
+    if(here.anchor)return here.parent.search?"‹ Back to results":"‹ Back to tasks";
+    const who=here.parent.filter;
+    if(!who)return "All tasks";
+    const person=contact.label(who,name(who));
+    return person?"Tasks with "+person:"Member tasks";
+  }
   function backButton(here){
-    return action("‹ "+(here.back?"Knowledge":here.message?"Task":"Tasks"),()=>{
+    return action(backCaption(here),()=>{
       if(page!==here||!current())return;
       if(here.back)here.back();
       else load(here.parent,false,here.anchor);
@@ -251,14 +308,15 @@ function browser({root,api,name,openChat,current,changed,contact}){
   }
   function heading(box,caption){
     const row=node("div","task-nav");
-    if(page.parent)row.append(backButton(page));
+    if(page.parent&&!(team&&page.message))row.append(backButton(page));
     if(caption)row.append(node("strong","",caption));
     row.append(action("Refresh",()=>load(page,true),"refresh","task-refresh"));
     box.append(row);
+    return row;
   }
   function list(box,data){
     if(page.filter!==data.member||(page.search||"")!==(data.search||""))throw Error();
-    heading(box,selection?"Choose a task":page.filter?display(data.names,page.filter):"All tasks");
+    heading(box,selection?"Choose a task":page.filter?"Tasks with "+display(data.names,page.filter):"All tasks");
     const filter=page.filter;
     if(member||selection){
       const bar=node("div","task-filter");
@@ -281,7 +339,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
       item.dataset.key=card.key;
       item.append(title(card,data.now,!!page.search),node("strong","",card.title));
       const sub=node("div","task-byline");
-      const people=card.assignees.map(id=>display(data.names,id));
+      const people=responsibleMembers(card).map(id=>display(data.names,id));
       sub.append(status(card),node("span","task-team",people.join(", ")||"No assignee"));
       item.append(sub);
       if(selection&&card.historical)item.disabled=true;
@@ -300,6 +358,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
   }
   // Contact is offered only by a view that can return to this exact task.
   // A recorded name alone never grants a current contact.
+  const contactText=label=>team?"Message "+label:label;
   function memberFacts(card,names){
     const notice=node("small","contact-status");notice.setAttribute("role","status");
     const people=(role,ids)=>{
@@ -307,12 +366,13 @@ function browser({root,api,name,openChat,current,changed,contact}){
       if(!contact||card.historical||card.closed)return ids.map(id=>display(names,id)).join(", ");
       const content=document.createDocumentFragment();
       ids.forEach((id,i)=>{
-        if(i)content.append(", ");
+        if(i&&!team)content.append(", ");
         const expected=names?.[id],label=expected&&contact.label(id,expected);
-        if(!label){content.append(display(names,id));return;}
+        if(!label){content.append(team?node("span","",display(names,id)):display(names,id));return;}
         const entry=node("span");entry.dataset.workContactMember=id;entry.dataset.workContactName=expected;
-        const b=action(label,()=>{
+        const b=action(contactText(label),()=>{
           if(!current()||page?.item!==card.key||!root.contains(b))return;
+          if(team)b.focus({preventScroll:true});
           const reason=contact.open(id,expected);
           if(reason)notice.textContent=reason;
         },"detail:contact:"+role+":"+id,"quiet task-contact");
@@ -320,13 +380,30 @@ function browser({root,api,name,openChat,current,changed,contact}){
       });
       return content;
     };
+    const currentIds=responsibleMembers(card);
+    const responsible=["Responsible",people("responsible",currentIds)];
+    const currentSet=new Set(currentIds);
+    const previous=card.assignees.filter(id=>!currentSet.has(id)).map(id=>display(names,id));
     const list=facts([
       ["Created by",people("creator",card.creator?[card.creator]:[])],
-      ["Responsible",people("responsible",card.assignees)],
+      ...(team?[]:[responsible]),
+      [workState(card)==="needs_assignment"?"Previous lead":"Earlier contributors",previous.join(", ")],
       ["Supervisor",people("supervisor",card.supervisor?[card.supervisor]:[])],
       ["Shared with",card.audience==="team"?"Team":card.audience==="studio"?"Studio":""]
     ],"task-facts");
-    return contact&&!card.historical&&!card.closed?[list,notice]:[list];
+    const rows=[];
+    if(team){
+      rows.push(facts([responsible],"task-facts task-responsible"));
+      if(list.childElementCount){
+        const more=node("details","task-roles"),summary=node("summary","","People and sharing"),here=page;
+        summary.dataset.workControl="detail:roles:"+card.key;
+        more.open=!!here.roles;
+        more.ontoggle=()=>{if(page===here&&root.contains(more))here.roles=more.open;};
+        more.append(summary,list);rows.push(more);
+      }
+    }else rows.push(list);
+    if(contact&&!card.historical&&!card.closed)rows.push(notice);
+    return rows;
   }
   function watchContacts(){
     const focused=document.activeElement;
@@ -337,10 +414,14 @@ function browser({root,api,name,openChat,current,changed,contact}){
     if(!contact||!current())return;
     const focused=document.activeElement;
     const reading=reader?.reveal()&&root.contains(focused)&&focused.matches(".task-contact")&&readingFocus(focused);
+    if(team&&page?.item&&page.parent){
+      const back=root.querySelector(".task-back"),caption=backCaption(page);
+      if(back&&back.textContent!==caption)back.textContent=caption;
+    }
     for(const entry of root.querySelectorAll("[data-work-contact-member]")){
       const b=entry.querySelector("button");if(!b)continue;
       const {workContactMember:id,workContactName:expected}=entry.dataset,label=contact.label(id,expected);
-      if(label){if(b.textContent!==label){b.textContent=label;b.ariaLabel="Message "+label;}continue;}
+      if(label){if(b.textContent!==contactText(label)){b.textContent=contactText(label);b.ariaLabel="Message "+label;}continue;}
       const at=document.activeElement===b?anchor(b):null;
       entry.textContent=expected;signature="";
       if(at)position(root,at,false);
@@ -350,26 +431,71 @@ function browser({root,api,name,openChat,current,changed,contact}){
     if(reading?.fullyVisible&&document.activeElement===focused&&!fullyVisible(focused))
       focusReading(focused,reading);
   }
+  function currentProgress(box,{card,names,commitments=[],events,now}){
+    if(card.historical||card.closed||!team&&!workState(card))return;
+    // Submission and review keep the previous progress receipt. Never
+    // promote it to a new blocker or next action. Each report has its own
+    // author and date, independent of the task's last activity.
+    const reports=commitments.filter(c=>c.state==="working"&&c.progress);
+    const latest=!page.events?.length&&events[0];
+    if(workState(card)==="working"&&latest?.kind==="update"&&latest.body&&
+       !reports.some(c=>c.member===latest.actor&&c.progress_source?.id===latest.id)){
+      const by=node("div","task-reporter","Latest update from "+display(names,latest.actor)+" · ");
+      by.append(time(latest.at,now));
+      box.append(by,node("p","task-copy",latest.body));
+    }
+    reports.sort((a,b)=>Number(!!b.progress.blockers)-Number(!!a.progress.blockers)||
+      (b.progress_source?.at||0)-(a.progress_source?.at||0));
+    for(const {member,progress,progress_source:source} of reports){
+      const rows=[["Blockers",progress.blockers],
+        ["Help requested",progress.intervention?.requested===true&&(progress.intervention.when||"Yes")],
+        ["Next action",progress.next_action]].filter(([,value])=>typeof value==="string"&&value.trim());
+      const sourceKnown=validReport(source);
+      // Only the exact timeline receipt can supply accompanying text.
+      // A commitment body or a later event might be unrelated.
+      const event=sourceKnown&&events.find(e=>e.id===source.id&&e.actor===member&&e.at===source.at&&e.kind==="update");
+      if(!rows.length&&!event?.body)continue;
+      const by=node("div","task-reporter","Reported by "+display(names,member));
+      const report=node("section","task-report");
+      report.append(by);
+      if(sourceKnown)by.append(" · ",time(source.at,now));
+      if(event?.body)report.append(node("p","task-copy",event.body));
+      if(rows.length){
+        const list=facts(rows,"task-facts task-next");
+        for(const value of list.querySelectorAll("dd"))value.dir="auto";
+        report.append(list);
+      }
+      box.append(report);
+    }
+  }
   function detail(box,data){
     const {card,names,now,links}=data;
     if(card.key!==page.item)throw Error();
     heading(box);
-    const headingText=node("h4","task-title",card.title);
+    const headingText=node(team?"h2":"h4","task-title",card.title);
     headingText.tabIndex=-1;headingText.dataset.workControl="detail:title:"+card.key;
-    box.append(title(card,now),headingText,status(card));
+    if(team){
+      const meta=title(card,now);
+      meta.append(status(card));box.append(meta,headingText);
+    }else box.append(title(card,now),headingText,status(card));
     box.append(...memberFacts(card,names));
     if(card.historical)box.append(node("p","task-caption","Previous coordination · record retained. Start fresh work with a current assignment."));
+    currentProgress(box,data);
+    if(data.summary&&(team||workState(card)))box.append(node("strong","task-kicker","Task description"));
     if(data.summary)box.append(node("p","task-copy",data.summary));
     if(data.expected)box.append(node("strong","task-kicker","Expected result"),node("p","task-copy",data.expected));
-    box.append(node("h4","","Discussions"));
+    box.append(node("h4","",team?"Linked discussions":"Discussions"));
     if(!links.items.length)box.append(node("p","task-caption",card.historical?"No visible messages linked.":"No visible messages linked. Use the link icon on a chat message."));
     for(const m of links.items){
-      const row=node("div","task-source"),go=button(null,()=>load({message:m,parent:page,anchor:anchor(go)}),"task-conversation");
+      const row=node("div","task-source"),go=button(null,()=>{
+        if(root.contains(go)&&page?.item===card.key)load({message:m,parent:page,anchor:anchor(go)});
+      },"task-conversation");
       go.dataset.source=m.thread+":"+m.id;
       const by=node("div","task-byline");
-      by.append(node("strong","",m.title),time(m.created_at,now));
+      by.append(node("strong","",team?discussionTitle(m):m.title),time(m.created_at,now));
       if(m.superseded_by||m.superseded)by.append(node("small","","Amended · historical discussion"));
-      go.append(by,node("span","task-sample",display(names,m.member_id)+" · "+m.body));
+      const author=team&&m.member_id==="owner"?"You":display(names,m.member_id);
+      go.append(by,node("span","task-sample",author+" · "+m.body));
       row.append(go);
       if(m.explicit){
         const remove=action("Unlink",()=>link(card,m,false,null,remove),"unlink:"+m.thread+":"+m.id,"task-unlink");
@@ -390,11 +516,16 @@ function browser({root,api,name,openChat,current,changed,contact}){
         const reviewer=["approved","changes"].includes(c.state)&&known(c.reviewer);
         const sender=c.state==="offered"&&known(c.from_member);
         const context=reviewer?" · Reviewed by "+reviewer:sender?" · Handoff from "+sender:"";
-        by.append(node("span","",display(names,c.member)),node("span","",label(c.state)+context));
+        const state=workState(card)&&c.state==="working"?"Assignment accepted":label(c.state);
+        by.append(node("span","",display(names,c.member)),node("span","",state+context));
         if(Number.isSafeInteger(c.at)&&c.at>0&&Number.isFinite(new Date(c.at*1000).getTime()))
           by.append(time(c.at,now));
         box.append(by);
-        if(!card.historical&&c.progress)box.append(commitmentProgress(c.progress,c.progress_source,now));
+        if(!card.historical&&c.progress){
+          if((card.closed||c.state!=="working")&&validReport(c.progress_source))
+            box.append(node("small","task-past-report","Earlier report"));
+          box.append(commitmentProgress(c.progress,c.progress_source,now));
+        }
       }
     }
     if(data.outputs?.length||page.outputs?.length){
@@ -425,24 +556,32 @@ function browser({root,api,name,openChat,current,changed,contact}){
     }
     paginator(box,"events",data.before);
   }
+  function discussionTitle(m,title=m.title||"Discussion"){
+    return m.thread.startsWith("group:")&&!title.startsWith("#")?"#"+title:title;
+  }
   function discussion(box,data){
     const m=page.message;
     if(data.thread!==m.thread)throw Error();
-    heading(box);
+    const nav=heading(box);
     const source=data.items.find(i=>i.id===m.id);
     if(!source||source.held||source.simulated){
       box.append(node("p","task-caption","This message is no longer available."));
       return;
     }
-    box.append(node("h4","task-title",data.group?.title||m.title));
+    const title=data.group?.title||m.title;
+    if(team)nav.prepend(node("h2","task-title",discussionTitle(m,title)));
+    else box.append(node("h4","task-title",title));
     const row=node("div","task-nav");
     const warning=node("p","task-warning");
     warning.hidden=true;warning.setAttribute("role","status");
-    row.append(action("Open conversation",()=>{
+    const open=action("Open conversation",()=>{
+      if(!current()||!root.contains(open)||page?.message!==m)return;
       const message=openChat(m);
       warning.textContent=message||"";
       warning.hidden=!message;
-    },"open:"+m.thread+":"+m.id,"task-open"));
+    },"open:"+m.thread+":"+m.id,"task-open");
+    if(team)row.append(node("strong","task-kicker","Linked message #"+m.id));
+    row.append(open);
     box.append(row);
     box.append(warning);
     const log=node("div","task-context");
@@ -453,9 +592,16 @@ function browser({root,api,name,openChat,current,changed,contact}){
       post.append(node("strong","",item.member_id==="owner"?"You":(data.names?.[item.member_id]||name(item.member_id))),
         node("small","",new Date(item.created_at*1000).toLocaleString()),
         node("p","task-copy",item.held?"Message on hold":item.body));
-      log.append(post);
+      if(team&&item.id===m.id)box.append(post);
+      else log.append(post);
     }
-    box.append(log);
+    if(team&&log.childElementCount){
+      const earlier=node("details","task-roles"),summary=node("summary","","Earlier messages"),here=page;
+      summary.dataset.workControl="detail:earlier:"+m.thread+":"+m.id;
+      earlier.open=!!here.earlier;
+      earlier.ontoggle=()=>{if(page===here&&root.contains(earlier))here.earlier=earlier.open;};
+      earlier.append(summary,log);box.append(earlier);
+    }else if(!team)box.append(log);
   }
   async function load(next,quiet=false,at=null,warning="",announceSearch=null){
     if(!current())return;
@@ -473,6 +619,9 @@ function browser({root,api,name,openChat,current,changed,contact}){
     // Opening Work also loads its embedded task index. A first list read
     // is not a request to move the workspace viewport or keyboard focus.
     const firstIndex=embedded&&!previous&&!next.item&&!next.message&&!next.back;
+    // The persistent header and Escape always take the same step, even
+    // while a linked message is loading or its access check failed.
+    if(team&&!!previous?.message!==!!next.message)text("team-task-close",next.message?"‹ Back to task":"‹ Back to Team");
     page=next;busy=true;
     if(!quiet){
       searchStatus.textContent="";
@@ -527,12 +676,12 @@ function browser({root,api,name,openChat,current,changed,contact}){
         signature=mark;
         const focus=document.activeElement,owned=quiet&&root.contains(focus)&&!searchBar.contains(focus),reveal=owned&&inView(focus);
         const retry=action("Retry",()=>load(next,false,at),"retry");
-        const back=next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
-        const actions=node("div","buttons task-error-actions");actions.append(retry,back);
+        const back=team&&next.message?null:next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
+        const actions=node("div","buttons task-error-actions");actions.append(retry);if(back)actions.append(back);
         render(...(warning?[node("p","task-warning",warning)]:[]),node("p","task-caption",message),actions);
         resultNotice="Could not search tasks. Use Retry to check the same query.";
         if(searchBar.contains(document.activeElement))return;
-        if(owned)focusControl(focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);
+        if(owned)focusControl(back&&focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);
         else if(!firstIndex&&!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(actions,null,focusPage);
       }
     }finally{
@@ -547,7 +696,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
     }
   }
   async function link(card,m,adding,at,trigger){
-    if(card.historical&&adding||busy||!current())return;
+    if(card.historical&&adding||busy||!current()||!root.contains(trigger))return;
     const cycle=request=new AbortController();
     const body={operation:crypto.randomUUID(),key:card.key,stamp:card.stamp,thread:m.thread,event:m.id,link:adding};
     const owned=trigger===document.activeElement,reading=owned&&readingFocus(trigger);
@@ -576,7 +725,12 @@ function browser({root,api,name,openChat,current,changed,contact}){
     changed();
   }
   return {
-    reset,
+    reset,suspend,resume,offline,
+    backToTask(){
+      if(!page?.message||!current())return false;
+      load(page.parent,false,page.anchor);
+      return true;
+    },
     show(who="",item="",message=null,back=null){
       reset();member=who;selection=message;
       const start=home();
@@ -591,9 +745,10 @@ function browser({root,api,name,openChat,current,changed,contact}){
       if(contact&&current()&&page?.item===saved.item)position(root,saved.at,false);
     },
     watchContacts,
-    refresh(reader){
+    refresh(reader,workChanged=false){
+      if(suspended)return resume();
       refreshContacts(reader);
-      if(page&&!busy&&!selection&&Date.now()-lastRead>12000)return load(page,true);
+      if(page&&!selection&&!linking&&(workChanged||!busy&&(team||Date.now()-lastRead>12000)))return load(page,true);
     }
   };
 }
@@ -969,9 +1124,9 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     }
   }
   const service={api,name,openChat,changed};
-  const work=browser({...service,root:targets.work,current:()=>inside()&&panel==="work"});
-  const all=browser({...service,contact:workContact,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
-  const board=browser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
+  const work=taskBrowser({...service,root:targets.work,current:()=>inside()&&panel==="work"});
+  const all=taskBrowser({...service,contact:workContact,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
+  const board=taskBrowser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion")});
@@ -1040,11 +1195,21 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     work.reset();gallery.reset();discussion.reset();
     if(panel==="profile"){clearInspection();clearStanding();}
     panel=identity=person=modal.dataset.side="";
+    labelTasks();
     side.hidden=$("profile-work").hidden=true;
     for(const target of Object.values(targets))target.hidden=true;
     for(const trigger of Object.values(tabs))trigger.setAttribute("aria-expanded","false");
     if(!keepSize)maximize(false);else syncSize();
     anchor=workOrigin=null;
+  }
+  // The chat header opens a member-filtered list for a DM. The rail
+  // and channels open all tasks, even beside a current conversation.
+  function labelTasks(){
+    const action=$("open-work"),who=person&&name(person);
+    const scope=person?"Tasks with "+(workContact?.label(person,who)||who):"All tasks";
+    if(action.title===scope)return;
+    action.title=action.ariaLabel=scope;
+    action.querySelector("span").textContent=scope;
   }
   function begin(){
     identity=thread()||"";
@@ -1052,6 +1217,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     person=identity.startsWith("dm:")?identity.slice(3):"";
     $("profile-work").hidden=!owner||!person;
     $("open-work").hidden=$("open-shared").hidden=expand.hidden=!owner;
+    if(owner)labelTasks();
     $("side-close").hidden=profile;
     if(profile)setPanel("profile");
   }
@@ -1143,6 +1309,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     },
     update(visible,workChanged=false,contactReader){
       if(!current())return hide();
+      if(person)labelTasks();
       if(panel==="profile"&&person){
         if(session().standing!==true)clearStanding();
         // Reuse the regular overview poll. A coalesced work hint also

@@ -406,6 +406,27 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     ready:()=>ready()&&active?.group&&$("audience").hidden,
     changed:resize,beforeShow:()=>emojis(false)});
   const dismiss=mentions.dismiss,suggest=mentions.suggest;
+  // Width can change independently of the chat pane (attachment access,
+  // the rail, a hidden composer). Short layouts also change its padding.
+  let measured=null,restoreScroll=null;
+  function fitDraft(){
+    if(!active?.owner||!input.clientWidth){measured=null;return;}
+    const width=input.offsetWidth,padding=getComputedStyle(input).paddingTop;
+    const placeholder=active.group?"Message #"+active.title:"Message "+active.title.split(" ")[0]+"…";
+    if(measured&&measured.width===width&&measured.padding===padding&&
+       measured.placeholder===placeholder&&measured.value===input.value)return;
+    measured={width,padding,placeholder,value:input.value};
+    // The temporary shrink can clamp even a deliberately scrolled log.
+    const top=box.scrollTop,pinned=box.scrollHeight-box.clientHeight-top<1;
+    input.style.height="0";
+    if(input.placeholder!==placeholder)input.placeholder=placeholder;
+    if(!input.value&&input.scrollHeight>input.clientHeight+1)input.placeholder="Message…";
+    input.style.height=Math.min(138,input.scrollHeight)+"px";
+    if(restoreScroll!==null){input.scrollTop=restoreScroll;restoreScroll=null;}
+    box.scrollTop=pinned?box.scrollHeight:top;
+  }
+  new ResizeObserver(fitDraft).observe(input);
+  input.addEventListener("focus",fitDraft);
   function resize(){
     const size=messageSize(input.value);
     $("draft-size").hidden=!size.hint;
@@ -414,12 +435,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(!input.value.trim())draftVisit=undefined;
     else if(draftVisit===undefined)draftVisit=meetReference();
     showQuestion();
-    // Temporarily shrinking the textarea clamps a log pinned to its end,
-    // even when the measured height is unchanged and no resize event fires.
-    const pinned=box.scrollHeight-box.clientHeight-box.scrollTop<40;
-    input.style.height="0";
-    input.style.height=Math.min(138,input.scrollHeight)+"px";
-    if(pinned)box.scrollTop=box.scrollHeight;
+    fitDraft();
   }
   function emojis(show){
     tray.hidden=!show;
@@ -466,12 +482,14 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(!active?.owner||!input.value||input.readOnly||target||media.list().length||unsent.size||sending||
        cited.size||draftVisit||mentions.snapshot().length||
        (active.group&&/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/u.test(input.value)))return null;
-    return {body:input.value,start:input.selectionStart,end:input.selectionEnd};
+    return {body:input.value,start:input.selectionStart,end:input.selectionEnd,
+      direction:input.selectionDirection,scroll:input.scrollTop};
   }
   function restorePlain(draft){
-    if(!active?.owner||input.readOnly||hasDraft()||!draft)return false;
+    if(!active?.owner||input.readOnly||sending||hasDraft()||!draft)return false;
     input.value=draft.body;draftVisit=null;
-    mentions.clear();input.setSelectionRange(draft.start,draft.end);
+    mentions.clear();input.setSelectionRange(draft.start,draft.end,draft.direction);
+    restoreScroll=draft.scroll;
     resize();return true;
   }
   function previewPost(){
@@ -520,7 +538,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     $("profile-toggle").setAttribute("aria-expanded",String(!owner));
     $("person-more").hidden=owner;
     $("manage-group").hidden=true;
-    input.placeholder=group?"Message #"+title:"Message "+title.split(" ")[0]+"…";
+    fitDraft();
   }
   function reset(){
     sending=null;unsent.clear();cited.clear();
@@ -530,7 +548,8 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     viewer.reset();media.reset();emojis(false);
     $("quote").hidden=true;$("quote").replaceChildren();
     $("person-more").hidden=true;$("manage-group").hidden=true;
-    input.value="";mentions.clear();input.style.removeProperty("height");
+    measured=restoreScroll=null;
+    input.value="";input.placeholder="Message…";mentions.clear();input.style.removeProperty("height");
     $("draft-size").hidden=true;
     $("post").title="Send";$("attach").hidden=true;
     hint("");
@@ -595,9 +614,11 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     stamp.ariaLabel=stamp.title+deliveryLabel(direction);
     const who=display(item.member_id);
     if(container===box)sender(article,item.member_id,who);
-    head.append(node("strong","",who+(item.simulated?" · Reader exercise":"")),stamp);
+    const byline=node("span","message-byline");
+    byline.append(node("strong","",who+(item.simulated?" · Reader exercise":"")),stamp);
+    head.append(byline);
     const human=item.member_id?.startsWith("human-")&&item.subject==="Human participant: "+who;
-    if(human)head.append(node("small","","Human"));
+    if(human)byline.append(node("small","","Human"));
     if(item.id&&!item.held&&allowReply){
       const choose=node("button","reply-action","↩");
       choose.type="button";choose.title="Reply";choose.ariaLabel="Reply to "+author(item.member_id);
@@ -620,7 +641,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
         jump.onclick=()=>openQuote(correction,article);
         mark.append(jump);
       }else mark.textContent=label;
-      head.append(mark);
+      byline.append(mark);
     }
     article.append(head);
     const bubble=node("div","bubble");
@@ -692,7 +713,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
   }
   function draw(list,decorate){
     const current=list.group?.people||[];
-    if(list.group?.title)input.placeholder="Message #"+list.group.title;
+    fitDraft();
     people=new Map([...Object.entries(list.names||{}),...current.map(p=>[p.id,p.name])]);
     humanPortraits=new Map(current.map(p=>[p.id,p.portrait]));
     const next=[...(list.group?.members||[]),...current.map(p=>p.id)];
@@ -879,7 +900,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(p&&p.name!==active.title){
       active.title=p.name;
       text("person",p.name);text("chat-avatar",avatarInitials(p.name));
-      input.placeholder="Message "+p.name.split(" ")[0]+"…";
+      fitDraft();
     }
     if(p)$("chat-avatar").dataset.hue=avatarHue(selected);
     paintPortrait($("chat-avatar"),p?.portrait);

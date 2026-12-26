@@ -1,19 +1,17 @@
 """Current directory results reuse exactly the roster already ranked."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
+from tests.native_pg_metrics import measure_reads, trace_statements
 
 from studio import agent_arrival, agent_peers, cloud_voice, org_directory, org_store
 from tests import test_peer_placement
 from tests.independent_fixtures import place
 
 
-class DirectorySnapshot:
+class DirectorySnapshot(TestCase):
     def setUp(self):
         self.team=t=test_peer_placement.Placement()
         t.setUp()
         self.addCleanup(t.doCleanups)
-        if self.postgres:
-            t._large_chart_backend()
 
     def test_current_deep_directory_uses_same_ranked_roster(self):
         t=self.team
@@ -39,12 +37,8 @@ class DirectorySnapshot:
                 expected=[dict(org_directory._person(org_store.member(db,key)),**org_directory.position(db,key))
                           for key,name in zip(ids,names) if name in expected_names]
                 self.assertEqual(people,expected)
-                trace=[]
-                db.set_trace_callback(trace.append)
-                try:
+                with trace_statements() as trace:
                     self.assertEqual(org_directory.lookup(db,"Evidence auditor"),people)
-                finally:
-                    db.set_trace_callback(None)
                 # Ranking already reads all current rows. No repeated path and
                 # direct-report lookup per matched person in this read.
                 with self.subTest(names=expected_names):
@@ -62,24 +56,17 @@ class DirectorySnapshot:
 
         def pressure():
             with org_store.database(t.path) as db:
-                db.execute("PRAGMA query_only=ON")
-                version=db.execute("PRAGMA schema_version").fetchone()[0]
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                version=db.execute("SELECT revision FROM studio_workspace").fetchone()[0]
                 work=[]
-                # ANALYZE can load retained planner statistics on the first
-                # statement of a fresh connection. Measure both cold and
-                # repeated lookup, without changing the reader or its schema.
+                # Measure actual PostgreSQL buffer access for the same lookup,
+                # without changing the server planner profile or schema.
                 for _ in range(2):
-                    trace,ticks=[],[]
-                    db.set_trace_callback(trace.append)
-                    db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                    try:
+                    with measure_reads() as reads:
                         self.assertEqual(org_directory.lookup(db,"Evidence auditor"),original)
-                    finally:
-                        db.set_trace_callback(None)
-                        db.set_progress_handler(None,0)
-                    self.assertEqual(len(trace),1)
-                    work.append(len(ticks))
-                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],version)
+                    self.assertEqual(len(reads.statements),1)
+                    work.append(reads.blocks)
+                self.assertEqual(db.execute("SELECT revision FROM studio_workspace").fetchone()[0],version)
                 return work
         baseline=pressure()
         with t.db() as db:
@@ -87,7 +74,7 @@ class DirectorySnapshot:
             # neither their names nor their lineage enter the current lookup.
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                 personality,interests,active,created_at,retired_at)
-                VALUES(?,?,'engineering','staff',?,'Evidence auditor','Global','','',0,1,2)""",
+                VALUES(%s,%s,'engineering','staff',%s,'Evidence auditor','Global','','',0,1,2)""",
                 ((f"old-auditor-{i}",manager,f"Former auditor {i:05d}") for i in range(12000)))
         fresh=pressure()
         for work,small in zip(fresh,baseline):
@@ -119,7 +106,7 @@ class DirectorySnapshot:
         with t.db() as db:
             db.execute("SAVEPOINT invalid_path")
             try:
-                db.execute("UPDATE org_members SET parent_id=? WHERE id=?",(ids[1],ids[0]))
+                db.execute("UPDATE org_members SET parent_id=%s WHERE id=%s",(ids[1],ids[0]))
                 with self.assertRaisesRegex(ValueError,"reporting chain"):
                     org_directory.lookup(db,"Evidence auditor")
             finally:
@@ -127,11 +114,3 @@ class DirectorySnapshot:
                 db.execute("RELEASE invalid_path")
         self.assertEqual(read(expected_names=names[:-1])[0],moved[0])
 
-
-class SQLiteDirectorySnapshot(DirectorySnapshot,TestCase):
-    postgres=False
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresDirectorySnapshot(DirectorySnapshot,TestCase):
-    postgres=True

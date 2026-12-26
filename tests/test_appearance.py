@@ -3,7 +3,7 @@ import json
 import os
 import struct
 import zlib
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_appearance, appearance_bytes as image, cloud_appearance
@@ -89,21 +89,9 @@ class Appearance(TestCase):
         self.assertTrue(agent_arrival.voice(self.staff,self.team.exchange,enabled=True,worker=True)["enabled"])
 
     def test_queue_skips_ineligible_candidate_and_reaches_next(self):
-        self._queue_eligibility(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_queue_skips_ineligible_candidate_postgres(self):
-        self._queue_eligibility(postgres=True)
-
-    def _queue_eligibility(self, *, postgres):
         from studio import org_arrivals
+        from tests.native_pg_metrics import index_exists
         team=self.team
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=team.path.read_bytes()):
-                team.path=team.service.swarm.db_path=pg_workspace.Workspace(pool,None)
         member=self.place()
         first=self.client.propose(self.first,rights="synthetic",previous=0)
         other=team.submit("Next candidate")
@@ -132,21 +120,21 @@ class Appearance(TestCase):
         self.assertEqual(candidates(),original)
         self.assertEqual(selected(),self.application)
         with org_store.database(team.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+            self.assertFalse(index_exists(db,"org_active_role"))
         # Preserve the same ambiguity boundary as signed status and reads.
         with team.db() as db:
             org_arrivals.invite(db,team.now,batch=team.batch)
             duplicate=db.execute("SELECT max(id) FROM org_arrivals").fetchone()[0]
-            db.execute("UPDATE org_arrivals SET member=?,state='placed',identity='ambiguous' WHERE id=?",
+            db.execute("UPDATE org_arrivals SET member=%s,state='placed',identity='ambiguous' WHERE id=%s",
                        (member,duplicate))
         hidden()
         self.assertNotIn(duplicate,candidates())
         with team.db() as db:
-            db.execute("UPDATE org_arrivals SET state='left' WHERE id=?",(duplicate,))
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(member,))
+            db.execute("UPDATE org_arrivals SET state='left' WHERE id=%s",(duplicate,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(member,))
         hidden()
         with team.db() as db:
-            db.execute("DELETE FROM org_reading WHERE member_id=?",(member,))
+            db.execute("DELETE FROM org_reading WHERE member_id=%s",(member,))
         self.assertEqual(selected(),self.application)
         self.assertEqual(self.aster.read(first,application=self.application),self.first)
         # An ordinary departure removes the old candidate even when its
@@ -167,17 +155,8 @@ class Appearance(TestCase):
         self.assertRaises(PermissionError,self.aster.read,first,application=self.application)
 
     def test_queue_reads_canonical_only_for_returned_candidates(self):
-        self._queue_visible_pages(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_queue_reads_canonical_only_for_returned_candidates_postgres(self):
-        self._queue_visible_pages(postgres=True)
-
-    def _queue_visible_pages(self,*,postgres):
         from collections import Counter
         team=self.team
-        if postgres:
-            team._large_chart_backend()
         people=[self.staff]+[team.submit(f"Reviewed candidate {i}") for i in range(11)]
         team.call(team.decision("queue-chart"))
         terminal=[]
@@ -265,7 +244,7 @@ class Appearance(TestCase):
                 return agent_arrival._link(db)["serial"]
         def remote_serial():
             with self.team.db() as db:
-                return db.execute("SELECT serial FROM org_arrivals WHERE id=?",(self.application,)).fetchone()[0]
+                return db.execute("SELECT serial FROM org_arrivals WHERE id=%s",(self.application,)).fetchone()[0]
         def check_probe():
             local,remote=local_serial(),remote_serial()
             status=self.client.status(observe=True)
@@ -365,7 +344,6 @@ class Appearance(TestCase):
 
     def test_roster_batch_keeps_active_face_latest_progress_and_exact_seats(self):
         from studio import org_arrivals
-        self.team._large_chart_backend()
         member=self.place()
         first=self.client.propose(self.first,rights="synthetic",previous=0)
         self.assertEqual(self.approve(first)["state"],"active")
@@ -407,12 +385,12 @@ class Appearance(TestCase):
             # Even if storage contains two placed rows, neither may convey this portrait.
             org_arrivals.invite(db,self.team.now,batch=self.team.batch)
             duplicate=db.execute("SELECT max(id) FROM org_arrivals").fetchone()[0]
-            db.execute("UPDATE org_arrivals SET member=?,state='placed',identity='ambiguous' WHERE id=?",
+            db.execute("UPDATE org_arrivals SET member=%s,state='placed',identity='ambiguous' WHERE id=%s",
                        (member,duplicate))
             self.assertNotIn(member,projection(db))
-            db.execute("UPDATE org_arrivals SET state='left' WHERE id=?",(duplicate,))
+            db.execute("UPDATE org_arrivals SET state='left' WHERE id=%s",(duplicate,))
             self.assertIn(member,projection(db))
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?",(self.team.now,member))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",(self.team.now,member))
             self.assertNotIn(member,projection(db))
         with patch.dict(os.environ,{"STUDIO_CANONICAL_APPEARANCE":"0"}),self.team.db() as db:
             self.assertEqual(projection(db),{})
@@ -1030,10 +1008,8 @@ class Appearance(TestCase):
         candidate=self.client.propose(self.first,rights="synthetic",previous=0)
         self.approve(candidate)
         with self.team.db() as db:
-            from studio import org_spoken
-            org_spoken.install(db)
             db.execute("""INSERT INTO org_calls(id,ticket,actor,channel,sector,start,expires,status,revision,deployment)
-                       VALUES(1,'sample',?,'DM','studio',?,?,'live',1,'offline')""",
+                       VALUES(1,'sample',%s,'DM','studio',%s,%s,'live',1,'offline')""",
                        (member,self.team.now,self.team.now+60))
             org_appearance.bind_call(db,1,member)
             call=db.execute("SELECT * FROM org_calls WHERE id=1").fetchone()
@@ -1128,7 +1104,7 @@ class Appearance(TestCase):
             with patch.object(cloud_voice.time,"time",return_value=self.team.now-1):
                 cloud_voice.mark_live(self.team.service,ticket,"provider")
             with self.team.db() as db:
-                call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
+                call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
                 self.assertTrue(org_voice_access.operator_call(db,call))
                 self.assertTrue(org_appearance.call_current(db,call))
         # Adding a future pair must not interrupt this call. Removing or

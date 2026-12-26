@@ -1,4 +1,4 @@
-"""Optional exact pgvector ranking, in the same transaction as a Studio snapshot.
+"""Optional exact pgvector ranking, in the same native Studio transaction.
 
 Only the workspace decides visibility. Each current document has one opaque
 integer link in org_vectors. All its windows live in Postgres. The existing
@@ -9,17 +9,12 @@ from array import array
 from contextlib import ExitStack
 from functools import lru_cache
 import logging
-import sqlite3
 import sys
 
 LOG = logging.getLogger(__name__)
 FORMAT = ":pgvector-384-v1"
 PREFIX = "pgvector:"
 PART = "@windows:"
-
-
-class Snapshot(sqlite3.Connection):
-    vectors = None
 
 
 def _literal(raw):
@@ -54,15 +49,10 @@ class Store:
         # with the application role. The schema is owned by the DB administrator.
         self.pg.execute("CREATE SEQUENCE IF NOT EXISTS studio_vector_id AS bigint")
         self.pg.execute("""CREATE TABLE IF NOT EXISTS studio_vectors(
-            doc bigint NOT NULL, family text NOT NULL, source text NOT NULL,
+            doc bigint NOT NULL REFERENCES org_vectors(vector) ON DELETE CASCADE, family text NOT NULL, source text NOT NULL,
             model text NOT NULL, part text NOT NULL,
             embedding studio_extensions.vector(384) NOT NULL,
             PRIMARY KEY(doc,part))""")
-        db.execute("CREATE TABLE IF NOT EXISTS org_vector_purge(doc INTEGER PRIMARY KEY)")
-        db.execute("""CREATE TRIGGER IF NOT EXISTS org_unlink_vector AFTER DELETE ON org_vectors
-            WHEN OLD.part LIKE '@windows:%' AND typeof(OLD.vector)='integer' BEGIN
-              INSERT OR IGNORE INTO org_vector_purge VALUES(OLD.vector);
-            END""")
         if reset:
             self.pg.execute("DELETE FROM studio_vectors")
         else:
@@ -95,11 +85,11 @@ class Store:
             pair = _pair(ref, doc)
             # Native publication uses the source's own ID type. An old text
             # alias of a numeric ID would otherwise strand the pending queue.
-            canonical = type(ref) is (str if family == "person" else int)
+            canonical = isinstance(ref, str) and (family=="person" or ref.isdecimal() and str(int(ref))==ref)
             if pair and canonical and saved.get(doc) == (family, pair[1], model, part):
                 kept.add(doc)
             else:
-                db.execute("DELETE FROM org_vectors WHERE family=? AND ref=? AND part=?", (family, ref, part))
+                db.execute("DELETE FROM org_vectors WHERE family=%s AND ref=%s AND part=%s", (family, ref, part))
         discard = (set(saved) if pending is None else pending) - kept
         if discard:
             self.pg.execute("DELETE FROM studio_vectors WHERE doc=ANY(%s)", (list(discard),))
@@ -116,38 +106,13 @@ class Store:
                 if tag != model:
                     raise ValueError("Mixed vector models.")
                 windows.append((doc, family, str(ref), model, part, _literal(vector)))
-            # An overlapping batch or migrated format must also retire the old
-            # link. SQLite REPLACE alone does not always run delete triggers.
-            db.execute("DELETE FROM org_vectors WHERE family=? AND ref=?", (family, ref))
-            db.execute("INSERT INTO org_vectors VALUES(?,?,?,?,?)",
-                       (family, ref, PART + str(len(parts)), PREFIX + model, doc))
+            # Retiring the old link also deletes its windows via the FK.
+            db.execute("DELETE FROM org_vectors WHERE family=%s AND ref=%s", (family, str(ref)))
+            db.execute("INSERT INTO org_vectors VALUES(%s,%s,%s,%s,%s)",
+                       (family, str(ref), PART + str(len(parts)), PREFIX + model, doc))
         with self.pg.cursor() as cursor:
             cursor.executemany("""INSERT INTO studio_vectors VALUES(
                 %s,%s,%s,%s,%s,%s::studio_extensions.vector)""", windows)
-
-    def flush(self, db):
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_vector_purge'").fetchone():
-            return
-        pending = {r[0] for r in db.execute("SELECT doc FROM org_vector_purge")}
-        if pending:
-            try:
-                with self.pg.transaction():
-                    # Removing a corrupt alias must not purge the actual owner's
-                    # document. Conversely, a stale alias cannot keep an orphan.
-                    db.execute("""CREATE INDEX IF NOT EXISTS org_vector_native_doc ON org_vectors(vector)
-                                  WHERE typeof(vector)='integer'""")
-                    # The unary + disables the purge column's integer affinity,
-                    # so SQLite probes the untyped vector key for each retired ID.
-                    links = db.execute("""SELECT v.family,v.ref,v.vector,v.model,v.part
-                        FROM org_vector_purge p CROSS JOIN org_vectors v
-                        WHERE v.vector=+p.doc AND typeof(v.vector)='integer'""")
-                    self._repair(db, links, pending)
-            except Exception:
-                # A missing index cannot prevent a withdrawal. Unlinked vectors
-                # cannot participate and the next writer retries the deletion.
-                LOG.warning("Vector cleanup deferred.")
-            else:
-                db.execute("DELETE FROM org_vector_purge")
 
     def possible(self, db, family, select, args, vector, threshold):
         """Return only an unordered, overinclusive threshold set, never scores.
@@ -185,9 +150,10 @@ class Store:
         # alias of a numeric ID. Validate the exact canonical link before the
         # document can spend any of the native ranking candidate budget.
         def current(ref, doc, marker):
-            return db.execute("""SELECT 1 FROM org_vectors WHERE family=? AND ref=?
-                AND typeof(ref)=? AND part=? AND model=? AND vector=? AND typeof(vector)='integer'""",
-                (family, ref, "text" if family == "person" else "integer", marker, PREFIX + model, doc)).fetchone()
+            return db.execute("""SELECT 1 FROM org_vectors WHERE family=%s AND ref=%s
+                AND part=%s AND model=%s AND vector=%s""",
+                (family, str(ref), marker, PREFIX + model, doc)).fetchone()
+
 
         candidates = {}
         for ref, marker, doc in db.execute(select, (PREFIX + model, *args)):

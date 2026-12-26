@@ -65,10 +65,6 @@ def public_notes(db, *, actor=None):
 
 def title_query(db, text):
     """Compare titles before SQL cuts a lexical shortlist. Do not store the query."""
-    # A later batch may run while the calling query still has a live cursor.
-    # SQLite cannot replace a function while a statement is active.
-    if not db.execute("SELECT 1 FROM pragma_function_list WHERE name='studio_title_key'").fetchone():
-        db.create_function("studio_title_key", 1, title_key, deterministic=True)
     return title_key(text)
 
 
@@ -200,8 +196,8 @@ def _notes(db, actor, query, vector, limit, *, ids=None, search=None):
     scope, args = public_notes(db, actor=actor)
     active = f"n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {scope}"
     if ids is not None:
-        active += " AND n.id IN (SELECT value FROM json_each(?))"
-        args = (*args, encode(ids))
+        active += " AND n.id = ANY(%s::bigint[])"
+        args = (*args, list(ids))
     columns = ",".join("n." + key for key in _NOTE)
     rows = db.execute(f"SELECT {columns} FROM org_notes n WHERE {active} ORDER BY n.created_at DESC,n.id DESC", args)
     if not query.strip():
@@ -254,7 +250,7 @@ def _notes(db, actor, query, vector, limit, *, ids=None, search=None):
         return len(heap) < count or rank > heap[0][0]
 
     from . import org_semantic
-    by_ids = "n.id IN (SELECT value FROM json_each(?))"
+    by_ids = "n.id = ANY(%s::bigint[])"
     while batch := list(islice(rows, knowledge.MAX_RESULTS)):
         projected = [(row, [_search_field(row[k]) for k in ("title", "body", "source")])
                      for row in batch]
@@ -268,7 +264,7 @@ def _notes(db, actor, query, vector, limit, *, ids=None, search=None):
             meaning_ids = [row["id"] for row, fields in projected
                            if fields[:2] == [row["title"], row["body"]]]
             if meaning_ids:
-                candidates = org_semantic.possible_notes(db, by_ids, (encode(meaning_ids),), vector, by_refs=True)
+                candidates = org_semantic.possible_notes(db, by_ids, (meaning_ids,), vector, by_refs=True)
                 possible = set(meaning_ids) if candidates is None else candidates
         eligible = []
         for row, fields in projected:
@@ -305,7 +301,7 @@ def _notes(db, actor, query, vector, limit, *, ids=None, search=None):
             # embedding window, plus its title. Reserve up to twenty windows
             # per eligible note so dense high matches cannot displace another
             # eligible document before the global public rank is calculated.
-            similar = org_semantic.notes(db, by_ids, (encode([item["id"] for item, _, _, _ in eligible]),),
+            similar = org_semantic.notes(db, by_ids, ([item["id"] for item, _, _, _ in eligible],),
                                          vector, len(eligible) * 2, by_refs=True)
             hybrid |= bool(similar)
             for item, exact, score, hits in eligible:
@@ -382,7 +378,7 @@ def cited_note(db, actor, key):
     if not key.startswith("knowledge:") or (ref := int(key.split(":")[1])) >= 2**63:
         return []
     where, args = public_notes(db, actor=actor)
-    row = db.execute(f"""SELECT n.* FROM org_notes n WHERE n.id=? AND n.withdrawn_at IS NULL
+    row = db.execute(f"""SELECT n.* FROM org_notes n WHERE n.id=%s AND n.withdrawn_at IS NULL
                      AND n.superseded_by IS NULL AND {where}""", (ref, *args)).fetchone()
     return [item] if row and (item := _item(row, _NOTE)) else []
 

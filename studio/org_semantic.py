@@ -9,40 +9,45 @@ import heapq
 import logging
 import math
 import operator
-import sqlite3
 
 from . import org_knowledge as knowledge
 
 LOG = logging.getLogger(__name__)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_outlooks (
- id INTEGER PRIMARY KEY REFERENCES org_turns(id),
- member_id TEXT NOT NULL REFERENCES org_members(id), body TEXT NOT NULL, created_at INTEGER NOT NULL
+ id BIGINT PRIMARY KEY REFERENCES org_turns(id),
+ member_id TEXT NOT NULL REFERENCES org_members(id), body TEXT NOT NULL, created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS org_outlook_owner ON org_outlooks(member_id,id DESC);
 CREATE TABLE IF NOT EXISTS org_vector_format (
  id INTEGER PRIMARY KEY CHECK(id=1), tag TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS org_vectors (
- family TEXT NOT NULL, ref NOT NULL, part TEXT NOT NULL,
- model TEXT NOT NULL, vector BLOB NOT NULL,
+ family TEXT NOT NULL, ref TEXT NOT NULL, part TEXT NOT NULL,
+ model TEXT NOT NULL, vector BIGINT NOT NULL UNIQUE,
+ CHECK(family IN ('note','outlook','trait','person','guide','lesson')),
+ CHECK(family='person' OR ref ~ '^(0|[1-9][0-9]{0,18})$'),
  PRIMARY KEY(family,ref,part)
-) WITHOUT ROWID;
-CREATE TRIGGER IF NOT EXISTS org_vector_note_changed
- AFTER UPDATE OF withdrawn_at,superseded_by,title,body ON org_notes BEGIN
-   DELETE FROM org_vectors WHERE family='note' AND ref=NEW.id;
- END;
-CREATE TRIGGER IF NOT EXISTS org_vector_profile_changed
- AFTER UPDATE OF role,personality,interests,active ON org_members BEGIN
-   DELETE FROM org_vectors WHERE family='person' AND ref=NEW.id;
- END;
+);
+CREATE OR REPLACE FUNCTION org_vector_source_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ DELETE FROM org_vectors WHERE family=TG_ARGV[0] AND ref=NEW.id::text;
+ RETURN NEW;
+END
+$$;
+CREATE OR REPLACE TRIGGER org_vector_note_changed
+ AFTER UPDATE OF withdrawn_at,superseded_by,title,body ON org_notes
+ FOR EACH ROW EXECUTE FUNCTION org_vector_source_changed('note');
+CREATE OR REPLACE TRIGGER org_vector_profile_changed
+ AFTER UPDATE OF role,personality,interests,active ON org_members
+ FOR EACH ROW EXECUTE FUNCTION org_vector_source_changed('person');
 """
 
 # Profile search includes only the public role and self-description. Never
 # put a person's private history, journal, mail or project activity here.
 _DOCUMENTS = {
     "note": ("org_notes", "withdrawn_at IS NULL AND superseded_by IS NULL", "title,body"),
-    "outlook": ("org_outlooks", "1", "body"),
+    "outlook": ("org_outlooks", "TRUE", "body"),
     "trait": ("org_traits", "ended_by IS NULL", "text"),
     "person": ("org_members", "active=1", "role,personality,interests"),
 }
@@ -50,7 +55,7 @@ _DOCUMENTS = {
 # The hosted workspace adds two explicitly public sources to its existing
 # batch. Neither author identity nor a private or team guide is embedded.
 _PUBLIC = {
-    "guide": ("org_guide_catalog", "1", "title,summary,example,url,version,checked", "position"),
+    "guide": ("org_guide_catalog", "TRUE", "title,summary,example,url,version,checked", "position"),
     "lesson": ("org_field_reports", "withdrawn IS NULL", "topic,title,body,created", "id"),
 }
 
@@ -60,19 +65,30 @@ def _source(family):
 
 
 def _installed(db, table):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+    return db.table_exists(table)
 
 
 def _watch(db, family):
-    # Install only while publishing the first batch. Older images have no
-    # field-report table, and even a current workspace may never create one.
+    # Install only for the known optional public catalog tables.
     table, _, _, key = _PUBLIC[family]
-    for action in ("delete", "update"):
-        db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_vector_{family}_{action}
-            AFTER {action} ON {table} BEGIN
-              DELETE FROM org_vectors WHERE family='{family}'
-                AND ref IN (OLD.{key}, CAST(OLD.{key} AS TEXT));
-            END""")
+    if db.execute("""SELECT 1 FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname=current_schema() AND c.relname=%s AND t.tgname=%s""",
+        (table, f"org_vector_{family}_changed")).fetchone():
+        return
+    db.execute(f"""CREATE OR REPLACE FUNCTION org_vector_{family}_changed()
+        RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN DELETE FROM org_vectors WHERE family='{family}'
+            AND ref=OLD.{key}::text; RETURN OLD; END
+        $$""")
+    db.execute(f"""CREATE OR REPLACE TRIGGER org_vector_{family}_changed
+        AFTER DELETE OR UPDATE ON {table}
+        FOR EACH ROW EXECUTE FUNCTION org_vector_{family}_changed()""")
+
+
+def _position(family, key):
+    return "ordinal" if family == "person" else key
 
 
 def _parts(family, row):
@@ -104,15 +120,12 @@ def _pending(db, family, limit, after):
     if family in _PUBLIC and not _installed(db, table):
         return []
     first = -1 if family=="guide" else 0  # Catalog positions begin at zero.
-    # ref is untyped (integer document IDs and text member IDs). Equality
-    # with a typed integer column can scan the whole family for every row.
-    # Probe the (family, ref) key for the native ID and its decimal text,
-    # here and in status, without casting the indexed column.
+    pos = _position(family, key)
     def batch(low):
-        return list(db.execute(f"""SELECT s.rowid AS position,s.{key} AS id,{fields} FROM {table} s
-              WHERE s.rowid>? AND {where} AND NOT EXISTS (
-              SELECT 1 FROM org_vectors v WHERE v.family=? AND v.ref IN (s.{key}, CAST(s.{key} AS TEXT)))
-              ORDER BY s.rowid LIMIT ?""",(low,family,limit)))
+        return list(db.execute(f"""SELECT s.{pos} AS position,s.{key} AS id,{fields} FROM {table} s
+              WHERE s.{pos}>%s AND {where} AND NOT EXISTS (
+              SELECT 1 FROM org_vectors v WHERE v.family=%s AND v.ref=s.{key}::text)
+              ORDER BY s.{pos} LIMIT %s""",(low,family,limit)))
     if after is None:
         after = first
     return batch(after) or (batch(first) if after!=first else [])
@@ -141,16 +154,17 @@ class Index:
             tag += ":windows-v1"
             with database(path,write=True) as db:
                 native = getattr(db, "vectors", None)
-                if native:
-                    from .pg_vectors import FORMAT
-                    tag += FORMAT
-                prior = db.execute("SELECT tag FROM org_vector_format").fetchone()
+                if not native:
+                    return 0
+                from .pg_vectors import FORMAT
+                tag += FORMAT
+                prior = db.execute("SELECT tag FROM org_vector_format WHERE id=1 FOR UPDATE").fetchone()
                 reset = not prior or prior[0] != tag
                 if native:
                     native.prepare(db, reset)
                 if reset:
                     db.execute("DELETE FROM org_vectors")
-                    db.execute("INSERT OR REPLACE INTO org_vector_format VALUES(1,?)",(tag,))
+                    db.execute("INSERT INTO org_vector_format VALUES(1,%s) ON CONFLICT(id) DO UPDATE SET tag=excluded.tag",(tag,))
                 self.ready = bool(db.execute("SELECT 1 FROM org_vectors LIMIT 1").fetchone())
             self._format_tag = tag
             self.prepared = True
@@ -158,7 +172,7 @@ class Index:
             # A different worker generation can rebuild the cache during
             # handover, even when there are no pending documents. Reopen
             # the selected format on the next sweep, never mix the two.
-            if not db.execute("SELECT 1 FROM org_vector_format WHERE id=1 AND tag=?", (self._format_tag,)).fetchone():
+            if not db.execute("SELECT 1 FROM org_vector_format WHERE id=1 AND tag=%s", (self._format_tag,)).fetchone():
                 self.prepared = self.ready = False
                 self.after.clear()
                 return 0
@@ -170,12 +184,14 @@ class Index:
         written = 0
         with database(path,write=True) as db:
             # Another worker may have rebuilt the index while this batch was encoding.
-            if not db.execute("SELECT 1 FROM org_vector_format WHERE id=1 AND tag=?", (self._format_tag,)).fetchone():
+            if not db.execute("SELECT 1 FROM org_vector_format WHERE id=1 AND tag=%s FOR UPDATE", (self._format_tag,)).fetchone():
                 self.prepared = self.ready = False
                 self.after.clear()
                 return 0
             watched = set()
             native = getattr(db, "vectors", None)
+            if not native:
+                return 0
             documents = []
             for family,row,parts in pending:
                 # An unsupported language must not strand the rest of the queue.
@@ -190,19 +206,14 @@ class Index:
                         continue
                     _watch(db, family)
                     watched.add(family)
-                current = db.execute(f"""SELECT rowid AS position,{key} AS id,{fields}
-                    FROM {table} WHERE {key}=? AND {where}""", (row["id"],)).fetchone()
+                current = db.execute(f"""SELECT {_position(family, key)} AS position,{key} AS id,{fields}
+                    FROM {table} WHERE {key}=%s AND {where} FOR UPDATE""", (row["id"],)).fetchone()
                 if current != row:
                     continue
                 windows = [(name, model, vector) for (name,_),(model,vector) in zip(parts,values)]
-                if native:
-                    documents.append((family, row["id"], windows))
-                else:
-                    db.executemany("INSERT OR REPLACE INTO org_vectors VALUES(?,?,?,?,?)",
-                                   ((family, row["id"], *window) for window in windows))
+                documents.append((family, row["id"], windows))
                 written += 1
-            if native:
-                native.publish(db, documents)
+            native.publish(db, documents)
         self.ready = written > 0
         return written
 
@@ -275,24 +286,17 @@ def _best(rows, vector, limit):
 
 
 def matches(db, family, select, args, vector, limit):
-    """The same source, scope, model and eligibility predicates for both stores."""
+    """Exact source, scope, model and eligibility predicates for the native store."""
     if not vector or limit <= 0:
         return {}
     if native := getattr(db, "vectors", None):
         return native.best(db, family, select, args, vector, limit)
-    return _best(db.execute(select, (vector[0], *args)), vector, limit)
+    return {}
 
 
 def _notes_select(active, *, by_refs=False):
-    # A bounded set of note IDs can probe the vector primary key directly.
-    # ref has no affinity; equality with n.id would scan the entire family
-    # for each batch. Preserve both integer and canonical decimal text
-    # references, as in _pending(). Keep the ordinary vector-first plan
-    # available for unrestricted searches over a sparse derived cache.
-    join = "CROSS JOIN" if by_refs else "JOIN"
-    ref = "v.ref IN (n.id, CAST(n.id AS TEXT))" if by_refs else "v.ref=n.id"
     return f"""SELECT n.id,v.part,v.vector AS link FROM org_notes n
-            {join} org_vectors v ON {ref} AND v.family='note' AND v.model=?
+            JOIN org_vectors v ON v.ref=n.id::text AND v.family='note' AND v.model=%s
             WHERE {active}"""
 
 
@@ -311,16 +315,7 @@ def possible_notes(db, active, args, vector, *, by_refs=False):
     if native := getattr(db, "vectors", None):
         prefilter = getattr(native, "possible", None)
         return prefilter(db, "note", select, args, vector, threshold) if prefilter else None
-    try:
-        return {ident for ident, _, blob in db.execute(select, (model, *args))
-                if _similarity(raw, blob) >= threshold}
-    except (sqlite3.Error, TypeError, ValueError, OverflowError):
-        # This derived-cache scan runs before the public text screen. A
-        # malformed or unavailable cache row may belong to a note the
-        # caller would exclude. Never let an optional prefilter deny that
-        # caller's eligible results; rank the fully screened batch normally.
-        LOG.warning("Local meaning prefilter unavailable. Checking references normally.")
-        return None
+    return set()
 
 
 def notes(db, active, args, vector, limit, *, by_refs=False):
@@ -331,11 +326,10 @@ def _public_matches(db, family, vector, limit):
     table, where, _, key = _PUBLIC[family]
     if not vector or limit<=0 or not _installed(db, table) or not _installed(db, "org_vectors"):
         return []
-    # Drive the join from this model's vectors and probe source rowids.
+    # Drive the join from this model's vectors and probe source primary keys.
     # An IN-only join can rescan the entire report table for every window.
     hits = matches(db, family, f"""SELECT s.{key},v.part,v.vector AS link FROM org_vectors v JOIN {table} s
-        ON s.{key}=v.ref WHERE v.model=? AND v.family=? AND {where}
-        AND v.ref IN (s.{key}, CAST(s.{key} AS TEXT))""", (family,), vector, limit)
+        ON s.{key}::text=v.ref WHERE v.model=%s AND v.family=%s AND {where}""", (family,), vector, limit)
     # Public suggestions have a higher floor than a member's own notebook.
     return [ident for ident,(score,_) in hits.items() if score>=.5]
 
@@ -352,14 +346,14 @@ def guides(db, vector, limit=6):
 
 def status(db, index, vector, *, options=None):
     if options is None:
-        family,table,where,args = "person","org_members","n.active",()
+        family,table,where,args = "person","org_members","n.active=1",()
     else:
         family,table = "note","org_notes"
         scope,args = knowledge._scope(options.get("sector"),options.get("member_id"),
                                       options.get("group_ids",()),False,options["only_scope"],db=db)
         where = "n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND " + scope
     total, indexed = db.execute(f"""SELECT count(*), count(*) FILTER (WHERE EXISTS (
-          SELECT 1 FROM org_vectors v WHERE v.family=? AND v.ref IN (n.id, CAST(n.id AS TEXT))))
+          SELECT 1 FROM org_vectors v WHERE v.family=%s AND v.ref=n.id::text))
           FROM {table} n WHERE {where}""",(family,*args)).fetchone()
     mode = "index"
     if index and index.ready:
@@ -374,11 +368,11 @@ def people(db, text, vector, *, visible=None, limit=6):
         return []
     where = "m.active=1"
     if args:
-        where += " AND m.id IN (" + ",".join("?" for _ in args) + ")"
+        where += " AND m.id IN (" + ",".join("%s" for _ in args) + ")"
     similar = {}
     if vector:
         similar = matches(db, "person", f"""SELECT m.id,v.part,v.vector AS link FROM org_members m
-                JOIN org_vectors v ON v.family='person' AND v.ref=m.id AND v.model=?
+                JOIN org_vectors v ON v.family='person' AND v.ref=m.id AND v.model=%s
                 WHERE {where}""", args, vector, limit*3)
     words = set(knowledge._terms(text[:240]))
     ranked = []

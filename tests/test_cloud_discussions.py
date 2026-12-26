@@ -2,6 +2,7 @@
 from dataclasses import replace
 from importlib.util import find_spec
 from types import SimpleNamespace
+from uuid import uuid4
 from tests import historical_hosted_receipts as archived
 from unittest import SkipTest, TestCase
 from unittest.mock import Mock, patch
@@ -15,7 +16,7 @@ from studio import cloud, cloud_identity, org_chat, org_chat_cleanup, org_coordi
 from studio import org_groups, org_store as store
 from studio.org_discussions import Discussions
 from tests.neutral_portal_fixture import Projection
-from tests.native_signed_checks import drop_discussion_triggers, measured, assert_read_only
+from tests.native_signed_checks import drop_discussion_triggers, measured, assert_read_only, schema, stored_text
 
 ORIGIN = "https://studio.example.invalid"
 TOKEN = "b"*43
@@ -140,12 +141,13 @@ class Discussion(TestCase):
     def test_held_source_masks_root_quote_and_related_media_in_both_views(self):
         root=self.post("owner","Restricted attachment.",subject="Restricted subject")
         reply=self.post("community","Checking it.",root)
-        pool=self.service.pool
-        pool.execute=lambda sql,args:[(i,f"media-{i}","image/png",45) for i in args[0]]
-        self.service.swarm.db_path=SimpleNamespace(pool=pool,
-            org_database=lambda write=False:store.database(self.path,write=write))
+        attachments={event:uuid4() for event in (root,reply)}
+        with self.service.pool.connection() as pg:
+            for event, key in attachments.items():
+                pg.execute("""INSERT INTO studio_media(id,mime,size,preview,event_id,position)
+                    VALUES(%s,'image/png',45,%s,%s,0)""",(key,b"synthetic-private-preview",event))
         before=self.read(root=reply)
-        self.assertEqual(before["root"]["media"][0]["id"],f"media-{root}")
+        self.assertEqual(before["root"]["media"][0],dict(id=str(attachments[root]),mime="image/png",size=45))
         self.assertEqual(before["items"][0]["reply"]["body"],"Restricted attachment.")
         with store.database(self.path,write=True) as db:
             key=archived.brief(db,self.now,dict(track="engineering",title="Held brief",
@@ -155,13 +157,14 @@ class Discussion(TestCase):
                 revision=org_coordination.brief(db,key)["revision"],decision="archive"))
         for data in (self.read(),self.read(root=reply)):
             self.assertNotIn("Restricted",str(data))
-            self.assertNotIn(f"media-{root}",str(data))
+            self.assertNotIn(str(attachments[root]),str(data))
+            self.assertNotIn("synthetic-private-preview",str(data))
             head=data.get("root") or data["items"][0]
             self.assertTrue(head["held"])
             self.assertNotIn("media",head)
             self.assertNotIn("reply",data["items"][-1])
             self.assertEqual(data["items"][-1]["discussion"]["body"],head["body"])
-            self.assertEqual(data["items"][-1]["media"][0]["id"],f"media-{reply}")
+            self.assertEqual(data["items"][-1]["media"][0],dict(id=str(attachments[reply]),mime="image/png",size=45))
 
     def test_missing_and_cross_conversation_anchors_do_not_disclose_content(self):
         foreign=self.post("community","Hidden group body.",room=self.create("Private review"))
@@ -246,7 +249,10 @@ class Discussion(TestCase):
             db.execute("DROP TABLE org_discussion_rooms")
         with store.database(self.path) as db:
             self.assertFalse(org_discussions.indexed(db))
-            self.assertEqual(snapshot(db),expected)
+            sql=[]
+            with measured(db,sql=sql):
+                self.assertEqual(snapshot(db),expected)
+            assert_read_only(sql)
         with store.database(self.path,write=True) as db:
             db.execute("SAVEPOINT interrupted")
             org_discussions.upgrade(db)
@@ -254,12 +260,19 @@ class Discussion(TestCase):
             self.assertEqual(snapshot(db),expected)
             db.execute("ROLLBACK TO interrupted")
             self.assertFalse(org_discussions.indexed(db))
+            db.execute("RELEASE interrupted")
             org_discussions.upgrade(db)
+            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            rebuilt=schema(db),stored_text(db)
+            # Explicit native installation may issue idempotent DDL; no
+            # derived schema or data may change once rebuilt.
+            org_discussions.upgrade(db)
+            self.assertEqual((schema(db),stored_text(db)),rebuilt)
+        with store.database(self.path) as db:
             sql=[]
             with measured(db,sql=sql):
-                org_discussions.upgrade(db)
+                self.assertEqual(snapshot(db),expected)
             assert_read_only(sql)
-            self.assertEqual(snapshot(db),expected)
         self.post("owner","Thanks.",third)
         self.assertEqual(self.read(root=root)["root"]["discussion"]["count"],4)
 
@@ -271,6 +284,7 @@ class Discussion(TestCase):
             org_chat_cleanup._trash(db,self.now,"receipt",[self.room],[root,reply],{})
             self.assertFalse(org_discussions.indexed(db,self.thread))
             self.assertFalse(Discussions(db,self.thread).visible([root,reply]))
+            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
             org_discussions.upgrade(db)
             self.assertFalse(Discussions(db,self.thread).visible([root,reply]))
         self.read(409,root=root)
@@ -278,6 +292,7 @@ class Discussion(TestCase):
             org_chat_cleanup._restore(db,"receipt")
             self.assertFalse(org_discussions.indexed(db,self.thread))
             self.assertEqual(Discussions(db,self.thread).visible([root,reply]),{root,reply})
+            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
             org_discussions.upgrade(db)
             newer=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(self.room,)).fetchone()[0]
             db.execute("SAVEPOINT discarded")

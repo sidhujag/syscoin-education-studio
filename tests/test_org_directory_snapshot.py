@@ -113,4 +113,3 @@ class DirectorySnapshot(TestCase):
                 db.execute("ROLLBACK TO invalid_path")
                 db.execute("RELEASE invalid_path")
         self.assertEqual(read(expected_names=names[:-1])[0],moved[0])
-

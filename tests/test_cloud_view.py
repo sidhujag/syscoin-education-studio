@@ -27,7 +27,7 @@ class CloudView(TestCase):
     def setUp(self):
         self.path = seeded_roster.init(self, NOW)
         self.swarm = SimpleNamespace(db_path=self.path)
-        self.enterContext(patch.dict("os.environ", {"STUDIO_MODEL_PROVIDER": "codex"}))
+        self.enterContext(patch.dict("os.environ", {"STUDIO_MODEL_PROVIDER": "codex"}, clear=True))
         # The synthetic loopback PG is the only transport allowed here; provider
         # network and subprocess calls are never needed for a snapshot.
         for method in ("socket.socket.connect", "socket.getaddrinfo"):

@@ -221,21 +221,20 @@ class Recruitment(TestCase):
             self.assertRegex(options.pop("plan"), r"^[0-9a-f]{64}$")
             self.assertEqual(options.pop("departments"), [])
             return options
-        with patch.object(org_formation, "_MAX_ACTIVE", 4):
-            self.assertEqual(capacity(), dict(private=True, email=True, available=3, active=1, pending=0))
-            with self.t.db() as db:
-                org_arrivals.invite(db, self.t.now, batch=self.t.batch)
-            self.recruit(self.private)
-            self.recruit(self.mail)
-            self.assertEqual(self.recruit(self.options)["pending"], 3)
-            self.assertRaises(ValueError, self.recruit,
-                              dict(self.mail, email="more@example.invalid", operation="another"))
-            self.join(self.recruit(self.private)["invitation"])
-            self.assertEqual(self.recruit(self.options)["pending"], 3)
-            self.t.call(self.t.decision())
-            self.assertEqual(capacity(), dict(private=True, email=True, available=0, active=2, pending=2))
-            self.t.now += org_arrivals.TTL
-            self.assertEqual(self.recruit(self.options)["available"], 2)
+        self.assertEqual(capacity(), dict(private=True, email=True, active=1, pending=0))
+        with self.t.db() as db:
+            org_arrivals.invite(db, self.t.now, batch=self.t.batch)
+        self.recruit(self.private)
+        self.recruit(self.mail)
+        self.assertEqual(self.recruit(self.options)["pending"], 3)
+        self.recruit(dict(self.mail, email="more@example.invalid", operation="another"))
+        self.assertEqual(self.recruit(self.options)["pending"], 4)
+        self.join(self.recruit(self.private)["invitation"])
+        self.assertEqual(self.recruit(self.options)["pending"], 4)
+        self.t.call(self.t.decision())
+        self.assertEqual(capacity(), dict(private=True, email=True, active=2, pending=3))
+        self.t.now += org_arrivals.TTL
+        self.assertEqual(self.recruit(self.options)["pending"], 0)
 
     def test_signed_plan_replay_and_conflict_do_not_overwrite_a_newer_department(self):
         old = self.recruit(self.options)
@@ -492,17 +491,14 @@ class RemoteHiring(TestCase):
         orientation = wire.call(self.child, "status", {}, f.send)["result"]["orientation"]
         self.assertEqual(orientation["note"], person["introduction"])
 
-    def test_two_indices_retry_against_reserved_capacity_and_grant_change(self):
+    def test_two_indices_retry_against_current_grant_without_roster_ceiling(self):
         job = self.job(args=dict(people=[self.person, dict(self.person, name="Kai")]))
         self.assertEqual(self.ask("eligible", job), {"current":True})
-        with patch.object(org_formation, "_MAX_ACTIVE", 3):
-            self.assertEqual(self.ask("eligible", job), {"current":False})
-            self.assertEqual(self.ask("eligible", job, index=0), {"current":True})
-            self.fulfill(job)
-            self.assertEqual(self.ask("eligible", job, index=0), {"current":True})
-            token = self.fulfill(job)["invitation"]
-            self.assertEqual(self.ask("eligible", job, index=1), {"current":False})
-            self.assertRaises(ValueError, self.ask, "fulfill", job, index=1, email=ADDRESS)
+        self.assertEqual(self.ask("eligible", job, index=0), {"current":True})
+        self.fulfill(job)
+        self.assertEqual(self.ask("eligible", job, index=0), {"current":True})
+        token = self.fulfill(job)["invitation"]
+        self.assertEqual(self.ask("eligible", job, index=1), {"current":True})
         f = self.t.f
         current = f.api()["access"]
         f.api(dict(action="access", enabled=False, goal=current["goal"], preview=current["preview"]))

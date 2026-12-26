@@ -71,7 +71,7 @@ def _catalog(agent, transport, public):
                          "It can stay empty. Placement and hiring are separate.",
                          dict(kind="plan",grant=seat,plan=options["plan"]),
                          departments=options["departments"])
-        if options.get("email") and options["available"]:
+        if options.get("email"):
             yield _offer("invite", "Queue a Studio invitation for the exact address the owner supplied. "
                          "Use email and a short optional note for the recipient.", dict(kind="email",grant=seat))
 

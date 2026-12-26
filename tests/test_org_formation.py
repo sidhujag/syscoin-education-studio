@@ -221,16 +221,13 @@ class Formation(TestCase):
         result = formation.apply(self.db, "launch", NOW, dict(placements=chain))
         self.assertEqual(result["active"], 17)
 
-    def test_hundred_including_founder_then_one_more_must_defer(self):
+    def test_valid_hierarchy_admits_more_than_hundred_including_founder(self):
         self.submit("Founder","coordinator")
         self.bulk(100)
         keys = list(self.applications().values())
         choices = [place(k,rank="manager") for k in keys[:6]] + [
             place(k,keys[i%6]) for i,k in enumerate(keys[6:])]
-        with self.assertRaises(ValueError):
-            formation.validate(self.db,"launch",NOW,dict(placements=choices))
-        choices[-1] = defer(keys[-1])
-        self.assertEqual(formation.apply(self.db,"launch",NOW,dict(placements=choices))["active"], 100)
+        self.assertEqual(formation.apply(self.db,"launch",NOW,dict(placements=choices))["active"], 101)
 
     def test_later_batch_respects_existing_capacity_and_retains_team_grant_scope(self):
         grants.issue(self.db)

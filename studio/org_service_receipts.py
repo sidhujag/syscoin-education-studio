@@ -13,12 +13,13 @@ def install(db):
 
 def reviews(db):
     """Small owner-only queue. No private responses, plans, provider IDs or credentials."""
-    def select(condition,order,limit):
+    def select(source,condition,order,limit):
         return db.execute(f"""SELECT r.id,r.actor,r.connection,r.action,r.operation,r.state,r.created,r.updated,
             r.claim,r.digest,r.request,r.receipt,c.grant_id,c.max_micros,c.spent_micros,c.reported,
             c.request_id,c.evidence AS proof,v.checked,v.observation,v.evidence
-            FROM org_service_requests r JOIN org_grant_claims c ON c.id=r.claim
-            JOIN org_grants g ON g.id=c.grant_id LEFT JOIN org_service_reviews v ON v.request=r.id
+            FROM {source}
+            CROSS JOIN LATERAL (SELECT * FROM org_grant_claims WHERE id=r.claim LIMIT 1) c
+            CROSS JOIN LATERAL (SELECT * FROM org_grants WHERE id=c.grant_id LIMIT 1) g
             WHERE r.actor=c.actor AND r.action=c.action AND r.target=c.target
               AND c.action=g.action AND c.target=g.target AND r.action=ANY(%s)
               AND {condition}
@@ -26,9 +27,16 @@ def reviews(db):
 
     # Unreviewed unknown attempts consume the earliest raw slots, including
     # invalid proofs. Then fill from the exact reviewed ordering.
-    rows=select("r.state='unknown' AND c.outcome='unknown' AND v.checked IS NULL","r.id",16)
+    # Keep the sparse state and review relations as the drivers. A flat
+    # join ordered by request ID can instead walk settled requests and
+    # probe their claims before discovering that none qualify.
+    unknown="""(SELECT * FROM org_service_requests WHERE state='unknown' OFFSET 0) r
+        LEFT JOIN LATERAL (SELECT * FROM org_service_reviews WHERE request=r.id LIMIT 1) v ON TRUE"""
+    rows=select(unknown,"c.outcome='unknown' AND v.checked IS NULL","r.id",16)
     if len(rows)<16:
-        rows+=select("v.checked IS NOT NULL","v.checked DESC,r.id",16-len(rows))
+        reviewed="""org_service_reviews v CROSS JOIN LATERAL
+            (SELECT * FROM org_service_requests WHERE id=v.request LIMIT 1) r"""
+        rows+=select(reviewed,"v.checked IS NOT NULL","v.checked DESC,r.id",16-len(rows))
     result=[]
     for r in rows:
         if r["request_id"]!=org_grants._digest(r["request"]) or r["proof"]!=org_grants._digest(r["digest"]):

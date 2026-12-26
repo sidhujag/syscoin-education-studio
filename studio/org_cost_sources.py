@@ -5,7 +5,7 @@ a clock or a grant ceiling. The caller holds the workspace snapshot.
 """
 from heapq import heappush, heappushpop
 
-from . import org_expenses
+from . import org_expenses, org_store as store
 
 
 def _has(db, table):
@@ -27,6 +27,17 @@ def measured(db, now, identities):
             failed=state in ("failed","cancelled","interrupted","unanswered","unknown","expired","uncertain","declined"),
             **measurements)
 
+    for row in _session_rows(db):
+        # This is only a retained, originally pinned receipt. It is not a
+        # managed execution path, and a recorded criterion alone is no proof.
+        ref=f"session:{row['id']}"
+        amount,unknown,pending=session_price(row)
+        held=max(row["cents"]*10_000-amount,0) if pending or row["hold_at"]>now-store.DAY else 0
+        yield ref,"tasks" if row["scored"] else "unscored",row["actor"],dict(
+            reported_micros=amount,unknown=unknown,pending=pending,
+            failed=row["state"] in ("failed","limit","cancelled","rejected"),outcomes=0,
+            inputs=row["inputs"] or 0,outputs=row["outputs"] or 0,
+            missing_usage=row["inputs"] is None or row["outputs"] is None,held_micros=held)
     if _has(db,"org_turns"):
         # Use only an explicit child link; never guess relationships from
         # adjacent IDs or prose.
@@ -78,28 +89,34 @@ def operation_price(row):
     return row["spent_micros"],pending or row["spent_micros"] is None,pending
 
 
+def _session_rows(db, key=None):
+    """Only real started, originally pinned retained accounting rows."""
+    if not _has(db,"org_sessions"):
+        return
+    query="""SELECT s.id,s.actor,s.state,s.spent,s.peak_cents AS peak,s.cents,s.inputs,s.outputs,
+                greatest(s.updated,s.peak_at) AS hold_at,trim(s.verify)!='' AS scored
+            FROM org_sessions s JOIN org_cost_usage u
+              ON u.usage_ref='session:'||s.id::text AND u.charge_ref=u.usage_ref
+              AND u.state='native' AND u.kind='session' AND u.actor=s.actor
+            WHERE s.started>0"""
+    yield from db.execute(query) if key is None else db.execute(query+" AND s.id=%s",(key,))
+
+
 def _native_prices(db, family, key=None):
     """Read only original native accounting identities and fields."""
     if family=="session":
-        if not _has(db,"org_sessions"):
-            return
-        query="""SELECT s.id,s.state,s.spent,s.peak_cents AS peak FROM org_sessions s
-            WHERE s.started>0 AND EXISTS(SELECT 1 FROM org_cost_usage u
-                WHERE u.usage_ref='session:'||s.id::text AND u.charge_ref=u.usage_ref AND u.state='native')"""
-        alias="s"
-        price=session_price
-    else:
-        if not _has(db,"org_grant_claims"):
-            return
-        query="""SELECT g.id,g.outcome,g.spent_micros FROM org_grant_claims g
-            WHERE (g.action!='draft_pr' OR g.target NOT LIKE 'private-patch:%%')
-              AND EXISTS(SELECT 1 FROM org_cost_usage u
-                WHERE u.usage_ref='operation:'||g.id::text AND u.charge_ref=u.usage_ref AND u.state='native')"""
-        alias="g"
-        price=operation_price
-    rows=db.execute(query) if key is None else db.execute(query+f" AND {alias}.id=%s",(key,))
+        for row in _session_rows(db,key):
+            yield f"session:{row['id']}",session_price(row)
+        return
+    if not _has(db,"org_grant_claims"):
+        return
+    query="""SELECT g.id,g.outcome,g.spent_micros FROM org_grant_claims g
+        WHERE (g.action!='draft_pr' OR g.target NOT LIKE 'private-patch:%%')
+          AND EXISTS(SELECT 1 FROM org_cost_usage u
+            WHERE u.usage_ref='operation:'||g.id::text AND u.charge_ref=u.usage_ref AND u.state='native')"""
+    rows=db.execute(query) if key is None else db.execute(query+" AND g.id=%s",(key,))
     for row in rows:
-        yield f"{family}:{row['id']}",price(row)
+        yield f"{family}:{row['id']}",operation_price(row)
 
 
 def cumulative(db, charge):

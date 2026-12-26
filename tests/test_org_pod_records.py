@@ -18,7 +18,7 @@ class PodRecords(TestCase):
         f.records=self.notes=private.notes_for(self.trusted,A)
 
     def test_menu_never_opens_a_service_label_or_value(self):
-        service=self.db.execute("SELECT label,value FROM org_private_records WHERE actor=? AND slot='login'",(A,)).fetchone()
+        service=self.db.execute("SELECT label,value FROM org_private_records WHERE actor=%s AND slot='login'",(A,)).fetchone()
         with patch.object(self.trusted,"_open",wraps=self.trusted._open) as opened:
             self.assertEqual(self.notes.count(self.db,A),1)
             self.assertEqual(self.notes.list(self.db,A),[dict(slot="note",revision=1,label=LABEL,kind="note")])

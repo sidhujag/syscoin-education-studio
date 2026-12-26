@@ -35,10 +35,18 @@ class Reconciliation(TestCase):
                 with store.database(case.path) as db:
                     owner=cloud_learning.view(db,NOW+3)
                     self.assertEqual(owner["objectives"],org_outcome_costs.oversight(db,NOW+3)["objectives"])
-                    objective,=owner["objectives"]
-                    self.assertEqual((objective["objective"],objective["charges"],objective["reported_micros"],
-                                      objective["unknown"]),(original,1,1_250_000,0))
-                    self.assertEqual(owner["costs"]["studies"]["unallocated_micros"],1_250_000-share)
+                    self.assertEqual(len(owner["objectives"]),2)
+                    rows={row["objective"]:row for row in owner["objectives"]}
+                    self.assertEqual(set(rows),{original,org_expenses.LEGACY})
+                    for key,amount in ((original,share),(org_expenses.LEGACY,1_250_000-share)):
+                        row=rows[key]
+                        self.assertEqual((row["charges"],row["reported_micros"],row["unknown"],row["current"]),
+                                         (1,amount,0,key==original))
+                    self.assertEqual(sum(row["reported_micros"] for row in rows.values()),1_250_000)
+                    category=owner["costs"]["studies"]
+                    self.assertEqual((category["charges"],category["reported_micros"],
+                                      category["unallocated_micros"],category["unknown"]),
+                                     (1,1_250_000,1_250_000-share,0))
                     self.assertEqual(owner["studies"][0]["spend_micros"],share)
 
     def session(self, db):
@@ -55,6 +63,47 @@ class Reconciliation(TestCase):
         # No remote polling/host remains. Repeated high-water receipts only.
         for _ in range(2):
             historical_sessions.record_peak(db,at+1,job,job["session"],amount)
+
+    def test_retained_session_uses_original_exact_native_pin_once(self):
+        from studio import org_cost_sources
+        case=self.fixture(scripted.History)
+        with store.database(case.path,write=True) as db:
+            original=org_expenses.current(db)
+            job=self.session(db)
+            ref=f"session:{job['id']}"
+            self.receive(db,job,NOW+1,12)
+            invalid=[]
+            # Retained metadata is not an accounting receipt. No inferred
+            # actor, kind, charge or unstarted reservation can supply one.
+            for mode in ("unpinned","wrong actor","wrong kind","wrong charge","unstarted"):
+                key,_=historical_sessions.seed_completed(db,NOW,"rpc","Separate retained observation.")
+                other=f"session:{key}"
+                db.execute("""UPDATE org_sessions SET started=%s,spent=99,peak_cents=99,cents=100
+                            WHERE id=%s""",(0 if mode=="unstarted" else NOW,key))
+                if mode!="unpinned":
+                    org_expenses.bind(db,NOW,other,"ordinary" if mode=="wrong kind" else "session",
+                                      "marketing" if mode=="wrong actor" else "rpc")
+                if mode=="wrong charge":
+                    db.execute("UPDATE org_cost_usage SET charge_ref=%s WHERE usage_ref=%s",(ref,other))
+                invalid.append(other)
+            db.execute("UPDATE org_control SET goal=%s WHERE id=1",("Different current objective",))
+            self.assertNotEqual(org_expenses.current(db),original)
+        cold=reopen_workspace(self,case.path)
+        with store.database(cold) as db:
+            projection=org_outcome_costs.oversight(db,NOW+3)
+            objective,=projection["objectives"]
+            self.assertEqual((objective["objective"],objective["current"],objective["charges"],
+                objective["reported_micros"],objective["unknown"],objective["outcomes"]),
+                (original,False,1,120_000,1,0))
+            cost=projection["categories"]["unscored"]
+            self.assertEqual((cost["attempts"],cost["reported_micros"],cost["unknown"],
+                              cost["held_micros"],cost["outcomes"]),(1,120_000,1,80_000,0))
+            self.assertEqual(org_cost_sources.cumulative(db,ref),(120_000,True))
+            for other in invalid:
+                self.assertEqual(org_cost_sources.cumulative(db,other),(None,True))
+            self.assertEqual(list(org_cost_sources.usage_prices(db,{"session"})),[ref])
+            self.assertEqual([key for key,_,_,_ in org_cost_sources.measured(
+                db,NOW+3,org_expenses.identities(db)) if key.startswith("session:")],[ref])
 
     def test_late_peak_on_a_descriptive_pilot_invalidates_its_pinned_comparison(self):
         case=self.fixture(scripted.History)

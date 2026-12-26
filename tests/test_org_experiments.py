@@ -19,23 +19,12 @@ ADOPT=dict(action="decide",decision="adopt",share=True,reason="The within-cohort
 
 
 
-def historical_offers(db):
-    """Seed the existing historical reader's schema; never execute a hosted turn."""
-    studies.install(db)
-    db.execute("""CREATE TABLE IF NOT EXISTS org_study_offers(
-        actor TEXT NOT NULL REFERENCES org_members(id), study INTEGER NOT NULL,
-        revision INTEGER NOT NULL, offered INTEGER NOT NULL, declined INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY(actor,study,revision))""")
-
-
 class AgentStudies(TestCase):
     def setUp(self):
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"db"
-        seeded_roster.init(self.path,NOW)
+        self.path=seeded_roster.init(self,NOW)
         self.now=NOW
         self.db=self.enterContext(store.database(self.path,write=True))
         self.db.execute("UPDATE org_control SET enabled=1,budget=96")
-        studies.install(self.db)
 
     def propose(self,actor="rpc",**extra):
         return studies.act(self.db,self.now,actor,dict(DESIGN,**extra))
@@ -59,12 +48,11 @@ class AgentStudies(TestCase):
                            evidence_ref=ref,reason="Independent comparison of the counts.")
 
     def test_explicit_study_action_never_starts_central_work(self):
-        self.assertFalse(history._active(self.db))
         row=self.propose()
         self.assertEqual(row["status"],"proposed")
         self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
         for table in ("org_study_offers","org_study_turns"):
-            self.assertFalse(self.db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(table,)).fetchone())
+            self.assertFalse(self.db.table_exists(table))
 
     def test_exact_scoped_revision_and_authority_do_not_change_other_study(self):
         first=self.action(self.propose(subject="CLI"),"rpc","start")
@@ -79,22 +67,14 @@ class AgentStudies(TestCase):
         self.action(refreshed,"rpc","stop_study",reason="No more test devices.")
         self.assertEqual(studies.get(self.db,self.now,second["id"])["status"],"running")
 
-    def test_historical_unassigned_review_is_readable_only_by_current_invited_actor(self):
+    def test_unassigned_review_does_not_create_an_implicit_cross_audience_grant(self):
         row=self.close_window(self.paired())
-        historical_offers(self.db)
-        people=history._people(self.db)
-        reviewer,step=history._route(self.db,row,people)
-        self.assertEqual(step,"review")
-        self.assertNotEqual(reviewer,"rpc")
-        # The exact old decline row remains part of the read-only routing rule.
-        self.db.execute("INSERT INTO org_study_offers VALUES(?,?,?,?,1)",
-                        (reviewer,row["id"],row["revision"],self.now))
-        selected,step=history._route(self.db,row,history._people(self.db))
-        self.assertEqual(step,"review")
-        self.assertNotEqual(selected,reviewer)
-        reviewed=self.review(row,selected)
-        self.assertTrue(reviewed["verified"])
-        self.assertEqual(history._route(self.db,reviewed,history._people(self.db)),("rpc","decide"))
+        # No fabricated historical offers. An unassigned outside reviewer
+        # cannot obtain a private study merely by being next in a rotation.
+        self.assertFalse(self.db.table_exists("org_study_offers"))
+        for actor in ("wallet-dev","community-spanish"):
+            with self.assertRaises(store.Conflict):
+                studies.get(self.db,self.now,row["id"],actor)
         self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_negative_verification_can_share_but_never_adopt(self):
@@ -118,7 +98,7 @@ class AgentStudies(TestCase):
     def test_stale_review_replaced_and_stopped_study_cannot_be_verified(self):
         row=self.close_window(self.paired(consequential=True))
         first,second=row["assigned_reviewers"]
-        self.db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?",(self.now,first))
+        self.db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",(self.now,first))
         fresh=self.action(row,"coordinator","resolve",reviewers=["marketing",second],reason="New current reviewer.")
         with self.assertRaises(store.Conflict):
             self.review(row,second)

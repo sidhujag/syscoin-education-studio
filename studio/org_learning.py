@@ -638,9 +638,9 @@ def _access(db, actor):
             return False
         if report["assigned_reviewers"]:
             return actor in report["assigned_reviewers"]
-        from . import org_experiments
-        return (org_experiments._active(db) and
-                org_experiments._route(db,report,org_experiments._people(db))==(actor,"review"))
+        # Only explicitly assigned reviewers have a cross-audience review
+        # grant. No retired hosted scheduler or historical offer can create it.
+        return False
     return visible
 
 

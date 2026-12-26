@@ -18,15 +18,14 @@ class Community(TestCase):
     def setUp(self):
         for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             self.enterContext(patch(target,side_effect=AssertionError("Offline only.")))
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"workspace"
         self.now=self.start=1800000000
+        self.path=seeded_roster.init(self,self.now)
         self.a=cloud_identity.Principal("owner@example.invalid","owner",self.now+3600,self.now+300)
         self.viewers=[cloud_identity.Principal(f"v{i}@example.invalid","viewer",self.now+3600,self.now+300)
                       for i in range(8)]
         self.b,self.c=self.viewers[:2]
         self.s=SimpleNamespace(swarm=SimpleNamespace(db_path=self.path),
                  config=SimpleNamespace(owner=self.a.email,viewers=tuple(p.email for p in self.viewers)))
-        seeded_roster.init(self.path,self.now)
 
     def read(self,user):
         return human.route(self.s,user,now=self.now)["projects"]
@@ -112,7 +111,7 @@ class Community(TestCase):
         self.assertEqual(self.submit(self.b,"withdraw"),[])
         with store.database(self.path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_community_posts").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_cases WHERE id=?",(question["ticket"],)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_cases WHERE id=%s",(question["ticket"],)).fetchone())
 
     def test_signed_in_public_question_is_real_and_confirmation_is_requester_only(self):
         project=self.invite(self.b)
@@ -125,7 +124,6 @@ class Community(TestCase):
         self.submit(self.b,"question",body="Where is the violet screen?",
                     source="https://github.com/syscoin/syscoin/issues/407")
         q=self.member(self.b)["posts"][0]
-        seeded_roster.init(self.path,self.now)
         self.assertIsNotNone(q["ticket"])
         self.assertNotIn("violet",str(self.read(self.c)))
         self.assertNotIn("Lantern",str(self.read(self.c)))
@@ -209,7 +207,6 @@ class Community(TestCase):
         self.assertNotIn("Hidden",str(self.metrics()))
         self.assertNotIn("example.invalid",str(self.metrics()))
         self.now+=86400
-        seeded_roster.init(self.path,self.now)
         self.assertEqual(a,self.metrics()["return_7d"])
         self.submit(self.b,"withdraw")
         revised=self.metrics()["return_7d"]
@@ -226,7 +223,7 @@ class Community(TestCase):
         self.invite(self.b)
         self.submit(self.b,"join",consent=True)
         with store.database(self.path,write=True) as db:
-            db.execute("INSERT INTO org_reactions(member_id,created_at,outcome,previous,result) VALUES(?,?,'would_try','','')",
+            db.execute("INSERT INTO org_reactions(member_id,created_at,outcome,previous,result) VALUES(%s,%s,'would_try','','')",
                        ("spanish-examples",self.now))
         with self.assertRaises(ValueError):
             self.submit(self.b,"attempt",simulated=True)

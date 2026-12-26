@@ -28,7 +28,7 @@ class Team(TestCase):
         self.db.execute("INSERT INTO org_reading(member_id) VALUES('engineering-tools')")
         with self.assertRaises(PermissionError):
             studies.act(self.db,f.now,"rpc",dict(choice,collaborators=["engineering-tools"]))
-        self.db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id='engineering-team'",(f.now,))
+        self.db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='engineering-team'",(f.now,))
         with self.assertRaises((ValueError,PermissionError)):
             studies.act(self.db,f.now,"rpc",choice)
         self.assertFalse(studies.view(self.db,f.now))
@@ -115,7 +115,7 @@ class TeamJourney(TestCase):
             self.assertFalse(item["verified"] or item["reviewers"] or item["assigned_reviewers"])
 
     def test_historical_study_lead_and_teammate_across_cold_reads(self):
-        from tests import seeded_roster
+        from tests.native_pg_fixture import reopen_workspace
         f=fixtures.Onboarding()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -143,7 +143,7 @@ class TeamJourney(TestCase):
         self.assertNotIn(reviewer,(author,lead,helper))
         f.period(people,subject,completions=5,resolved=5,returns=4)
         owner.now=running["end"]
-        seeded_roster.init(owner.path,owner.now)
+        owner.path=owner.s.swarm.db_path=reopen_workspace(self,owner.path)
         with store.database(owner.path) as db:
             row=studies.get(db,owner.now,running["id"])
             self.assertEqual(row["status"],"review")

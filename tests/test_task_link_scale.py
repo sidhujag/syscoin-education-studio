@@ -105,8 +105,20 @@ class LinkChecks:
             {base+1, base+N+1, base+N+2, base+2*N+1, base+3*N+1})
         self.assertEqual(old_page[pending], {pending})
         self.assertNotIn(pending+99, old_detail)
-        self.assertGreater(old_page_work.blocks, 200)
-        self.assertGreater(old_detail_work.blocks, 200)
+        # The old SQLite lower tick floor proved that the deliberately
+        # indexless fixture really visited its settled archive. Native
+        # buffer counts also depend on page density and catalog seeks;
+        # witness the actual archive scan, including rejected tuples.
+        def archive_visits(work, relation):
+            scans = [node for node in self.scan_nodes(work)
+                     if node.get("Relation Name") == relation and node["Node Type"] == "Seq Scan"]
+            self.assertTrue(scans, (relation, self.scan_nodes(work)))
+            return sum(node.get("Actual Loops", 0) *
+                       (node.get("Actual Rows", 0) + node.get("Rows Removed by Filter", 0))
+                       for node in scans)
+        self.assertGreaterEqual(archive_visits(old_page_work, "org_chat_routes"), N+2)
+        self.assertGreaterEqual(archive_visits(old_detail_work, "org_chat_routes"), N+2)
+        self.assertGreaterEqual(archive_visits(old_detail_work, "org_events"), 4*N+1)
 
         # Roll back an upgrade just as an aborted workspace edit must do.
         with self.assertRaisesRegex(RuntimeError, "abort"):

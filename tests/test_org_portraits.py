@@ -1,5 +1,5 @@
 """Built-in portraits on synthetic workspaces, with no external calls."""
-from contextlib import closing, redirect_stdout
+from contextlib import redirect_stdout
 from dataclasses import replace
 from io import StringIO
 import json
@@ -12,18 +12,19 @@ from unittest.mock import patch
 from studio import org_portraits as portraits, org_roster, org_store as store
 from tests import test_org_people_view as channels
 from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace,reopen_workspace
+from tests.native_pg_metrics import measure_reads,index_exists
 
 
 class Portraits(TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "team"
-        seeded_roster.init(self.path, channels.NOW, founder_only=True)
+        self.path=seeded_roster.init(self,channels.NOW,founder_only=True)
 
     def test_read_only_defaults_and_choices_survive_retirement_and_restart(self):
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual(portraits.current(db, "coordinator"), "p01")
-            self.assertFalse(portraits._installed(db))
+            self.assertFalse(db.execute("SELECT 1 FROM org_portraits").fetchone())
         with store.database(self.path, write=True) as db:
             def add():
                 return org_roster.add(db, "coordinator", "staff", "", "", "", channels.NOW)
@@ -40,16 +41,15 @@ class Portraits(TestCase):
             # Choosing a portrait already in use never changes the other identity.
             original = portraits._agents(db)
             portraits.portal(db, "owner", dict(member_id=second, portrait="p13", previous="p03"))
-        seeded_roster.init(self.path, channels.NOW+100)
+        self.path=reopen_workspace(self,self.path)
         with store.database(self.path) as db:
             self.assertEqual(portraits._agents(db), {**original, second:"p13"})
             self.assertEqual(store.settings(db)["version"], 1)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_pending_coordinator_is_not_a_person(self):
-        from studio import org_founder
-        with closing(store.connect(":memory:")) as db:
-            db.deserialize(org_founder.initial(None))
+        pending=self.enterContext(native_workspace())
+        with store.database(pending,write=True) as db:
             self.assertEqual(portraits.current(db, "coordinator"), "")
             with self.assertRaises(PermissionError):
                 portraits.portal(db, "owner", dict(member_id="coordinator", portrait="p14", previous="p01"))
@@ -62,7 +62,7 @@ class Portraits(TestCase):
             self.assertEqual(portraits.current(db, "coordinator"), "p11")
             raise TimeoutError("No commit")
         with store.database(self.path) as db:
-            self.assertFalse(portraits._installed(db))
+            self.assertFalse(db.execute("SELECT 1 FROM org_portraits").fetchone())
             self.assertEqual(portraits.current(db, "coordinator"), "p01")
 
     def test_two_tabs_cannot_both_replace_the_same_choice(self):
@@ -203,7 +203,7 @@ class Signed(TestCase):
             with team.db() as db:
                 self.assertEqual(portraits.current(db,self.member),"")
                 if portraits._installed(db):
-                    self.assertIsNone(db.execute("SELECT actor FROM org_portraits WHERE actor=?",(self.member,)).fetchone())
+                    self.assertIsNone(db.execute("SELECT actor FROM org_portraits WHERE actor=%s",(self.member,)).fetchone())
 
     def test_new_placement_signed_self_and_authorized_assignment(self):
         team, picture = self.team, self.wire.portrait
@@ -257,7 +257,7 @@ class Signed(TestCase):
         with self.assertRaises(PermissionError):
             self.wire.portrait(self.staff, team.exchange, choice="p11", previous="p02")
         with team.db() as db:
-            db.execute("UPDATE org_assembly SET batch=?", (team.batch,))
+            db.execute("UPDATE org_assembly SET batch=%s", (team.batch,))
         self.assertEqual(self.wire.portrait(self.staff, team.exchange)["portrait"], "p02")
 
     def test_cli_checks_one_manual_choice(self):
@@ -269,41 +269,24 @@ class Signed(TestCase):
         self.assertEqual(json.loads(output.getvalue()), dict(member_id=self.member, portrait="p12"))
 
     def test_current_portrait_allocation_skips_retired_roster(self):
-        self._scale(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_current_portrait_allocation_on_postgres(self):
-        self._scale(postgres=True)
-
-    def _scale(self, *, postgres):
         from studio import cloud_view
         from tests.independent_fixtures import place
         team = self.team
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=team.path.read_bytes()):
-                team.path = team.service.swarm.db_path = pg_workspace.Workspace(pool,None)
 
         def sample():
             with store.database(team.path) as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 portraits._agents(db)
-                ticks = []
-                db.set_progress_handler(lambda:ticks.append(1) or 0,10)
-                try:
-                    current = portraits._agents(db)
-                finally:
-                    db.set_progress_handler(None,0)
-                return current,len(ticks)
+                with measure_reads() as measured:
+                    current=portraits._agents(db)
+                return current,measured.blocks
 
         original,work = sample()
         self.assertEqual(original,{"coordinator":"p01",self.member:"p02"})
         with team.db() as db:
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                 personality,interests,active,created_at,retired_at)
-                VALUES(?,'coordinator','studio','staff',?,'Old role','Global','','',0,1,2)""",
+                VALUES(%s,'coordinator','studio','staff',%s,'Old role','Global','','',0,1,2)""",
                 ((f"former-{i}",f"Former contributor {i}") for i in range(12000)))
         current,current_work = sample()
         self.assertEqual(list(current.items()),list(original.items()))
@@ -322,7 +305,7 @@ class Signed(TestCase):
         self.assertEqual(pinned,{"coordinator":"p01",self.member:"p07",member:"p02"})
         self.assertLessEqual(pinned_work,work+40)
         with team.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_portraits WHERE actor=?",(member,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_portraits WHERE actor=%s",(member,)).fetchone())
             db.execute("""INSERT INTO org_portraits SELECT id,'p03' FROM org_members WHERE id LIKE 'former-%'""")
         retained,retained_work = sample()
         self.assertEqual(list(retained.items()),list(pinned.items()))
@@ -334,12 +317,12 @@ class Signed(TestCase):
         # A pre-index image remains readable and no read changes its pins or
         # schema. Resume the existing current schema before a signed write.
         with team.db() as db:
-            ddl = db.execute("SELECT sql FROM sqlite_master WHERE name='org_active_role'").fetchone()[0]
+            ddl = db.execute("SELECT pg_get_indexdef('org_active_role'::regclass)").fetchone()[0]
             history = list(map(tuple,db.execute("SELECT * FROM org_portraits ORDER BY actor")))
             db.execute("DROP INDEX org_active_role")
         self.assertEqual(list(sample()[0].items()),list(pinned.items()))
         with store.database(team.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+            self.assertFalse(index_exists(db,"org_active_role"))
             self.assertEqual(list(map(tuple,db.execute("SELECT * FROM org_portraits ORDER BY actor"))),history)
         with team.db() as db:
             db.execute(ddl)

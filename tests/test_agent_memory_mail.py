@@ -70,17 +70,19 @@ class OwnerMemory(TestCase):
             progress.append(active)
         return progress
 
-    def _mixed_owner_reflection(self,duplicate=False):
+    def _mixed_owner_reflection(self,duplicate=False,*,objective_only=False,title_match=False):
         actor=self.c.actor
         with actor.store(write=True) as db:
             agent_inference.grant(db,actor.actor,route="llama:test",private=True,calls=20)
         actor.prefer("llama:test")
-        goal=actor.goal("Magnolia compiler",text="Review the Magnolia compiler.",context="private")
+        report="Review the Magnolia compiler."
+        goal=(actor.goal(report,context="private") if objective_only else
+              actor.goal("Magnolia compiler",text=report,context="private"))
         self.model.return_value=json.dumps(dict(text="Compiler checked.",reflection=dict(
             topic="Magnolia compiler",insight="I checked the Magnolia compiler.",summary="",importance="high",
             aspect="lesson",feeling="",performance=None,used=[],parents=[]))),(20,15)
         self.assertEqual(actor.run(goal=goal)["state"],"completed")
-        event=self.ask("Review the Magnolia compiler." if duplicate else "Magnolia compiler needs a new check.")
+        event=self.ask(report if duplicate else "Magnolia compiler" if title_match else "Magnolia compiler needs a new check.")
         self.model.return_value=offer(topic="Magnolia compiler",lesson="The new check informs my working view.",importance="high")
         self.wake()
         mixed,=[r for r in self.c.actor.reflections(limit=10) if r["events"]==[event]]
@@ -121,6 +123,15 @@ class OwnerMemory(TestCase):
 
     def test_owner_identity_cannot_count_exact_private_work_copy_twice(self):
         self._mixed_owner_reflection(duplicate=True)
+
+    def test_owner_reopens_distinct_objective_only_work_and_signed_event(self):
+        self._mixed_owner_reflection(objective_only=True)
+
+    def test_owner_identity_cannot_count_exact_objective_only_work_copy_twice(self):
+        self._mixed_owner_reflection(duplicate=True,objective_only=True)
+
+    def test_owner_identity_does_not_confuse_task_title_with_report(self):
+        self._mixed_owner_reflection(title_match=True)
 
     def test_reissued_reports_do_not_change_a_disposition_twice(self):
         reports = ["The west ramp is open.", "The north door still sticks."]

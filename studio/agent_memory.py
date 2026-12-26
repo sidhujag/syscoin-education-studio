@@ -745,6 +745,12 @@ def _substance(value):
     return digest(" ".join(value.split())) if isinstance(value,str) and value.strip() else ""
 
 
+def _work_substance(objective, brief):
+    # A task can supply its actual input as the objective alone. Do not
+    # treat the objective's title as another report when a brief was supplied.
+    return _substance(brief) or _substance(objective)
+
+
 def _observation_witnesses(db, card):
     """Existing current, retained source items, not hashes of their page packing."""
     from types import SimpleNamespace
@@ -832,8 +838,8 @@ def identity_evidence(db, parents, prior=None, memo=None):
             return ()
         key=("work_contents",card["key"])
         if key not in memo:
-            memo[key]=frozenset(filter(None,(_substance(r[0]) for r in db.execute(
-                "SELECT brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",(encode(work),)))))
+            memo[key]=frozenset(filter(None,(_work_substance(*r) for r in db.execute(
+                "SELECT objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",(encode(work),)))))
         return memo[key]
     if prior:
         for card in legacy:
@@ -1304,7 +1310,7 @@ def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_
         rows=list(db.execute("SELECT id,objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",
                              (encode(sorted(keys)),)))
         reports={k:_experience(task_title(request),body) for k,request,body in rows}
-        contents={k:_substance(body) for k,_,body in rows}
+        contents={k:_work_substance(request,body) for k,request,body in rows}
         mixed={c["origins"]["work"][0] for c in cards
                if c["origins"].get("observations") and c["origins"].get("work")}
         direct={}

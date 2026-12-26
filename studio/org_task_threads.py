@@ -199,7 +199,8 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
             from . import org_agent_chat
             # A native channel grants its exact members content access, not
             # a separate administrative read of its pre-join messages.
-            native=bool(org_agent_chat.native(db,room["id"]))
+            # Owner history has neither a membership boundary nor oversight.
+            native=not owner and bool(org_agent_chat.native(db,room["id"]))
             review = oversight and not native and event>oversight_after
             if not (owner or review or room["joined_after"] is not None and room["joined_after"]<event):
                 continue

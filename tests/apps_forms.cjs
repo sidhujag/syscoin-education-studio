@@ -478,7 +478,9 @@ test("The discussion root stays in the blank review without sending the thread d
   const {p,log,card}=await mount(t,"owner",1320);
   card.destination={thread:"group:8",root:0};
   await p.locator('#chat-rail [data-thread="group:8"]').click();
-  await p.locator('#messages [data-message="38"] .thread-open').click();
+  const row=p.locator('#messages [data-message="38"]');
+  await row.locator(".message-more").click();
+  await row.getByRole("menuitem",{name:"Reply in thread",exact:true}).click();
   await p.locator("#discussion-draft").fill("Leave this out");
   await p.locator(".discussion-compose .apps-add").click();
   await p.locator(".apps-result").first().click();
@@ -1351,4 +1353,22 @@ for(const [role,width] of [["owner",320],["participant",1180]])for(const shape o
  assert.equal(await button(p,"Run privately").count(),0);await p.getByText(/can’t display yet/).waitFor();
  assert.equal(await p.getByLabel("Build",{exact:true}).count(),0);
  assert.equal(await p.getByLabel("Stage",{exact:true}).count(),0);assert.deepEqual(log("call"),[]);
+});
+
+for(const width of [320,1320])test("Owner chat · agent card chart fills the reading column at "+width,async t=>{
+  const {p,room,row,card,poll,log}=await mount(t,"owner",width);
+  const values=[12,16,9,15,18,14,19];
+  Object.assign(card,{app:"",mode:"interactive",revision:"fixed",name:"Build latency",summary:"Seven checks.",
+    data:{latency_ms:values},receiver:"eng",sent:false,actions:[],can_respond:false,stamp:"interactive-s1"});
+  room.app_revision++;await poll();
+  const plot=row.locator(".ap-plot");
+  await plot.waitFor();
+  assert.deepEqual(await row.getByRole("list",{name:"7 values in order"}).getByRole("listitem").allTextContents(),values.map(String));
+  assert.equal(await plot.getAttribute("aria-hidden"),"true");
+  for(const forcedColors of ["none","active"]){
+    await p.emulateMedia({forcedColors});
+    const box=await plot.boundingBox(),chart=await plot.locator("svg").boundingBox();
+    assert.ok(chart.width>=box.width*.7&&chart.height>=72&&chart.x+chart.width<=box.x+box.width+1,JSON.stringify({chart,box}));
+  }
+  assert.equal(log("view").length,0);assert.equal(log("call").length,0);
 });

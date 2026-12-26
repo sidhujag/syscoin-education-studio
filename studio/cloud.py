@@ -25,10 +25,10 @@ NONCE = "__Host-nonce"
 # Only local projections. Never keep a workspace lock over a provider call
 # or fold a mixed read/write operation into session validation.
 _PROJECTIONS = {"snapshot","messages","conversation","conversations","inbox","thread_files",
-                "worklog","briefing","knowledge","peers","learning","member-inspection","member-standing",
+                "worklog","team-board","briefing","knowledge","peers","learning","member-inspection","member-standing",
                 "settings","engineering"}
 READS = {"meet-host","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation", "conversations",
-         "channel-list","channel-read",
+         "channel-list","channel-read","team-board",
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","storyboard", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
           "resource", "heartbeat", "batch", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action","public",
@@ -179,6 +179,21 @@ class Service:
             from . import cloud_thread_files
             before=organization._cursor(data,"before") or 0
             return response(cloud_thread_files.read(self.swarm,int(time.time()),member,data.get("category"),before))
+        if op=="team-board":
+            from . import org_team_board
+            expanded = {k:v for k,v in data.items() if k not in ("start","end","lane","before")}
+            if (member or not {"start","end"} <= data.keys() or ("lane" in data) != ("before" in data)
+                    or not all(data.values())
+                    or not all(re.fullmatch(r"[1-9][0-9]{0,9}",data[key]) for key in ("start","end"))):
+                raise ValueError("Choose a local day or continue a board lane.")
+            # Only completed work uses the browser's calendar bounds. Allow
+            # clock skew, midnight rollover and daylight-saving transitions.
+            start,end=int(data["start"]),int(data["end"])
+            if not 22*3600 <= end-start <= 26*3600:
+                raise ValueError("Choose one local day.")
+            with org_store.database(self.swarm.db_path) as db:
+                return response(org_team_board.read(db,int(time.time()),day_start=start,day_end=end,
+                    lane=data.get("lane",""),before=data.get("before",""),expanded=expanded))
         if op in ("worklog","task-link"):
             from . import org_worklog
             with org_store.database(self.swarm.db_path,write=op=="task-link") as db:
@@ -323,10 +338,8 @@ class Service:
                     cloud_voice.media_for(self,member,meeting=True)
                 except ValueError:
                     meet_voice=False
-            keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
-                    "work","work_unavailable","meet_delivery","tasks","subject","app_card")
-            return response({"member":member, **attendance, "items":[{k:item[k] for k in keys if k in item}
-                                                       for item in items],
+            return response({"member":member, **attendance,
+                             "items":[cloud_briefing.owner_post(item,direct=True) for item in items],
                              "before":history["before"], "reports":reports,**history["owner"],
                              "voice":available, "meet_voice":meet_voice,
                              **({"voice_transport":"worker_relay"} if available else {}),
@@ -476,6 +489,7 @@ class Service:
                 info["community"] = True
             if user.role=="owner":
                 info["briefing"] = True
+                info["team_board"] = True
                 info["conversations"] = True
                 info["channel_previews"] = True
                 info["standing"] = True
@@ -618,9 +632,9 @@ class Service:
             if not auth.validate(session, fresh=True):
                 return error(428, "You’re signed in. Confirm with Google for this change.")
         result = self.owner_action(op, data, member)
-        if op in ("media", "thread_files") and auth.validate(session) != user:
-            # A delayed private attachment read cannot disclose its original
-            # bytes or directory after the exact owner session is revoked.
+        if op in ("media", "thread_files", "team-board") and auth.validate(session) != user:
+            # Recheck after releasing the projection so an intervening
+            # logout cannot disclose private attachments or owner decisions.
             return error(401, "Sign in to Studio.")
         return result
 
@@ -744,6 +758,7 @@ def routes(service=None):
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before","category"} if op=="thread_files" else
+                   {"op","start","end","lane","before","ready","working","attention","review","done","decisions"} if op=="team-board" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before","search"} if op=="worklog" else
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
                    {"op","member","before"} if op in ("messages","member-standing") else
@@ -795,7 +810,7 @@ def routes(service=None):
                 return error(413, "Request too large.")
             if not _valid_body(op,data) or (op=="cleanup" and "page" in data) or (op=="assembly" and not data):
                 return error(400, "Invalid request.")
-        elif op in ("worklog","thread_files","conversation","channel-read","conversations","knowledge"):
+        elif op in ("worklog","team-board","thread_files","conversation","channel-read","conversations","knowledge"):
             data = {k:v for k,v in query.items() if k not in ("member","op")}
         elif op=="cleanup" and "page" in query:
             if not re.fullmatch("[1-9][0-9]{0,7}",query["page"]):

@@ -7,7 +7,7 @@ import re
 from itertools import islice
 
 from . import org_activity, org_peer_access as access, org_peer_tasks, org_peers
-from . import org_people, org_projects, org_store as store, org_task_threads as threads
+from . import org_people, org_projects, org_store as store, org_task_threads as threads, org_work_state
 from .peer_participation import summary_commitment
 from .agent_store import digest, encode, identifier
 from .client_dialogue import _KEY, _LIMIT, task_key as _parse
@@ -172,7 +172,7 @@ class View:
     @property
     def board(self):
         if self._board is None and self._scope:
-            self._board = org_peers.Board(self._scope)
+            self._board = org_peers.Board(self._scope, task_order=self.owner)
         return self._board
 
     def _names(self, cards, *, events=(), links=(), commitments=()):
@@ -231,7 +231,8 @@ class View:
         scope = self._scope
         context = "owner" if self.owner else scope.grant if scope else self.actor
         revision = []
-        if card["key"].startswith("peer:"):
+        peer = card["key"].startswith("peer:")
+        if peer:
             board = board or self.board
             _, key = _parse(card["key"])
             # Two updates can share a timestamp and all the same people.
@@ -240,7 +241,20 @@ class View:
             revision = [history[-1]["id"] if history else 0,
                         [(p["id"],p["state"],p["contested"],p["checks"],p["uses"])
                          for p in board.outputs[key]]]
-        return dict(card, stamp=digest([context, card, revision]))
+        # Display labels are deliberately outside the receipt. Neither a
+        # paused grant nor a UI change should revise a task link.
+        result = dict(card, stamp=digest([context, card, revision]))
+        if self.owner and peer:
+            entry = board.records[key]
+            if status := org_work_state.peer(board, entry, card):
+                if not card["closed"]:
+                    result["work_state"] = status.state
+                # A closed delivery credits approved contributors. The
+                # original assignees still determine links and filters.
+                workers = status.assignees
+                if workers != card["assignees"]:
+                    result["work_assignees"] = workers
+        return result
 
     def _selection(self, keys):
         """One exact read can load just the named branches, including all their
@@ -249,7 +263,7 @@ class View:
             return self.board
         refs = {ref for kind, ref in map(_parse, keys) if kind == "peer"}
         if refs:
-            return org_peers.Board(self._scope, opportunities=sorted(refs))
+            return org_peers.Board(self._scope, opportunities=sorted(refs), task_order=self.owner)
 
     def card(self, key):
         return self._card(key, self._selection([key]))
@@ -296,7 +310,7 @@ class View:
             candidates = list(islice(_candidates(self._scope, before, public=public), batch))
             if not candidates:
                 return None, {}
-            board = org_peers.Board(self._scope, opportunities=[key for key, _ in candidates])
+            board = org_peers.Board(self._scope, opportunities=[key for key, _ in candidates], task_order=not public)
             items = cards(board)
             # Only count cards inside this page and ahead of every unseen candidate.
             # A hidden revision cannot move its older public task past the cursor.
@@ -330,7 +344,7 @@ class View:
         if self._scope:
             rows = _candidates(self._scope,cursor,public=False,search=query,historical=bool(member))
             while batch := list(islice(rows,2*limit)):
-                board = org_peers.Board(self._scope,opportunities=[key for key,_ in batch])
+                board = org_peers.Board(self._scope, opportunities=[key for key, _ in batch], task_order=True)
                 for entry in board.records.values():
                     card = self._peer(entry,board)
                     if (card and (not cursor or _order(card)<cursor)
@@ -438,11 +452,28 @@ class View:
                 events = [_number(v) for v in events.split(",")]
             return self.messages(data["thread"], events)
         if "item" in data and set(data) <= {"item", "before", "linked_before", "outputs_before"}:
-            return self.detail(data["item"], data.get("before",0), data.get("linked_before",0),
-                               data.get("outputs_before",0))
-        if set(data) <= ({"member", "before", "search"} if self.owner else {"member", "before"}) and isinstance(data.get("member", ""), str):
-            return self.page(**data)
-        raise ValueError("Choose a task or an assignment list.")
+            result = self.detail(data["item"], data.get("before",0), data.get("linked_before",0),
+                                 data.get("outputs_before",0))
+        elif set(data) <= ({"member", "before", "search"} if self.owner else {"member", "before"}) and isinstance(data.get("member", ""), str):
+            result = self.page(**data)
+        else:
+            raise ValueError("Choose a task or an assignment list.")
+        if self.owner:
+            # Resolve only the open, visible support cases on this page in
+            # one read. No extra case text belongs in the assignment list.
+            shown = result["items"] if "items" in result else [result["card"]]
+            cases = {_parse(c["key"])[1]: c for c in shown if c["key"].startswith("case:") and not c["closed"]}
+            if cases:
+                for key, active, decision in self.db.execute("""SELECT c.id,m.active,c.decision!=''
+                        FROM org_cases c JOIN org_members m ON m.id=c.lead_id
+                        WHERE c.id=ANY(%s::bigint[])""", (list(cases),)):
+                    card = cases[key]
+                    _, state = org_work_state.case(card["state"], active, decision)
+                    if state != card["state"]:
+                        card["work_state"] = state
+                    if state == "needs_assignment":
+                        card["work_assignees"] = []
+        return result
 
     def change(self, data):
         if (set(data) != {"key", "thread", "event", "stamp", "link", "operation"}

@@ -205,8 +205,8 @@ def details(swarm,item,now=None):
 
 def owner_history(db,now,thread,before,*,apps,root=None):
     """Enrich a single owner-authorized history page in its caller's read transaction."""
-    from . import org_worklog
-    page=org_chat.history(db,now,thread,before,owner=True,root=root)
+    from . import cloud_chat_edits, org_worklog
+    page=org_chat.history(db,now,thread,before,owner=True,root=root,owner_display=cloud_chat_edits.annotate)
     items=[page["root"],*page["items"]] if "root" in page else page["items"]
     if thread.startswith("dm:"):
         from . import org_meet_chat
@@ -219,6 +219,17 @@ def owner_history(db,now,thread,before,*,apps,root=None):
     return page,items,[m["id"] for m in items if not m.get("held")]
 
 
+def owner_post(item, *, direct=False):
+    """Both owner history endpoints expose the same authorized amendment links."""
+    keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject",
+          "work","work_unavailable","meet_delivery","tasks","app_card","supersedes","superseded_by","superseded",
+          "edit","unread" if direct else "discussion")
+    result={k:item[k] for k in keys if k in item}
+    if item.get("inferred"):
+        result["inferred"]=True
+    return result
+
+
 def conversation(swarm,thread,before,root=None):
     from . import org_steering
     with org_store.database(swarm.db_path) as db:
@@ -228,10 +239,8 @@ def conversation(swarm,thread,before,root=None):
         if pool := getattr(swarm.db_path,"pool",None):
             from . import cloud_media
             cloud_media.describe(pool,items)
-        keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject",
-              "work","work_unavailable","meet_delivery","tasks","discussion","app_card")
         def project(item):
-            result={k:item[k] for k in keys if k in item}
+            result=owner_post(item)
             if item["id"] in steering:
                 result["direction"]=steering[item["id"]]
             return result

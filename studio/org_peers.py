@@ -14,6 +14,20 @@ from .agent_store import digest, encode, identifier
 _BOARD_BYTES = 240_000
 
 
+def install_work_indexes(db):
+    """Select current and completion-day roots without walking the goal archive."""
+    # A deployment reopens the same native workspace. Avoid taking a table
+    # lock for index DDL on subsequent cold starts.
+    if db.execute("""SELECT count(*)=2 FROM pg_catalog.pg_class
+            WHERE relnamespace=to_regnamespace(quote_ident(current_schema())) AND relkind='i'
+            AND relname IN ('org_peer_current_opportunity','org_peer_closed_opportunity')""").fetchone()[0]:
+        return
+    db.execute("""CREATE INDEX IF NOT EXISTS org_peer_current_opportunity
+        ON org_peer_entries(goal,id) WHERE kind='opportunity' AND state IN ('open','claimed')""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_peer_closed_opportunity
+        ON org_peer_entries(goal,changed,id) WHERE kind='opportunity' AND state='closed'""")
+
+
 def install(db):
     access.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_entries(
@@ -23,6 +37,7 @@ def install(db):
         circle TEXT NOT NULL, details TEXT NOT NULL, state TEXT NOT NULL,
         title_key TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', changed BIGINT NOT NULL DEFAULT 0)""")
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_goal ON org_peer_entries(goal,id)")
+    install_work_indexes(db)
     db.execute("""CREATE INDEX IF NOT EXISTS org_peer_references ON org_peer_entries(goal,kind,target)
                   WHERE kind='contribution' OR kind='evidence'""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_peer_contribution_author
@@ -127,7 +142,7 @@ class Board:
     def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None, formats=None, task_order=False, defer_tasks=False):
         self.scope = scope
         self._defer_tasks = defer_tasks
-        # Only owner headlines need receipt order beyond the shared projection.
+        # Owner headlines and Work labels need exact current receipt order.
         self.task_receipts = {} if task_order and scope.owner else None
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
@@ -168,8 +183,10 @@ class Board:
                 SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='evidence'
                 AND target IN (SELECT id FROM outputs))"""
         hidden = []
+        # Only opportunities can be reserved. A null key avoids a claim
+        # index lookup for every contribution and evidence row in a branch.
         for row in scope.db.execute(f"""SELECT e.*, c.actor claimant,c."grant" claim_grant,c.lease,c.until
-                FROM org_peer_entries e LEFT JOIN org_peer_claims c ON c.entry=e.id
+                FROM org_peer_entries e LEFT JOIN org_peer_claims c ON c.entry=CASE WHEN e.kind='opportunity' THEN e.id END
                 WHERE e.goal=%(goal)s {branch} ORDER BY e.id""", params):
             item, author = row["id"], row["actor"]
             circle = json.loads(row["circle"])

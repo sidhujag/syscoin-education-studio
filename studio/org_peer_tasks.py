@@ -85,6 +85,10 @@ def _event(row):
 def attach(board, *, opportunities=None, actions=True):
     """One read for the entire board. The parent already enforced its audience."""
     board.task_log, board.outputs = defaultdict(list), defaultdict(list)
+    if board.task_receipts is not None:
+        # Owner Work needs the order *within* each merged branch. Keep it
+        # outside the task, its signed receipts and all action stamps.
+        board.task_steps = {}
     for entry in board.records.values():
         if entry["kind"]=="contribution" and entry["id"] not in board._drafts:
             board.outputs[entry["target"]].append(entry)
@@ -198,11 +202,13 @@ def _project(board,entry,*,actions=True):
     def touch(member, row):
         if receipts is not None:
             receipts[key,member] = ("task",row["id"]) if row["id"] else ("output",row["output"])
+            board.task_steps[key,member] = order, row["step"]
 
     def retire(member):
         work.pop(member,None)
         if receipts is not None:
             receipts.pop((key,member),None)
+            board.task_steps.pop((key,member),None)
 
     def put(member, status, row, **extra):
         # Revisions and replacement outputs belong to the same accepted work.
@@ -259,7 +265,7 @@ def _project(board,entry,*,actions=True):
             if item.get("from_member")==sender:
                 retire(member)
 
-    for row in _timeline(log,outputs):
+    for order, row in enumerate(_timeline(log,outputs)):
         actor = row["actor"]
         if "kind" in row.keys():  # Board contribution, no duplicate entry in the task log.
             cancel_transfer(actor)
@@ -315,7 +321,7 @@ def _project(board,entry,*,actions=True):
         if step in ("question","revise","duplicate","useful","answer"):
             curation = _event(row)
         elif step=="interest":
-            interests[actor] = row
+            interests[actor] = order, row
         elif step in ("offer","transfer"):
             if step=="transfer" and entry["audience"]!="team":
                 work.get(actor,{}).pop("start_id",None)
@@ -354,7 +360,7 @@ def _project(board,entry,*,actions=True):
             if volunteer and step!="decline":
                 work[actor]["volunteer_id"] = volunteer
         last = _event(row)
-    for member,row in interests.items():
+    for member,(order,row) in interests.items():
         if member not in work:
             put(member,"interested",row)
             work[member]["body"] = row["body"][:100]

@@ -78,12 +78,13 @@ class Workspace:
                 row = pg.execute("SELECT format FROM studio_workspace WHERE id=1").fetchone()
                 if not row or row[0] != FORMAT:
                     raise RuntimeError("Studio requires a fresh native PostgreSQL workspace.")
-                # Deployment-owned public reference revisions are content
-                # publication, not a database format migration.
-                from . import org_guide_catalog
+                # Publish references and add missing read indexes once under
+                # the workspace lock. Both preserve the native storage format.
+                from . import org_guide_catalog, org_peers
                 db = pg_org.Database(pg, write=True)
                 try:
                     org_guide_catalog.upgrade(db)
+                    org_peers.install_work_indexes(db)
                 finally:
                     db.close()
 

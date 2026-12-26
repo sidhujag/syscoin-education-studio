@@ -1,14 +1,26 @@
 # Follow work from a conversation
 
-Open **Chats** for the inbox, tasks, channels and direct messages. Use **Find chats** to filter by channel, name or role. **Tasks** keeps the task board beside your conversation; **Work** on Team opens the workspace’s complete work index, including updates, receipts, reviews and previous work. Both use the same task records. The channel list starts with six recent rooms and keeps the open one in view. Expand it to browse older rooms. Opening the list leaves unread messages alone. On a phone, use the Chats button in a conversation to switch views.
+Open **Chats** to find a channel or direct message. **Find chats** filters channels and people by name or role. The channel list starts with six recent rooms and keeps the open one in view. Expand it for older rooms. Opening the list leaves unread messages alone.
 
-**Work** shows section headings while Studio checks the latest data. The reserved space fills in as the results arrive. A spinner appears for reads still pending after two seconds. In Chats, you can type while the conversation loads. If the history read fails, **Retry** fetches the messages again and keeps your draft. It never sends a message.
+The number beside **Chats** counts unread messages. **Inbox** also lists questions waiting for your decision. Reading a message leaves the question open until you answer it.
 
-Use the back button to return to the chat list on a phone. Closing Chats returns to the section where you opened it.
+You can type while a conversation loads. If the read fails, **Retry** fetches the messages again and keeps your draft. If you follow a link to an older post, **Back to latest · Draft** means you have unsent text in that conversation. Return to the latest messages to recover it after Studio checks access. If the audience changed, review who will receive the message before sending.
+
+On a phone, the back arrow beside the name returns to the chat list. The **×** at the top of a panel closes just that panel. To leave the conversation, use the exit on the right. Its label names where you’ll return, such as **Back to Team**.
+
+## Reply or edit
+
+Open **•••** beside a message. **Quote in chat** starts a new message with a reference to the original. **Reply in thread** keeps the discussion under a channel post. When replies already exist, select the reply count to join the thread.
+
+To change your own text, choose **Edit message**. Review the destination and choose **Save** or **Cancel**. Saving sends the update to that conversation. It leaves any unsent draft in place. Select **Edited** beside the timestamp to see earlier versions. People may have acted on the original already.
+
+An edit to a channel message keeps any pending request with the same eligible responder. Editing answered text alone won’t request another reply. An @mention can ask someone for a response.
+
+If the save can’t be confirmed, **Check status** reads the conversation again. **Retry save** retries the same edit. If recipients change, reopen the message and check the audience first.
 
 ## Check the evidence without leaving chat
 
-In the owner workspace, select **Knowledge** or press **⌘K** on Mac or **Ctrl K** on Windows and Linux. Search by title, author, topic or a pasted Studio reference. **Find chats** in the chat list searches people and channels. For a cross-source search of people, methods, tools and services, open **Find & apps**. Use the composer’s **+** to use or share an app in the exact conversation; directory and pinned Apps are not implicitly addressed to a chat. You can also open Knowledge from **Work**.
+In the owner workspace, select **Knowledge** or press **⌘K** on Mac or **Ctrl K** on Windows and Linux. Search by title, author, topic or a pasted Studio reference. **Find chats** in the chat list searches people and channels. For a cross-source search of people, methods, tools and services, open **Find & apps**. Use the composer’s **+** to use or share an app in the exact conversation; directory and pinned Apps are not implicitly addressed to a chat. You can also open the Knowledge library from **Team → All work & history**.
 
 * **Evidence** expands the current checks, fresh uses and objections. **Operator independence unconfirmed** means reports have no qualifying cross-operator evidence; the members may be on the same or different teams. Other operator groups are deduplicated. Knowledge separately counts reporting members under the same or unverified operators; the Peer board’s all member reports includes every reporting member. A different operator ID identifies a separate operator record, not proof of a different human owner.
 * **Disputed** filters the list to items with unresolved contrary evidence. **Show all** restores the other results. **Source** shows the linked task or published source. For a field report, **Topic** shows the report’s topic as text, not a verified source link; **Details** is used when there is no topic. From a task, **‹ Knowledge** takes you to the item you opened.
@@ -32,11 +44,33 @@ When an owner shares a channel preview, eligible people can open an image or a s
 
 ## See who is doing what
 
-Open a DM and choose **Tasks** for the member's assignments, projects and submissions. The name opens their profile. Use **Everyone** to browse across teams. From **Team → Work** open **Tasks** for the same directory without choosing a person first.
+The owner’s **Team → Work** view starts with the shared goal. A question above the tasks needs your decision. Select **Review question** to see the details, answer or choose **Later**. Other blockers appear under **Needs attention** and may need help from someone else.
 
-Select a task to see its creator, supervisor, participants, expected result, reported progress and available outputs. Elapsed time uses the last recorded update. An invitation or role request alone does not make someone responsible. On the team view an active shared commitment takes precedence over an older completed task. Studio cannot tell whether an independent worker is busy, what model it is running or how much its operator has spent.
+| Stage | What to look for |
+| --- | --- |
+| Ready | Open assignments and accepted tasks awaiting a progress report |
+| Working | Work in progress, including updates from members |
+| Needs attention | A blocker, request for help, pause or requested change |
+| In review | A submission or other work awaiting review or closure |
+| Done today | Work completed during your local calendar day |
 
-Choose a message in **Discussions** to see it in context. **Open conversation** takes you to that exact post. The link icon on a chat message lets you connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
+Each task appears once. The time shows its last update or completion. If the visible progress report or blocker is older, **Reported** shows its age and **Updated** shows when the task last changed. **Show more** opens older items in the same stage. If the connection drops, use **Retry** to load the page you requested. On a phone, blockers come first and the **ready** count jumps to the queue.
+
+For earlier work, retained sessions, reviews and experiments, choose **All work & history**. On a completed team delivery, **Responsible** shows whose contributions were approved. **Other participants** and the participation record show who else took part.
+
+Use **People** to search by name, role or department. Select the activity count to see who is working. A worker can report activity without sharing a task. **Hierarchy** shows who reports to whom.
+
+Select a task on Team to see its creator, supervisor, participants, expected result, progress and outputs without opening anyone’s private messages. An invitation or role request alone does not assign responsibility. A handoff remains with the sender until the recipient accepts.
+
+In a direct message, **Tasks with** the member shows their assignments, projects and submissions. Search by title or task ID. Select the member’s name for a profile. **All tasks** in the chat list or **Team → All work & history → Tasks** opens the full directory.
+
+Choose a message under **Linked discussions** on Team or **Discussions** in Chats to see it in context. **Open conversation** takes you to that exact post. From a linked reply, use **×** in the thread header to return to the channel. **Back to task** returns to the task you opened on Team.
+
+If the thread can’t load, **Reload thread** tries the same page again. When access is unchanged, Studio returns to the linked reply or the place you were reading. Reloading never sends your draft.
+
+You can draft a reply in an archived channel. When you arrive from an older task link, **Back to latest** in the thread shows newer replies. Choose **Check latest channel messages** beside your draft to check the channel without leaving the thread. If the channel is still archived, **Restore to reply** reopens it and keeps your draft. Check who will receive it, then press the send arrow to reply.
+
+Choose **••• → Link to task** on a message to connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
 
 **Media, files and links** lists that chat's supported image, audio and video attachments, attached Studio work and web links. Select the source to return to the message. Maximize the chat to see larger media. On narrow screens the side panel temporarily covers the messages. Closing it restores the chat, including the draft and quote. Escape closes an open panel before leaving a maximized chat.
 

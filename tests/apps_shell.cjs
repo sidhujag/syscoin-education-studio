@@ -11,6 +11,10 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROM
 after(()=>browser?.close());
 
 const button=(page,name)=>page.getByRole("button",{name,exact:true});
+async function chooseMessageAction(row,name){
+  await row.locator(".message-more").click();
+  await row.getByRole("menuitem",{name,exact:true}).click();
+}
 const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
@@ -487,7 +491,7 @@ for(const width of [320,390,880,1320]){
   test("Composer, quote, attachment and reading position survive private work at "+width,async t=>{
     const {p,dm,run,writes,requests}=await mount(t,{width});await dm();
     const draft=p.locator("#draft");
-    await p.locator('#messages [data-message="38"] .reply-action').click();
+    await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Quote in chat");
     await p.locator("#send .apps-add").click();
     const choose=p.waitForEvent("filechooser");
     await p.locator(".apps-file").click();
@@ -745,7 +749,7 @@ test("Owner thread has a separate Apps destination and returns to the original t
   const {p,dm,pick,run,requests,writes}=await mount(t);
   await dm();await p.locator('#chat-rail [data-thread="group:8"]').click();
   const row=p.locator('#messages [data-message="38"]');
-  await row.locator(".thread-open").click();
+  await chooseMessageAction(row,"Reply in thread");
   await p.locator(".discussion-list .discussion-root").waitFor();
   await p.locator("#discussion-draft").fill("Keep this thread draft");
   await pick(".discussion-compose");
@@ -760,7 +764,7 @@ test("Owner thread has a separate Apps destination and returns to the original t
 test("A docked panel yields to newer typing, Escape leaves the quote and caret alone",async t=>{
   const {p,dm,pick,writes,state}=await mount(t);
   await dm();
-  await p.locator('#messages [data-message="38"] .reply-action').click();
+  await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Quote in chat");
   const draft=p.locator("#draft");await draft.fill("Do deploy.");
   await pick();await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,2));
   await p.keyboard.press("Escape");await p.keyboard.type(" not");
@@ -846,14 +850,14 @@ test("A current, archived and threaded room all count the owner and keep meaning
   channel.status={archived:true,stale:true};
   await p.locator('#chat-rail [data-thread="group:8"]').click();
   const row=p.locator('#messages [data-message="39"]');
-  await row.locator(".thread-open").waitFor();
+  await row.locator(".message-more").waitFor();
   assert.match(await p.innerText("#sector"),/^3 members · Stale · Archived$/);
   assert.equal(await row.locator(".message-head small").innerText(),"Human");
   assert.doesNotMatch(await row.innerText(),/Human participant:/);
   assert.match(await p.innerText('#messages [data-message="38"]'),/Deployment plan/);
   assert.match(await p.innerText('#messages [data-message="37"]'),/Human participant: Sam/);
   await shot(p,"owner-room");
-  await row.locator(".thread-open").click();
+  await chooseMessageAction(row,"Reply in thread");
   const root=p.locator(".discussion-list .discussion-root");
   assert.equal(await root.locator(".message-head small").innerText(),"Human");
   assert.doesNotMatch(await root.innerText(),/Human participant:/);

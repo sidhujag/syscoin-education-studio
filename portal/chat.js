@@ -1,6 +1,7 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement } from "./ui.js";
+import { $, node, text, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
+import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
 // This belongs to the appointment, including independent workers whose
 // private voice and memory settings are controlled by their own operator.
@@ -259,6 +260,32 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
       {value:input.value,start:input.selectionStart,end:input.selectionEnd}:null;
     dismiss();lost=pending;return false;
   }
+  function placeOption(option,reveal){
+    const placed=elementPlacement(option);
+    if(!placed)return false;
+    const {rect:row,clip:port}=placed,height=port.bottom-port.top;
+    // A readable glyph can still fit in a strip too short to touch. Check
+    // the scrollport on placement and the actual exposed row on selection.
+    if(matchMedia("(any-pointer:coarse)").matches){
+      if(height<44)return false;
+      const exposed=Math.min(row.bottom,port.bottom)-Math.max(row.top,port.top);
+      if(!reveal&&Math.round(exposed)<44)return false;
+    }
+    const label=new Range();label.selectNodeContents(option);
+    const text=label.getBoundingClientRect();
+    // Show the whole label when possible. Oversized labels can be read a
+    // line at a time with native scrolling and Page Up/Down.
+    const lines=(text.height<=height+.5?[text]:[...label.getClientRects()]).filter(r=>
+      r.height>0&&r.width>0&&r.height<=height+.5&&r.left>=port.left-.5&&r.right<=port.right+.5);
+    if(!lines.length)return false;
+    const visible=r=>r.top>=port.top-.5&&r.bottom<=port.bottom+.5;
+    // A resize or scroll may beat the observer. Never reveal an unseen
+    // recipient and accept it on the same key or pointer action.
+    if(!reveal)return lines.some(r=>visible(r)&&option.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    const target=row.height<=height+.5?row:lines.find(visible)||lines.find(r=>r.bottom>port.top)||lines.at(-1);
+    if(!visible(target))menu.scrollTop+=target.top<port.top?target.top-port.top:target.bottom-port.bottom;
+    return true;
+  }
   function fit(){
     if(menu.hidden)return false;
     if(!menu.isConnected||!elementPlacement(input)?.visible)return unplaced();
@@ -272,14 +299,7 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
     if(nextShift!==shift){shift=nextShift;menu.style.marginBottom=shift?shift+"px":"";}
     const cap=available+"px";
     if(menu.style.getPropertyValue("--mention-clip")!==cap)menu.style.setProperty("--mention-clip",cap);
-    // A positive outer cap can still leave less than one rendered text line.
-    const box=menu.getBoundingClientRect(),top=box.top+menu.clientTop;
-    const interior=Math.min(top+menu.clientHeight,clip.bottom)-Math.max(top,clip.top);
-    const option=menu.querySelector('[aria-selected="true"]')||menu.firstElementChild;
-    if(!option)return unplaced();
-    const line=new Range();line.selectNodeContents(option);
-    if(![...line.getClientRects()].some(r=>r.width>0&&r.height>0&&r.height<=interior+.5))return unplaced();
-    return true;
+    return placeOption(menu.children[choice],true)||unplaced();
   }
   function outerScroll(e){if(e.target!==menu)fit();}
   function watchPlacement(){
@@ -300,7 +320,7 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
     [...menu.children].forEach((b,index)=>b.setAttribute("aria-selected",String(index===choice)));
     const button=menu.children[choice];
     input.setAttribute("aria-activedescendant",button.id);
-    button.scrollIntoView({block:"nearest"});
+    return fit();
   }
   function suggest(){
     dismiss();const slots=draft.snapshot();
@@ -319,7 +339,8 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
       button.setAttribute("role","option");
       button.onmousedown=e=>e.preventDefault();
       button.onclick=()=>{
-        if(!fit())return;
+        if(menu.hidden||button.parentElement!==menu)return;
+        if(!elementPlacement(input)?.visible||!placeOption(button,false))return unplaced();
         if(!ready()||!members().includes(id)||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
         const rest=input.value.slice(end);
         const length=label.length-match[1].length;
@@ -333,8 +354,8 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
       menu.append(button);
     }
     if(!menu.children.length)return;
-    beforeShow();menu.hidden=false;if(!fit())return;
-    input.setAttribute("aria-controls",menu.id);highlight(0);watchPlacement();
+    beforeShow();menu.hidden=false;
+    input.setAttribute("aria-controls",menu.id);if(highlight(0))watchPlacement();
   }
   function key(e){
     if(!menu.hidden&&input.selectionStart!==input.selectionEnd)dismiss();
@@ -366,7 +387,91 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
   return {...draft,suggest,key,dismiss,clear(){draft.clear();dismiss();}};
 }
 
-export function chatPanel({api,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps}){
+// Each command stays with its authorized message. A native popover keeps
+// the menu above the two scrolling readers without moving the message.
+function messageMenu(article){
+  const trigger=node("button","message-more"),menu=node("div","message-actions");
+  trigger.type="button";trigger.title="More actions";
+  trigger.ariaLabel="More actions for message "+article.dataset.message;
+  trigger.ariaHasPopup="menu";trigger.ariaExpanded="false";
+  trigger.append(pathIcon("M5 12h.01M12 12h.01M19 12h.01"));
+  menu.popover="auto";menu.setAttribute("role","menu");menu.ariaLabel="Message actions";
+  trigger.popoverTargetElement=menu;
+  article.querySelector(".message-head").append(trigger,menu);
+  let listening;
+  const open=()=>menu.matches(":popover-open");
+  function dismiss(){
+    if(open())menu.hidePopover();
+    trigger.focus({preventScroll:true});
+  }
+  function place(){
+    if(!open()){stop();return;}
+    const rect=trigger.getBoundingClientRect(),w=menu.offsetWidth;
+    const top=visualViewport.offsetTop+8,bottom=top+visualViewport.height-16;
+    const above=rect.top-top-4,below=bottom-rect.bottom-4;
+    const h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,bottom-top);
+    // When there isn't room above or below, keep the trigger exposed.
+    // A second tap on it must never choose a command.
+    const beside=Math.max(above,below)<h&&rect.left>=w+12;
+    const up=below<h&&above>below;
+    const limit=beside?bottom-top:Math.max(above,below);
+    menu.style.maxHeight=Math.max(0,limit)+"px";
+    menu.style.left=Math.max(8,Math.min(innerWidth-w-8,beside?rect.left-w-4:rect.right-w))+"px";
+    menu.style.top=(beside?Math.max(top,Math.min(bottom-h,rect.top-h/2)):
+      up?rect.top-Math.min(limit,h)-4:rect.bottom+4)+"px";
+  }
+  function stop(){
+    trigger.ariaExpanded="false";
+    listening?.abort();listening=null;
+  }
+  function show(last=false){
+    if(!trigger.isConnected||!menu.childElementCount)return;
+    menu.showPopover({source:trigger});trigger.ariaExpanded="true";
+    listening=new AbortController();
+    const {signal}=listening;
+    const resize=new ResizeObserver(place);
+    resize.observe(menu);resize.observe(trigger);
+    signal.addEventListener("abort",()=>resize.disconnect());
+    addEventListener("resize",place,{signal});
+    visualViewport.addEventListener("resize",place,{signal});
+    visualViewport.addEventListener("scroll",place,{signal});
+    addEventListener("scroll",place,{signal,capture:true});
+    place();
+    menu.scrollTop=last?menu.scrollHeight:0;
+    (last?menu.lastElementChild:menu.firstElementChild).focus({preventScroll:true});
+  }
+  trigger.onclick=e=>{e.preventDefault();if(open())dismiss();else show();};
+  trigger.onkeydown=e=>{
+    if(["ArrowDown","ArrowUp"].includes(e.key)){
+      e.preventDefault();show(e.key==="ArrowUp");
+    }
+  };
+  menu.onbeforetoggle=e=>{if(e.newState==="closed")stop();};
+  menu.onkeydown=e=>{
+    const item=document.activeElement,first=menu.firstElementChild,last=menu.lastElementChild;
+    if(e.key==="Tab"){dismiss();return;}
+    if(e.key==="Escape"){e.preventDefault();e.stopPropagation();dismiss();return;}
+    const next={ArrowDown:item.nextElementSibling||first,ArrowUp:item.previousElementSibling||last,
+      Home:first,End:last}[e.key];
+    if(next){e.preventDefault();next.focus();}
+  };
+  menu.addEventListener("click",e=>{
+    const command=e.target.closest("button");
+    if(!command)return;
+    if(!open()||!article.isConnected){e.stopImmediatePropagation();return;}
+    dismiss();
+  },true);
+  return menu;
+}
+
+export function messageAction(article,item,icon,first=false){
+  const menu=article.querySelector(".message-actions")||messageMenu(article);
+  item.type="button";item.tabIndex=-1;item.setAttribute("role","menuitem");
+  item.prepend(pathIcon(icon));
+  if(first)menu.prepend(item);else menu.append(item);
+}
+
+export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
   // Independent prompts can clear themselves without clearing a delivery
@@ -457,6 +562,41 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     ready:()=>ready()&&active?.group&&$("audience").hidden,
     changed:resize,beforeShow:()=>emojis(false),unavailable:()=>hint("Mention choices are out of view. Edit the mention or press Escape to send normally.")});
   const dismiss=mentions.dismiss,suggest=mentions.suggest;
+  // Width can change independently of the chat pane (attachment access,
+  // the rail, a hidden composer). Short layouts also change its padding.
+  let measured=null,restoreScroll=null;
+  function fitDraft(){
+    if(!active?.owner||!input.clientWidth){measured=null;return;}
+    const width=input.offsetWidth,style=getComputedStyle(input),padding=style.paddingTop,font=style.fontSize;
+    const placeholder=active.group?"Message #"+active.title:"Message "+active.title.split(" ")[0]+"…";
+    if(measured&&measured.width===width&&measured.padding===padding&&measured.font===font&&
+       measured.placeholder===placeholder&&measured.value===input.value)return;
+    measured={width,padding,font,placeholder,value:input.value};
+    // The temporary shrink can clamp even a deliberately scrolled log.
+    const top=box.scrollTop,pinned=box.scrollHeight-box.clientHeight-top<1;
+    const native=style.fieldSizing==="content";
+    const priorPrompt=input.placeholder;
+    if(!native||!input.value)input.style.height="0";
+    if(input.placeholder!==placeholder)input.placeholder=placeholder;
+    if(!input.value&&input.scrollHeight>input.clientHeight+1)input.placeholder="Message…";
+    // Native sizing follows text-only zoom even when the pane width and
+    // previous line count stay fixed. Keep the measured fallback elsewhere.
+    if(native)input.style.removeProperty("height");
+    else input.style.height=Math.min(138,input.scrollHeight)+"px";
+    if(restoreScroll!==null){input.scrollTop=restoreScroll;restoreScroll=null;}
+    box.scrollTop=pinned?box.scrollHeight:top;
+    // Rapid text resizing can return to the last observed box before the
+    // next notification. Recheck changed prompts once with current metrics.
+    if(input.placeholder!==priorPrompt)scheduleFit();
+  }
+  // Shortening a wrapped placeholder can resize the observed field itself.
+  // Measure the current conversation after this resize delivery has finished.
+  let fitFrame;
+  function scheduleFit(){
+    if(fitFrame===undefined)fitFrame=requestAnimationFrame(()=>{fitFrame=undefined;fitDraft();});
+  }
+  new ResizeObserver(scheduleFit).observe(input);
+  input.addEventListener("focus",fitDraft);
   function resize(){
     const size=messageSize(input.value);
     $("draft-size").hidden=!size.hint;
@@ -465,12 +605,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(!input.value.trim())draftVisit=undefined;
     else if(draftVisit===undefined)draftVisit=meetReference();
     showQuestion();
-    // Temporarily shrinking the textarea clamps a log pinned to its end,
-    // even when the measured height is unchanged and no resize event fires.
-    const pinned=box.scrollHeight-box.clientHeight-box.scrollTop<40;
-    input.style.height="0";
-    input.style.height=Math.min(138,input.scrollHeight)+"px";
-    if(pinned)box.scrollTop=box.scrollHeight;
+    fitDraft();
   }
   function emojis(show){
     tray.hidden=!show;
@@ -502,7 +637,6 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       const clear=node("button","icon","×");
       clear.ariaLabel="Cancel reply";clear.type="button";
       clear.onclick=()=>reply(null);
-      if(item.correction)strip.append(node("small","","Correcting your message"));
       strip.append(quote(item),clear);
     }
     if(focus)input.focus();
@@ -517,12 +651,14 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(!active?.owner||!input.value||input.readOnly||target||media.list().length||unsent.size||sending||
        cited.size||draftVisit||mentions.snapshot().length||
        (active.group&&/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/u.test(input.value)))return null;
-    return {body:input.value,start:input.selectionStart,end:input.selectionEnd};
+    return {body:input.value,start:input.selectionStart,end:input.selectionEnd,
+      direction:input.selectionDirection,scroll:input.scrollTop};
   }
   function restorePlain(draft){
-    if(!active?.owner||input.readOnly||hasDraft()||!draft)return false;
+    if(!active?.owner||input.readOnly||sending||hasDraft()||!draft)return false;
     input.value=draft.body;draftVisit=null;
-    mentions.clear();input.setSelectionRange(draft.start,draft.end);
+    mentions.clear();input.setSelectionRange(draft.start,draft.end,draft.direction);
+    restoreScroll=draft.scroll;
     resize();return true;
   }
   function previewPost(){
@@ -571,17 +707,19 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     $("profile-toggle").setAttribute("aria-expanded",String(!owner));
     $("person-more").hidden=owner;
     $("manage-group").hidden=true;
-    input.placeholder=group?"Message #"+title:"Message "+title.split(" ")[0]+"…";
+    fitDraft();
   }
   function reset(){
     sending=null;unsent.clear();cited.clear();
     offered=used=0;question.textContent="";question.hidden=true;
     members=[];people.clear();humanPortraits.clear();dismiss();
+    edits.reset();
     active=speaking=target=null;signature="";draftVisit=undefined;
     viewer.reset();media.reset();emojis(false);
     $("quote").hidden=true;$("quote").replaceChildren();
     $("person-more").hidden=true;$("manage-group").hidden=true;
-    input.value="";mentions.clear();input.style.removeProperty("height");
+    measured=restoreScroll=tabEntry=null;
+    input.value="";input.placeholder="Message…";mentions.clear();input.style.removeProperty("height");
     $("draft-size").hidden=true;
     $("post").title="Send";$("attach").hidden=true;
     hint("");
@@ -612,7 +750,19 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       if(!e.repeat&&!busy()&&!$("post").disabled)$("send").requestSubmit($("post"));
     }
   };
+  // WebKit moves the caret to zero after focusin when tabbing back into
+  // the draft. Only restore an unchanged draft on that same keyboard step.
+  let tabEntry;
+  $("detail").addEventListener("pointerdown",()=>{tabEntry=null;},true);
+  $("detail").addEventListener("keyup",e=>{
+    const saved=tabEntry;
+    tabEntry=null;
+    if(saved&&e.key==="Tab"&&e.target===input&&active===saved.visit&&input.value===saved.value&&!input.selectionEnd)
+      input.setSelectionRange(saved.start,saved.end,saved.direction);
+  });
   $("detail").addEventListener("keydown",e=>{
+    tabEntry=e.key==="Tab"&&!e.defaultPrevented&&e.target!==input&&input.selectionEnd?
+      {visit:active,value:input.value,start:input.selectionStart,end:input.selectionEnd,direction:input.selectionDirection}:null;
     if(e.key==="Escape"&&e.target.closest("#chat-rail")){
       if(!$("rail-search").value&&!$("rail-toggle").hidden){
         e.preventDefault();$("rail-toggle").click();
@@ -626,7 +776,9 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     }
   });
   $("detail").addEventListener("click",e=>{
-    if(!e.target.closest("#mentions,#draft"))dismiss();
+    // An unavailable choice removes its own button before this click bubbles.
+    // Keep its Enter guard until the owner deliberately leaves the picker.
+    if(e.target!==input&&!e.composedPath().includes(menu))dismiss();
     if(!e.target.closest("#emoji,#emoji-tray"))emojis(false);
   });
   function page(){
@@ -638,6 +790,12 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     const direction=item.direction||list.directions?.[item.id];
     const mine=item.member_id==="owner",article=node("article",mine?"mine":"");
     if(item.id)article.dataset.message=item.id;
+    const edit=revision(item);
+    if(edit){
+      article.dataset.current=edit.current;
+      article.dataset.original=edit.original;
+      article.dataset.versions=item.versions.join(" ");
+    }
     const head=node("div","message-head");
     const time=new Date(item.created_at*1000);
     const stamp=node("time",direction?"routed":"",time.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+deliveryLabel(direction));
@@ -646,24 +804,30 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     stamp.ariaLabel=stamp.title+deliveryLabel(direction);
     const who=display(item.member_id);
     if(container===box)sender(article,item.member_id,who);
-    head.append(node("strong","",who+(item.simulated?" · Reader exercise":"")),stamp);
+    const byline=node("span","message-byline");
+    byline.append(node("strong","",who+(item.simulated?" · Reader exercise":"")),stamp);
+    head.append(byline);
     const human=item.member_id?.startsWith("human-")&&item.subject==="Human participant: "+who;
-    if(human)head.append(node("small","","Human"));
+    if(human)byline.append(node("small","","Human"));
+    article.append(head);
     if(item.id&&!item.held&&allowReply){
-      const choose=node("button","reply-action","↩");
-      choose.type="button";choose.title="Reply";choose.ariaLabel="Reply to "+author(item.member_id);
-      choose.onclick=()=>reply(item);
-      head.append(choose);
-      if(mine&&!item.inferred&&!item.simulated&&!item.superseded_by&&!item.superseded&&!item.app_card&&(!item.kind||["message","group"].includes(item.kind))){
-        const correct=node("button","correction-action","Correct");
-        correct.type="button";correct.title="Amend your earlier message, preserving the original";
-        correct.onclick=()=>reply({...item,correction:true});
-        head.append(correct);
-      }
+      const choose=node("button","reply-action","Quote in chat");
+      choose.onclick=()=>reply(edit?{...item,id:edit.current}:item);
+      messageAction(article,choose,"M10 11H5v6h5v-6M5 11Q5 5 10 5m9 6h-5v6h5v-6m-5 0q0-6 5-6");
+    }
+    if(active?.owner&&editable(item)&&(allowReply||list.root&&!list.root.held)&&!list.group?.status?.restore_required){
+      const change=node("button","edit-action","Edit message");
+      change.onclick=()=>edits.open(item,container);
+      messageAction(article,change,"m4 16-1 5 5-1L21 7l-4-4zM14 6l4 4");
     }
     const amended=item.superseded_by||item.superseded;
     const correction=amended?item.superseded_by:item.supersedes;
-    if(correction||amended){
+    if(edit){
+      const history=node("button","correction-reference edit-history","Edited");
+      history.type="button";history.title="View edit history";history.ariaLabel="Edited · View edit history";
+      history.onclick=()=>edits.inspect(item,container);
+      byline.append(history);
+    }else if(correction||amended){
       const label=amended?"Amended":"Correction",mark=node("small","");
       if(container===box&&active?.owner&&!item.held&&Number.isSafeInteger(correction)){
         const jump=node("button","correction-reference",label);
@@ -671,9 +835,8 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
         jump.onclick=()=>openQuote(correction,article);
         mark.append(jump);
       }else mark.textContent=label;
-      head.append(mark);
+      byline.append(mark);
     }
-    article.append(head);
     const bubble=node("div","bubble");
     if(item.subject&&!human)bubble.append(node("strong","",item.subject),node("br"));
     if(item.reply&&(!list.root||item.reply.id!==list.root.id)){
@@ -681,7 +844,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       back.append(quote(item.reply,display));back.title="View quoted message";
       back.onclick=()=>{
         if(container===box)return openQuote(item.reply.id,article);
-        const origin=container.querySelector('[data-message="'+Number(item.reply.id)+'"]');
+        const origin=messageAt(container,item.reply.id);
         if(!origin&&list.root)return openDiscussion(list.root.id,item.reply.id,list.root.discussion);
         if(!origin){hint("This message is on another page. Use Earlier messages or Back to latest.");return;}
         origin.scrollIntoView({block:"center"});
@@ -723,9 +886,17 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     link.type="button";link.setAttribute("aria-controls","side-discussion");link.dataset.root=id;
     link.onclick=()=>openDiscussion(id);
     if(!info?.count){
+      if(link.classList.contains("thread-open"))return;
       link.className="thread-open";
       link.textContent="Reply in thread";
+      messageAction(article,link,"M8 15H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3h-5l-5 5z",true);
     }else{
+      if(link.closest(".message-actions")){
+        const menu=link.parentElement;
+        if(document.activeElement===link)menu.previousElementSibling.focus({preventScroll:true});
+        if(menu.matches(":popover-open"))menu.hidePopover();
+        link.removeAttribute("role");link.removeAttribute("tabindex");article.append(link);
+      }
       const faces=node("span","thread-faces"),date=new Date(info.updated_at*1000);
       faces.ariaHidden="true";
       for(const who of info.participants){
@@ -734,7 +905,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       }
       const when=date.toDateString()===new Date().toDateString()?
         date.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}):date.toLocaleDateString([],{month:"short",day:"numeric"});
-      const stamp=node("time","","· Last reply "+when);
+      const stamp=node("time","",(info.edited?"· Updated ":"· Last reply ")+when);
       stamp.title=date.toLocaleString();stamp.dateTime=date.toISOString();
       link.className="thread-summary";
       link.replaceChildren(faces,node("strong","",info.count+(info.count===1?" reply":" replies")),stamp);
@@ -742,8 +913,9 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(!link.parentNode)article.append(link);
   }
   function draw(list,decorate){
+    edits.observe(list,box);
     const current=list.group?.people||[];
-    if(list.group?.title)input.placeholder="Message #"+list.group.title;
+    fitDraft();
     people=new Map([...Object.entries(list.names||{}),...current.map(p=>[p.id,p.name])]);
     humanPortraits=new Map(current.map(p=>[p.id,p.portrait]));
     const next=[...(list.group?.members||[]),...current.map(p=>p.id)];
@@ -766,20 +938,26 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell]);
     if(key===signature)return repaintFaces();
     const restore=rememberPosition(box);
+    const action=document.activeElement;
+    const origin=box.contains(action)&&action.matches(".message-more,.edit-history")&&action.closest("article");
+    const returnTo=origin&&Number(origin.dataset.original||origin.dataset.message);
+    const reveal=returnTo&&elementPlacement(action)?.full;
     // Fold only replies the server has associated with a real group root.
     // Keep the first row for an off-page root, so it stays easy to reach.
     const group=active?.group&&list.group&&openDiscussion,shown=new Set();
-    const rows=group?list.items.filter(item=>{
-      const root=item.discussion?.root||item.id;
+    const posts=displayPosts(list.items);
+    const rows=group?posts.filter(item=>{
+      const root=item.discussion?.root||revision(item)?.original||item.id;
       if(!root)return true;
       if(shown.has(root))return false;
       shown.add(root);return true;
-    }):list.items;
+    }):posts;
     // A changing reply count should never interrupt playback on the root.
     const previous=new Map(Array.from(box.children,n=>[n.key,n]));
     const lines=rows.map((item,i)=>{
-      const {discussion,app_card,...content}=item;
-      if(group&&discussion&&discussion.root!==item.id){
+      const {discussion,app_card,tasks,...content}=item;
+      const original=revision(item)?.original||item.id;
+      if(group&&discussion&&discussion.root!==original){
         const excerpt=node("article","thread-origin"),head=node("div","message-head");
         excerpt.dataset.threadRoot=discussion.root;
         sender(excerpt,discussion.member_id,author(discussion.member_id));
@@ -789,12 +967,12 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
         return excerpt;
       }
       const id=JSON.stringify([item.id||i,content,shell?!!app_card:app_card?.summary,list.directions?.[item.id],author(item.member_id),
-        item.reply&&author(item.reply.member_id),allowReply]);
+        item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required]);
       const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply);
       if(app_card&&previous.has(id))shell?.updateCard(article,app_card);
       article.key=id;
       if(group&&item.id&&!item.held&&!item.inferred&&!item.simulated&&(!item.kind||item.kind==="group"))
-        threadLink(article,item.id,discussion);
+        threadLink(article,original,discussion);
       return article;
     });
     // A marker is ordered after the last post visible when membership changed.
@@ -834,8 +1012,17 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     // Task chips affect row height. Finish the row before restoring the
     // anchor or the latest lines can be pushed below the composer.
     repaintFaces();
-    decorate(box,list.items);
+    decorate(box,posts);
     restore();
+    // A confirmed edit can redraw after the modal has already restored its
+    // launcher. Keep a keyboard visit on the same message, never a neighbour.
+    if(returnTo&&!action.isConnected&&document.activeElement===document.body){
+      const row=messageAt(box,returnTo)||box.querySelector('article[data-original="'+returnTo+'"]');
+      const next=row?.querySelector(action.matches(".edit-history")?".edit-history":".message-more")||box;
+      if(next===box)box.tabIndex=-1;
+      next.focus({preventScroll:true});
+      if(reveal&&next!==box)next.scrollIntoView({block:"nearest"});
+    }
     signature=key;
     // A hold also withdraws the quote from a draft waiting for its
     // receipt or parked for later restoration.
@@ -843,8 +1030,11 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     for(const draft of [sending,...unsent.values()])if(held(draft?.quote))draft.quote=null;
     if(held(target)){
       reply(null);hint("The quoted message is on hold. Your draft is still here.");
-    }else if(target?.correction&&list.items.some(i=>i.id===target.id&&(i.superseded_by||i.superseded))){
-      reply(null);hint("This message has already been amended. Your draft is still here.");
+    }else if(target&&list.items.some(i=>i.id===target.id&&(i.superseded||i.superseded_by))){
+      // A quote pins its exact event, including across a lost send receipt.
+      // Rebinding it to a newer edit would silently create a second delivery.
+      const byline=$("quote").querySelector("strong");
+      if(byline)byline.textContent=author(target.member_id)+" · Earlier version";
     }
   }
   function capture(){
@@ -878,7 +1068,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     }
     return {
       visit:files.length?null:visit,
-      fields:{body,...(selectedMentions.length?{mentions:selectedMentions}:{}),...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(target?.correction?{supersedes:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
+      fields:{body,...(selectedMentions.length?{mentions:selectedMentions}:{}),...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
               ...(active?.channel&&files.length?{share_previews:true}:{}),
 },
       restart:()=>files.forEach(f=>{f.next=0;}),
@@ -930,7 +1120,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(p&&p.name!==active.title){
       active.title=p.name;
       text("person",p.name);text("chat-avatar",avatarInitials(p.name));
-      input.placeholder="Message "+p.name.split(" ")[0]+"…";
+      fitDraft();
     }
     if(p)$("chat-avatar").dataset.hue=avatarHue(selected);
     paintPortrait($("chat-avatar"),p?.portrait);

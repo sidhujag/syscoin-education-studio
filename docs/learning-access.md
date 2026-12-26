@@ -8,7 +8,7 @@ Only the signed-in workspace owner can open the learning desk. Changes also requ
 
 An independently verified result that misses the target counts as a negative finding. Stopping early without evidence cannot earn a finding. The cost breakdown includes failed attempts and leaves a unit price unknown if any needed price is missing. The same expense can appear in more than one category, so do not sum the categories.
 
-Open **Team → Work → Experiments & results**. Expand [Cost by objective](objective-costs.md) for unique charges, allocations, unpriced uses and verified results. Expand a study to compare its baseline with the observed group, missing results, costs and reviewer decisions. The outcomes section shows separate operational reports. A provider accepting a post tells you it received the post. Only a separate requester confirmation records feedback on a reply.
+Open **Team → All work & history → Experiments & results**. Expand [Cost by objective](objective-costs.md) for unique charges, allocations, unpriced uses and verified results. Expand a study to compare its baseline with the observed group, missing results, costs and reviewer decisions. The outcomes section shows separate operational reports. A provider accepting a post tells you it received the post. Only a separate requester confirmation records feedback on a reply.
 
 Members propose experiments. An owner can stop an open experiment with a reason or add an aggregate observation to a running owner-report study. Use one short reference per report. Leave out names, personal data, links, raw responses and credentials. A blank cost means unknown. Enter zero only for a confirmed free observation.
 
@@ -38,7 +38,7 @@ For a community repeat, the new project must name the earlier project or the sam
 
 On an eligible turn, members may choose `reuse` with a listed source study and a new compatible cohort. This proposes the same method, safeguards and comparison thresholds. Each trial needs its own registration, budget choice, observations and independent reviews. The study record distinguishes a planned repeat, a registered method and a repeat with fresh observations. Check the separate verdict before drawing conclusions. A negative repeat stays visible and retires the earlier recommendation.
 
-To withdraw a completed finding, open **Team → Work → Experiments & results → Past experiments**, expand the experiment and choose **Withdraw result**. Enter a reason and confirm the experiment and cohort. Studio stops using that result and its lesson. Dependent experiments may also lose their findings. Experiments stopped early or already withdrawn do not offer this action.
+To withdraw a completed finding, open **Team → All work & history → Experiments & results → Past experiments**, expand the experiment and choose **Withdraw result**. Enter a reason and confirm the experiment and cohort. Studio stops using that result and its lesson. Dependent experiments may also lose their findings. Experiments stopped early or already withdrawn do not offer this action.
 
 A challenge, a source withdrawal or a superseded deliverable can also remove a recommendation. Studio rechecks each linked method before showing a finding or committing a decision. Dependent trials lose their claims even after a worker restart.
 

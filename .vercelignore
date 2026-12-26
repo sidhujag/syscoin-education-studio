@@ -30,6 +30,7 @@
 !/portal/participants.js
 !/portal/participants.css
 !/portal/chat.js
+!/portal/message-edits.js
 !/portal/chat-nav.js
 !/portal/chat-size.js
 !/portal/knowledge.js
@@ -39,6 +40,8 @@
 !/portal/peer-compute.js
 !/portal/thread-files.js
 !/portal/worklog.js
+!/portal/team-board.js
+!/portal/team-board.css
 !/portal/hosting.js
 !/portal/community.js
 !/portal/inbox.js

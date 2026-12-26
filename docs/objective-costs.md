@@ -1,6 +1,6 @@
 # Cost per independently verified outcome
 
-Open **Team → Work → Experiments & results → Cost by objective**. Each objective shows known costs, unconfirmed prices, held amounts, attempts, failed work, measured usage and the verified result count. The average divides all unique charges on that objective by current independently verified outcomes, including valid negative findings. The average stays unknown until every charge is priced, no attempt is pending and at least one outcome is verified. Withdrawal removes the outcome and preserves the cost.
+Open **Team → All work & history → Experiments & results → Cost by objective**. Each objective shows known costs, unconfirmed prices, held amounts, attempts, failed work, measured usage and the verified result count. The average divides all unique charges on that objective by current independently verified outcomes, including valid negative findings. The average stays unknown until every charge is priced, no attempt is pending and at least one outcome is verified. Withdrawal removes the outcome and preserves the cost.
 
 The owner's desk also shows per-category and per-member totals. A charge can describe a session and a study, so use the objective total for a combined cost. The former hosted coordinator's automatic cost-answer and recheck workflow is retired; the existing owner-visible ledger and historical receipts remain available.
 

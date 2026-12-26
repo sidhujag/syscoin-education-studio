@@ -180,7 +180,10 @@ export function threadFiles({root,api,name,jump}){
     // closer to the unrounded rendered end as reaching the boundary,
     // not as departing from it. A near-end step away is different.
     const gap=renderedEndGap(root,shell);
-    if(gap!==null&&Math.abs(gap)<Math.abs(gap-step))parked.scroll=next.scroll;
+    if(gap===null)return;
+    if(Math.abs(gap)<Math.abs(gap-step))parked.scroll=next.scroll;
+    // A later rebound to the same offset must not erase a sampled departure.
+    else if(Math.abs(gap)>Math.abs(gap-step))parked.reveal=false;
   }
   const boundaryWheelWindow=500; // Same bounded wheel-motion window as watchReaderScroll.
   function acceptReaderGesture(parked,event,dir,from,sample){

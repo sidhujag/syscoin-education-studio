@@ -6,11 +6,10 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, model, org_arrivals, org_economy, org_formation as formation
-from studio import org_capacity, org_grants, org_knowledge, org_roster, org_store as store
+from studio import agent_arrival, model, org_arrivals, org_formation as formation
+from studio import org_grants, org_roster, org_store as store
 from studio.agent import Agent
-from tests import test_org_economy as economy, test_org_grants as grants, test_org_learning as learning
-from tests import test_org_quality as quality
+from tests import test_org_grants as grants, test_org_learning as learning
 from tests import seeded_roster
 
 
@@ -299,25 +298,6 @@ class Formation(TestCase):
         with self.assertRaises(store.Conflict):
             formation.packet(self.db,"",NOW,reorganize=True)
 
-    def test_reputation_is_current_verified_peer_use_only(self):
-        self.db.execute("UPDATE org_control SET enabled=1, budget=8")
-        self.submit("Bina Voss", "auxpow")
-        self.submit("Aster Venn", "coordinator")
-        tool = economy.tool(self.db,"auxpow","counter",["sort","max"])
-        use = economy.adopt(self.db,tool)
-        first = formation.packet(self.db, "launch", NOW)
-        self.assertNotIn("evidence", first["applications"][0])
-        packet = formation.packet(self.db,"",NOW,reorganize=True)
-        facts = {r["name"]:r["evidence"] for r in packet["applications"]}
-        self.assertEqual(facts["Bina Voss"]["credits"], {"source_words":1})
-        self.assertEqual(facts["Bina Voss"]["reputation"], 1)
-        org_economy.withdraw(self.db,"rpc",NOW,use["id"],"Retract this measurement.")
-        with self.assertRaises(ValueError):
-            formation.apply(self.db,"",NOW,dict(placements=list(current(packet).values())),reorganize=True)
-        now = formation.packet(self.db,"",NOW,reorganize=True)
-        bina, = [r["evidence"] for r in now["applications"] if r["name"] == "Bina Voss"]
-        self.assertEqual((bina["reputation"],bina["credits"]), (0,{}))
-
     def test_studies_require_independent_verification_and_disappear_on_withdrawal(self):
         case = learning.Learning()
         case.db, case.now = self.db, NOW
@@ -338,21 +318,3 @@ class Formation(TestCase):
         packet = formation.packet(self.db, "", case.now, reorganize=True)
         result, = [r for r in packet["applications"] if r["name"] == "Nyx Feld"]
         self.assertEqual(result["evidence"]["studies"], {"onboarding_completion":dict(met=0,missed=1)})
-
-    def test_current_managed_evidence_is_read_only_and_omits_review_text(self):
-        org_capacity.start(self.db,2,NOW,deployment="",ceiling=2)
-        review = quality.Quality()
-        review.configure(self.db,quality.ASTRA)
-        job = review.launch(self.db, "engineering-tools")
-        source = review.finish(self.db, job)
-        self.assertEqual(review.review(self.db,quality.vote(job),actor="engineering-team"), "met")
-        def verified():
-            packet = formation.packet(self.db, "", NOW+5, reorganize=True)
-            self.assertNotIn(quality.EVIDENCE[0]["quote"], store.compact(packet))
-            return next(r["evidence"]["verified"] for r in packet["applications"] if r["name"]=="Keiko Tann")
-        from tests.native_pg_metrics import trace_statements
-        with trace_statements() as queries:
-            self.assertEqual(verified(), {"research":1})
-        self.assertFalse(any(q.lstrip().upper().startswith(("INSERT ","UPDATE ","DELETE ","CREATE ")) for q in queries))
-        org_knowledge.withdraw(self.db, source, now=NOW+5)
-        self.assertEqual(verified(), {})

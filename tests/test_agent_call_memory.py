@@ -1,9 +1,8 @@
 """Private phone and attended Meet observations stay on the original local worker."""
 import asyncio
-import os
 import threading
 from types import SimpleNamespace
-from unittest import IsolatedAsyncioTestCase, skipUnless
+from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
 from studio import agent_anam_account, agent_call_memory, agent_live, agent_live_sdk, client_live
@@ -823,23 +822,3 @@ class CallMemory(IsolatedAsyncioTestCase):
         grant.end_observer("quiet-call",closed=True)
         self.assertEqual(self.agent.reflections("Orion releases")[0]["insight"],"A manifest comparison helps test Orion releases.")
         self.assertNotIn(caption["delta"],str(self.f.f.sent))
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresDrain(IsolatedAsyncioTestCase):
-    open=CallMemory.open
-    test_late_caption_writer_failure_is_observed_after_valid_terminal=CallMemory.test_late_caption_writer_failure_is_observed_after_valid_terminal
-    test_optional_context_drain_does_not_masquerade_as_revoked_voice=CallMemory.test_optional_context_drain_does_not_masquerade_as_revoked_voice
-    test_direct_auth_receipt_and_unknown_keeps_received_disposes_draft=CallMemory.test_direct_auth_receipt_and_unknown_keeps_received_disposes_draft
-    test_bound_caption_receipt_and_scope=CallMemory.test_bound_caption_receipt_and_scope
-    test_provider_output_without_playback_proof_is_always_a_draft=CallMemory.test_provider_output_without_playback_proof_is_always_a_draft
-    test_meet_rendered_and_audio_relays_keep_only_own_observations=CallMemory.test_meet_rendered_and_audio_relays_keep_only_own_observations
-
-    async def asyncSetUp(self):
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        class FixturePool:
-            db=SimpleNamespace(close=lambda:None)
-            connection=pool.connection
-        self.enterContext(patch("tests.test_agent_hiring._Pool",return_value=FixturePool()))
-        await CallMemory.asyncSetUp(self)

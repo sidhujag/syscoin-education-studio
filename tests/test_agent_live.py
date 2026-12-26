@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from studio import agent_arrival as wire, agent_cloud, agent_hiring as hiring, agent_host as host
 from studio import agent_inference as ai, agent_live as live, agent_model_pool as pools, agent_resources
-from studio import cloud_operator_live as gateway, cloud_voice, org_arrivals, org_spoken, org_voice_access
+from studio import cloud_operator_live as gateway, cloud_voice, org_arrivals, org_voice_access
 from studio.agent import Agent
 from studio.agent_store import digest
 from tests import test_agent_hiring as fixture, test_agent_operator_accounts as accounts
@@ -72,14 +72,13 @@ class Live(TestCase):
         agent = agent or self.agent
         member = wire.receipt(agent)["member"]
         with self.f.db() as db:
-            org_spoken.install(db)
             pin = org_voice_access.require(db, member, "test-build")
-            row = db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
-                                 remote,deployment,live_seconds) VALUES(?,?,'Studio call','ops',?,?,?,1,?,'test-build',?)""",
-                             (ticket, member, self.now, self.now+1800, state, remote, seconds))
-            org_voice_access.bind(db, row.lastrowid, pin, operator=True)
+            row, = db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
+                                 remote,deployment,live_seconds) VALUES(%s,%s,'Studio call','ops',%s,%s,%s,1,%s,'test-build',%s) RETURNING id""",
+                             (ticket, member, self.now, self.now+1800, state, remote, seconds)).fetchone()
+            org_voice_access.bind(db, row, pin, operator=True)
             from studio import org_appearance
-            org_appearance.bind_call(db,row.lastrowid,member)
+            org_appearance.bind_call(db,row,member)
 
     def test_fleet_signed_terminal_after_reopen(self):
         call = self.open()
@@ -517,9 +516,8 @@ class Live(TestCase):
         call=self.open()
         self.outside(call.ticket,state="live",seconds=0)
         with self.f.db() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS org_private_voice_calls(call INTEGER PRIMARY KEY REFERENCES org_calls(id))")
-            db.execute("INSERT INTO org_private_voice_calls SELECT id FROM org_calls WHERE ticket=?",(call.ticket,))
-            db.execute("UPDATE org_calls SET sector=? WHERE ticket=?",(org_store.member(db,call._record["member"])["sector"],call.ticket))
+            db.execute("INSERT INTO org_private_voice_calls SELECT id FROM org_calls WHERE ticket=%s",(call.ticket,))
+            db.execute("UPDATE org_calls SET sector=%s WHERE ticket=%s",(org_store.member(db,call._record["member"])["sector"],call.ticket))
         service=SimpleNamespace(config=SimpleNamespace(deployment="test-build"),
                                 vault=SimpleNamespace(metadata=lambda:dict(revision=1)))
         observer=dict(ticket=call.ticket,observer=True)
@@ -528,7 +526,8 @@ class Live(TestCase):
             packets.append(packet)
             readonly=org_arrivals.read_only(packet)
             with org_store.database(self.f.path,write=not readonly) as db:
-                if readonly:db.execute("PRAGMA query_only=ON")
+                if readonly:
+                    self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0], "on")
                 return org_arrivals.exchange(db,self.now,packet,deployment="test-build",
                     handler=partial(org_arrival_mail.handle,service=service))
         exchange.studio_origin=self.f.send.studio_origin
@@ -536,7 +535,7 @@ class Live(TestCase):
             with self.agent.store() as db:
                 local=wire._link(db)["serial"]
             with self.f.db() as db:
-                remote=db.execute("SELECT serial FROM org_arrivals WHERE member=?",(call._record["member"],)).fetchone()[0]
+                remote=db.execute("SELECT serial FROM org_arrivals WHERE member=%s",(call._record["member"],)).fetchone()[0]
             return local,remote
         def action(ident):
             return call.live_tool("send_studio_message",ident,json.dumps({"body":"Synthetic call "+ident}))

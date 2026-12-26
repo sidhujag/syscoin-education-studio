@@ -7,15 +7,12 @@ import time
 from importlib.util import find_spec
 import json
 import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
 from studio import agent_live_sdk as sdk, cloud_live_screen, cloud_voice, org_arrival_mail, org_store as store,agent_camera
 from studio.agent_store import digest
 from tests.test_live_connection import audio_sdp,TURN_RELAY
-from tests import seeded_roster
 
 if not all(find_spec(m) for m in ("agents","openai","httpx2","websockets")):
     raise SkipTest("Use the voice SDK test environment.")
@@ -107,9 +104,9 @@ class Live(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.config = {}
-        with TemporaryDirectory() as tmp, patch.object(org_arrival_mail,"external",return_value={"coordinator"}):
-            path = Path(tmp)/"db"
-            seeded_roster.init(path,1800000000)
+        from tests.native_pg_fixture import native_workspace
+        with native_workspace("demo",now=1800000000) as path, \
+                patch.object(org_arrival_mail,"external",return_value={"coordinator"}):
             with store.database(path) as db:
                 for shared in (True, False):
                     profile = cloud_voice.setup(db,store.member(db,"coordinator"),1800000000,

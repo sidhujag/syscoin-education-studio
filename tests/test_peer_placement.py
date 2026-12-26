@@ -847,7 +847,14 @@ class Placement(TestCase):
         invalid=place(lead["application"],manager="founder",rank="manager",sector="Other",role=long_role)
         self.assertEqual(apply(view,[invalid],"invalid-delta"),{"held":True})
         self.assertEqual(writer.applicant(view,lead["application"])["role"],long_role)
-        self.assertEqual(apply(view,[defer(members[name]["application"]) for name in names[:41]],"over-batch"),{"held":True})
+        # All 41 positions are exact, current, unchanged and otherwise valid;
+        # hold is from the submitted batch bound, not an invalid graph/defer.
+        unchanged=[dict(application=p["application"],role=p["role"],**p["assignment"])
+                   for p in members.values() if p["current"]][:41]
+        self.assertEqual(len(unchanged),41)
+        self.assertEqual(apply(view,unchanged,"over-batch"),{"held":True})
+        self.assertEqual(apply(view,unchanged[:40],"bounded-current-only"),
+                         dict(active=100,placed=0,declined=0,changed=0))
         # Reference worker can finish the final actual pending review using
         # one small delta while keeping the 99 current positions byte-exact.
         self.approve()

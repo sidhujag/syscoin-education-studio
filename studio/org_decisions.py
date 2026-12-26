@@ -148,32 +148,68 @@ def _routed(db,now,ident=None,*,history=False):
             yield row
 
 
-def _visible(db,now,rows,replies):
-    """Batch event visibility for the whole window. Recheck linked work and votes at read time."""
+def _bulk_stable(db, rows):
+    # Borrowed read scopes can inherit READ COMMITTED. Only a pinned read
+    # snapshot can share the existing row-level authority checks safely.
+    return (not db.write and any(row["work_id"] for row in rows)
+            and db.execute("SHOW transaction_isolation").fetchone()[0]
+            in ("repeatable read", "serializable"))
+
+
+def _visible(db,now,rows,replies,*,work_versions=None):
+    """Recheck linked work and votes at read time; batch stable owner reads."""
     if not rows:
         return set()
     events={key for r in rows for key in (r["id"],r["answer_id"],replies.get(r["id"])) if key}
-    hidden=org_lineage.Inputs().filter(db,now,"event",events) if org_coordination.integrated(db) else set()
+    integrated=org_coordination.integrated(db)
+    inputs=org_lineage.Inputs()
+    hidden=inputs.filter(db,now,"event",events) if integrated else set()
     reviewed=set()
     if db.table_exists("org_decision_reviews"):
         reviewed={r[0] for r in db.execute("""SELECT event FROM org_decision_reviews
             WHERE event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(events)),))}
     visible=set()
+    linked=[]
     for row in rows:
         key,answer=row["id"],row["answer_id"]
         if not row["active"] or key in hidden or answer in hidden or replies.get(key) in hidden:
             continue
-        if row["work_id"] or key in reviewed or answer in reviewed:
-            # Later edits cannot invalidate a past answer. Evidence withdrawal still can.
-            if not _available(db,now,row,answered=key in replies):
+        review=key in reviewed or answer in reviewed
+        if work_versions is None:
+            # Preserve the repeated current checks for an exact question or
+            # any writer / nonstable reader, including owner_answer.
+            if (row["work_id"] or review) and not _available(db,now,row,answered=key in replies):
+                continue
+        else:
+            if review and not _review_current(db,now,key,answer):
+                continue
+            if row["work_id"]:
+                linked.append((key,row["work_id"],row["member_id"],key in replies))
                 continue
         visible.add(key)
+    if linked:
+        # The answered exception belongs to this exact question and actual
+        # matching owner reply, not to the work ID or a closing timestamp.
+        valid=db.execute("""WITH requests(question,work,actor,answered) AS (
+            SELECT * FROM unnest(%s::bigint[],%s::bigint[],%s::text[],%s::boolean[]))
+            SELECT q.question,w.id,w.version FROM requests q JOIN org_work w ON w.id=q.work AND w.member_id=q.actor
+            WHERE NOT EXISTS (SELECT 1 FROM org_simulated_work WHERE id=w.id)
+              AND (q.answered OR NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version))""",
+            tuple(list(values) for values in zip(*linked))).fetchall()
+        ids={work for _,work,_ in valid}
+        held=inputs.filter(db,now,"work",ids) if integrated else set()
+        if integrated:
+            held.update(org_coordination.withheld(db,now,ids-held))
+        current={question:version for question,work,version in valid if work not in held}
+        work_versions.update(current)
+        visible.update(current)
     return visible
 
 
-def _card(db,row):
+def _card(db,row,*,work_versions=None):
     work=row["work_id"]
-    version=db.execute("SELECT version FROM org_work WHERE id=%s",(work,)).fetchone()[0] if work else 0
+    version=(db.execute("SELECT version FROM org_work WHERE id=%s",(work,)).fetchone()[0]
+             if work_versions is None else work_versions[row["id"]]) if work else 0
     direct=row["action"]=="direct"
     return dict(category="Decision",id=row["id"],revision=row["id"] if direct else row["answer_id"],
                 lead_id=row["member_id"],title=row["title"],question=row["body"],route=row["action"],
@@ -184,10 +220,11 @@ def _card(db,row):
 def owner_requests(db,now,ident=None):
     """Return actionable questions even while stopped. A read never resolves a decision."""
     rows=list(_routed(db,now,ident))
-    visible=_visible(db,now,rows,{})
+    versions={} if ident is None and _bulk_stable(db,rows) else None
+    visible=_visible(db,now,rows,{},work_versions=versions)
     for row in rows:
         if row["id"] in visible:
-            yield _card(db,row)
+            yield _card(db,row,work_versions=versions)
 
 
 def owner_board(db,now,*,aggregate=False):
@@ -204,7 +241,8 @@ def owner_board(db,now,*,aggregate=False):
           AND d.work_id IS NOT DISTINCT FROM e.work_id AND d.body!='' AND d.id NOT IN (SELECT id FROM org_simulated_events)""",
         (now-30*store.DAY,))}
     rows=list(_routed(db,now,history=True))
-    visible=_visible(db,now,rows,replies)
+    versions={} if _bulk_stable(db,rows) else None
+    visible=_visible(db,now,rows,replies,work_versions=versions)
     for row in rows:
         key,closed=row["id"],row["resolved_at"]
         start=row["created_at"] if row["action"]=="direct" else row["escalated_at"]
@@ -218,7 +256,7 @@ def owner_board(db,now,*,aggregate=False):
             opened+=1
             oldest=start if oldest is None else min(oldest,start)
             if not aggregate:
-                cards.append(_card(db,row))
+                cards.append(_card(db,row,work_versions=versions))
             continue
         else:
             status="answered"

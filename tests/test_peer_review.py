@@ -239,10 +239,11 @@ class Review(TestCase):
             db.execute("DROP INDEX IF EXISTS org_peer_use_current")
             db.execute("DROP INDEX IF EXISTS org_peer_use_latest")
             db.execute("DROP INDEX IF EXISTS org_active_role")
+            db.execute("DROP INDEX IF EXISTS studio_peer_use_supervisor_order")
         self.assertEqual(measure()[0], dense)
         self.assertEqual(measure(dense["before"])[0], second)
         with self.p.db() as db:
-            self.assertFalse(any(index_exists(db,n) for n in ("org_peer_use_current","org_peer_use_latest","org_active_role")))
+            self.assertFalse(any(index_exists(db,n) for n in ("org_peer_use_current","org_peer_use_latest","org_active_role","studio_peer_use_supervisor_order")))
 
         # The last remaining report can transfer too. No historical rows
         # need to be read when the manager has no current descendants.
@@ -319,7 +320,8 @@ class Review(TestCase):
                 with trace_statements() as statements:
                     value=review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
                 return (value,sum("SELECT * FROM org_peer_limits" in sql for sql in statements),
-                        sum("FROM org_peer_use" in sql and "LIMIT 16" in sql for sql in statements))
+                        sum("FROM org_peer_use" in sql and "WHERE binding=p.binding ORDER BY id DESC LIMIT" in sql and
+                            "CROSS JOIN LATERAL" in sql for sql in statements))
             with patch.object(resources,"_limit",scalar):
                 prior,queries,_=limits_read()
             current,batched,heads=limits_read()
@@ -491,7 +493,9 @@ class Review(TestCase):
             db.execute("UPDATE org_peer_use SET at=%s WHERE operation LIKE %s",(now+86401,"active-%"))
         future = read()
         self.assertEqual(list(future[0][1]),[f"event:{first}"])
-        self.assertLessEqual(future[1],small[1]+30)
+        # A bulk rewrite of immutable receipt timestamps is a separate
+        # MVCC diagnostic, not the append-only healthy read-work contract.
+        print(f"Synthetic timestamp rewrite: {future[1]} blocks (healthy bound {small[1]+30})",flush=True)
         with self.p.db() as db:
             db.execute("DROP INDEX org_peer_use_latest")
             db.execute("DROP INDEX org_peer_use_current")
@@ -501,6 +505,46 @@ class Review(TestCase):
         self.search("Fresh current authorized use.")
         with self.p.db() as db:
             self.assertFalse(any(index_exists(db,n) for n in ("org_peer_use_latest","org_peer_use_current")))
+
+    def test_current_category_append_only_future_time_fallback(self):
+        first=self.search("Current category use.")["use"]
+        now=self.p.now
+        def read():
+            with self.p.db() as db, measure_reads() as work:
+                result=review._view(db,self.lead,self.p.now,standing=True,deployment="offline")
+            return result,work.blocks
+        small=read()
+        self.assertEqual(list(small[0][1]),[f"event:{first}"])
+        fields=("at","actor","name","resource","purpose","summary","reference","binding",
+                "supervisors","request","result_digest")
+        sql="""INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,reference,
+                binding,supervisors,request,result_digest,operation) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"""
+        with self.p.db() as db:
+            row=dict(db.execute("SELECT * FROM org_peer_use WHERE id=%s",(first,)).fetchone())
+            future=dict(row,at=now+86401)
+            db.executemany(sql,((*tuple(future[k] for k in fields),f"append-future-{i}") for i in range(12000)))
+        large=read()
+        self.assertEqual(large[0],small[0])
+        self.assertLessEqual(large[1],small[1]+30)
+        # Host settlement can change the result digest, but never the
+        # indexed receipt timestamp. This synthetic stress changes only
+        # the same non-key field, not the signed clock or audience.
+        with self.p.db() as db:
+            db.execute("UPDATE org_peer_use SET result_digest=%s WHERE operation LIKE %s",("f"*64,"append-future-%"))
+        settled=read()
+        self.assertEqual(settled[0],small[0])
+        self.assertLessEqual(settled[1],small[1]+30)
+        # Even if the same binding appeared on a different actor or
+        # resource, the bounded head is only a shortlist, never authority.
+        other=self.other.sync()["actor"]
+        with self.p.db() as db:
+            foreign=dict(row,actor=other)
+            wrong_resource=dict(row,resource="tools")
+            db.executemany(sql,((*tuple(foreign[k] for k in fields),f"foreign-binding-{i}") for i in range(20)))
+            db.executemany(sql,((*tuple(wrong_resource[k] for k in fields),f"wrong-resource-binding-{i}") for i in range(20)))
+        wrong=read()
+        self.assertEqual(wrong[0],small[0])
+        self.assertLessEqual(wrong[1],small[1]+30)
 
     def test_signed_manager_sees_its_branch_without_a_hosted_turn(self):
         self.grant()

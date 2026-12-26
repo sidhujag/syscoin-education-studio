@@ -1300,9 +1300,20 @@ for(const [width,scale] of [
  assert.ok(info.options.every(o=>o.width+20<=info.available),JSON.stringify(info));
  assert.ok(info.focused&&info.hit&&info.visible&&info.select.h>=44&&info.rootWidth===width);
  assert.ok(info.icon.y>=info.input.y&&info.icon.y+info.icon.h<=info.input.y+info.input.h,"Search icon remains within the search field");
- // Native typeahead selects Lessons without relying on platform-specific arrow navigation.
- await p.keyboard.press("l");
+ // The same native menu uses a closed-select typeahead on desktop
+ // macOS and adjacent-arrow selection on Linux. Both must commit a real
+ // trusted change while the focused control stays in place.
+ assert.equal(await filter.evaluate(el=>el.options[el.selectedIndex+1]?.value),"lessons");
+ await filter.evaluate(el=>{
+   window.nativeFindChoice=null;
+   el.addEventListener("change",e=>{
+     window.nativeFindChoice={value:el.value,trusted:e.isTrusted,focused:el===document.activeElement};
+   },{capture:true,once:true});
+ });
+ if(process.platform==="darwin")await p.keyboard.type("l");
+ else await p.keyboard.press("ArrowDown");
  await panel.getByText("Type a word or name to search lessons.",{exact:true}).waitFor();
+ assert.deepEqual(await p.evaluate(()=>window.nativeFindChoice),{value:"lessons",trusted:true,focused:true});
  assert.equal(await filter.inputValue(),"lessons");
  assert.ok(await filter.evaluate(el=>el===document.activeElement));
  assert.equal(await search.inputValue(),"");

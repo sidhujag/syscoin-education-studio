@@ -24,10 +24,16 @@ def _installed(db):
 def pending_index(db):
     """Index the actual open reply queue, not settled ordinary acknowledgements."""
     if _installed(db):
-        # Leave the legacy index alone during a rolling upgrade: older
-        # writers still create it on their first routed post.
         db.execute("""CREATE INDEX IF NOT EXISTS org_chat_open_routes ON org_chat_routes(member,event)
             WHERE answer IS NULL OR ((question IS NOT NULL OR voice IS NOT NULL) AND report IS NULL)""")
+        # This writer installs the current index first. The superseded
+        # broad index includes settled acknowledgements and no current writer
+        # creates it. Explicit repair retires it only in this workspace.
+        old=db.execute("""SELECT schemaname FROM pg_indexes WHERE schemaname=current_schema()
+            AND tablename='org_chat_routes' AND indexname='org_chat_pending'""").fetchone()
+        if old:
+            from psycopg import sql
+            db.execute(sql.SQL("DROP INDEX {}").format(sql.Identifier(old[0],"org_chat_pending")))
 
 
 def lookup_indexes(db):
@@ -365,9 +371,20 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
     # Seek the existing (member,event) open-queue index before lineage checks.
     if incoming_groups:
         cursor += " AND r.answer IS NULL AND r.member=%(actor)s AND r.room IS NOT NULL"
+    elif actor is not None:
+        # Unanswered routes belong to their recipient; answered routes
+        # still belong to the original event's author, resolved below.
+        cursor += " AND (r.answer IS NOT NULL OR r.member=%(actor)s)"
     if events is not None:
         cursor+=" AND r.event IN (SELECT value::bigint FROM jsonb_array_elements_text(%(events)s::jsonb))"
-    rows=db.execute(f"""SELECT r.*,m.id AS actor,e.member_id AS sender,e.created_at AS asked_at,
+    # Resolve the exact open queue before joining recipient or event
+    # metadata. The broad optional historical index must not be scanned
+    # again for each current actor, nor should settled events seed the join.
+    rows=db.execute(f"""WITH open_routes AS MATERIALIZED (
+            SELECT r.* FROM org_chat_routes r
+            WHERE (r.answer IS NULL OR ((r.question IS NOT NULL OR r.voice IS NOT NULL) AND r.report IS NULL))
+            {cursor})
+        SELECT r.*,m.id AS actor,e.member_id AS sender,e.created_at AS asked_at,
                 parent.room AS return_room,
                 CASE WHEN r.answer IS NOT NULL THEN (
                     SELECT max(h.created_at)+1800 FROM org_chat_routes child JOIN org_events h ON h.id=child.event
@@ -379,14 +396,15 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
                 m.id IN (SELECT member_id FROM org_reading) AS reader,e.body,
                 CASE WHEN r.room IS NOT NULL AND r.answer IS NULL THEN e.reply_to END AS parent_post,
                 c.joined_after
-        FROM org_chat_routes r JOIN org_events e ON e.id=r.event
-        JOIN org_members m ON m.id=CASE WHEN r.answer IS NULL THEN r.member ELSE e.member_id END
+        FROM open_routes r
+        CROSS JOIN LATERAL (SELECT * FROM org_events WHERE id=r.event LIMIT 1) e
+        CROSS JOIN LATERAL (SELECT * FROM org_members WHERE id=CASE
+            WHEN r.answer IS NULL THEN r.member ELSE e.member_id END LIMIT 1) m
         LEFT JOIN org_chat_members c ON c.group_id=r.room AND c.member_id=m.id
         LEFT JOIN org_chat_routes parent ON parent.event=r.question AND parent.member=e.member_id
         LEFT JOIN org_chat_members p ON p.group_id=parent.room AND p.member_id=e.member_id
         LEFT JOIN org_notes n ON n.id=r.voice
-        WHERE (r.answer IS NULL OR ((r.question IS NOT NULL OR r.voice IS NOT NULL) AND r.report IS NULL))
-          AND (r.voice IS NULL OR (n.member_id=e.member_id AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL))
+        WHERE (r.voice IS NULL OR (n.member_id=e.member_id AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL))
           AND (parent.room IS NULL OR p.joined_after<parent.event)
           AND m.active=1 AND (%(actor)s::text IS NULL OR m.id=%(actor)s) AND (%(all)s OR e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q WHERE q.id=r.question AND q.member_id='owner'))
           AND (%(rooms)s::text IS NULL OR r.room IN (SELECT value::bigint FROM jsonb_array_elements_text(%(rooms)s::jsonb))
@@ -395,7 +413,6 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
           AND ((r.answer IS NULL AND (r.room IS NOT NULL OR
                (%(visibility)s AND parent.room IS NOT NULL AND e.created_at>%(since)s)))
                OR (r.answer IS NOT NULL AND NOT EXISTS (SELECT 1 FROM org_reading reader WHERE reader.member_id=m.id)))
-          {cursor}
         ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,"after":after,
                 "events":store.compact(list(events)) if events is not None else None,
                 "since":now-1800,"visibility":group_status,

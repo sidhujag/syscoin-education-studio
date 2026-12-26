@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from studio import org_store as store
 from tests import test_peer_tasks
+from tests.native_pg_metrics import measure_reads, index_exists, advance_fixture_identity
 from tests.test_peer_records import need
 
 
@@ -17,30 +18,21 @@ class Scenario:
         self.team=f.p
 
     def measure(self, call):
-        work=[]
-        original=store.database
-        @contextmanager
-        def counted(path,write=False):
-            with original(path,write=write) as db:
-                db.set_progress_handler(lambda:work.append(1) or 0,100)
-                try:
-                    yield db
-                finally:
-                    db.set_progress_handler(None,0)
-        with patch.object(store,'database',counted):
+        with measure_reads() as work:
             page=call()
-        return page,len(work)
+        return page,work.blocks
 
     def progress(self, source, count):
         # Extend the actual current commitment's ordinary update receipts on
         # this same public task, not unrelated branches or a retired workflow.
         p=self.team
         with p.db() as db:
-            row=dict(db.execute('SELECT * FROM org_peer_task_events WHERE id=?',(source,)).fetchone())
+            row=dict(db.execute('SELECT * FROM org_peer_task_events WHERE id=%s',(source,)).fetchone())
             first=db.execute('SELECT max(id) FROM org_peer_task_events').fetchone()[0]+1
             keys=list(range(first,first+count))
-            db.executemany('INSERT INTO org_peer_task_events('+','.join(row)+') VALUES('+','.join('?' for _ in row)+')',
+            db.executemany('INSERT INTO org_peer_task_events('+','.join(row)+') VALUES('+','.join('%s' for _ in row)+')',
                 (tuple(dict(row,id=k,at=p.now+k-first,body=f'Progress {k}.')[field] for field in row) for k in keys))
+            advance_fixture_identity(db,'org_peer_task_events')
         p.now+=count+1
         return keys
 
@@ -55,7 +47,7 @@ class Scenario:
         self.assertEqual([event['step'] for event in first['events']],['update','volunteer'])
         keys=self.progress(update['id'],12000)
         with p.db() as db:
-            db.execute('ANALYZE')
+            db.execute('ANALYZE org_peer_entries, org_peer_task_events')
         page,work=self.measure(read)
         self.assertEqual([e['id'] for e in page['events']],keys[-16:][::-1])
         self.assertEqual(page['before'],keys[-16])
@@ -84,21 +76,8 @@ class Scenario:
         self.assertRaises(ValueError,f.dan.task_history,private,grant=grant)
         self.assertLess(work,legacy_work*0.8)
         with p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_peer_task_events') WHERE name='org_peer_task'").fetchone())
+            self.assertFalse(index_exists(db,"org_peer_task"))
 
 
 class TaskHistoryOrder(Scenario,TestCase):
     pass
-
-
-@skipUnless(os.getenv('STUDIO_TEST_PG_URL'),'Use isolated loopback PostgreSQL.')
-class PostgresTaskHistoryOrder(Scenario,TestCase):
-    def setUp(self):
-        super().setUp()
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        p=self.team
-        with patch.object(pg_workspace,'_initial_image',return_value=p.path.read_bytes()):
-            p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
-        self.assertIsInstance(p.path,pg_workspace.Workspace)

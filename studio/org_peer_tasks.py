@@ -95,8 +95,12 @@ def attach(board, *, opportunities=None, actions=True):
     if roots:
         # The board already established each root's current goal and audience.
         # Seek only those histories, using the installed (target,id) index.
-        rows = scope.db.execute("""SELECT * FROM org_peer_task_events
-            WHERE target = ANY(%s::bigint[]) ORDER BY id""", (roots,))
+        if len(roots)==1:
+            rows = scope.db.execute("""SELECT * FROM org_peer_task_events
+                WHERE target=%s ORDER BY id""", (roots[0],))
+        else:
+            rows = scope.db.execute("""SELECT * FROM org_peer_task_events
+                WHERE target = ANY(%s::bigint[]) ORDER BY id""", (roots,))
     for row in rows:
         if row["step"]=="release" and row["output"] not in board.records:
             continue

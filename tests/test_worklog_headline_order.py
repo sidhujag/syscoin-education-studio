@@ -9,37 +9,32 @@ from tests.test_agent_tools import copy_tool
 from tests.test_peer_records import need, recipe, records
 
 class Headlines(TestCase):
-    def setup_tasks(self, postgres):
+    def setup_tasks(self):
         t=tasks.Tasks()
         self.addCleanup(t.doCleanups)
         t.setUp()
         p=t.p
-        if postgres:
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
-                p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
         return t,p
 
-    def legacy(self, postgres):
-        t,p=self.setup_tasks(postgres)
+    def empty_log(self):
+        t,p=self.setup_tasks()
         actor=t.dan.sync()["actor"]
         first=t.post(t.bob,need(exclusive=True))
         second=t.post(t.bob,dict(need(exclusive=True),title="Second reservation"))
         for root in (second,first):
             t.dan.claim(root,grant=t.dan.sync()["grant"],operation=f"legacy-{root}")
-        def old_schema():
+        def empty_schema():
             with org_store.database(p.path) as db:
-                return not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_task_events'").fetchone()
-        self.assertTrue(old_schema())
+                return db.execute("SELECT count(*) FROM org_peer_task_events").fetchone()[0]==0
+        self.assertTrue(empty_schema())
         roster=cloud_view.snapshot(p.service.swarm,p.now,owner=True)["members"]
         item=next(m["assignment"] for m in roster if m["id"]==actor)
         self.assertEqual(item["key"],f"peer:{second}")
         self.assertTrue(item["active"])
-        self.assertTrue(old_schema()) # reading never creates a task log
+        self.assertTrue(empty_schema()) # reading never creates a task event
 
-    def exercise(self, postgres):
-        t,p=self.setup_tasks(postgres)
+    def exercise(self):
+        t,p=self.setup_tasks()
         actor=t.dan.sync()["actor"]
         older=t.key
         newer=t.post(t.bob,dict(need(),title="Second task"))
@@ -98,8 +93,8 @@ class Headlines(TestCase):
         self.assertNotIn("_release_id",str(task))
         self.assertNotIn("assignment",next(m for m in cloud_view.snapshot(p.service.swarm,p.now,owner=False)["members"] if m["id"]==actor))
 
-    def release(self, postgres):
-        t,p=self.setup_tasks(postgres)
+    def release(self):
+        t,p=self.setup_tasks()
         actor=t.dan.sync()["actor"]
         older=t.key
         newer=t.post(t.bob,dict(need(),title="Second task"))
@@ -133,7 +128,7 @@ class Headlines(TestCase):
                 self.assertEqual(normal.records,ordered.records)
                 self.assertIsNone(normal.task_receipts)
                 if owner:
-                    release,=db.execute("SELECT id FROM org_peer_task_events WHERE step='release' AND output=?",
+                    release,=db.execute("SELECT id FROM org_peer_task_events WHERE step='release' AND output=%s",
                                        (candidate,)).fetchone()
                     self.assertEqual(ordered.task_receipts[older,actor],("task",release))
                 else:
@@ -141,23 +136,11 @@ class Headlines(TestCase):
         t.act(t.dan,"update",body="The other task has the latest progress.")
         self.assertEqual(headline(),f"peer:{newer}")
 
-    def test_sqlite(self):
-        self.exercise(False)
+    def test_native(self):
+        self.exercise()
 
-    def test_release_sqlite(self):
-        self.release(False)
+    def test_release_native(self):
+        self.release()
 
-    def test_legacy_sqlite(self):
-        self.legacy(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Disposable PostgreSQL")
-    def test_postgres(self):
-        self.exercise(True)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Disposable PostgreSQL")
-    def test_release_postgres(self):
-        self.release(True)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Disposable PostgreSQL")
-    def test_legacy_postgres(self):
-        self.legacy(True)
+    def test_empty_task_log(self):
+        self.empty_log()

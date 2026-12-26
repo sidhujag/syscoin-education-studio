@@ -10,6 +10,7 @@ from studio import cloud, cloud_briefing, cloud_view, org_chat, org_growth, org_
 from studio import org_store as store, org_worklog as log
 from studio.agent_resources import Client
 from tests import test_peer_tasks as tasks
+from tests.native_pg_metrics import measure_reads, index_exists, advance_fixture_identity
 from tests.test_peer_records import need, recipe
 
 
@@ -19,8 +20,7 @@ class Worklog(TestCase):
         self.addCleanup(t.doCleanups)
         t.setUp()
         self.p = t.p
-        media = SimpleNamespace(execute=lambda *_: ())
-        self.p.service.pool = SimpleNamespace(connection=lambda: nullcontext(media))
+        self.p.service.pool = self.p.path.pool
         self.enterContext(patch.object(cloud,"time",SimpleNamespace(time=lambda:self.p.now)))
         self.enterContext(patch.object(cloud_briefing,"time",SimpleNamespace(time=lambda:self.p.now)))
         self.aster,self.ada,self.bob,self.cam,self.dan = [
@@ -38,13 +38,7 @@ class Worklog(TestCase):
         with self.p.db() as db:
             return store.event(db,self.p.now,"owner","message","Question",text,peer=self.person)
 
-    def _title_search(self, *, postgres):
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
-                self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+    def _title_search(self):
         from studio import org_peer_tasks, org_projects
         query="CAFE\u0301"
         keys=[]
@@ -98,31 +92,21 @@ class Worklog(TestCase):
         with self.assertRaises(ValueError):read(new["before"])
 
     def test_title_search_pages_before_limit(self):
-        self._title_search(postgres=False)
+        self._title_search()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_title_search_pages_before_limit_postgres(self):
-        self._title_search(postgres=True)
 
-    def _withheld_title_search(self, *, postgres):
+    def _withheld_title_search(self):
         from studio import org_project_sources
         from tests import test_org_project_sources as sources
         f=sources.ProjectSources();self.addCleanup(f.doCleanups);f.setUp()
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=f.f.path.read_bytes()):
-                f.f.path=f.f.swarm.db_path=pg_workspace.Workspace(pool,None)
-            f.f.restart()
         job,source=f.t.result()
         key=f.project(sources.create(title="Retained Café title"))
         with store.database(f.f.path,write=True) as db:
-            entry=db.execute("SELECT last_update FROM org_projects WHERE id=?",(key,)).fetchone()[0]
+            entry=db.execute("SELECT last_update FROM org_projects WHERE id=%s",(key,)).fetchone()[0]
             org_project_sources._pin(db,entry,"title",{job})
         def search(value):
             with store.database(f.f.path) as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 return log.View(db,f.f.now,"owner").page(search=value)["items"]
         self.assertEqual([c["title"] for c in search("Cafe\u0301")],["Retained Café title"])
         f.t.withdraw(source)
@@ -132,16 +116,13 @@ class Worklog(TestCase):
         self.assertEqual(search(f"project:{key}"),[safe])
 
     def test_withheld_project_title_search(self):
-        self._withheld_title_search(postgres=False)
+        self._withheld_title_search()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_withheld_project_title_search_postgres(self):
-        self._withheld_title_search(postgres=True)
 
-    def _historical_title_search(self, *, postgres):
+    def _historical_title_search(self):
         from studio import cloud_assembly, sdk
         from tests.peer_workspace import peer_workspace
-        with peer_workspace(postgres=postgres) as team:
+        with peer_workspace() as team:
             author=Client(team.agents[1],team.transport)
             current=author.sync()
             member=current["actor"]
@@ -158,7 +139,7 @@ class Worklog(TestCase):
             team.share(True)
             key=f"peer:{root}"
             with team.db() as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 view=log.View(db,team.now,"owner")
                 previous=next(c for c in view.page(member=member)["items"] if c["key"]==key)
                 self.assertTrue(previous["historical"])
@@ -173,18 +154,15 @@ class Worklog(TestCase):
                         stamp=previous["stamp"],link=True,operation="historic-link"))
 
     def test_historical_member_title_search_matches_existing_list(self):
-        self._historical_title_search(postgres=False)
+        self._historical_title_search()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_historical_member_title_search_matches_existing_list_postgres(self):
-        self._historical_title_search(postgres=True)
 
-    def _title_search_http(self, *, postgres):
+    def _title_search_http(self):
         from types import MethodType
         from unittest.mock import Mock
         from studio import cloud_identity
         from tests.peer_workspace import peer_workspace
-        with peer_workspace(postgres=postgres) as w:
+        with peer_workspace() as w:
             writer=Client(w.agents[0],w.transport)
             key=writer.publish(dict(need(audience="team"),title="Known Café task"),
                                grant=writer.sync()["grant"],operation="known-title")["id"]
@@ -214,11 +192,8 @@ class Worklog(TestCase):
             self.assertIn(error.exception.response.status_code,(400,403,409))
 
     def test_title_search_owner_http(self):
-        self._title_search_http(postgres=False)
+        self._title_search_http()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_title_search_owner_http_postgres(self):
-        self._title_search_http(postgres=True)
 
     def test_cross_team_work_does_not_move_a_member_or_open_their_dms(self):
         before = self.dan.sync()["grant"]
@@ -326,7 +301,7 @@ class Worklog(TestCase):
         self.assertEqual(actual[self.person]["key"],f"peer:{output_root}")
         self.assertEqual(actual[t.ada.sync()["actor"]]["key"],f"peer:{exclusive}")
 
-    def _headline_indexless(self, *, postgres, large_archive=False):
+    def _headline_indexless(self, *, large_archive=False):
         from studio import org_peers
         t=self.t
         t.act(t.dan,"volunteer")
@@ -335,42 +310,30 @@ class Worklog(TestCase):
         reservation=t.post(t.cam,need(exclusive=True))
         t.ada.claim(reservation,grant=t.ada.sync()["grant"],operation="headline-reservation")
         empty=t.post(t.cam,need())
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
-                self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
 
         original=org_peers.Board
         def read():
-            roots,work=[],[]
+            roots=[]
             def selected(*args,**kw):
                 roots.extend(kw["opportunities"])
                 return original(*args,**kw)
             with store.database(self.p.path) as db:
-                db.execute("PRAGMA query_only=ON")
-                schema=db.execute("PRAGMA schema_version").fetchone()[0]
-                changes=db.total_changes
-                db.set_progress_handler(lambda:work.append(1) or 0,100)
-                try:
-                    with patch.object(org_peers,"Board",selected):
-                        result=log.headlines(db,self.p.now)
-                finally:
-                    db.set_progress_handler(None,0)
-                self.assertEqual(db.total_changes,changes)
-                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                with measure_reads() as work, patch.object(org_peers,"Board",selected):
+                    result=log.headlines(db,self.p.now)
+                self.assertFalse(any(q.lstrip().upper().startswith(("CREATE ","ALTER ","DROP ","INSERT ","UPDATE ","DELETE "))
+                                     for q in work.statements))
             self.assertCountEqual(roots,[t.key,output,reservation])
-            return result,len(work)
+            return result,work.blocks
 
         small,_=read()
         self.assertEqual(small[self.other]["key"],self.key)
         self.assertEqual(small[self.person]["key"],f"peer:{output}")
         with self.p.db() as db:
             def clone(key,count,**changes):
-                row=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(key,)).fetchone())
+                row=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=%s",(key,)).fetchone())
                 columns=[k for k in row if k!="id"]
-                db.executemany(f"INSERT INTO org_peer_entries({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
+                db.executemany(f"INSERT INTO org_peer_entries({','.join(columns)}) VALUES({','.join('%s' for _ in columns)})",
                     [tuple(dict(row,**changes)[k] for k in columns)]*count)
             # Many empty roots, a dense relevant contribution branch and
             # old-goal roots are valid retained shapes, not new assignments.
@@ -378,13 +341,13 @@ class Worklog(TestCase):
             clone(contribution,300)
             other_goal="a"*64
             clone(empty,1000,goal=other_goal)
-            old_root=db.execute("SELECT id FROM org_peer_entries WHERE goal=? LIMIT 1",(other_goal,)).fetchone()[0]
+            old_root=db.execute("SELECT id FROM org_peer_entries WHERE goal=%s LIMIT 1",(other_goal,)).fetchone()[0]
             clone(contribution,3000 if large_archive else 300,goal=other_goal,target=old_root)
-            event=dict(db.execute("SELECT * FROM org_peer_task_events WHERE target=? LIMIT 1",(t.key,)).fetchone())
+            event=dict(db.execute("SELECT * FROM org_peer_task_events WHERE target=%s LIMIT 1",(t.key,)).fetchone())
             columns=[k for k in event if k!="id"]
-            db.executemany(f"INSERT INTO org_peer_task_events({','.join(columns)}) VALUES({','.join('?' for _ in columns)})",
+            db.executemany(f"INSERT INTO org_peer_task_events({','.join(columns)}) VALUES({','.join('%s' for _ in columns)})",
                 [tuple(dict(event,target=key)[k] for k in columns) for key in [t.key]*500+[old_root]*(12000 if large_archive else 1000)])
-            db.execute("ANALYZE")
+            db.execute("ANALYZE org_peer_entries,org_peer_task_events")
 
         expected,indexed=read()
         self.assertEqual(set(expected),set(small))
@@ -410,41 +373,24 @@ class Worklog(TestCase):
             self.assertLess(work,indexed*2)
         self.assertEqual(cloud_view.snapshot(self.p.service.swarm,self.p.now,owner=True),owner)
         with store.database(self.p.path) as db:
-            self.assertFalse(db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
-                AND name IN ('org_peer_references','org_peer_task')""").fetchone())
-        print(f"owner headline work VM100: indexed {indexed}, restored {work}")
+            self.assertFalse(any(index_exists(db,name) for name in ("org_peer_references","org_peer_task")))
+        print(f"owner headline native shared blocks: indexed {indexed}, restored {work}")
 
     def test_headline_candidates_stay_bounded_without_optional_target_indexes(self):
-        self._headline_indexless(postgres=False)
+        self._headline_indexless()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_headline_candidates_stay_bounded_without_optional_target_indexes_postgres(self):
-        self._headline_indexless(postgres=True)
 
     def test_headline_indexed_bounds_unrelated_retained_history(self):
-        self._headline_indexless(postgres=False,large_archive=True)
+        self._headline_indexless(large_archive=True)
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_headline_indexed_bounds_unrelated_retained_history_postgres(self):
-        self._headline_indexless(postgres=True,large_archive=True)
 
     def test_exact_signed_worklog_projects_only_requested_branches(self):
-        self._exact_branches(postgres=False)
+        self._exact_branches()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_exact_signed_worklog_branches_on_postgres(self):
-        self._exact_branches(postgres=True)
 
-    def _exact_branches(self, *, postgres):
+    def _exact_branches(self):
         from studio import agent_arrival, org_peer_tasks, org_peers
         from tests.test_peer_records import evidence
-        from tests.test_event_replay_scale import instruction_count
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
-                self.p.path = self.p.service.swarm.db_path = pg_workspace.Workspace(pool,None)
         t=self.t
         t.act(t.dan,"volunteer")
         prior=t.post(t.dan,recipe(t.key))
@@ -476,12 +422,17 @@ class Worklog(TestCase):
         def direct(db):
             return log.View(db,self.p.now,self.person).detail(self.key)
         with self.p.db() as db:
-            ordinary,ticks=instruction_count(db,lambda:direct(db))
-            row=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=?",(t.key,)).fetchone())
+            with measure_reads() as work:
+                ordinary=direct(db)
+            ticks=work.blocks
+            row=dict(db.execute("SELECT * FROM org_peer_entries WHERE id=%s",(t.key,)).fetchone())
             cols=[k for k in row if k!="id"]
-            db.executemany("INSERT INTO org_peer_entries("+",".join(cols)+") VALUES("+",".join("?" for _ in cols)+")",
+            db.executemany("INSERT INTO org_peer_entries("+",".join(cols)+") VALUES("+",".join("%s" for _ in cols)+")",
                            (tuple(row[k] for k in cols) for _ in range(12000)))
-            current,large=instruction_count(db,lambda:direct(db))
+            db.execute("ANALYZE org_peer_entries")
+            with measure_reads() as work:
+                current=direct(db)
+            large=work.blocks
             self.assertEqual(current,ordinary)
             self.assertLess(large,ticks+100)
         with patch.object(org_peer_tasks,"_project",wraps=org_peer_tasks._project) as project:
@@ -496,21 +447,11 @@ class Worklog(TestCase):
             self.assertEqual(view.detail(self.key),ordinary)
 
     def test_explicit_task_links_seek_current_cursor(self):
-        self._explicit_task_links(postgres=False)
+        self._explicit_task_links()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_explicit_task_links_seek_current_cursor_postgres(self):
-        self._explicit_task_links(postgres=True)
 
-    def _explicit_task_links(self, *, postgres):
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
-                self.p.path = self.p.service.swarm.db_path = pg_workspace.Workspace(pool,None)
+    def _explicit_task_links(self):
         from studio import org_task_threads as threads
-        from contextlib import contextmanager
         key=self.key;card=self.owner(item=key)['card']
         def link(event,thread=self.thread,link=True,operation=None):
             return self.owner(op='task-link',key=key,event=event,thread=thread,stamp=card['stamp'],
@@ -526,16 +467,9 @@ class Worklog(TestCase):
         group_thread='group:'+str(room)
         self.assertTrue(link(private,'dm:'+self.other)['linked']);self.assertTrue(link(group,group_thread)['linked'])
         def measured(read):
-            work=[];database=store.database
-            @contextmanager
-            def count(path,write=False):
-                with database(path,write=write) as db:
-                    db.set_progress_handler(lambda:work.append(1) or 0,100)
-                    try:yield db
-                    finally:db.set_progress_handler(None,0)
-            with patch.object(store,'database',count):
+            with measure_reads() as work:
                 value=read()
-            return value,len(work)
+            return value,work.blocks
         def bob(before=0):return self.bob.worklog(item=key,linked_before=before)
         def owner(before=0):return self.owner(item=key,linked_before=before)
         first,small_first=measured(bob);cursor=first['links']['before'];self.assertTrue(cursor)
@@ -545,16 +479,18 @@ class Worklog(TestCase):
         dan_before,dan_small=measured(lambda:self.dan.worklog(item=key))
         coordinator_before,coordinator_small=measured(lambda:self.aster.worklog(item=key))
         with self.p.db() as db:
-            sample=dict(db.execute('SELECT * FROM org_events WHERE id=?',(old[-1],)).fetchone())
-            row=dict(db.execute('SELECT * FROM org_task_threads WHERE task=? AND event=?',(key,old[-1])).fetchone())
+            sample=dict(db.execute('SELECT * FROM org_events WHERE id=%s',(old[-1],)).fetchone())
+            row=dict(db.execute('SELECT * FROM org_task_threads WHERE task=%s AND event=%s',(key,old[-1])).fetchone())
             base=db.execute('SELECT max(id) FROM org_events').fetchone()[0]
-            db.executemany('INSERT INTO org_events('+','.join(sample)+') VALUES('+','.join(':'+k for k in sample)+')',
+            db.executemany('INSERT INTO org_events('+','.join(sample)+') VALUES('+','.join('%('+k+')s' for k in sample)+')',
                            (dict(sample,id=base+i+1) for i in range(12000)))
-            db.executemany('INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(?,?,0)',
+            db.executemany('INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(%s,%s,0)',
                            ((base+i+1,self.thread) for i in range(12000)))
-            db.executemany('INSERT INTO org_task_threads('+','.join(row)+') VALUES('+','.join(':'+k for k in row)+')',
+            db.executemany('INSERT INTO org_task_threads('+','.join(row)+') VALUES('+','.join('%('+k+')s' for k in row)+')',
                            (dict(row,event=base+i+1) for i in range(12000)))
-            db.execute('UPDATE org_chat_log SET inferred=1 WHERE event_id=?',(base+12000,))
+            db.execute('UPDATE org_chat_log SET inferred=1 WHERE event_id=%s',(base+12000,))
+            advance_fixture_identity(db,'org_events')
+            db.execute('ANALYZE org_events,org_chat_log,org_task_threads')
         current,large_first=measured(bob);same,large_older=measured(lambda:bob(cursor))
         self.assertEqual(same,older);self.assertEqual(owner(cursor),owner_older)
         self.assertEqual([r['id'] for r in current['links']['items']],list(range(base+11999,base+11979,-1)))
@@ -579,10 +515,9 @@ class Worklog(TestCase):
         self.assertNotIn(old[0],{r['id'] for r in current_older['items']})
         with self.p.db() as db:
             db.execute('DROP INDEX org_message_tasks')
-            schema=db.execute('PRAGMA schema_version').fetchone()[0]
             self.assertEqual(threads.linked(db,self.p.now,self.person,key,cursor),current_older)
             self.assertEqual(threads.linked(db,self.p.now,self.other,key),dan_after['links'])
-            self.assertEqual(db.execute('PRAGMA schema_version').fetchone()[0],schema)
+            self.assertFalse(index_exists(db,'org_message_tasks'))
             case='case:123'
             threads.bind(db,self.p.now,'owner',case,self.thread,old[1])
             threads.bind(db,self.p.now,'owner',case,group_thread,group)
@@ -745,16 +680,13 @@ class Worklog(TestCase):
 
 class ExactWorklogNames(TestCase):
     def test_current_page_names_do_not_load_archived_roster(self):
-        self._names(postgres=False)
+        self._names()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_current_page_names_on_postgres(self):
-        self._names(postgres=True)
 
-    def _names(self, *, postgres):
+    def _names(self):
         from studio import agent_arrival, agent_peers
         from tests.peer_workspace import peer_workspace
-        w=self.enterContext(peer_workspace(postgres=postgres))
+        w=self.enterContext(peer_workspace())
         a,b=[agent_peers.Client(agent,w.transport) for agent in w.agents]
         root=a.publish(need(),grant=a.sync()["grant"],operation="archive-probe")["id"]
         key=f"peer:{root}"
@@ -776,13 +708,9 @@ class ExactWorklogNames(TestCase):
                 self.assertEqual(page["names"][retired],w.names[1])
                 self.assertEqual(set(view.names),set(page["names"])|{"owner","studio"})
                 view.names={"owner":"Owner","studio":"Studio"}
-                ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,10)
-                try:
+                with measure_reads() as work:
                     names=view._names([page["card"]],events=page["events"],links=page["links"]["items"],
                                       commitments=page["commitments"])
-                finally:
-                    db.set_progress_handler(None,0)
                 self.assertEqual(names,page["names"])
                 self.assertEqual(view._names([],events=[dict(actor="owner"),dict(actor="studio")]),
                                  {"owner":"Owner","studio":"Studio"})
@@ -790,13 +718,13 @@ class ExactWorklogNames(TestCase):
                 self.assertEqual(owner["names"][retired],w.names[1])
             signed=lead.work.worklog(item=key)
             self.assertEqual(signed,page)
-            return page,owner,len(ticks)
+            return page,owner,work.blocks
 
         base=sample()
         with w.db(write=True) as db:
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                personality,interests,active,created_at,retired_at)
-               VALUES(?,?,'engineering','staff',?,'Old role','Global','','',0,1,2)""",
+               VALUES(%s,%s,'engineering','staff',%s,'Old role','Global','','',0,1,2)""",
                ((f"archive-{i}",actor,f"Historical agent {i}") for i in range(10000)))
         current=sample()
         self.assertEqual(current[:2],base[:2])

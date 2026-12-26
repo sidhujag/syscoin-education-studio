@@ -18,6 +18,7 @@ from studio.app_native import ConfirmAccount, Context
 from tests import test_agent_host, test_peer_compute as sample, test_peer_resources, test_peer_services
 from tests.test_agent_arrival import PROFILE
 from tests.test_agent_hiring import NOW
+from tests.native_pg_metrics import measure_reads
 
 
 def menu(ctx):
@@ -526,7 +527,7 @@ class Services(TestCase):
                 self.assertEqual(preview, [s.deployment, expected])
                 self.assertEqual(snapshots.call_count, 1)
         with s.w.db(write=True) as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (s.w.members[1],))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (s.w.members[1],))
             _, changed = org_peer_services.approval(db, s.w.now, s.deployment)
             self.assertEqual(changed, [(member, None if member == s.w.members[1] else scope)
                                       for member, scope in expected])
@@ -605,31 +606,27 @@ class CurrentResourceCohort(TestCase):
         def snapshot():
             with w.db() as db:
                 scope=org_peer_access.Scope(db,w.now,"owner",owner=True)
-                ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
+                with measure_reads() as work:
                     rows=org_coord_events.current_placements(db,scope._members)
-                finally:
-                    db.set_progress_handler(None,0)
                 approval=org_peer_services.approval(db,w.now,deployment)
                 compute=cpu._View(db,w.now,deployment).members
                 board=cloud_learning._scope(db,w.now,deployment=deployment)
-                return rows,approval,compute,board,len(ticks)
+                return rows,approval,compute,board,work.blocks
 
         baseline=snapshot()
         with w.db(write=True) as db:
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                personality,interests,active,created_at,retired_at)
-               VALUES(?,'coordinator','engineering','staff',?,'Old role','Global','','',0,1,2)""",
+               VALUES(%s,'coordinator','engineering','staff',%s,'Old role','Global','','',0,1,2)""",
                ((f"archive-{i}",f"Former person {i}") for i in range(10000)))
             db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
-               VALUES(?,'placed',?,?,?,1)""",
+               VALUES(%s,'placed',%s,%s,%s,1)""",
                ((w.batch,f"archive-{i}",f"archive-ref-{i}","old") for i in range(10000)))
         again=snapshot()
         self.assertEqual(again[:4],baseline[:4])
         self.assertLessEqual(again[4],baseline[4]+2)
         with w.db(write=True) as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(reader,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(reader,))
         current=snapshot()
         self.assertIn(reader,current[0])
         self.assertIsNone(dict(current[1][1])[reader])
@@ -652,7 +649,7 @@ class CurrentResourceCohort(TestCase):
         # A later non-placed receipt cannot resurrect the old placement.
         with w.db(write=True) as db:
             db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
-                VALUES(?,'retired-projection','left',?,'retired-projection','fixture',0)""",(w.batch,reader))
+                VALUES(%s,'retired-projection','left',%s,'retired-projection','fixture',0)""",(w.batch,reader))
         latest=snapshot()
         self.assertNotIn(reader,latest[0])
         self.assertNotIn(reader,dict(latest[1][1]))

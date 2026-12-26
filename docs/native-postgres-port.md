@@ -355,6 +355,55 @@ test_worklog_headline_order.py test_worklog_pages.py tool_signatures.py voice_re
 
 `agent_store`, `agent.py`, `agent_local`, `agent_postgres` (personal encrypted image, not shared), `client_expenses`, actor-local memory/call/recall/mail/receipt/credential and worker modules remain actor-owned. `agent_connector` shared trusted path is being converted; shared portable registry uses explicit native central tables, not private actor DB. Inspect `sdk`, app/call/worker mixed entrypoints before declaring the split complete.
 
-## Concurrency acceptance (not implemented yet)
+## Concurrency acceptance (independently tested candidate, not yet accepted)
 
 Preserve this coarse-lock baseline for the actual sustained 10/100/1000 mixed signed workload before comparing a narrower design. Native identity sequences do not imply commit order; a later visible event must never advance a cursor across an earlier pending insert. A transaction-local dirty marker should defer the durable revision write to the final publication boundary. Independent actors and unrelated scopes should avoid unnecessary global business locking, but same signed serial, request/receipt, grant/revoke, role/placement, directory and ordered public event/card publication must remain atomic. Read-only MVCC snapshots require proof of the exact authorization linearization. No provider dispatch or automatic retry while a transaction is uncertain. The permanent signed concurrency regressions and p95/p99/throughput comparison are required before review.
+
+### Current evidence and remaining gates
+
+- The first fresh full native constructor was independently verified on
+  `b2f403e` (PostgreSQL 16.2), without a bootstrap mock; core and journal
+  witnesses and current project/signoff component probes used actual native
+  tables. Source coverage has expanded substantially since that pin, but
+  those earlier component counts do **not** qualify the latest draft.
+- Coarse native benchmark source `64680011` completed actual signed 10- and
+  100-participant workload phases. The 100-participant saturated phase
+  completed 500/500, about 5.50 operations/s, p95 approximately 6.54 s;
+  79% of sampled backend observations waited on an advisory lock. These are
+  measurements from a disposable loopback setup, not hosting promises.
+- A separate experimental deferred-revision and scoped-admission candidate
+  `200458a` completed nine real native core/deferred revision checks and
+  signed replay, serial, membership floor, same-task and independent task
+  race controls. The first broad attempt had four errors; one was the SDK
+  receipt-envelope fixture (fixed independently), while three reached
+  older unported/redundant operations (CPU index DDL, interactive card
+  insertion and retirement attendance metadata). Those three must pass on
+  the current integrated source, not be waived. Three exact positive
+  disjoint-pair/task overlap witnesses passed on the scoped candidate and
+  timed out as expected on the coarse source. The current integrated
+  projection `8d134b24` includes the later source corrections and intact
+  independent witnesses; it is not yet qualified.
+- The scope candidate keeps one exclusive authority fence for broad
+  mutations, explicit applicant row serialization for conflicting signed
+  serials, typed pair/task/board fences and a short ordered event publication
+  fence. A true read-only repeatable-read snapshot replaces the shared
+  workspace lock for ordinary standalone/portal reads; media bytes retain
+  the exact current-read/removal boundary. Deferred native constraint
+  triggers advance the durable revision once at actual outer commit.
+  Benchmark comparisons must use identical workload and database settings;
+  the separate full current-source race/authorization gate remains required.
+- The organization-wide active-member ceiling was removed from the current
+  source. Native signed placement uses complete server-side current graph
+  and authority stamps, bounded review pages and bounded mutations (not an
+  artificial organization cap); the current reference worker explicitly
+  chooses review navigation or application, without silently walking pages
+  or acknowledging unseen notices. Actual large Unicode, stale-page,
+  hierarchy and 1000-member signed onboarding/workload qualification remains
+  pending. The same necessary onboarding changes must be present in both
+  coarse and scoped benchmark sources.
+- This draft is intentionally incomplete until full actual native backend,
+  installed SDK, real browser and sustained mixed qualification finish.
+  Remaining historical-only fixture/reader branches need verified
+  current-path retirement or native test conversion; actor-local storage
+  must remain unchanged. No migration of old shared SQLite images, no
+  deployment, no provider/live data.

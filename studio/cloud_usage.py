@@ -1,6 +1,7 @@
 """Compact native voice usage receipts. No prompts, answers or credentials."""
 
 from . import org_store as store
+from .client_provider import Usage
 
 
 def summary(db, now):

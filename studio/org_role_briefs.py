@@ -9,12 +9,12 @@ def _assignment(db, actor):
         path = org_roster._lineage(db, actor)
     except ValueError:
         return None
-    if db.execute("SELECT 1 FROM org_reading WHERE member_id=?", (actor,)).fetchone():
+    if db.execute("SELECT 1 FROM org_reading WHERE member_id=%s", (actor,)).fetchone():
         return None
     arrival = ()
     if org_peer_access.installed(db, "org_arrivals"):
         placed = db.execute("""SELECT reference, identity, state FROM org_arrivals
-            WHERE member=? ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
+            WHERE member=%s ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
         if placed:
             if placed["state"] != "placed":
                 return None
@@ -24,9 +24,8 @@ def _assignment(db, actor):
     # Reuse placement revisions so moving out and back cannot revive old instructions.
     revisions = {}
     if org_peer_access.installed(db, "org_peer_positions"):
-        keys = ",".join("?" for _ in path)
-        revisions = dict(db.execute(f"SELECT actor,revision FROM org_peer_positions WHERE actor IN ({keys})",
-                                    tuple(p["id"] for p in path)))
+        revisions = dict(db.execute("SELECT actor,revision FROM org_peer_positions WHERE actor = ANY(%s)",
+                                    ([p["id"] for p in path],)))
     chain = [(p["id"], p["rank"], p["role"], p["sector"], p["created_at"], revisions.get(p["id"], 0))
              for p in path]
     return digest([chain, arrival])
@@ -34,7 +33,7 @@ def _assignment(db, actor):
 
 def _saved(db, actor):
     if org_peer_access.installed(db, "org_role_briefs"):
-        return db.execute("SELECT * FROM org_role_briefs WHERE actor=?", (actor,)).fetchone()
+        return db.execute("SELECT * FROM org_role_briefs WHERE actor=%s", (actor,)).fetchone()
 
 
 def profile(db, actor):
@@ -54,6 +53,12 @@ def current(db, actor):
     return ""
 
 
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_role_briefs(
+        actor TEXT PRIMARY KEY REFERENCES org_members(id), assignment TEXT NOT NULL,
+        revision BIGINT NOT NULL, body TEXT NOT NULL)""")
+
+
 def save(db, request):
     if (set(request) != {"member", "assignment", "revision", "text"}
             or not isinstance(request["member"], str) or not isinstance(request["assignment"], str)
@@ -66,12 +71,8 @@ def save(db, request):
         raise store.Conflict("This assignment changed. Check its current guidance before saving.")
     if body == old["text"]:
         return old
-    org_peer_access.install(db)
-    db.execute("""CREATE TABLE IF NOT EXISTS org_role_briefs(
-        actor TEXT PRIMARY KEY REFERENCES org_members(id), assignment TEXT NOT NULL,
-        revision INTEGER NOT NULL, body TEXT NOT NULL)""")
     revision = old["revision"] + 1
-    db.execute("""INSERT INTO org_role_briefs VALUES(?,?,?,?)
+    db.execute("""INSERT INTO org_role_briefs VALUES(%s,%s,%s,%s)
         ON CONFLICT(actor) DO UPDATE SET assignment=excluded.assignment,
             revision=excluded.revision,body=excluded.body""", (actor, old["assignment"], revision, body))
     return dict(old, text=body, revision=revision)

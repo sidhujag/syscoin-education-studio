@@ -11,8 +11,12 @@ from . import org_store as store
 from .client_live import VOICES
 
 _SCHEMA = """CREATE TABLE IF NOT EXISTS org_pod_settings(
-    actor TEXT PRIMARY KEY REFERENCES org_members(id), revision INTEGER NOT NULL,
-    voice TEXT NOT NULL, recall INTEGER NOT NULL CHECK(recall IN (3,6))) WITHOUT ROWID"""
+    actor TEXT PRIMARY KEY REFERENCES org_members(id), revision BIGINT NOT NULL,
+    voice TEXT NOT NULL, recall INTEGER NOT NULL CHECK(recall IN (3,6)))"""
+
+
+def install(db):
+    db.execute(_SCHEMA)
 
 
 def default_voice(actor):
@@ -38,8 +42,8 @@ class Settings:
 
 def settings(db,actor):
     """Read under the caller's current member or previous receipt check."""
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_pod_settings'").fetchone():
-        row=db.execute("SELECT revision,voice,recall FROM org_pod_settings WHERE actor=?",(actor,)).fetchone()
+    if db.table_exists("org_pod_settings"):
+        row=db.execute("SELECT revision,voice,recall FROM org_pod_settings WHERE actor=%s",(actor,)).fetchone()
         if row:
             return Settings(actor,*row)
     return Settings(actor)
@@ -47,7 +51,7 @@ def settings(db,actor):
 
 def preferences(db,actor):
     """Only for the authenticated owner's one-person profile."""
-    if db.execute("""SELECT 1 FROM org_members m WHERE m.id=? AND m.active
+    if db.execute("""SELECT 1 FROM org_members m WHERE m.id=%s AND m.active=1
         AND NOT EXISTS (SELECT 1 FROM org_reading r WHERE r.member_id=m.id)""",(actor,)).fetchone():
         return settings(db,actor)
 
@@ -61,8 +65,7 @@ def configure(db,actor,*,revision,voice,recall):
     old=preferences(db,actor)
     if old is None or old.revision!=revision:
         raise store.Conflict("Open the current member profile before changing preferences.")
-    db.execute(_SCHEMA)
-    db.execute("""INSERT INTO org_pod_settings(actor,revision,voice,recall) VALUES(?,?,?,?)
+    db.execute("""INSERT INTO org_pod_settings(actor,revision,voice,recall) VALUES(%s,%s,%s,%s)
         ON CONFLICT(actor) DO UPDATE SET revision=excluded.revision,voice=excluded.voice,recall=excluded.recall""",
         (actor,revision+1,voice,recall))
     return Settings(actor,revision+1,voice,recall)

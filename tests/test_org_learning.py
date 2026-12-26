@@ -99,7 +99,7 @@ class Learning(TestCase):
             self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0],0)
 
     def test_all_42_members_can_initiate_and_only_authorized_role_can_start(self):
-        for actor, in self.db.execute("SELECT id FROM org_members WHERE active ORDER BY id").fetchall():
+        for actor, in self.db.execute("SELECT id FROM org_members WHERE active=1 ORDER BY id").fetchall():
             proposal=self.propose(actor,subject="Study "+actor)
             self.assertEqual(proposal["proposer_id"],actor)
         self.assertEqual(len(studies.view(self.db,NOW)),42)

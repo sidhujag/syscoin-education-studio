@@ -2,14 +2,14 @@
 from importlib.util import find_spec
 import json
 import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import cloud_identity, org_community, org_store as store
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 
 _HOSTED = all(find_spec(name) for name in ("fastapi","cryptography","psycopg","psycopg_pool"))
@@ -20,19 +20,13 @@ class FreshCommunity:
         from studio import cloud
         self.now = 1800000000
         self.enterContext(patch("time.time",return_value=self.now))
-        path = Path(self.enterContext(TemporaryDirectory())) / "community.sqlite"
-        seeded_roster.init(path,self.now)
+        path=seeded_roster.init(self,self.now)
         self.owner = cloud_identity.Principal("owner@example.invalid","owner",self.now+3600,self.now+300)
         self.viewer = cloud_identity.Principal("reader@example.invalid","viewer",self.now+3600,self.now+300)
         service = self.service = cloud.Service.__new__(cloud.Service)
         service.config = SimpleNamespace(owner=self.owner.email,viewers=(self.viewer.email,),
             origin="https://studio.example.invalid",alias="",model="offline")
-        if self.postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            service.pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=path.read_bytes()):
-                path = pg_workspace.Workspace(service.pool,None)
+        service.pool=path.pool
         service.swarm = SimpleNamespace(db_path=path)
         service.identity = SimpleNamespace(validate=self.validate,confirm_owner_commit=self.confirm_owner_commit)
         self.path, self.fresh_limit, self.fresh_identity = path, None, self.owner
@@ -69,14 +63,10 @@ class FreshCommunity:
 
     def ledger(self):
         with store.database(self.path) as db:
-            if not org_community.installed(db):
-                return []
-            tables = ["org_community_projects","org_community_members","org_community_posts",
-                      "org_community_changes","org_cases","org_case_history"]
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_community_exchange'").fetchone():
-                tables.append("org_community_exchange")
-            return [[tuple(row) for row in db.execute("SELECT * FROM "+table+" ORDER BY rowid")]
-                    for table in tables]
+            tables=(("org_community_projects","id"),("org_community_members","id"),("org_community_posts","id"),
+                    ("org_community_changes","id"),("org_cases","id"),("org_case_history","case_id,revision"))
+            return [[tuple(row) for row in db.execute("SELECT * FROM "+table+" ORDER BY "+key)]
+                    for table,key in tables]
 
     def invite(self):
         return dict(action="invite",email=self.viewer.email,approved=True,kind="general",
@@ -87,7 +77,7 @@ class FreshCommunity:
         self.fresh_limit = 1
         self.call("owner","contribute",invite,428)
         self.assertEqual(self.checks,["owner","owner"])
-        self.assertEqual(self.ledger(),[]) # even the new project schema rolls back
+        self.assertEqual(self.ledger(),[[],[],[],[],[],[]]) # eager schema exists; every edit rolls back
         self.assertEqual(self.call("viewer")["projects"],[])
         self.fresh_limit=None; self.checks.clear()
         original = self.call("owner","contribute",invite)
@@ -168,88 +158,45 @@ class FreshCommunity:
         self.assertEqual(self.checks,["owner"])
         self.assertEqual(self.ledger(),after)
 
-    def test_historical_exchange_share_rolls_back_if_freshness_expires(self):
-        from studio import org_contributor
-        from tests.test_org_contributor import SCHEMA
-        member,post=self.pending_question()
-        answer="Review the example first."
-        with store.database(self.path,write=True) as db:
-            db.execute(SCHEMA)
-            pin=org_contributor._binding(db,post["ticket"])
-            self.assertTrue(pin)
-            db.execute("""INSERT INTO org_community_exchange(post,binding,topic,state,updated,opening,kind,detail,answer)
-                VALUES(?,?,'steps','review',?,'Which step is unclear?','challenge','Check the example.',?)""",
-                (post["id"],pin,self.now,answer))
-        owner_post,=self.call("owner")["projects"][0]["members"][0]["posts"]
-        self.assertEqual(owner_post["exchange"]["answer"],answer)
-        def person_exchange():
-            return self.call("viewer")["projects"][0]["members"][0]["posts"][0]["exchange"]
-        self.assertNotIn("answer",person_exchange())
-        plan=dict(action="approve_exchange",member=member["id"],revision=member["revision"],post=post["id"],
-                  scope=owner_post["exchange"]["scope"],approved=True,request_id="community-exchange-fresh-001")
-        before=self.ledger()
-        self.fresh_limit=2; self.checks.clear()
-        self.call("owner","contribute",plan,428)
-        self.assertEqual(self.checks,["owner","owner","owner"])
-        self.assertEqual(self.ledger(),before)
-        self.assertEqual(person_exchange()["state"],"review")
-        self.assertNotIn("answer",person_exchange())
-        self.fresh_limit=None; self.checks.clear()
-        original=self.call("owner","contribute",plan)
-        self.assertEqual(person_exchange()["state"],"answered")
-        self.assertEqual(person_exchange()["answer"],answer)
-        after=self.ledger()
-        self.assertEqual(len(after[3]),len(before[3])+1)
-        self.fresh_limit=1; self.checks.clear()
-        self.assertEqual(self.call("owner","contribute",plan),original)
-        self.assertEqual(self.checks,["owner"])
-        self.assertEqual(self.ledger(),after)
-        with store.database(self.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-
     def test_fresh_confirmation_must_be_the_original_owner_session(self):
         self.fresh_identity=cloud_identity.Principal(self.owner.email,"owner",self.now+7200,self.now+300)
         self.call("owner","contribute",self.invite(),428)
-        self.assertEqual(self.ledger(),[])
+        self.assertEqual(self.ledger(),[[],[],[],[],[],[]])
         self.assertEqual(self.call("owner")["projects"],[])
         self.assertEqual(self.checks,["owner"])
 
 
-@skipUnless(_HOSTED,"Needs hosted API dependencies")
-class LocalFreshCommunity(FreshCommunity,TestCase):
-    postgres=False
-
-
 @skipUnless(_HOSTED and os.getenv("STUDIO_TEST_PG_URL"),"Requires hosted API dependencies and disposable loopback PostgreSQL")
 class PostgresFreshCommunity(FreshCommunity,TestCase):
-    postgres=True
-
     def late_commit(self, data, *, revoked=False):
         from studio import pg_workspace
-        persist=pg_workspace._persist
+        original=pg_workspace.Workspace.org_database
         before=self.ledger()
         revision=self.path.revision()
         self.fresh_limit=None; self.current_owner=self.owner
         self.checks.clear(); self.commit_checks.clear()
         staged=[]
-        def after_serialization(pg,*args,**kwargs):
-            checksum=persist(pg,*args,**kwargs)
-            if checksum:
+        @contextmanager
+        def after_write(workspace,write=False):
+            with original(workspace,write=write) as db:
+                yield db
+            if write:
+                pg=self.service.pool.local.connection
                 staged.append(pg.execute("SELECT revision FROM studio_workspace WHERE id=1").fetchone()[0])
                 self.assertEqual(self.checks,["owner","owner","owner"])
                 if revoked:
                     self.current_owner=None
                 else:
                     self.fresh_limit=len(self.checks)
-            return checksum
-        with patch.object(pg_workspace,"_persist",side_effect=after_serialization):
+        with patch.object(pg_workspace.Workspace,"org_database",after_write):
             self.call("owner","contribute",data,428)
         self.assertEqual(staged,[revision+1])
         self.assertEqual(self.commit_checks,["owner"])
         self.assertEqual(self.path.revision(),revision)
         self.assertEqual(self.ledger(),before)
         # A cold hosted process also sees only the original image.
-        self.path=self.service.swarm.db_path=pg_workspace.Workspace(self.service.pool,None)
+        self.path=self.service.swarm.db_path=reopen_workspace(self,self.path)
+        self.service.pool=self.path.pool
         self.assertEqual(self.ledger(),before)
         self.fresh_limit=None; self.current_owner=self.owner
         self.checks.clear(); self.commit_checks.clear()
@@ -263,11 +210,11 @@ class PostgresFreshCommunity(FreshCommunity,TestCase):
         self.assertEqual(self.commit_checks,[])
         self.assertEqual(self.ledger(),after)
 
-    def test_first_invite_rolls_back_after_postgres_serialization(self):
+    def test_first_invite_rolls_back_after_native_write(self):
         self.late_commit(self.invite())
         self.assertEqual(len(self.ledger()[0]),1)
 
-    def test_reply_rolls_back_after_postgres_serialization(self):
+    def test_reply_rolls_back_after_native_write(self):
         member,post=self.pending_question()
         data=dict(action="answer",member=member["id"],revision=member["revision"],post=post["id"],
                   approved=True,body="Review the example.",request_id="community-answer-fresh-002")

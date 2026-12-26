@@ -72,9 +72,13 @@ class AgentStudies(TestCase):
         # No fabricated historical offers. An unassigned outside reviewer
         # cannot obtain a private study merely by being next in a rotation.
         self.assertFalse(self.db.table_exists("org_study_offers"))
-        for actor in ("wallet-dev","community-spanish"):
-            with self.assertRaises(store.Conflict):
-                studies.get(self.db,self.now,row["id"],actor)
+        # Ordinary public report remains readable. Apply the actual current
+        # private deployment-source ACL to the same report's exact role fields.
+        actor="community-spanish"
+        self.assertEqual(studies.get(self.db,self.now,row["id"],actor)["id"],row["id"])
+        private=dict(row,artifact="deployment:fixture",shared=False,assigned_reviewers=[])
+        self.assertFalse(studies._access(self.db,actor)(private))
+        self.assertTrue(studies._access(self.db,actor)(dict(private,assigned_reviewers=[actor])))
         self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_negative_verification_can_share_but_never_adopt(self):

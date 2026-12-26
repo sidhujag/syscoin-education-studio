@@ -366,86 +366,46 @@ for(const width of [320,1180])test("Reading the Spanish tutorial is optional and
   assert.equal(await panel.evaluate(e=>e.scrollWidth-e.clientWidth),0);
 });
 
-for(const width of [320,1180])test("Earlier contributor exchange shares only the recorded draft and can be withdrawn at "+width,async t=>{
+for(const width of [320,1180])test("Contributor current owner reply and private resolution at "+width,async t=>{
   const owner=await portal(t,{width}),guest=await portal(t,{role:"viewer",width});
   owner.user.community=guest.user.community=true;
-  const post={id:41,ticket:27,kind:"question",body:"Pregunta personal",state:"pending",
-    exchange:{state:"checking",scope:"first",topic:"Red de prueba",opening:"¿Qué etiqueta falta?",
-      kind:"challenge",detail:"En horizontal cambia el nombre."}};
+  const post={id:41,ticket:27,kind:"question",body:"Pregunta personal",state:"pending"};
   const person={id:9,revision:1,state:"active",posts:[post]};
   const project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"es-zksys",evidence:[],
     start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
-  const view=isOwner=>{
-    const p=structuredClone(project),row=p.members[0].posts[0];
-    if(!isOwner&&row.exchange?.state==="review")delete row.exchange.answer;
-    return {owner:isOwner,can_invite:false,now,projects:[p]};
-  };
+  const view=isOwner=>({owner:isOwner,can_invite:false,now,projects:[structuredClone(project)]});
   owner.handlers.community=()=>view(true);guest.handlers.community=()=>view(false);
   let lost=true;
-  function exact(body){
-    assert.equal(body.member,person.id);assert.equal(body.revision,person.revision);
-    assert.equal(body.post,post.id);assert.equal(body.scope,post.exchange.scope);
-    assert.ok(!Object.hasOwn(body,"body")&&!Object.hasOwn(body,"ticket")&&!Object.hasOwn(body,"detail"));
-  }
   owner.handlers.contribute=body=>{
-    exact(body);assert.equal(body.action,"approve_exchange");assert.equal(body.approved,true);
-    assert.equal(post.exchange.state,"review");
+    assert.equal(body.member,person.id);assert.equal(body.revision,person.revision);
+    assert.equal(body.post,post.id);assert.equal(body.action,"answer");assert.equal(body.approved,true);
+    assert.equal(body.body,"Comprueba la etiqueta completa.");assert.equal(post.state,"pending");
     if(lost){lost=false;return "drop";}
-    post.exchange.state="answered";post.exchange.scope="answered";person.revision++;
-    return view(true);
+    post.reply=body.body;post.state="replied";person.revision++;return view(true);
   };
   guest.handlers.contribute=body=>{
-    exact(body);
-    if(body.action==="confirm_exchange"){
-      assert.equal(post.exchange.state,"answered");assert.equal(body.confirmed,true);
-      post.state="resolved";post.exchange.state="resolved";post.exchange.scope="resolved";
-    }else if(body.action==="withdraw_exchange"){
-      assert.equal(post.exchange.state,"resolved");delete post.exchange;post.state="reopened";
-    }else assert.fail(body.action);
-    person.revision++;return view(false);
+    assert.equal(body.member,person.id);assert.equal(body.revision,person.revision);
+    assert.equal(body.post,post.id);assert.equal(body.action,width===320?"reopen":"resolve");
+    post.state=width===320?"reopened":"resolved";person.revision++;return view(false);
   };
   for(const x of [owner,guest]){
     await x.open("/#activity");await x.p.click("#community > summary");
   }
   const op=owner.p.locator("#community-panel"),gp=guest.p.locator("#community-panel");
   await op.locator('[data-project="trial"] > summary').click();
-  await op.getByText(/Earlier note\. Ask the owner directly/).waitFor();
-  await gp.getByText(/Aporte anterior\. Consulta al responsable/).waitFor();
-  for(const panel of [op,gp]){
-    assert.equal(await panel.locator('[name=topic], [name=detail]').count(),0);
-    assert.doesNotMatch(await panel.innerText(),/Ask the AI Community lead|Consultar a la IA de Comunidad|Teach or challenge|Aportar o cuestionar|Approve note for AI review/);
-  }
-  assert.equal(await op.getByText("Share reviewed reply").count(),0);
-  assert.equal(await gp.getByText("Confirmar solución").count(),0);
-  // Only an already recorded review can be published. A refresh does not
-  // create this draft or send anything to a model; the fixture is archival.
-  post.exchange={...post.exchange,state:"review",scope:"review",answer:"Comprueba la etiqueta completa."};
-  const refresh=async(page,panel,label)=>{
-    const done=page.waitForResponse(r=>r.url().endsWith("op=community"));
-    await panel.getByText(label).click();await done;
-    await page.waitForFunction(()=>!document.querySelector("#community-panel").inert);
-  };
-  await refresh(owner.p,op,"Refresh projects");await refresh(guest.p,gp,"Actualizar proyectos");
-  await op.getByText(post.exchange.answer,{exact:true}).waitFor();
-  await gp.getByText(/debe revisar la respuesta/).waitFor();
-  assert.equal(await gp.getByText(post.exchange.answer,{exact:true}).count(),0);
-  assert.equal(await gp.getByText("Share reviewed reply").count(),0);
-  assert.equal(await gp.getByText("Confirmar solución").count(),0);
-  const approve=op.getByRole("button",{name:"Share reviewed reply",exact:true});
-  owner.p.once("dialog",d=>d.dismiss());await approve.click();assert.equal(owner.posts.length,0);
-  owner.p.once("dialog",d=>d.accept());await approve.click();await op.getByText(/Could not confirm/).waitFor();
-  owner.p.once("dialog",d=>d.accept());await approve.click();
-  await op.getByText("Share reviewed reply").waitFor({state:"hidden"});
+  const answer=op.locator('[data-key="reply-41-pending"]');
+  await answer.locator('[name=body]').fill("Comprueba la etiqueta completa.");
+  assert.equal(await gp.getByText("Comprueba la etiqueta completa.").count(),0);
+  const submit=answer.getByRole("button",{name:"Share reply",exact:true});
+  owner.p.once("dialog",d=>d.dismiss());await submit.click();assert.equal(owner.posts.length,0);
+  owner.p.once("dialog",d=>d.accept());await submit.click();await op.getByText(/Could not confirm/).waitFor();
+  owner.p.once("dialog",d=>d.accept());await submit.click();
+  await op.getByText("Comprueba la etiqueta completa.",{exact:true}).waitFor();
   assert.equal(owner.posts.length,2);assert.deepEqual(owner.posts[0].body,owner.posts[1].body);
-  await refresh(guest.p,gp,"Actualizar proyectos");
-  await gp.getByText(post.exchange.answer,{exact:true}).waitFor();
-  const confirm=gp.getByRole("button",{name:"Confirmar solución",exact:true});
-  guest.p.once("dialog",d=>d.dismiss());await confirm.click();assert.equal(guest.posts.length,0);
-  guest.p.once("dialog",d=>d.accept());await confirm.click();await gp.getByText("Confirmaste la solución").waitFor();
-  guest.p.once("dialog",d=>d.accept());await gp.getByText("Retirar intercambio").click();
-  await gp.getByText("En horizontal cambia el nombre.").waitFor({state:"hidden"});
-  await gp.getByText("Pregunta personal").waitFor();await gp.getByText("Sigue pendiente").waitFor();
-  assert.deepEqual(guest.posts.map(r=>r.body.action),["confirm_exchange","withdraw_exchange"]);
+  await gp.getByText("Actualizar proyectos").click();
+  await gp.getByText("Comprueba la etiqueta completa.",{exact:true}).waitFor();
+  await gp.getByRole("button",{name:width===320?"Sigo con la duda":"Se resolvió",exact:true}).click();
+  await gp.getByText(width===320?"Sigue pendiente":"Confirmaste la solución",{exact:true}).waitFor();
   for(const panel of [op,gp])assert.equal(await panel.evaluate(e=>e.scrollWidth-e.clientWidth),0);
 });
 

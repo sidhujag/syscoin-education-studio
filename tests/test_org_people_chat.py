@@ -9,11 +9,11 @@ from tests import seeded_roster
 
 
 class HumanChat(TestCase):
-    def setUp(self):
+    def setUp(self, name="Leo Grey"):
         t = self.t = worker.IndependentMail()
         self.addCleanup(t.doCleanups)
         t.setUp()
-        t.place()
+        t.place(name=name)
         self.p = t.p
         self.room = self.create("Release review")
         self.thread = f"group:{self.room}"
@@ -353,3 +353,33 @@ class HumanChat(TestCase):
                 self.post(actor=actor)
         self.assertEqual(self.t.history(self.thread), [])
         self.assertEqual(self.post("x"*1200)["responders"], [])
+
+
+class LongerNameTag(TestCase):
+    def test_removed_longer_name_does_not_assign_current_single_word_name(self):
+        self._removed_longer_name("Leo", "Leo Stone")
+
+    def test_removed_longer_name_does_not_assign_current_full_name(self):
+        self._removed_longer_name("Leo Stone", "Leo Stone Jr.")
+
+    def _removed_longer_name(self, name, former):
+        f=HumanChat()
+        self.addCleanup(f.doCleanups)
+        f.setUp(name=name)
+        person=f.add(f.room,2,former,"former@example.org")
+        body=f"@{former} Can you check?"
+        self.assertEqual(f.post(body,revision=3)["responders"],[])
+        f.change(f.room,3,action="remove",id=person)
+        with self.assertRaisesRegex(ValueError,"Tag a current member"):
+            f.post(body,"stale",revision=4)
+        self.assertEqual(f.poll(),[])
+        self.assertEqual(len(f.t.history(f.thread)),1)
+        with self.assertRaises(ValueError):
+            f.post(body,"removed-id",revision=4,mentions=[person])
+        self.assertEqual(f.poll(),[])
+        direct=f.post(f"@{name} Can you check?","current",revision=4)
+        self.assertEqual(direct["responders"],[f.t.member])
+        selected=f.post(body,"selected",revision=4,mentions=[f.t.member])
+        self.assertEqual(selected["responders"],[f.t.member])
+        self.assertEqual(f.post(body,"selected",revision=4,mentions=[f.t.member]),selected)
+        self.assertEqual([m["id"] for m in f.poll()],[direct["event_id"],selected["event_id"]])

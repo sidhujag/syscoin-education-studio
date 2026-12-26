@@ -132,12 +132,13 @@ def _mentions(db, body, people, *, room=None):
             name=org_roster._name_key(person["name"])
             for label in (name,name.split()[0]):
                 if re.match(re.escape(label)+r"(?![\w'-])",tail):
-                    matches.append((len(label),person["id"]))
+                    matches.append((len(label),person["id"],label==name))
                     break
-        # Do not reinterpret a removed colleague's full name as the short
-        # name of somebody else who is still seated in the group.
-        if matches and not any(size==len(org_roster._name_key(p["name"]))
-                for size,member in matches for p in people if p["id"]==member):
+        # A longer exact directory name must not become a shorter current
+        # tag, even when the current member's full name is a single word.
+        size=max((length for length,_,_ in matches),default=0)
+        full=any(length==size and exact for length,_,exact in matches)
+        if matches and (not full or len(tail)>size):
             if directory is None:
                 directory=[org_roster._name_key(n) for n, in db.execute("SELECT name FROM org_members")]
                 if room:
@@ -146,7 +147,8 @@ def _mentions(db, body, people, *, room=None):
                         directory.extend(r[0] for r in db.execute("""SELECT p.name_key
                             FROM org_chat_changes c JOIN json_each(c.members) j JOIN org_people p ON p.id=j.value
                             WHERE c.room=? AND c.action='removed'""",(room,)))
-            if any(tail.startswith(n) and re.match(r"(?![\w'-])",tail[len(n):]) for n in directory):
+            if any((len(n)>size or (len(n)==size and not full)) and tail.startswith(n)
+                    and re.match(r"(?![\w'-])",tail[len(n):]) for n in directory):
                 matches=[]
         if not matches:
             raise ValueError("Tag a current member of this group.")

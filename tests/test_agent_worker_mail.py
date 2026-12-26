@@ -29,18 +29,18 @@ class IndependentMail(TestCase):
         self.addCleanup(pool.db.close)
         self.fleet = agent_cloud.Fleet(pool,token_bytes(32))
 
-    def place(self, origin=""):
+    def place(self, origin="", *, name="Leo Grey"):
         p = self.p
         def send(request):
             return setup.Placement.exchange(p,request)
         send.studio_origin = origin
         with p.db() as db:
             token = org_arrivals.invite(db,p.now,batch=p.batch)
-        self.a = Agent.create(self.fleet.slot("agent"),"Leo Grey")
+        self.a = Agent.create(self.fleet.slot("agent"),name)
         agent_arrival.join(self.a,token,dict(setup.PROFILE,name=self.a.name),send)
         self.assertEqual(p.call(p.decision())["placed"],1)
         with p.db() as db:
-            self.member = db.execute("SELECT id FROM org_members WHERE name='Leo Grey'").fetchone()[0]
+            self.member = db.execute("SELECT id FROM org_members WHERE name=?",(name,)).fetchone()[0]
             self.assertFalse(store.settings(db)["enabled"])
         self.assertEqual(agent_arrival.receipt(self.a)["state"],"submitted")
         p.sent.clear()

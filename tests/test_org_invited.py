@@ -1,13 +1,14 @@
 """Real poll fencing with synthetic Calendar pages and a disposable workspace."""
 from datetime import datetime, timezone
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 from studio import cloud_calendar, cloud_meet, org_attendance, org_invited, org_store as store
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_pg_metrics import trace_statements
+from tests.native_signed_checks import assert_read_only
 
 
 NOW=1800000000
@@ -38,8 +39,7 @@ class Invited(TestCase):
         self.enterContext(patch("time.time",side_effect=lambda:self.now))
         for call in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             self.enterContext(patch(call,side_effect=AssertionError("Offline only")))
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"workspace"
-        seeded_roster.init(self.path,self.now)
+        self.path=seeded_roster.init(self,self.now)
         self.service=SimpleNamespace(swarm=SimpleNamespace(db_path=self.path),config=SimpleNamespace(owner=OWNER))
         self.calendar=object.__new__(cloud_calendar.Calendar)
         self.calendar.owner=OWNER
@@ -48,11 +48,16 @@ class Invited(TestCase):
         self.requests=[]
         with self.db(True) as db:
             db.executemany("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail',?,?,'fake',?)""",
+                VALUES(%s,'email','agentmail',%s,%s,'fake',%s)""",
                 [(a,a,guest(a)["email"],self.now) for a in (MEMBER,OTHER)])
 
     def db(self,write=False):
         return store.database(self.path,write=write)
+
+    def restart(self):
+        previous=self.path
+        self.path=self.service.swarm.db_path=self.calendar.workspace=reopen_workspace(self,previous)
+        previous.pool.close()
 
     def request(self,url,**kwargs):
         self.requests.append((url,kwargs))
@@ -67,9 +72,10 @@ class Invited(TestCase):
 
     def offers(self,actor=MEMBER):
         with self.db() as db:
-            changes=db.total_changes
-            result=org_invited.offers(db,actor,self.now)
-            self.assertEqual(changes,db.total_changes)
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            with trace_statements() as sql:
+                result=org_invited.offers(db,actor,self.now)
+            assert_read_only(sql)
             return result
 
     def check(self,item,actor=MEMBER):
@@ -99,7 +105,7 @@ class Invited(TestCase):
         self.assertEqual(args["params"]["orderBy"],"startTime")
         self.assertNotIn(guest()["email"],str(args))
         self.now+=20
-        seeded_roster.init(self.path,self.now)
+        self.restart()
         self.poll(event())
         self.assertEqual(self.offers(),[receipt])
 
@@ -185,8 +191,8 @@ class Invited(TestCase):
         def change(now,**opts):
             result=real(now,**opts)
             with self.db(True) as db:
-                db.execute("DELETE FROM org_accounts WHERE member_id=?",(MEMBER,))
-                db.execute("UPDATE org_accounts SET handle=? WHERE member_id=?",(guest()["email"],OTHER))
+                db.execute("DELETE FROM org_accounts WHERE member_id=%s",(MEMBER,))
+                db.execute("UPDATE org_accounts SET handle=%s WHERE member_id=%s",(guest()["email"],OTHER))
             return result
         with patch.object(self.calendar,"poll",side_effect=change):
             self.poll(event())
@@ -245,7 +251,7 @@ class Invited(TestCase):
         original,=self.offers()
         self.assertEqual(original["title"],"Google Meet")
         self.now+=5
-        seeded_roster.init(self.path,self.now)
+        self.restart()
         self.assertEqual(self.poll(event(summary=second)),visit)
         current,=self.offers()
         self.assertIsNone(self.check(original))
@@ -263,7 +269,7 @@ class Invited(TestCase):
                 self.poll(event(summary=initial))
                 old,=self.offers()
                 self.now+=5
-                seeded_roster.init(self.path,self.now)
+                self.restart()
                 self.poll(event(summary=initial))
                 self.assertEqual(self.check(old),old)
                 self.poll(event(summary=changed))
@@ -299,7 +305,7 @@ class Invited(TestCase):
             else:
                 with self.assertRaises(store.Conflict):
                     self.poll(event(),during=lambda:setattr(self,"now",self.now+60))
-            seeded_roster.init(self.path,self.now)
+            self.restart()
             self.assertFalse(self.offers())
             self.poll(event())
             self.assertIsNone(self.check(item))

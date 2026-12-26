@@ -303,23 +303,19 @@ def incoming_peers(page):
 
 
 def attention_contacts(agent,page,*,current):
-    """Read a bounded current signed contact page only for offered DM senders."""
+    """Resolve only exact received DM senders, independently of the roster size."""
     from . import agent_chat
-    wanted=incoming_peers(page)
+    wanted=sorted(incoming_peers(page))
     if not wanted:
         return []
     client=agent_chat.Client(agent,transport(agent),before_dispatch=current)
-    after,grant="",None
     found={}
-    for _ in range(100):  # Current Studio admits at most 100 members.
-        reply=client.contacts(after=after,grant=grant)
-        for contact in _tools(reply):
-            if contact["id"] in wanted:
+    for start in range(0,len(wanted),agent_chat._CONTACT_LIMIT):
+        ids=wanted[start:start+agent_chat._CONTACT_LIMIT]
+        for contact in _tools(client.contacts(ids=ids)):
+            if contact["id"] in ids:
                 found[contact["id"]]={k:contact[k] for k in ("id","seat")}
-        if wanted<=found.keys() or not reply["after"]:
-            return [found[k] for k in sorted(found)]
-        after,grant=reply["after"],reply["grant"]
-    return []
+    return [found[k] for k in sorted(found)]
 
 
 def attention_preference(page,contacts):

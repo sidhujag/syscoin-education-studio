@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 from studio import app_native, cloud, cloud_view, org_apps, org_store
 from tests import test_studio_apps as apps
-from tests.neutral_portal_fixture import Pool
 
 
 class OwnerHistory(TestCase):
@@ -17,7 +16,7 @@ class OwnerHistory(TestCase):
         self.enterContext(patch.object(cloud, "time", SimpleNamespace(time=lambda: fixture.p.now)))
         self.service = cloud.Service.__new__(cloud.Service)
         self.service.__dict__.update(vars(fixture.service))
-        self.service.pool = Pool()
+        self.service.pool = self.service.swarm.db_path.pool
         self.member = fixture.room.t.member
 
     def read(self, op, thread, token="owner", **query):

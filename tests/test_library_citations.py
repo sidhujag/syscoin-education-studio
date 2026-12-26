@@ -11,7 +11,7 @@ from studio import cloud, cloud_identity, cloud_updates, guide_sources, org_chat
 from studio import org_library_view as library, org_meet_chat
 from studio import org_steering, org_store as store, organization
 from tests import test_org_agent_library as signed
-from tests.neutral_portal_fixture import Pool
+from tests.native_pg_fixture import reopen_workspace
 from tests.test_peer_records import evidence, need, recipe
 
 
@@ -32,7 +32,7 @@ class Composer(TestCase):
         self.cookie = cloud.SESSION+"="+self.token
         self.user = cloud_identity.Principal("owner@example.invalid","owner",f.p.now+900,0)
         self.service = cloud.Service.__new__(cloud.Service)
-        self.service.pool = Pool()
+        self.service.pool = f.p.path.pool
         self.service.config = SimpleNamespace(origin=self.origin,alias="",model="",workers=2,
                                               deployment="fixture")
         self.service.swarm = f.p.service.swarm
@@ -91,14 +91,16 @@ class Composer(TestCase):
         with self.ready() as ws:
             sent = self.request(ws, 1, "message", body=payload)
             self.f.t.post(self.f.t.cam, evidence(self.ref,"fail","broken"))
-            store.init(self.f.p.path, self.f.p.now)
+            self.f.p.path=reopen_workspace(self,self.f.p.path)
+            self.f.p.service.swarm.db_path=self.f.p.path
+            self.service.pool=self.f.p.path.pool
             with patch.object(library,"check_citations",side_effect=AssertionError("Already committed")):
                 self.assertEqual(self.post("message",payload),sent)
             fresh = dict(payload, request_id="fresh")
             self.changed(self.request(ws,2,"message",409,body=fresh))
             with self.f.p.db() as db:
                 self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id='fresh'").fetchone())
-                self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE body=?", (payload["body"],)).fetchone()[0],1)
+                self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE body=%s", (payload["body"],)).fetchone()[0],1)
         updated = self.detail(entry["key"])
         self.assertEqual(updated["status"], "contested")
         self.assertNotEqual(self.post("message",dict(fresh,**cited(updated)))["event_id"],sent["event_id"])
@@ -127,7 +129,7 @@ class Composer(TestCase):
         payload["body"] = "Before\r\n  " + line + "  \r\nAfter"
         sent = self.post("message",payload)
         with self.f.p.db() as db:
-            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=?", (sent["event_id"],)).fetchone()[0],
+            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=%s", (sent["event_id"],)).fetchone()[0],
                              payload["body"])
 
     def test_invalid_shape_never_admits_extra_fields_or_other_actions(self):

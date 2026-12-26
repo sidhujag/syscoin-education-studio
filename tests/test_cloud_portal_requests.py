@@ -20,11 +20,11 @@ ORIGIN="https://studio.example.invalid"
 
 class PortalRequests(TestCase):
     def setUp(self):
-        for target in ("socket.socket.connect","socket.getaddrinfo"):
-            self.enterContext(patch(target,side_effect=AssertionError("offline")))
         fixture=local.Projection()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
+        for target in ("socket.socket.connect","socket.getaddrinfo"):
+            self.enterContext(patch(target,side_effect=AssertionError("offline")))
         self.service=service=fixture.s
         service.config=SimpleNamespace(origin=ORIGIN,alias="",model="",workers=2)
         service.presence=lambda:(fixture.now,True)
@@ -32,10 +32,20 @@ class PortalRequests(TestCase):
         service.identity=Mock()
         self.owner=cloud_identity.Principal("owner@example.invalid","owner",fixture.now+900,fixture.now+300)
         service.identity.validate.return_value=self.owner
+        self.token="a"*43
+        def confirm(token,expected,pg,*,fresh=True):
+            from psycopg.pq import TransactionStatus
+            self.assertIs(service.pool.local.connection,pg)
+            self.assertFalse(pg.autocommit)
+            self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
+            return token==self.token and expected==self.owner and service.identity.validate(token,fresh=fresh)==expected
+        service.identity.confirm_owner_commit.side_effect=confirm
         self.client=self.open()
     def open(self):
-        return self.enterContext(TestClient(cloud.routes(self.service),base_url=ORIGIN,
+        client=self.enterContext(TestClient(cloud.routes(self.service),base_url=ORIGIN,
             headers={"X-Studio-Request":"1","Origin":ORIGIN}))
+        client.cookies.set(cloud.SESSION,self.token)
+        return client
 
     def post(self,op,data,status=200):
         result=self.client.post(API+op,json=data)

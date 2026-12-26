@@ -33,8 +33,8 @@ def interrupt_write():
     original = pg_workspace.Workspace.org_database
 
     @contextmanager
-    def failed(workspace, write=False):
-        with original(workspace, write=write) as db:
+    def failed(workspace, write=False, **options):
+        with original(workspace, write=write, **options) as db:
             yield db
             if write:
                 raise InterruptedError("Synthetic native transaction interruption")

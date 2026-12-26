@@ -55,13 +55,6 @@ def seed_influence(db, actor, turn, at, origin, step, lesson=None, work=None):
                (turn,actor,at,origin,step,lesson,work))
 
 
-def seed_trait(db, member, turn, at, habit, why, outlook):
-    """Explicit historical private trait/outlook records, never a hosted decision."""
-    db.execute("INSERT INTO org_traits(id,member_id,kind,text,why,at) VALUES(%s,%s,'habit',%s,%s,%s)",
-               (turn,member,habit,why,at))
-    db.execute("INSERT INTO org_outlooks(id,member_id,body,created_at) VALUES(%s,%s,%s,%s)",
-               (turn,member,outlook,at))
-
 
 class History(TestCase):
     def setUp(self):

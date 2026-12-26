@@ -1,11 +1,11 @@
 """A signed admin detail projects its current room once for pending invites."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_agent_chat as channels
 from tests import test_agent_chat as fixture
 from tests.independent_fixtures import place
+from tests.native_signed_checks import measured, assert_read_only
 
 
 class Snapshot:
@@ -26,23 +26,17 @@ class Snapshot:
 
             def run(legacy):
                 queries, work = [], []
-                db.set_trace_callback(lambda _: queries.append(1))
-                db.set_progress_handler(lambda: work.append(1), 100)
-                try:
-                    with (patch.object(channels,"_room",wraps=channels._room) as rooms,
-                          patch.object(channels,"_members",wraps=channels._members) as members,
-                          patch.object(channels,"_valid_invite",previous if legacy else validator)):
-                        result = original(db,*args)
-                finally:
-                    db.set_trace_callback(None)
-                    db.set_progress_handler(None,0)
-                return result, (rooms.call_count,members.call_count,len(queries),len(work))
+                with (measured(db,work=work,sql=queries),
+                      patch.object(channels,"_room",wraps=channels._room) as rooms,
+                      patch.object(channels,"_members",wraps=channels._members) as members,
+                      patch.object(channels,"_valid_invite",previous if legacy else validator)):
+                    result = original(db,*args)
+                assert_read_only(queries)
+                return result, (rooms.call_count,members.call_count,len(queries),sum(work))
 
-            before = db.total_changes
             old, baseline = run(True)
             result, current = run(False)
             self.assertEqual(result,old)
-            self.assertEqual(db.total_changes,before)
             self.assertEqual(current[:2],(1,1))
             self.assertLessEqual(current[2],baseline[2])
             measurements.append((baseline,current))
@@ -90,10 +84,5 @@ class Snapshot:
         self.assertFalse(f.lead.chat.invitations()["items"])
 
 
-class SQLiteSnapshot(Snapshot, TestCase):
+class NativeSnapshot(Snapshot, TestCase):
     fixture=fixture.Channels
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL")
-class PostgresSnapshot(Snapshot, TestCase):
-    fixture=fixture.PostgresChannels

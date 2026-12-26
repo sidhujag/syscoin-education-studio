@@ -1,4 +1,4 @@
-"""Owner and signed agent routes against temporary SQLite and a synthetic SMTP relay."""
+"""Owner and signed agent routes against temporary native PostgreSQL and a synthetic SMTP relay."""
 from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
 from email import policy
@@ -20,6 +20,7 @@ from studio import (agent_arrival, agent_email_invite, cloud, cloud_assembly as 
                     org_store as store)
 from studio.agent import Agent
 from tests.test_agent_arrival import PROFILE
+from tests.native_pg_fixture import native_workspace
 
 
 ENV=dict(CLOUD_INVITE_SMTP_HOST="smtp.example.invalid",CLOUD_INVITE_SMTP_USER="relay-user",
@@ -35,7 +36,7 @@ def active(db,now):
     """Explicit prior hosted record fixture for historical Calendar tests only."""
     db.execute(assembly._TABLE)
     db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
-                  VALUES('batch','active',?,1,'roster','build','model',1,2)""",(now,))
+                  VALUES('batch','active',%s,1,'roster','build','model',1,2)""",(now,))
     org_arrivals.install(db)
     db.execute("UPDATE org_control SET staffing=1")
 
@@ -45,15 +46,14 @@ def action(name="email_invite",**fields):
 
 
 class Email(TestCase):
-    def setUp(self):
-        self.enterContext(patch.dict(os.environ,ENV,clear=True))
+    def setUp(self, *, claim=True):
+        self.now=1800000000
+        self.path=self.enterContext(native_workspace("independent",now=self.now))
+        self.enterContext(patch.dict(os.environ,dict(ENV,STUDIO_TEST_PG_URL=os.environ["STUDIO_TEST_PG_URL"]),clear=True))
         for target in ("socket.socket.connect","socket.getaddrinfo"):
             self.enterContext(patch(target,side_effect=AssertionError("Offline only")))
-        self.now=1800000000
         self.enterContext(patch.object(assembly,"time",SimpleNamespace(time=lambda:self.now)))
         self.root=Path(self.enterContext(TemporaryDirectory()))
-        self.path=self.root/"studio"
-        self.path.write_bytes(org_founder.initial(None))
         # Stable fixture batch only, before the first signed invitation exists.
         with self.db(True) as db:
             db.execute("UPDATE org_assembly SET batch='batch'")
@@ -69,15 +69,16 @@ class Email(TestCase):
                                            encryption=urlsafe_b64encode(bytes(range(32))).decode())
         self.service.identity=MagicMock()
         self.service.identity.validate.return_value=self.user
-        self.service.pool=MagicMock()
+        self.service.pool=self.path.pool
         self.service.vault=SimpleNamespace(metadata=lambda:dict(revision=1,configured=False))
         self.http=self.enterContext(TestClient(cloud.routes(self.service),base_url=ORIGIN))
         self.founder=Agent.create(self.root/"founder","Aster")
-        initial=assembly.status(self.service)
-        code=self.api(dict(action="invite",batch=initial["batch"],founder=True,
-                           founder_revision=initial["founder_revision"]))["invitation"]
-        profile=dict(PROFILE,name="Aster",role="Coordinator")
-        self.assertEqual(agent_arrival.join(self.founder,code,profile,self.send)["member"],"coordinator")
+        if claim:
+            initial=assembly.status(self.service)
+            code=self.api(dict(action="invite",batch=initial["batch"],founder=True,
+                               founder_revision=initial["founder_revision"]))["invitation"]
+            profile=dict(PROFILE,name="Aster",role="Coordinator")
+            self.assertEqual(agent_arrival.join(self.founder,code,profile,self.send)["member"],"coordinator")
 
     def db(self,write=False):
         return store.database(self.path,write=write)
@@ -375,7 +376,7 @@ class Email(TestCase):
         with self.db(True) as db:
             db.execute("""CREATE TABLE org_invite_proposals(id INTEGER PRIMARY KEY,batch TEXT NOT NULL,
                 role TEXT NOT NULL,reason TEXT NOT NULL,created INTEGER NOT NULL,resolved TEXT NOT NULL DEFAULT '')""")
-            db.execute("INSERT INTO org_invite_proposals(batch,role,reason,created) VALUES(?,?,?,?)",
+            db.execute("INSERT INTO org_invite_proposals(batch,role,reason,created) VALUES(%s,%s,%s,%s)",
                        ("batch",ROLE["role"],ROLE["reason"],self.now))
         proposal,=self.board()["proposals"]
         return proposal

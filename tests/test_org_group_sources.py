@@ -187,7 +187,7 @@ class GroupSources(TestCase):
         self.t.withdraw(other)
         with store.database(self.f.path) as db:
             self.assertTrue(org_group_sources.current(db,watch))
-        self.f.update("""UPDATE org_quality SET checks='{"failed":1}' WHERE job=?""",self.job)
+        self.f.update("""UPDATE org_quality SET checks='{"failed":1}' WHERE job=%s""",self.job)
         with store.database(self.f.path) as db:
             self.assertFalse(org_group_sources.current(db,watch))
         self.assertNotIn(memory.FACT,str(self.history()))

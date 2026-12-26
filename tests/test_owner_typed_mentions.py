@@ -1,6 +1,5 @@
 """Actual owner composer action and signed inbox, no model/provider calls."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from studio import org_store, org_people, organization
 from tests import test_agent_chat
 
@@ -49,7 +48,7 @@ class OwnerTypedMentions(TestCase):
         c=self.c
         with c.team.db() as db:
             revision=db.execute(
-                "SELECT revision FROM org_chat_groups WHERE id=?",(self.room,)).fetchone()[0]
+                "SELECT revision FROM org_chat_groups WHERE id=%s",(self.room,)).fetchone()[0]
             human=org_people.change(db,c.team.now,dict(action="add",group_id=self.room,revision=revision,
                 email="synthetic@example.invalid",name="Synthetic teammate"),owner="owner@example.invalid")["id"]
         result=self.post("Please check this.",[human])
@@ -65,9 +64,3 @@ class OwnerTypedMentions(TestCase):
         c.bob.chat.leave(c.bob.chat.get(self.room),operation="leave")
         with self.assertRaises(ValueError): self.post("Stale room.",[c.ids["Bob"]],revision=old)
         with self.assertRaises(ValueError): self.post("Former member.",[c.ids["Bob"]])
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresOwnerTypedMentions(OwnerTypedMentions):
-    def setUp(self):
-        self.start(test_agent_chat.PostgresChannels)

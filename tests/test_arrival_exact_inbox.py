@@ -1,13 +1,13 @@
 """Exact signed read/reply of a selected owner message with a retained backlog."""
 from contextlib import contextmanager
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
 from studio import organization, org_store as store, sdk
 from studio.client_dialogue import MAIL_PAGE
 from tests import test_agent_chat
+from tests.native_signed_checks import advance_identity, measured, relations
 
 
 class Scenario:
@@ -29,13 +29,14 @@ class Scenario:
         # Extend a genuine owner message's persisted delivery format without
         # thousands of SDK exchanges. All rows address this same live seat.
         with self.team.db() as db:
-            event=dict(db.execute('SELECT * FROM org_events WHERE id=?',(source,)).fetchone())
-            log=dict(db.execute('SELECT * FROM org_chat_log WHERE event_id=?',(source,)).fetchone())
+            event=dict(db.execute('SELECT * FROM org_events WHERE id=%s',(source,)).fetchone())
+            log=dict(db.execute('SELECT * FROM org_chat_log WHERE event_id=%s',(source,)).fetchone())
             start=db.execute('SELECT max(id) FROM org_events').fetchone()[0]+1
             keys=range(start,start+12000)
-            db.executemany('INSERT INTO org_events('+','.join(event)+') VALUES('+','.join('?' for _ in event)+')',
+            db.executemany('INSERT INTO org_events('+','.join(event)+') VALUES('+','.join('%s' for _ in event)+')',
                 (tuple(dict(event,id=i,unread=unread)[k] for k in event) for i in keys))
-            db.executemany('INSERT INTO org_chat_log('+','.join(log)+') VALUES('+','.join('?' for _ in log)+')',
+            advance_identity(db,"org_events")
+            db.executemany('INSERT INTO org_chat_log('+','.join(log)+') VALUES('+','.join('%s' for _ in log)+')',
                 (tuple(dict(log,event_id=i)[k] for k in log) for i in keys))
         return start
 
@@ -44,15 +45,11 @@ class Scenario:
         original=store.database
         @contextmanager
         def counted(path,write=False):
-            with original(path,write=write) as db:
-                db.set_progress_handler(lambda:work.append(1) or 0,100)
-                try:
-                    yield db
-                finally:
-                    db.set_progress_handler(None,0)
+            with original(path,write=write) as db, measured(db,work=work):
+                yield db
         with patch.object(store,'database',counted):
             result=self.target.exchange('poll',request)
-        return result,len(work)
+        return result,sum(work)
 
     def test_selected_current_message_is_bounded_and_keeps_exact_authority(self):
         f,p=self.fixture,self.team
@@ -90,7 +87,7 @@ class Scenario:
         self.assertEqual(result,page)
         self.assertLess(legacy,small*2)
         with p.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_events') WHERE name='org_incoming'").fetchone())
+            self.assertFalse("org_incoming" in relations(db,"i"))
         self.assertRaises(ValueError,f.dan.exchange,'poll',request)
         self.assertRaises(ValueError,self.target.exchange,'poll',dict(request,source='0'*64))
         p.share(False)
@@ -115,19 +112,14 @@ class Scenario:
         self.assertEqual(cold.reply(selected,body,source=current['source'])['result'],receipt)
         self.assertRaises(ValueError,cold.exchange,'poll',request)
         with p.db() as db:
-            self.assertEqual([r[0] for r in db.execute('SELECT report FROM org_chat_answers WHERE message=?',(selected,))],
+            self.assertEqual([r[0] for r in db.execute('SELECT report FROM org_chat_answers WHERE message=%s',(selected,))],
                              [receipt['event']])
-            self.assertEqual(db.execute('SELECT count(*) FROM org_events WHERE peer_id=? AND unread=1 AND kind=\'message\'',(self.actor,)).fetchone()[0],12001)
+            self.assertEqual(db.execute('SELECT count(*) FROM org_events WHERE peer_id=%s AND unread=1 AND kind=\'message\'',(self.actor,)).fetchone()[0],12001)
         self.assertEqual(cold.inbox()['result']['messages'][0]['id'],later)
 
 
 class ExactInbox(Scenario,TestCase):
     fixture_type=test_agent_chat.Channels
-
-
-@skipUnless(os.getenv('STUDIO_TEST_PG_URL'),'Use isolated loopback PostgreSQL.')
-class PostgresExactInbox(Scenario,TestCase):
-    fixture_type=test_agent_chat.PostgresChannels
 
     def setUp(self):
         super().setUp()

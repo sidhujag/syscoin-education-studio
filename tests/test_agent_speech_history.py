@@ -8,7 +8,7 @@ from studio import agent_arrival, agent_arrival_mail, agent_history, cloud_capti
 from studio import org_attendance, org_dialogue, org_knowledge, org_spoken, org_store, org_voice_access, org_voice_followup, org_peer_access
 from tests import test_agent_memory_mail as mail, meet_fixtures as attendance
 from tests.test_agent_mail_context import decision
-from tests import seeded_roster
+from tests.native_signed_checks import reopen, unvalidated_fks
 
 
 class Speech(TestCase):
@@ -37,11 +37,11 @@ class Speech(TestCase):
             deployment = self.service.config.deployment
             pin = org_voice_access.require(db, actor, deployment)
             call_id = db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
-                remote,deployment,room) VALUES(?,?,?,?,?,?,'live',?,'archived-receipt',?,?)""",
+                remote,deployment,room) VALUES(%s,%s,%s,%s,%s,%s,'live',%s,'archived-receipt',%s,%s) RETURNING id""",
                 (ticket, actor, "Meet" if meeting else "Studio call", who["sector"], self.p.now,
-                 self.p.now + max(60,len(lines)+5), pin[1], deployment, "historical-meet" if meeting else "")).lastrowid
+                 self.p.now + max(60,len(lines)+5), pin[1], deployment, "historical-meet" if meeting else "")).fetchone()[0]
             org_voice_access.bind(db, call_id, pin)
-            call = db.execute("SELECT * FROM org_calls WHERE id=?", (call_id,)).fetchone()
+            call = db.execute("SELECT * FROM org_calls WHERE id=%s", (call_id,)).fetchone()
             self.p.now += len(lines)
             self.assertEqual(org_spoken.write(db,call,who,lines,self.p.now),len(lines))
         if label:
@@ -50,7 +50,7 @@ class Speech(TestCase):
                                   transcription=dict(transcript=words[0][1]))], [], self.p.now)
             self.assertTrue(captions.reconcile(self.p.path, ticket))
         with self.p.db() as db:
-            db.execute("UPDATE org_calls SET status='ended',finished=? WHERE id=?", (self.p.now,call_id))
+            db.execute("UPDATE org_calls SET status='ended',finished=%s WHERE id=%s", (self.p.now,call_id))
         return call_id
 
     def history(self, query="", *, agent=None, **kwargs):
@@ -236,7 +236,7 @@ class Speech(TestCase):
 
     def test_signed_meet_has_participant_and_current_label_only_in_private_history(self):
         self.say(("user", "The Cypress release has been delayed."), meeting=True, label="Rowan Dale")
-        seeded_roster.init(self.p.path, self.p.now)
+        self.p.path = self.p.service.swarm.db_path = reopen(self.p.path)
         line, = self.history("Cypress")["speech"]
         self.assertEqual((line["via"], line["sender"], line["display_name"]), ("Meet", "participant", "Rowan Dale"))
         self.assertRegex(line["ref"], r"^meet:[1-9][0-9]*$")
@@ -349,14 +349,14 @@ class Speech(TestCase):
         call = self.say(("user", question))
         # Seed an archived linked speech referral, not a new call tool action.
         with self.p.db() as db:
-            note = db.execute("SELECT note FROM org_spoken WHERE call=?",(call,)).fetchone()[0]
+            note = db.execute("SELECT note FROM org_spoken WHERE call=%s",(call,)).fetchone()[0]
             grant = org_peer_access.Scope(db,self.p.now,actor).grant
             message = org_store.event(db,self.p.now,"owner","message",org_voice_followup.SUBJECT,
                                       question,peer=actor,notify=True)
             db.execute("""CREATE TABLE org_voice_followups(note INTEGER PRIMARY KEY REFERENCES org_notes(id),
                        message INTEGER NOT NULL REFERENCES org_events(id), grant TEXT NOT NULL,
                        answer INTEGER REFERENCES org_events(id))""")
-            db.execute("INSERT INTO org_voice_followups VALUES(?,?,?,NULL)",(note,message,grant))
+            db.execute("INSERT INTO org_voice_followups VALUES(%s,%s,%s,NULL)",(note,message,grant))
         self.model.return_value = mail.offer(answer)
         self.worker.wake()
         self.assertEqual(self.model.call_count,1)
@@ -364,7 +364,7 @@ class Speech(TestCase):
         with self.p.db() as db:
             self.assertIn(answer, str(org_dialogue.rows(db, actor, self.p.now)))
             org_knowledge.withdraw(db, note, now=self.p.now)
-        seeded_roster.init(self.p.path, self.p.now)
+        self.p.path = self.p.service.swarm.db_path = reopen(self.p.path)
         self.assertEqual(self.history(), dict(items=[], before=0))
         with self.p.db() as db:
             self.assertFalse(org_dialogue.rows(db, actor, self.p.now, direct=True))

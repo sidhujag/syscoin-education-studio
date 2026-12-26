@@ -1,7 +1,6 @@
 """A private first coordinator, independent of a hosted key, worker or formation turn."""
 from concurrent.futures import ThreadPoolExecutor
 import os
-import sqlite3
 from threading import Barrier
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -11,9 +10,11 @@ from studio import (agent_arrival, agent_email_invite, cloud_assembly as assembl
                     org_arrival_mail, org_arrivals, org_founder, org_store as store,
                     organization, pg_workspace)
 from studio.agent import Agent
-from tests import test_cloud_email_invites as relay, seeded_roster
+from tests import test_cloud_email_invites as relay
+from tests.native_pg_fixture import native_workspace, SOURCES
+from tests.native_signed_checks import unvalidated_fks, reopen
 from tests.test_agent_arrival import PROFILE
-from tests.independent_fixtures import _EmptyStore, place
+from tests.independent_fixtures import place
 
 
 class Independent(TestCase):
@@ -21,16 +22,11 @@ class Independent(TestCase):
     db, api, code, tick = relay.Email.db, relay.Email.api, relay.Email.code, relay.Email.tick
 
     def setUp(self):
-        relay.Email.setUp(self)
-        self.path.write_bytes(self.image("independent"))
+        relay.Email.setUp(self,claim=False)
         self.service.vault.metadata = lambda: dict(revision=0, configured=False)
         self.service.swarm.model_provider = "api"
         self.service.swarm.org_api_request = Mock(side_effect=AssertionError("No model"))
         self.service.swarm.org_api_model = "test-hosted"
-
-    def image(self, mode):
-        with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":mode}):
-            return pg_workspace._initial_image(None)
 
     def send(self, packet):
         response = self.http.post(relay.AGENT, json=packet)
@@ -237,12 +233,12 @@ class Independent(TestCase):
             self.assertEqual(store.member(db,member)["parent_id"],successor)
             self.assertEqual(db.execute("SELECT peer_id FROM org_events WHERE body='Original private message'").fetchone()[0],
                              "coordinator")
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertFalse(unvalidated_fks(db))
             for actor in ("coordinator",successor,member):
                 self.assertIsNone(org_grants.find(db,self.now,actor,"draft_pr",REPO))
             self.assertFalse(org_grants.current(db,self.now,claim))
-            self.assertEqual(db.execute("SELECT actor FROM org_grants WHERE id=?",(grant["id"],)).fetchone()[0],"coordinator")
-            self.assertEqual(db.execute("SELECT actor FROM org_grant_claims WHERE id=?",(claim,)).fetchone()[0],"coordinator")
+            self.assertEqual(db.execute("SELECT actor FROM org_grants WHERE id=%s",(grant["id"],)).fetchone()[0],"coordinator")
+            self.assertEqual(db.execute("SELECT actor FROM org_grant_claims WHERE id=%s",(claim,)).fetchone()[0],"coordinator")
             portraits = dict(db.execute("SELECT actor,portrait FROM org_portraits"))
             self.assertNotEqual(portraits["coordinator"],portraits[successor])
         # The old placement cannot transfer to a fresh agent by repeating the code.
@@ -346,10 +342,12 @@ class Independent(TestCase):
             self.assertEqual([r[0] for r in db.execute("SELECT name_key FROM org_reserved_names")], ["aster venn"])
 
     def test_old_pending_slot_loses_demo_profile_only_at_claim(self):
-        old = seeded_roster.image(None, founder_only=True)
-        with patch.object(pg_workspace, "_bootstrap", return_value=old):
-            self.path.write_bytes(org_founder.initial(None))
-        store.init(self.path, self.now)
+        from studio import org_roster
+        with self.db(True) as db:
+            old=org_roster._name_key(store.member(db,"coordinator")["name"])
+            db.execute("DELETE FROM org_reserved_names WHERE name_key=%s",(old,))
+            org_roster._reserve_name(db,"Aster Venn",None)
+            db.execute("UPDATE org_members SET name='Aster Venn',personality='Old profile',interests='Old interests' WHERE id='coordinator'")
         with self.db() as db:
             self.assertEqual(store.member(db, "coordinator")["name"], "Aster Venn")
             self.assertTrue(org_founder.pending(db))
@@ -438,14 +436,11 @@ class Independent(TestCase):
 
     def test_fresh_images_only_never_claim_old_or_hosted_founder(self):
         for initial, count in (("demo",42), ("founder",1)):
-            pool = _EmptyStore(sqlite3.connect(":memory:"))
-            self.addCleanup(pool.db.close)
-            with seeded_roster.workspace(initial):
-                workspace = pg_workspace.Workspace(pool, None)
+            workspace=self.enterContext(native_workspace(initial,now=self.now))
             with store.database(workspace, write=True) as db:
                 store.event(db, self.now, "owner", "message", "Original", "Keep private.", peer="coordinator")
             with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":"independent"}):
-                reopened = pg_workspace.Workspace(pool, None)
+                reopened = reopen(workspace)
             with store.database(reopened) as db:
                 self.assertFalse(org_founder.independent(db))
                 self.assertFalse(org_founder.pending(db))
@@ -461,14 +456,13 @@ class Independent(TestCase):
                                                        founder_revision=1), authorize=lambda:True)
 
     def test_initial_image_survives_a_changed_deployment_setting_and_lost_reply(self):
-        pool = _EmptyStore(sqlite3.connect(":memory:"))
-        self.addCleanup(pool.db.close)
+        # Fresh workspace is already native and explicit independent.
         with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":"independent"}):
-            self.service.swarm.db_path = pg_workspace.Workspace(pool, None)
+            self.service.swarm.db_path = reopen(self.path)
         payload = self.payload(team=assembly.status(self.service))
         invite = assembly.change(self.service, payload, authorize=lambda:True)
         with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":"founder"}):
-            self.service.swarm.db_path = pg_workspace.Workspace(pool, None)
+            self.service.swarm.db_path = reopen(self.service.swarm.db_path)
 
         def lost(request):
             assembly.exchange(self.service, request)
@@ -477,7 +471,7 @@ class Independent(TestCase):
         with self.assertRaises(TimeoutError):
             agent_arrival.join(self.agent, invite["invitation"], PROFILE, lost)
         with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":"demo"}):
-            self.service.swarm.db_path = pg_workspace.Workspace(pool, None)
+            self.service.swarm.db_path = reopen(self.service.swarm.db_path)
         def send(request):
             return assembly.exchange(self.service, request)
         receipt = agent_arrival.call(Agent(self.agent.path), "status", {}, send)
@@ -489,7 +483,7 @@ class Independent(TestCase):
             self.assertFalse(org_founder.pending(db))
             self.assertEqual(store.member(db, "coordinator")["name"], PROFILE["name"])
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0],1)
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertFalse(unvalidated_fks(db))
 
     def test_no_unapproved_legacy_or_sponsored_entry_during_setup(self):
         team = self.api()

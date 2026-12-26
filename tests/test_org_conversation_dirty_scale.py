@@ -1,13 +1,13 @@
 """Dirty channel metadata must only revisit those rooms' original posts."""
 from contextlib import contextmanager
 import json
-import os
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import cloud, org_chat, org_discussions, org_store as store
 from tests import test_agent_chat, test_org_group_sources
+from tests.native_signed_checks import drop_discussion_triggers, measured, relations, schema, assert_read_only
 
 
 def _owner(path):
@@ -28,25 +28,22 @@ def _read(service, data=None):
     def counted(path, write=False):
         with database(path, write=write) as db:
             assert not write
-            changes = db.total_changes
-            schema = db.execute("PRAGMA schema_version").fetchone()[0]
-            db.set_progress_handler(lambda: ticks.append(1) or 0, 100)
-            try:
+            before=schema(db)
+            sql=[]
+            with measured(db,work=ticks,sql=sql):
                 yield db
-            finally:
-                db.set_progress_handler(None, 0)
-                assert db.total_changes == changes
-                assert db.execute("PRAGMA schema_version").fetchone()[0] == schema
+            assert_read_only(sql)
+            assert schema(db)==before
 
     with patch.object(store, "database", counted):
         reply = service.handle("conversations", data or {}, "owner", None, "")
     assert reply.status_code == 200
-    return reply.body, len(ticks)
+    return reply.body, sum(ticks)
 
 
 class DirtyNavigation(TestCase):
-    def exercise(self, postgres):
-        cls = test_agent_chat.PostgresChannels if postgres else test_agent_chat.Channels
+    def exercise(self):
+        cls = test_agent_chat.Channels
         fixture = cls("test_archive_survives_departures_and_restore_requires_fresh_audience")
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
@@ -76,15 +73,15 @@ class DirtyNavigation(TestCase):
         with team.db() as db:
             others = [org_chat.change(db, team.now-30, dict(action="create_group", title=f"Other channel {i}",
                                 members=[fixture.ids["Ada"], fixture.ids["Bob"]]))["group_id"] for i in range(50)]
-            row = dict(db.execute("SELECT * FROM org_events WHERE id=?", (event,)).fetchone())
+            row = dict(db.execute("SELECT * FROM org_events WHERE id=%s", (event,)).fetchone())
             fields = [k for k in row if k != "id"]
             base = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
             # Ordinary retained group post shapes, in ID order. Each event's
             # timestamp is older than the real latest current post time.
-            db.executemany(f"INSERT INTO org_events({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+            db.executemany(f"INSERT INTO org_events({','.join(fields)}) VALUES({','.join('%s' for _ in fields)})",
                 (tuple(dict(row, body=f"Retained report {i}", created_at=team.now-i-1)[k] for k in fields)
                  for i in range(12000)))
-            db.execute("INSERT INTO org_chat_log(event_id,thread) SELECT id,? FROM org_events WHERE id>? ORDER BY id",
+            db.execute("INSERT INTO org_chat_log(event_id,thread) SELECT id,%s FROM org_events WHERE id>%s ORDER BY id",
                        (f"group:{active}", base))
 
         expected = _read(service)
@@ -136,7 +133,7 @@ class DirtyNavigation(TestCase):
         # original timestamp, not the stale index or latest ID's timestamp,
         # still determines order, and old indexless reads agree exactly.
         with team.db() as db:
-            db.execute("UPDATE org_events SET created_at=? WHERE id=?", (team.now+5, event))
+            db.execute("UPDATE org_events SET created_at=%s WHERE id=%s", (team.now+5, event))
         corrected, dense = _read(service)
         top = json.loads(corrected)["channels"][0]
         self.assertEqual((top["id"], top["updated_at"]), (active, team.now+5))
@@ -146,9 +143,7 @@ class DirtyNavigation(TestCase):
         corrected_search = _read(service, search)[0]
         def drop_heads():
             with team.db() as db:
-                for name, in db.execute("""SELECT name FROM sqlite_master WHERE type='trigger'
-                                            AND name LIKE 'org_discussion_%'""").fetchall():
-                    db.execute(f"DROP TRIGGER {name}")
+                drop_discussion_triggers(db)
                 db.execute("DROP TABLE org_discussion_rooms")
                 db.execute("DROP TABLE org_discussion_posts")
 
@@ -157,7 +152,7 @@ class DirtyNavigation(TestCase):
         self.assertEqual(_read(service, corrected_next)[0], later)
         self.assertEqual(_read(service, search)[0], corrected_search)
         with store.database(team.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone())
+            self.assertFalse(db.table_exists("org_discussion_rooms"))
         with team.db() as db:
             org_discussions.upgrade(db)
             # An older restored image can retain discussion heads while
@@ -165,12 +160,12 @@ class DirtyNavigation(TestCase):
             # rather than multiplying whole-log scans for each such room.
             events = [event, other_event] + [org_chat.post(db, team.now, dict(
                 group_id=ident, revision=1, body="Retained channel note."), passive=True)["event_id"] for ident in others]
-            db.executemany("UPDATE org_events SET created_at=created_at+1 WHERE id=?", ((key,) for key in events))
+            db.executemany("UPDATE org_events SET created_at=created_at+1 WHERE id=%s", ((key,) for key in events))
             db.execute("DROP INDEX org_chat_history")
             db.execute("ANALYZE")
         with store.database(team.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_discussion_rooms WHERE dirty=1").fetchone()[0], 52)
-            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_chat_log') WHERE name='org_chat_history'").fetchone())
+            self.assertFalse("org_chat_history" in relations(db,"i"))
         indexless = _read(service)
         pages = ({}, dict(before=json.loads(indexless[0])["before"]), search)
         indexless_pages = [indexless, *(_read(service, data) for data in pages[1:])]
@@ -181,24 +176,14 @@ class DirtyNavigation(TestCase):
             self.assertLess(work, baseline + 50)
 
     def test_dirty_archive_does_not_scan_current_room_history(self):
-        self.exercise(False)
+        self.exercise()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_dirty_archive_does_not_scan_current_room_history_postgres(self):
-        self.exercise(True)
-
-    def source(self, postgres):
+    def source(self):
         fixture = test_org_group_sources.GroupSources()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         fixture.launch(test_org_group_sources.room())
         path = fixture.f.path
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace, "_initial_image", return_value=path.read_bytes()):
-                path = pg_workspace.Workspace(pool, None)
         service = _owner(path)
         self.assertEqual(len(json.loads(_read(service, dict(search="Result"))[0])["channels"]), 1)
         from studio import org_knowledge
@@ -214,8 +199,4 @@ class DirtyNavigation(TestCase):
         self.assertEqual(item["title"], "Group #1 · source on hold")
 
     def test_dirty_retained_source_title_still_masked(self):
-        self.source(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_dirty_retained_source_title_still_masked_postgres(self):
-        self.source(True)
+        self.source()

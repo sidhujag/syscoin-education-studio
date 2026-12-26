@@ -112,7 +112,7 @@ class Groups(TestCase):
 
     def test_pending_reply_seen_by_review_without_message_text_or_new_turn(self):
         f=self.f
-        f.update("UPDATE org_minds SET next_at=?,review_at=?",f.now+86400,f.now)
+        f.update("UPDATE org_minds SET next_at=%s,review_at=%s",f.now+86400,f.now)
         g=f.owner_action("create_group",title="Sensitive launch",members=["spanish-examples","engineering"])["group_id"]
         first=f.owner_action("group_message",group_id=g,revision=1,body="@Kiko Can you check turquoise?")["event_id"]
         self.assertFalse(self.status(g)["stale"])

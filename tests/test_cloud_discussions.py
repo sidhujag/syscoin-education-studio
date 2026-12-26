@@ -15,6 +15,7 @@ from studio import cloud, cloud_identity, org_chat, org_chat_cleanup, org_coordi
 from studio import org_groups, org_store as store
 from studio.org_discussions import Discussions
 from tests.neutral_portal_fixture import Projection
+from tests.native_signed_checks import drop_discussion_triggers, measured, assert_read_only
 
 ORIGIN = "https://studio.example.invalid"
 TOKEN = "b"*43
@@ -108,9 +109,9 @@ class Discussion(TestCase):
             parent=root
             for i in range(1701):
                 key=db.execute("""INSERT INTO org_events(member_id,kind,title,body,created_at,reply_to)
-                       VALUES('engineering','group','Build',?,?,?)""",
-                       (f"Reply {i}",self.now,other if i%3==0 else parent)).lastrowid
-                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(key,self.thread))
+                       VALUES('engineering','group','Build',%s,%s,%s) RETURNING id""",
+                       (f"Reply {i}",self.now,other if i%3==0 else parent)).fetchone()[0]
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",(key,self.thread))
                 if i%3:
                     keys.append(key)
                     parent=key
@@ -149,7 +150,7 @@ class Discussion(TestCase):
         with store.database(self.path,write=True) as db:
             key=archived.brief(db,self.now,dict(track="engineering",title="Held brief",
                                                    body="Check the release."))["project_id"]
-            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('event',?,?)",(root,key))
+            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('event',%s,%s)",(root,key))
             org_coordination.owner_review(db,self.now+1,dict(project_id=key,
                 revision=org_coordination.brief(db,key)["revision"],decision="archive"))
         for data in (self.read(),self.read(root=reply)):
@@ -192,15 +193,15 @@ class Discussion(TestCase):
         bad=self.post("coordinator","Detached.",root)
         later=self.post("community","Depends on detached.",bad)
         with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_events SET reply_to=? WHERE id=?",(remote,bad))
+            db.execute("UPDATE org_events SET reply_to=%s WHERE id=%s",(remote,bad))
         for key in (bad,later):
             self.read(409,root=key)
         self.assertNotIn("Elsewhere",str(self.read()))
-        for mutation in ("UPDATE org_events SET reply_to=999999 WHERE id=?",
-                         f"UPDATE org_events SET reply_to={later} WHERE id=?",
-                         f"UPDATE org_events SET reply_to={root} WHERE id=?",
-                         "UPDATE org_chat_log SET inferred=1 WHERE event_id=?",
-                         "INSERT INTO org_simulated_events(id) VALUES(?)"):
+        for mutation in ("UPDATE org_events SET reply_to=999999 WHERE id=%s",
+                         f"UPDATE org_events SET reply_to={later} WHERE id=%s",
+                         f"UPDATE org_events SET reply_to={root} WHERE id=%s",
+                         "UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",
+                         "INSERT INTO org_simulated_events(id) VALUES(%s)"):
             with store.database(self.path,write=True) as db:
                 db.execute(mutation,(bad,))
             if mutation.startswith(f"UPDATE org_events SET reply_to={root} "):
@@ -240,13 +241,10 @@ class Discussion(TestCase):
         with store.database(self.path,write=True) as db:
             expected=snapshot(db)
             self.assertEqual(expected[0]["created_at"],self.now+4)
-            for name, in db.execute("""SELECT name FROM sqlite_master
-                      WHERE type='trigger' AND name GLOB 'org_discussion_*'""").fetchall():
-                db.execute("DROP TRIGGER "+name)
+            drop_discussion_triggers(db)
             db.execute("DROP TABLE org_discussion_posts")
             db.execute("DROP TABLE org_discussion_rooms")
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             self.assertFalse(org_discussions.indexed(db))
             self.assertEqual(snapshot(db),expected)
         with store.database(self.path,write=True) as db:
@@ -257,9 +255,10 @@ class Discussion(TestCase):
             db.execute("ROLLBACK TO interrupted")
             self.assertFalse(org_discussions.indexed(db))
             org_discussions.upgrade(db)
-            changes=db.total_changes
-            org_discussions.upgrade(db)
-            self.assertEqual(db.total_changes,changes)
+            sql=[]
+            with measured(db,sql=sql):
+                org_discussions.upgrade(db)
+            assert_read_only(sql)
             self.assertEqual(snapshot(db),expected)
         self.post("owner","Thanks.",third)
         self.assertEqual(self.read(root=root)["root"]["discussion"]["count"],4)
@@ -280,7 +279,7 @@ class Discussion(TestCase):
             self.assertFalse(org_discussions.indexed(db,self.thread))
             self.assertEqual(Discussions(db,self.thread).visible([root,reply]),{root,reply})
             org_discussions.upgrade(db)
-            newer=db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(self.room,)).fetchone()[0]
+            newer=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(self.room,)).fetchone()[0]
             db.execute("SAVEPOINT discarded")
             org_chat.post(db,self.now,dict(group_id=self.room,revision=newer,body="Extra.",reply_to=reply))
             self.assertEqual(org_chat.history(db,self.now,self.thread,owner=True,
@@ -297,22 +296,18 @@ class Discussion(TestCase):
         with store.database(self.path,write=True) as db:
             for i in range(12000):
                 key=db.execute("""INSERT INTO org_events(member_id,kind,title,body,created_at,reply_to)
-                    VALUES('coordinator','group','Build',?,?,?)""",
-                    (str(i),self.now,root if i%2 else None)).lastrowid
-                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(key,self.thread))
+                    VALUES('coordinator','group','Build',%s,%s,%s) RETURNING id""",
+                    (str(i),self.now,root if i%2 else None)).fetchone()[0]
+                db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",(key,self.thread))
             self.assertTrue(org_discussions.indexed(db))
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             for anchor in (None,key,answer):
-                # A VM-instruction allowance catches scans independently of
-                # machine speed. A single pass over these posts exceeds it.
+                # Native executor scanned-row allowance catches full-history
+                # scans independently of machine speed.
                 steps=[]
-                db.set_progress_handler(lambda:steps.append(1),100)
-                try:
+                with measured(db,work=steps):
                     page=org_chat.history(db,self.now,self.thread,owner=True,root=anchor)
-                finally:
-                    db.set_progress_handler(None,0)
-                self.assertLess(len(steps),600,(anchor,len(steps)))
+                self.assertLess(sum(steps),600,(anchor,sum(steps)))
                 self.assertEqual(len(page["items"]),1 if anchor==answer else org_chat.PAGE)
                 self.assertEqual(page["items"][-1]["discussion"]["count"],1 if anchor==answer else 6000)
             checked=[]

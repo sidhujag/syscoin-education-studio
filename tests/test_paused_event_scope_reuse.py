@@ -1,11 +1,11 @@
 """The actual signed paused event route reuses its one current passive scope."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_agent_history as history, org_arrival_mail as mail, org_peer_access as access
 from studio import org_store as store
 from tests import test_agent_chat as fixture
+from tests.native_signed_checks import measured, assert_read_only
 
 
 class EventScope:
@@ -29,21 +29,16 @@ class EventScope:
 
             def run(legacy):
                 queries,work=[],[]
-                db.set_trace_callback(lambda _:queries.append(1))
-                db.set_progress_handler(lambda:work.append(1),100)
-                try:
-                    with (patch.object(history,"events",previous if legacy else events),
-                          patch.object(access,"Scope",wraps=access.Scope) as scopes):
-                        result=handle(db,*args,**kwargs)
-                finally:
-                    db.set_trace_callback(None);db.set_progress_handler(None,0)
+                with (measured(db,work=work,sql=queries),
+                      patch.object(history,"events",previous if legacy else events),
+                      patch.object(access,"Scope",wraps=access.Scope) as scopes):
+                    result=handle(db,*args,**kwargs)
+                assert_read_only(queries)
                 count=sum(c.kwargs.get("read_only") is True and c.args[2]==actor for c in scopes.call_args_list)
-                return result,(count,len(queries),len(work))
-            prior=db.total_changes
+                return result,(count,len(queries),sum(work))
             old,before=run(True)
             current,after=run(False)
             self.assertEqual(old,current)
-            self.assertEqual(db.total_changes,prior)
             metrics.append((before,after))
             return current
 
@@ -74,9 +69,9 @@ class EventScope:
                 for i,(key,manager,rank) in enumerate(rows):
                     index=parent*15+i+1
                     db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,personality,interests,created_at)
-                        VALUES(?,?,?,?,?, 'Fixture role','Global','','',?)""",(key,manager,sector,rank,key,f.team.now))
+                        VALUES(%s,%s,%s,%s,%s, 'Fixture role','Global','','',%s)""",(key,manager,sector,rank,key,f.team.now))
                     db.execute("""INSERT INTO org_arrivals(batch,identity,public_key,state,member,reference,invite_hash,expires,placed)
-                        VALUES(?,?,?,'placed',?,?, 'fixture',?,?)""",
+                        VALUES(%s,%s,%s,'placed',%s,%s, 'fixture',%s,%s)""",
                         (f.team.batch,f"{index+1000:032x}",f"{index+1000:064x}",key,f"fixture-{index}",f.team.now+100,f.team.now))
             scope=access.Scope(db,f.team.now,actor,read_only=True)
             self.assertEqual(len(scope._members),65)
@@ -89,7 +84,7 @@ class EventScope:
         # original current replay path. A stale proposed scope is ignored.
         f.team.share(True)
         with f.team.db() as db:
-            row=db.execute("SELECT * FROM org_arrivals WHERE member=? AND state='placed'",(actor,)).fetchone()
+            row=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",(actor,)).fetchone()
             wrong=access.Scope(db,f.team.now,f.ids["Cam"],read_only=True)
             expected=history.events(db,f.team.now,row,dict(ids=[dm,group]))
             self.assertEqual(history.events(db,f.team.now,row,dict(ids=[dm,group]),scope=wrong),expected)
@@ -104,10 +99,5 @@ class EventScope:
         self.assertRaises(ValueError,f.bob.event_stamps,[dm,group])
 
 
-class SQLiteScope(EventScope,TestCase):
+class NativeScope(EventScope,TestCase):
     fixture=fixture.Channels
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL")
-class PostgresScope(EventScope,TestCase):
-    fixture=fixture.PostgresChannels

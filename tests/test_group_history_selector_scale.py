@@ -1,9 +1,9 @@
 """Exact current group identity chooses the indexed membership before title search."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 
 from studio import org_agent_history as history, org_chat_cleanup, org_store as store
 from tests import test_agent_chat as fixture
+from tests.native_signed_checks import advance_identity, measured, schema
 
 
 class Selection:
@@ -27,14 +27,10 @@ class Selection:
     def read(self, group, *, wire=True):
         f = self.f
         with store.database(f.team.path) as db:
-            db.execute("PRAGMA query_only=ON")
             ticks = []
-            db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-            try:
+            with measured(db,work=ticks):
                 result = history.page(db,f.team.now,f.ids["Bob"],"",group=group,wire=wire)
-            finally:
-                db.set_progress_handler(None,0)
-            return result,len(ticks)
+            return result,sum(ticks)
 
     def ids(self, group, *, wire=True):
         result,_ = self.read(group,wire=wire)
@@ -52,9 +48,10 @@ class Selection:
             base = db.execute("SELECT max(id) FROM org_chat_groups").fetchone()[0]
             # Simulate a long-running actor with other valid joined channels,
             # preserving the actual membership relation and title projection.
-            db.executemany("INSERT INTO org_chat_groups(id,title,creator,created_at) VALUES(?,?,?,?)",
+            db.executemany("INSERT INTO org_chat_groups(id,title,creator,created_at) VALUES(%s,%s,%s,%s)",
                 [(base+i+1,f"Other authorized room {i}",f.ids["Ada"],f.team.now) for i in range(2000)])
-            db.executemany("INSERT INTO org_chat_members VALUES(?,?,0,0)",
+            advance_identity(db,"org_chat_groups")
+            db.executemany("INSERT INTO org_chat_members VALUES(%s,%s,0,0)",
                 [(base+i+1,f.ids["Bob"]) for i in range(2000)])
         after,large = self.read(str(room))
         self.assertEqual(after,small)
@@ -65,9 +62,9 @@ class Selection:
         with f.team.db() as db:
             db.execute("SAVEPOINT old")
             db.execute("DROP INDEX org_my_groups")
-            schema = db.execute("PRAGMA schema_version").fetchone()[0]
+            before_schema = schema(db)
             self.assertEqual(history.page(db,f.team.now,f.ids["Bob"],"",group=str(room),wire=True),small)
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
+            self.assertEqual(schema(db),before_schema)
             db.execute("ROLLBACK TO old")
             db.execute("RELEASE old")
 
@@ -108,8 +105,3 @@ class Selection:
 
 class Native(Selection,TestCase):
     fixture=fixture.Channels
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use an isolated PostgreSQL workspace.")
-class Postgres(Selection,TestCase):
-    fixture=fixture.PostgresChannels

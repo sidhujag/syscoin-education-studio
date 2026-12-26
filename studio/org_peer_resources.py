@@ -384,7 +384,7 @@ def restrict(db, actor, now, id, operation, reason, *, restore=False):
         raise store.Conflict(_CHANGED)
     db.execute("""INSERT INTO org_peer_limits VALUES(%s,%s,%s,1,%s)
         ON CONFLICT(actor,resource) DO UPDATE SET
-        blocked=excluded.blocked,revision=revision+1,event=excluded.event""",
+        blocked=excluded.blocked,revision=org_peer_limits.revision+1,event=excluded.event""",
         (member,resource,int(not restore),id))
     receipt=db.execute("""INSERT INTO org_peer_rulings(at,actor,operation,event,reason,action)
         VALUES(%s,%s,%s,%s,%s,%s) RETURNING id""",(now,issuer,operation,id,reason,action)).fetchone()[0]

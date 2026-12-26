@@ -1,5 +1,5 @@
 """Personal worker mail against signed independent placements with no hosted turns."""
-from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
@@ -238,7 +238,9 @@ class IndependentMail(TestCase):
         return event
 
     def cold_wake(self):
-        seeded_roster.init(self.p.path, now=self.p.now)
+        self.p.path = self.p.service.swarm.db_path = reopen_workspace(self,self.p.path)
+        if hasattr(self.p.service,"pool"):
+            self.p.service.pool = self.p.path.pool
         self.fleet = agent_cloud.Fleet(self.fleet._pool, self.fleet._key)
         self.a = Agent(self.fleet.slot("agent"))
         return self.wake()

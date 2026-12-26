@@ -64,7 +64,7 @@ def marker_history(case, path, now, speak, end):
             SELECT 'former-marker-'||i,%s,'studio','staff','Former contributor '||i,'Old role','Global','','',0,1,2 FROM n""",(ACTOR,))
         db.execute("""INSERT INTO org_calls(ticket,actor,sector,channel,status,start,expires,last_ping,room,revision,deployment,finished,live_seconds)
             SELECT 'old-mark-call-'||m.id,m.id,m.sector,'Studio call','ended',%s-240,%s-120,%s-121,'',1,'fixture',%s-120,120
-            FROM org_members m WHERE m.id LIKE 'former-marker-%'""",(now,now,now,now))
+            FROM org_members m WHERE m.id LIKE %s""",(now,now,now,now,'former-marker-%'))
         db.execute("""INSERT INTO org_activity_now SELECT actor,'call',id,'Speaking',
             jsonb_build_object('threads','[]'::jsonb,'groups','[]'::jsonb,'at',last_ping)::text
             FROM org_calls WHERE ticket LIKE 'old-mark-call-%'""")

@@ -31,7 +31,7 @@ def signed_meet(case,*,child=False,worker=False,now=None,room="fixture"):
     email="invited@example.invalid"
     with org_store.database(team.path,write=True) as db:
         db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
-                   key_ref,checked_at) VALUES(?,'email','agentmail','member',?,'fixture',?)""",(actor,email,now))
+                   key_ref,checked_at) VALUES(%s,'email','agentmail','member',%s,'fixture',%s)""",(actor,email,now))
     invite=cloud_calendar.Invitation(actor,room,"https://meet.google.com/abc-defg-hij",now-10,now+120,email)
     return team.path,team.service,invite,now
 
@@ -1267,7 +1267,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
                                                self.now-15,self.now+420,email)
         with org_store.database(self.path,write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
-                   key_ref,checked_at) VALUES(?,'email','agentmail','member',?,'fixture',?)""",
+                   key_ref,checked_at) VALUES(%s,'email','agentmail','member',%s,'fixture',%s)""",
                    (self.actor,email,self.now))
         self.stop=asyncio.Event()
         self.calendar=Item(poll=lambda _, *, replies:{self.actor:self.invite})

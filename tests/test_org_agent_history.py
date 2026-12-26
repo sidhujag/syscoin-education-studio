@@ -274,7 +274,6 @@ class History(TestCase):
         self.assertEqual(found, ids[::-1])
 
     def test_signed_history_and_event_pages_count_complete_utf8_rows_once(self):
-        self.p._large_chart_backend()
         with self.p.db() as db:
             after = db.execute("SELECT max(id) FROM org_events").fetchone()[0] or 0
         bodies = ["🌊"*700 + f' release check {i} "quoted" \\ notes' for i in range(24)]

@@ -1543,7 +1543,7 @@ def _poll(service,calendar,api,now,running):
     # just as authoritative as a populated one, including on first startup.
     with store.database(workspace,write=True) as db:
         generation=db.execute("""INSERT INTO org_calendar_poll VALUES(1,1)
-                    ON CONFLICT(id) DO UPDATE SET generation=generation+1 RETURNING generation""").fetchone()[0]
+                    ON CONFLICT(id) DO UPDATE SET generation=org_calendar_poll.generation+1 RETURNING generation""").fetchone()[0]
         following=org_attendance.following(db,now)
     _reconcile(service,api,now,running)
     error=None

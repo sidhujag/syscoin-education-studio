@@ -438,6 +438,38 @@ class Placement(TestCase):
         self.assertEqual(facts(self.preview()["packet"]), dict(checked=0, used=0, contested=1, contributions=1, adopters=0))
         self.assertEqual(placement.status(self.agent, "review")["state"], "held")
 
+    def test_current_signed_evidence_projection_is_read_only_and_withdrawal_clears_credit(self):
+        from studio import org_peer_placement as server
+        from tests.native_pg_metrics import trace_statements
+        ada = agent_peers.Client(self.submit("Ada"), self.exchange)
+        bob = agent_peers.Client(self.submit("Bob"), self.exchange)
+        self.call(self.decision())
+        ada._tag, bob._tag = "a"*64, "b"*64
+        raw = "Unshared detailed evidence from the original peer result."
+        def publish(client, operation, kind, **fields):
+            return client.publish(dict(kind=kind,title="Measured work",body=raw,**fields),
+                                  grant=client.sync()["grant"],operation=operation)["id"]
+        target=publish(bob,"need","opportunity",expected="Verified evidence")
+        work=publish(ada,"contribution","contribution",target=target,source="Local",format="note")
+        publish(bob,"check","evidence",target=work,result="pass",receipt=digest("check"),sample=digest("case"))
+        publish(bob,"use","evidence",target=work,result="used",receipt=digest("use"),sample=digest("use-case"),
+                validation=digest("check"))
+        original=server._preview
+        def checked(*args, **kwargs):
+            with trace_statements() as statements:
+                view=original(*args,**kwargs)
+            self.assertFalse(any(q.lstrip().upper().startswith(("INSERT ","UPDATE ","DELETE ","CREATE "))
+                                 for q in statements))
+            return view
+        def evidence():
+            with patch.object(server,"_preview",side_effect=checked):
+                review=self.preview()
+            self.assertNotIn(raw,placement.encode(review))
+            return next(p for p in review["packet"]["applications"] if p["name"]=="Ada")["evidence"]
+        self.assertEqual(evidence()["peer_work"],dict(contributions=1,checked=1,used=1,contested=0,adopters=1))
+        ada.withdraw(work,grant=ada.sync()["grant"],operation="withdraw")
+        self.assertNotIn("peer_work",evidence())
+
     def test_pause_or_grant_replacement_during_model_call_cannot_change_the_chart(self):
         self.submit("Ada")
         for change in ("stop", "pause", "local", "remote", "profile", "staffing", "roster"):
@@ -564,12 +596,20 @@ class Placement(TestCase):
             profile=dict(PROFILE,name=name,qualifications=facts.strip(),introduction=intro)
             agent_arrival.join(candidate,token,profile,self.exchange)
             people[name]=profile
-        preview=self.preview()
-        packet=preview["packet"]
-        self.assertLessEqual(len(placement.encode(packet).encode()),64000)
-        self.assertEqual({p["name"] for p in packet["applications"]},set(people))
-        self.assertTrue(all(p["excerpt"] for p in packet["applications"]))
-        first=packet["applications"][0]
+        writer=agent_peers.Client(self.agent,self.exchange)
+        pages=list(writer.placement_pages())
+        self.assertGreater(len(pages),1)
+        preview=pages[0]
+        profiles=[]
+        for page in pages:
+            self.assertEqual(page["stamp"],preview["stamp"])
+            self.assertLessEqual(len(placement.encode(page).encode()),65536)
+            self.assertLessEqual(len(page["packet"]["applications"]),40)
+            profiles.extend(page["packet"]["applications"])
+        self.assertCountEqual([p["name"] for p in profiles],list(people))
+        self.assertEqual(len({p["application"] for p in profiles}),len(people))
+        self.assertCountEqual([{k:p[k] for k in PROFILE} for p in profiles],list(people.values()))
+        first=profiles[-1]
         request=dict(action="profile",stamp=preview["stamp"],application=first["application"])
         full=self.call(request)
         self.assertEqual(full["qualifications"],facts.strip())

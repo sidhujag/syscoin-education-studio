@@ -147,15 +147,20 @@ class Database:
 
 # PostgreSQL's durable revision is a wake hint only. A transaction changing
 # rows advances it once; an actual no-op UPDATE and a rolled back savepoint
-# cannot publish a new revision. All shared writers hold the exclusive lock.
+# cannot publish a new revision. Defer the singleton row until outer commit,
+# not the first domain statement or an enclosing caller savepoint.
 _REVISION_TRIGGER = """
 CREATE FUNCTION studio_org_changed() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'UPDATE' AND OLD IS NOT DISTINCT FROM NEW THEN
         RETURN NULL;
     END IF;
+    IF current_setting('studio.revision_published',true)='on' THEN
+        RETURN NULL;
+    END IF;
     UPDATE studio_workspace SET revision=revision+1, changed_xact=txid_current()
        WHERE id=1 AND changed_xact IS DISTINCT FROM txid_current();
+    PERFORM set_config('studio.revision_published','on',true);
     RETURN NULL;
 END
 $$
@@ -172,6 +177,6 @@ def install_revision_triggers(db):
              'operations_poll','operations_samples','research_activity'))
         ORDER BY c.relname""").fetchall()
     for table, in rows:
-        db.execute(sql.SQL("""CREATE TRIGGER studio_org_dirty
-            AFTER INSERT OR UPDATE OR DELETE ON {} FOR EACH ROW
+        db.execute(sql.SQL("""CREATE CONSTRAINT TRIGGER studio_org_dirty
+            AFTER INSERT OR UPDATE OR DELETE ON {} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
             EXECUTE FUNCTION studio_org_changed()""").format(sql.Identifier(table)))

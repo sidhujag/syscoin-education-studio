@@ -1182,18 +1182,29 @@ def _source_relevance(query, prior, auxiliary=""):
     inputs=[agent_recall._terms(s) for value in (original,brief)
             for s in client_terms._sentences(value)]
     evidence=agent_recall._terms(result)
+    def literal(text):
+        return " ".join(client_terms._words(text))
+    primary=literal(original)
+    source_spans=[" "+literal(value)+" " for value in (original,brief)]
     def match(text):
         related=anchored=False
         complete=True
-        for sentence in client_terms._sentences(text):
-            focus=agent_recall._terms(sentence)
-            if not focus:
-                continue
+        spans=[(sentence,focus,literal(sentence)) for sentence in client_terms._sentences(text)
+               if (focus:=agent_recall._terms(sentence))]
+        # A whole literal input request is stronger than one echoed word in a
+        # partial match. The source spans need not be in the same order.
+        whole=bool(spans) and all(any(" "+span+" " in source for source in source_spans)
+                                  for _,_,span in spans)
+        for sentence,focus,span in spans:
             reference=_labels(sentence)&named
             matches=bool(focus<=words or reference)
             related |= matches
             complete &= matches
-            anchored |= matches and bool(focus & evidence or reference and focus not in inputs)
+            # A lone overlap in a partial earlier request may be formatting,
+            # not its subject. Preserve the source pointer in ambiguous cases
+            # instead of guessing the meaning of an unrelated new clause.
+            anchored |= matches and bool(focus<=evidence or (whole or span==primary) and focus&evidence
+                                         or reference and focus not in inputs)
         return related,complete,anchored
     related,complete,anchored=match(query)
     # A real task brief can clarify an otherwise unanchored objective.

@@ -1,6 +1,7 @@
 """Worker-indexed Studio memory over a fresh, restricted disposable Postgres schema."""
 import os
 from struct import pack
+from psycopg import Error, IntegrityError
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
@@ -54,15 +55,15 @@ class Vectors(TestCase):
 
     def test_eligible_before_shortlist_and_stable_numeric_ties(self):
         visible = [self.note(f"Glacier {i}", "avalanche") for i in range(13)]
-        # The direct limit of one scans at most ten windows on the SQLite path.
+        # Signed eligibility precedes the exact native ranking.
         for i in range(12):
             self.note(f"Private {i}", member="rpc")
         self.assertEqual(self.index.update(self.site, 100), 25)
         with self.site.org_database() as db:
-            pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+            pred = "n.member_id=%s AND n.withdrawn_at IS NULL"
             hits = semantic.notes(db, pred, ("auxpow",), self.index.query("iceberg"), 2)
             self.assertEqual(list(hits), visible[-1:-3:-1])
-            self.assertEqual(db.execute("SELECT count(*) FROM org_vectors WHERE typeof(vector)='integer'").fetchone()[0], 25)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_vectors").fetchone()[0], 25)
         self.assertEqual(self.rows(), 50)
         self.assertEqual(self.ids(ids=[visible[0],visible[-1]]), [visible[-1],visible[0]])
 
@@ -72,7 +73,7 @@ class Vectors(TestCase):
         hidden = self.note("Private", member="rpc")
         self.index.update(self.site, 100)
         query = self.index.query("iceberg")
-        pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+        pred = "n.member_id=%s AND n.withdrawn_at IS NULL"
         with self.site.org_database() as db:
             self.assertEqual(semantic.possible_notes(db, pred, ("auxpow",), query), set(visible))
             self.assertNotIn(hidden, semantic.possible_notes(db, pred, ("auxpow",), query))
@@ -97,18 +98,19 @@ class Vectors(TestCase):
         hidden = self.note("Private high result", "alpine", member="rpc")
         self.index.update(self.site, 100)
         query = self.index.query("iceberg")
-        # Emulate a partially restored cache with a visible reference
-        # pointing at another member's opaque document. A duplicate link
-        # cannot give the visible selector the private source's ranking.
+        # The native schema prevents misbinding or nonnumeric document IDs
+        # before optional ranking can see them.
         with self.site.org_database(write=True) as db:
-            doc, = db.execute("SELECT vector FROM org_vectors WHERE family='note' AND ref=?", (hidden,)).fetchone()
-            db.execute("UPDATE org_vectors SET vector=? WHERE family='note' AND ref=?", (doc, changed))
-            db.execute("UPDATE org_vectors SET vector='not-a-bigint' WHERE family='note' AND ref=?", (malformed,))
+            doc,=db.execute("SELECT vector FROM org_vectors WHERE family='note' AND ref=%s",(str(hidden),)).fetchone()
+            with self.assertRaises(IntegrityError),db.transaction():
+                db.execute("UPDATE org_vectors SET vector=%s WHERE family='note' AND ref=%s",(doc,str(changed)))
+            with self.assertRaises(Error),db.transaction():
+                db.execute("UPDATE org_vectors SET vector='not-a-bigint' WHERE family='note' AND ref=%s",(str(malformed),))
         with self.site.org_database() as db:
-            pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+            pred = "n.member_id=%s AND n.withdrawn_at IS NULL"
             hits = semantic.notes(db, pred, ("auxpow",), query, 1)
             self.assertEqual(list(hits), [visible])
-            self.assertEqual(semantic.notes(db, "n.id=?", (changed,), query, 2), {})
+            self.assertEqual(semantic.notes(db, "n.id=%s", (changed,), query, 2), {})
             self.assertNotIn(hidden, hits)
         self.assertEqual(self.ids(), [visible])
 
@@ -117,24 +119,27 @@ class Vectors(TestCase):
         damaged = self.note("Damaged high match", "alpine")
         self.index.update(self.site, 100)
         query = self.index.query("iceberg")
-        pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+        pred = "n.member_id=%s AND n.withdrawn_at IS NULL"
         with self.site.org_database() as db:
-            marker, doc = db.execute("SELECT part,vector FROM org_vectors WHERE family='note' AND ref=?", (damaged,)).fetchone()
+            marker, doc = db.execute("SELECT part,vector FROM org_vectors WHERE family='note' AND ref=%s", (str(damaged),)).fetchone()
             self.assertEqual(marker, "@windows:2")
             self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [damaged])
-        for ref, part in ((damaged, "restored-bad-marker"), (damaged, "@windows:02"),
-                          (damaged, "@windows:1"), (str(damaged), marker)):
+        for ref, part in ((str(damaged), "restored-bad-marker"), (str(damaged), "@windows:02"),
+                          (str(damaged), "@windows:1")):
             with self.subTest(ref=ref, part=part):
                 with self.site.org_database(write=True) as db:
-                    db.execute("UPDATE org_vectors SET ref=?,part=? WHERE family='note' AND vector=?", (ref, part, doc))
+                    db.execute("UPDATE org_vectors SET ref=%s,part=%s WHERE family='note' AND vector=%s", (ref, part, doc))
                 with self.site.org_database() as db:
                     hits = semantic.notes(db, pred, ("auxpow",), query, 1)
                     self.assertEqual(list(hits), [weak])
                     self.assertAlmostEqual(hits[weak][0], .6, places=5)
                 self.assertEqual(self.ids(limit=1), [weak])
+        with self.site.org_database(write=True) as db:
+            with self.assertRaises(IntegrityError),db.transaction():
+                db.execute("UPDATE org_vectors SET ref=%s WHERE vector=%s",("0"+str(damaged),doc))
         # Reinstating the exact original link restores the original ranking.
         with self.site.org_database(write=True) as db:
-            db.execute("UPDATE org_vectors SET ref=?,part=? WHERE family='note' AND vector=?", (damaged, marker, doc))
+            db.execute("UPDATE org_vectors SET ref=%s,part=%s WHERE family='note' AND vector=%s", (str(damaged), marker, doc))
         with self.site.org_database() as db:
             self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [damaged])
 
@@ -143,9 +148,9 @@ class Vectors(TestCase):
         damaged = self.note("Damaged high match", "alpine")
         self.index.update(self.site, 100)
         query = self.index.query("iceberg")
-        pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+        pred = "n.member_id=%s AND n.withdrawn_at IS NULL"
         with self.site.org_database() as db:
-            doc, = db.execute("SELECT vector FROM org_vectors WHERE family='note' AND ref=?", (damaged,)).fetchone()
+            doc, = db.execute("SELECT vector FROM org_vectors WHERE family='note' AND ref=%s", (str(damaged),)).fetchone()
         model = self.index.encoder.tag
         # The strong body window remains. A mixed owner, family or model
         # makes the whole opaque document ineligible *before* top-k ranking.
@@ -167,22 +172,20 @@ class Vectors(TestCase):
         with self.site.org_database() as db:
             self.assertEqual(list(semantic.notes(db, pred, ("auxpow",), query, 1)), [damaged])
 
-    def test_upgrade_and_rollback_rebuild_only_derived_embeddings(self):
-        old = self.open(False)
-        first = self.note("Old")
-        self.assertEqual(self.new_index().update(old), 1)
-        self.assertEqual(self.ids(old), [first])
-        self.assertEqual(self.index.update(self.site), 1)
-        self.assertEqual(self.ids(self.open()), [first])
-        second = self.note("New")
-        self.assertEqual(self.index.update(self.site), 1)
-        # An older caller cannot interpret a native link as a local vector.
-        self.assertEqual(self.ids(old), [])
-        self.assertEqual(self.new_index().update(old), 2)
-        self.assertEqual(self.ids(old), [second, first])
-        self.assertEqual(self.new_index().update(self.site), 2)
-        self.assertEqual(self.rows(), 4)
-        self.assertEqual(self.ids(), [second, first])
+    def test_optional_disabled_never_creates_alternate_embedding_storage(self):
+        disabled=self.open(False)
+        first=self.note("Old")
+        self.assertEqual(self.new_index().update(disabled),0)
+        self.assertEqual(self.ids(disabled),[])
+        self.assertEqual(self.index.update(self.site),1)
+        self.assertEqual(self.ids(self.open()),[first])
+        second=self.note("New")
+        self.assertEqual(self.index.update(self.site),1)
+        self.assertEqual(self.ids(disabled),[])
+        self.assertEqual(self.new_index().update(disabled),0)
+        self.assertEqual(self.new_index().update(self.site),0)
+        self.assertEqual(self.rows(),4)
+        self.assertEqual(self.ids(),[second,first])
 
     def test_rolled_back_publication_and_durable_withdrawal(self):
         key = self.note("Summit")
@@ -197,13 +200,13 @@ class Vectors(TestCase):
         with self.assertRaisesRegex(RuntimeError, "cancel"):
             with self.pool.connection():
                 with self.site.org_database(write=True) as db:
-                    db.execute("UPDATE org_notes SET withdrawn_at=104 WHERE id=?", (key,))
+                    db.execute("UPDATE org_notes SET withdrawn_at=104 WHERE id=%s", (key,))
                 self.assertEqual(self.rows(), 0)
                 raise RuntimeError("cancel")
         self.assertEqual(self.rows(), 2)
         self.assertEqual(self.ids(self.open()), [key])
         with self.site.org_database(write=True) as db:
-            db.execute("UPDATE org_notes SET withdrawn_at=105 WHERE id=?", (key,))
+            db.execute("UPDATE org_notes SET withdrawn_at=105 WHERE id=%s", (key,))
         self.assertEqual(self.rows(), 0)
         self.assertEqual(self.ids(self.open()), [])
 
@@ -212,7 +215,7 @@ class Vectors(TestCase):
         encode = self.index.encoder.encode
         def interrupt(texts):
             with self.site.org_database(write=True) as db:
-                db.execute("UPDATE org_notes SET body='sleet' WHERE id=?", (key,))
+                db.execute("UPDATE org_notes SET body='sleet' WHERE id=%s", (key,))
             return encode(texts)
         with patch.object(self.index.encoder, "encode", side_effect=interrupt):
             self.assertEqual(self.index.update(self.site), 0)

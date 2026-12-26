@@ -16,6 +16,8 @@ from studio.agent_store import digest
 # identity/receipt/evidence semantics below use production SDK code.
 from tests import test_peer_placement as placement
 from tests.peer_workspace import _pool
+from tests.native_pg_fixture import native_workspace
+from tests.native_signed_checks import unvalidated_fks
 
 def position(ref, manager="founder", sector="studio", rank="staff", role="Contributor"):
     return dict(application=ref, manager=manager, sector=sector, rank=rank, role=role)
@@ -45,7 +47,7 @@ class Standing(TestCase):
             p.share(True)
             # Two distinct trusted storage roots, another SDK seat on the first root,
             # plus a plain external file SDK whose attribution is deliberately unknown.
-            lp,rp=_pool(stack,False),_pool(stack,False)
+            lp,rp=_pool(stack),_pool(stack)
             k1,k2=token_bytes(32),token_bytes(32)
             paths={"Author":Postgres(lp,"author",k1),"Sibling":Postgres(lp,"sibling",k1),
                    "Reviewer":Postgres(rp,"reviewer",k2),"Remote":p.root/"remote-sdk"}
@@ -70,9 +72,9 @@ class Standing(TestCase):
             members={name:page["actor"] for name,page in pages.items()}
             # The plain SDK is not assumed to be a distinct economic operator.
             with p.db() as db:
-                self.assertEqual(db.execute('SELECT count(*) FROM org_members WHERE active').fetchone()[0], 5)
+                self.assertEqual(db.execute('SELECT count(*) FROM org_members WHERE active=1').fetchone()[0], 5)
                 self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE sponsor!=''").fetchone()[0], 0)
-                if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_turns'").fetchone():
+                if db.table_exists("org_turns"):
                     self.assertEqual(db.execute('SELECT count(*) FROM org_turns').fetchone()[0], 0)
             author=clients["Author"]
             item=author.publish(need(),grant=g["Author"],operation="work-intent")["id"]
@@ -99,7 +101,7 @@ class Standing(TestCase):
                     [members[name] for name in ("Reviewer","Sibling","Remote")])
                 self.assertEqual(attribution,dict(same_operator_adopters=1,
                     unattributed_adopters=1,other_operators=1))
-                row = db.execute("SELECT * FROM org_arrivals WHERE member=?", (members["Author"],)).fetchone()
+                row = db.execute("SELECT * FROM org_arrivals WHERE member=%s", (members["Author"],)).fetchone()
                 with self.assertRaises(org_store.Conflict):
                     access.register(db,row,"f"*64)
             self.assertEqual((standing['contributions'], standing['checked'], standing['used']), (1, 1, 1))
@@ -131,9 +133,9 @@ class Standing(TestCase):
             with p.db() as db:
                 old=org_standing.view(db,members["Author"],p.now).get("work")
                 self.assertTrue(not old or old['approved'] == 0)
-                if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_turns'").fetchone():
+                if db.table_exists("org_turns"):
                     self.assertEqual(db.execute('SELECT count(*) FROM org_turns').fetchone()[0], 0)
-                self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
+                self.assertFalse(unvalidated_fks(db))
 
     def test_legacy_hosted_members_never_qualify_as_other_operator_groups(self):
         self._hosted_evidence(postgres=False)
@@ -149,15 +151,10 @@ class Standing(TestCase):
         from tests.independent_fixtures import place
         with ExitStack() as stack:
             root=Path(stack.enter_context(TemporaryDirectory()))
-            pool=_pool(stack,postgres)
-            if postgres:
-                # Only the synthetic fixture initializes a retired hosted
-                # roster. The same actual Pg workspace and signed exchange run.
-                with seeded_roster.workspace("founder"):
-                    workspace=pg_workspace.Workspace(pool,None)
-            else:
-                workspace=root/"hosted-workspace"
-                seeded_roster.init(workspace,placement.NOW,founder_only=True)
+            # Both retained test wrappers now exercise the current native
+            # fixture. A distinct sealed actor pool cannot be the shared store.
+            pool=_pool(stack)
+            workspace=stack.enter_context(native_workspace("founder",now=placement.NOW))
             now=placement.NOW
             service=SimpleNamespace(swarm=SimpleNamespace(db_path=workspace),
                                     config=SimpleNamespace(deployment="offline"))
@@ -169,9 +166,8 @@ class Standing(TestCase):
             def db():
                 return org_store.database(workspace,write=True)
             with db() as conn:
-                conn.execute(cloud_assembly._TABLE)
                 conn.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
-                    VALUES(?,'active',?,1,'existing','','',1,3)""",(batch,now))
+                    VALUES(%s,'active',%s,1,'existing','','',1,3)""",(batch,now))
                 token=org_arrivals.invite(conn,now,batch=batch,sponsor="coordinator",
                                          identity=hosted.identity,public_key=hosted.public_key)
                 invite=org_arrivals.invite(conn,now,batch=batch)

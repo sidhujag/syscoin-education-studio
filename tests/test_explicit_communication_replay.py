@@ -207,6 +207,36 @@ class Communication:
                     self.assertTrue(index in relations(db,"i"))
                     self.assertEqual(db.execute(f"SELECT count(*) FROM {table} WHERE {where}").fetchone()[0],1)
 
+    def test_owner_receipt_index_repairs_only_on_new_admitted_event(self):
+        f=self.f
+        index="org_owner_receipt_event"
+        with f.team.db() as db:
+            version=store.settings(db)["version"]
+        request=dict(action="message",request_id="owner-index-original",version=version,
+                     member_id=f.ids["Cam"],body="A current question.")
+        def invoke(data):
+            return organization.act(f.team.service.swarm,data,now=f.team.now)
+        original=invoke(request)
+        with f.team.db() as db:
+            db.execute(f"DROP INDEX {index}")
+            before=db.execute("SELECT count(*) FROM org_events").fetchone()[0]
+        self.assertEqual(invoke(request),original)
+        with self.assertRaises(store.Conflict):
+            invoke(dict(request,request_id="owner-index-denied",version=version-1))
+        with store.database(f.team.path) as db:
+            self.assertNotIn(index,relations(db,"i"))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],before)
+            self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id='owner-index-denied'").fetchone())
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+        accepted=self.owner("message","owner-index-accepted",member_id=f.ids["Cam"],
+                            body="A new current question.")
+        self.assertNotEqual(accepted["event_id"],original["event_id"])
+        with store.database(f.team.path) as db:
+            self.assertIn(index,relations(db,"i"))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events").fetchone()[0],before+1)
+        self.assertIn(accepted["event_id"],[event["id"] for event in self.replay(f.cam)])
+        self.assertNotIn(accepted["event_id"],[event["id"] for event in self.replay(f.bob)])
+
     def test_owner_and_verified_person_posts_still_require_exact_branch_and_current_stay(self):
         f=self.f
         room=f.create()

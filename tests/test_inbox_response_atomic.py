@@ -29,7 +29,7 @@ def dm(team, member, text):
 class InboxAtomic:
     def test_same_numeric_member_in_another_workspace_never_relabels_private_input(self):
         with ExitStack() as stack:
-            first, second = (PeerWorkspace(stack,self.postgres) for _ in range(2))
+            first, second = (PeerWorkspace(stack) for _ in range(2))
             agent = Agent.create(first._slot(0),"Sample")
             old = agent_arrival.join(agent,invite(first),PROFILE,first.transport)
             self.assertEqual(old["member"],"coordinator")
@@ -68,7 +68,7 @@ class InboxAtomic:
 
     def test_authorized_sdk_inbox_is_pointer_only(self):
         with ExitStack() as stack:
-            team = PeerWorkspace(stack,self.postgres)
+            team = PeerWorkspace(stack)
             client = sdk.Client.create(team.root/"founder",team.transport)
             old = client.join(invite(team),PROFILE)
             event = dm(team,old["member"],PRIVATE)

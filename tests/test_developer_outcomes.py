@@ -312,7 +312,7 @@ class Cohorts(TestCase):
         # Simulate a damaged local workspace, with the previous digest still present.
         with store.database(p.path,write=True) as db:
             self.assertEqual(studies.tick(db,p.now),1)
-            db.execute("""UPDATE org_developer_receipts SET envelope=json_set(envelope,'$.at',1)
+            db.execute("""UPDATE org_developer_receipts SET envelope=jsonb_set(envelope::jsonb,'{at}','1'::jsonb)::text
                           WHERE member=(SELECT max(member) FROM org_developer_receipts)""")
         p.restart()
         revised = p.study(1)

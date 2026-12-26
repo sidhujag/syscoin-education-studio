@@ -44,6 +44,25 @@ def quantiles(samples):
     return dict(n=len(ordered), p50_ms=pct(.5), p95_ms=pct(.95), p99_ms=pct(.99), max_ms=pct(1))
 
 
+class PolicyBackpressure(Exception):
+    """Expected admission stop, separately counted and verified no write."""
+
+
+_POLICY_BUSY="Two messages are already waiting with this person."
+
+
+def retry_or_backpressure(fleet,op,action):
+    try:
+        return action()
+    except org_store.Conflict as exc:
+        if str(exc)!=_POLICY_BUSY:
+            raise
+        with org_store.database(fleet.workspace) as db:
+            assert not db.execute("SELECT 1 FROM org_arrival_mail WHERE operation=%s",
+                                  ("post:"+op,)).fetchone()
+        raise PolicyBackpressure(str(exc)) from None
+
+
 class Metrics:
     def __init__(self):
         self.local = local()
@@ -61,6 +80,12 @@ class Metrics:
     def hooks(self):
         outer_lock = pg_workspace._lock
         outer_connection = Pool.connection
+        outer_exchange=cloud_assembly.exchange
+
+        def exchange(service,packet):
+            if hasattr(self.local,"record"):
+                self.local.record["signed_requests"].append(packet["action"])
+            return outer_exchange(service,packet)
 
         def measured(pg, write):
             start = time.perf_counter()
@@ -85,7 +110,7 @@ class Metrics:
                         with self.mutex:
                             self.active_pids.discard(pg.info.backend_pid)
 
-        with patch.object(pg_workspace,"_lock",measured), patch.object(Pool,"connection",connection):
+        with patch.object(pg_workspace,"_lock",measured), patch.object(Pool,"connection",connection),                 patch.object(cloud_assembly,"exchange",exchange):
             yield
 
     @contextmanager
@@ -141,6 +166,8 @@ class Metrics:
         try:
             action()
             r["success"]=True
+        except PolicyBackpressure as exc:
+            r.update(success=False,policy_rejection=str(exc))
         except Exception as exc:
             # Do not reinterpret a failed operation as throughput or silently retry.
             r.update(success=False,error=type(exc).__name__+": "+str(exc)[:200])
@@ -156,7 +183,9 @@ class Metrics:
         result=dict(attempts=len(self.results), completed=len(success),
                     actors=len({r["actor"] for r in self.results}),
                     successful_per_second=round(len(success)/(ended-started),3),
-                    errors=dict(Counter(r["error"] for r in self.results if not r["success"])),
+                    errors=dict(Counter(r["error"] for r in self.results if "error" in r)),
+                    policy_rejections=dict(Counter(r["policy_rejection"] for r in self.results if "policy_rejection" in r)),
+                    signed_requests=dict(Counter(action for r in self.results for action in r.get("signed_requests",[]))),
                     queue_max=max(self.queued,default=0),inflight_max=max(self.inflight,default=0),
                     end_to_end=quantiles([r["total"] for r in self.results]),
                     service=quantiles([r["service"] for r in self.results]),
@@ -170,6 +199,8 @@ class Metrics:
             observer_query=quantiles(self.sample_durations),
             observer_interval=quantiles([b-a for a,b in zip(self.sample_times,self.sample_times[1:])]))
         result["by_kind"]={kind:dict(completed=sum(r["success"] for r in self.results if r["kind"]==kind),
+            policy_rejections=sum("policy_rejection" in r for r in self.results if r["kind"]==kind),
+            signed_requests=sum(len(r.get("signed_requests",[])) for r in self.results if r["kind"]==kind),
             latency=quantiles([r["total"] for r in self.results if r["kind"]==kind])) for kind in kinds}
         return result
 
@@ -270,9 +301,14 @@ class Fleet:
         c=a.client
         peer=self.actors[(i+1)%self.n]
         op=a.next()
+        if kind in ("message","retry_restart"):
+            # Different real pairs; no artificial duplicate body across
+            # distinct intentions. Stable op and body on actual retry only.
+            peer=self.actors[(i+1+(a.serial-1)%(self.n-1))%self.n]
         if kind=="message":
-            c.post(peer.member,"Synthetic release update.",operation=op)
+            retry_or_backpressure(self,op,lambda:c.post(peer.member,f"Synthetic release update {op}.",operation=op))
         elif kind=="retry_restart":
+            body=f"Exact retry fixture {op}."
             # Real committed response lost; exact replay from reopened signing file.
             class Lost:
                 lost=False
@@ -286,13 +322,13 @@ class Fleet:
             transport=Lost()
             first=sdk.Client(c.path,transport)
             try:
-                first.post(peer.member,"Exact retry fixture.",operation=op)
+                retry_or_backpressure(self,op,lambda:first.post(peer.member,body,operation=op))
                 raise AssertionError("Lost response was not injected")
             except TimeoutError:
                 pass
             cold=sdk.Client(c.path,self.send)
-            recovered=cold.post(peer.member,"Exact retry fixture.",operation=op)
-            assert recovered==cold.post(peer.member,"Exact retry fixture.",operation=op)
+            recovered=cold.post(peer.member,body,operation=op)
+            assert recovered==cold.post(peer.member,body,operation=op)
             # The native receipt must not be duplicated after retry.
             with org_store.database(self.workspace) as db:
                 assert db.execute("SELECT count(*) FROM org_arrival_mail WHERE operation=%s",("post:"+op,)).fetchone()[0]==1
@@ -316,6 +352,8 @@ class Fleet:
             page=c.events(limit=20)
             assert isinstance(page["events"],list)
             handle_events(c,page)
+            # Explicit handling/read receipt is separate from replay ACK.
+            process_inbox(c)
         else:
             raise AssertionError(kind)
 
@@ -323,6 +361,7 @@ class Fleet:
         # Exact concurrent authority transition on two actual signed agents;
         # either linearization is permissible, post-revocation may not deliver.
         a,b=self.actors[:2]
+        process_inbox(b.client)
         contact=b.client.chat.contacts(ids=[a.member])["items"][0]
         barrier=Barrier(2)
         op=a.next()
@@ -332,7 +371,7 @@ class Fleet:
         def send():
             barrier.wait(10)
             try:
-                a.client.post(b.member,"Concurrent authority race.",operation=op)
+                a.client.post(b.member,f"Concurrent authority race {op}.",operation=op)
                 return "delivered"
             except (ValueError,PermissionError):
                 return "rejected"
@@ -342,7 +381,7 @@ class Fleet:
             outcome=g.result()
         denied=a.next()
         try:
-            a.client.post(b.member,"Must not arrive after revoke.",operation=denied)
+            a.client.post(b.member,f"Must not arrive after revoke {denied}.",operation=denied)
         except (ValueError,PermissionError):
             pass
         else:
@@ -358,6 +397,7 @@ class Fleet:
     def replay_order_race(self):
         a,b,receiver=self.actors[:3]
         drain_events(receiver.client)
+        process_inbox(receiver.client)
         lower,release,higher_seen=Event(),Event(),Event()
         op_low,op_high=a.next(),b.next()
         ids={}
@@ -386,7 +426,7 @@ class Fleet:
                 marker.low=False
 
         def high():
-            result=b.client.post(receiver.member,"Replay order higher.",operation=op_high)
+            result=b.client.post(receiver.member,f"Replay order higher {op_high}.",operation=op_high)
             higher_seen.set()
             return result
 
@@ -396,7 +436,7 @@ class Fleet:
             revision=self.workspace.revision()
             with ThreadPoolExecutor(max_workers=3) as executor:
                 first=executor.submit(sdk.Client(a.client.path,low_transport).post,receiver.member,
-                                      "Replay order lower.",operation=op_low)
+                                      f"Replay order lower {op_low}.",operation=op_low)
                 try:
                     assert lower.wait(10),"First actual native signed write not paused"
                     second=executor.submit(high)
@@ -433,8 +473,9 @@ class Fleet:
 
     def same_serial_race(self):
         a,b=self.actors[:2]
+        process_inbox(b.client)
         op=a.next()
-        body="Single signed serial control."
+        body=f"Single signed serial control {op}."
         packet=agent_arrival._request(a.client,"post",dict(to=b.member,body=body,operation=op,
                                       subject="",needs_reply=False),"")
         barrier=Barrier(2)
@@ -468,6 +509,19 @@ def handle_events(client,page):
                              (item["id"],marker))
     client.acknowledge_events(page["cursor"])
     return [item["id"] for item in page["events"]]
+
+
+def process_inbox(client):
+    """Deliberately handle one actual pending-DM page with signed receipts."""
+    items=client.inbox()["result"]["messages"]
+    prefixes=("Synthetic release update","Exact retry fixture","Concurrent authority race",
+              "Replay order lower","Replay order higher","Single signed serial control")
+    for item in items:
+        if item.get("source") and item.get("body","").startswith(prefixes):
+            # This synthetic test participant explicitly reads these messages.
+            # No automatic reply or reclassification of a cursor ACK.
+            client.acknowledge(item["id"],source=item["source"])
+
 
 
 def drain_events(client):
@@ -543,6 +597,8 @@ def main():
                 replay_order=fleet.replay_order_race(),serial_replay=fleet.same_serial_race())),flush=True)
             for index,kind in enumerate(sorted(set(MIX))):
                 fleet.actor_action(index%fleet.n,kind)
+            for actor in fleet.actors:
+                process_inbox(actor.client)
             for width in args.workers:
                 for stress in (False,True):
                     result=phase(fleet,workers=width,

@@ -591,7 +591,7 @@ def _pair_placements(db, now, actor, recipient):
     from . import org_coord_events, org_peer_access
     if actor==recipient:
         raise store.Conflict("Choose a current contact.")
-    scope=org_peer_access.Scope(db,now,actor,read_only=True)
+    scope=org_peer_access.Scope.current_actors(db,now,actor,[recipient],read_only=True)
     placed=org_coord_events.placements(db,[actor,recipient],scope,capture=True)
     if len(placed)!=2 or any(not row["identity"] or scope._arrivals.get(key)!=(row["identity"],row["reference"],"placed")
                              for key,row in placed.items()):

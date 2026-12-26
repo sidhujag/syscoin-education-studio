@@ -24,7 +24,9 @@ def _placement_scope(db, now, actor, *, communication=False):
 
 
 def _placement(db, now, actor, *, communication=False):
-    return _placement_scope(db,now,actor,communication=communication)[0]
+    placed=_placed_at(db,actor)
+    org_peer_access.Scope.current_actors(db,now,actor,read_only=communication)
+    return placed
 
 
 def _resolve(selector, labels):

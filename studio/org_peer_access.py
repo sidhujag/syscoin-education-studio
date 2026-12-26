@@ -144,6 +144,13 @@ class Scope:
             if not read_only and not narrow:
                 self.grant = who.grant
 
+    @classmethod
+    def current_actors(cls, db, now, actor, actors=(), *, read_only=False):
+        """Only the actual current actor, specified targets and their paths."""
+        members=org_roster.active_lineages(db,{actor,*actors})
+        org_roster._lineage(db,actor,members=members)
+        return cls(db,now,actor,read_only=read_only,_lineage=members.values())
+
     @cached_property
     def _coordinator(self):
         # The validated reporting root belongs to this transaction's roster.

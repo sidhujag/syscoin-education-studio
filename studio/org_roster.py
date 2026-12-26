@@ -124,6 +124,26 @@ def _lineage(db, member_id, *, members=None):
     raise ValueError("This reporting chain needs review.")
 
 
+def active_lineages(db, actors):
+    """Native bounded projection of known active seats and their ancestors.
+
+    Unknown targets do not acquire a reporting path. The same Python
+    lineage check remains authoritative for each admitted actor; no private
+    profile fields or unrelated roster rows enter this projection.
+    """
+    return {row["id"]:row for row in db.execute("""WITH RECURSIVE paths(
+        id,parent_id,rank,sector,name,role,created_at,depth,visited) AS (
+        SELECT id,parent_id,rank,sector,name,role,created_at,1,ARRAY[id]
+          FROM org_members WHERE active=1 AND id=ANY(%s::text[])
+        UNION ALL
+        SELECT m.id,m.parent_id,m.rank,m.sector,m.name,m.role,m.created_at,
+               p.depth+1,p.visited||m.id
+          FROM paths p JOIN org_members m ON m.id=p.parent_id
+         WHERE m.active=1 AND p.depth<%s AND NOT m.id=ANY(p.visited))
+        SELECT DISTINCT id,parent_id,rank,sector,name,role,created_at FROM paths""",
+        (list(set(actors)),MAX_DEPTH+1))}
+
+
 def _reports(db, parent_id):
     return db.execute("SELECT count(*) FROM org_members WHERE parent_id=%s AND active=1", (parent_id,)).fetchone()[0]
 

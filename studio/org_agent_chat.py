@@ -557,7 +557,12 @@ def exchange(db, now, applicant, data):
             return _receipt_view(db,now,applicant,json.loads(old[1]),action=action)
     from . import org_shared_work
     communication=org_shared_work.access(db)["explicit"] and action in ("get","list","post","contacts","preference")
-    scope=org_peer_access.Scope(db,now,applicant["member"],read_only=communication)
+    if action=="contacts" and set(data)=={"action","ids"}:
+        from .agent_chat import contact_ids
+        scope=org_peer_access.Scope.current_actors(db,now,applicant["member"],
+            contact_ids(data["ids"]),read_only=communication)
+    else:
+        scope=org_peer_access.Scope(db,now,applicant["member"],read_only=communication)
     if action in _READS:
         return _read(db,now,applicant,scope,data)
     result=_mutation(db,now,applicant,scope,data)

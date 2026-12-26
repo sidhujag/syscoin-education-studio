@@ -219,7 +219,7 @@ def _case(db, now, key, before):
 
 
 def _research(db, now, key, before):
-    if not org_research.installed(db):
+    if not org_research.scopes_installed(db):
         return
     row = db.execute(org_research._OPEN + " AND a.id=%s", (key,)).fetchone()
     if (not row or not org_research._live(db, row)
@@ -297,7 +297,7 @@ def _sources(db, *, titles=False):
             JOIN org_cloud_jobs ON job_id=j.id {case}
             WHERE ({involved}) AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=j.case_id)"""
 
-    if org_research.installed(db):
+    if org_research.scopes_installed(db):
         yield f"""SELECT 'research:'||a.id,v.decided{title('v.title')} FROM org_research_scopes a
             JOIN org_research_versions v ON v.scope=a.id AND v.revision=a.revision
             JOIN org_members m ON a.actor=m.id WHERE a.open=1

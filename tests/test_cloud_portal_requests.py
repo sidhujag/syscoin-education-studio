@@ -171,12 +171,12 @@ class PortalRequests(TestCase):
             receipt=org_research._create(db,1_800_000_000,org_store.member(db,actor),"Compare",
                 "Compare both subjects.","Cited result per subject.",["(Bitcoin)","Straße"],rule=None)
             ident=receipt["scope_id"]
-            db.execute("UPDATE org_research_scopes SET origin=? WHERE id=?",(actor,ident))
-            db.execute("UPDATE org_research_versions SET decision='propose',reviewer=?,trial_rule='{}' WHERE scope=?",(actor,ident))
+            db.execute("UPDATE org_research_scopes SET origin=%s WHERE id=%s",(actor,ident))
+            db.execute("UPDATE org_research_versions SET decision='propose',reviewer=%s,trial_rule='{}' WHERE scope=%s",(actor,ident))
 
         def saved():
             with org_store.database(path) as db:
-                return (tuple(db.execute("SELECT revision,open FROM org_research_scopes WHERE id=?",(ident,)).fetchone()),
+                return (tuple(db.execute("SELECT revision,open FROM org_research_scopes WHERE id=%s",(ident,)).fetchone()),
                         *[db.execute("SELECT count(*) FROM "+table).fetchone()[0]
                           for table in ("org_research_versions","org_receipts","org_events","org_turns")])
 

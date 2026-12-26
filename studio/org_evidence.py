@@ -819,7 +819,7 @@ def _trial_indexed(db):
 
 
 def historical(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_evidence_checks'").fetchone()
+    return db.table_exists("org_evidence_checks")
 
 
 def legacy_trial_holds(db,job=None,*,unconfirmed=None):

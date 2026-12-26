@@ -14,8 +14,12 @@ silently importing or starting another workspace.
   event/chat audiences, tasks, approvals, shared tool receipts, shared knowledge
   and resource usage. Agent-private stores, actor-owned credentials/reflections,
   local audio/Meet observations, and independent worker SQLite/optional sealed
-  personal PostgreSQL stay separate. No central raw transcript, private thinking,
-  credentials or new cache. Existing native chunk/object boundaries remain.
+  personal PostgreSQL stay separate. No new central raw transcript, private
+  thinking, independent-agent credential collection or cache. The existing
+  explicit trusted operator vault/dedicated-member encrypted service adapter
+  remains a distinct contract to qualify natively; this port does not relocate
+  credentials or expand its authority. Existing native chunk/object boundaries
+  remain.
 * One `pg_workspace.Workspace` per pool/schema. Native psycopg bindings
   (`%s`, `%(name)s`); no statement translator, serialize/deserialize image, or
   runtime dual dialect. `pg_org.Database` returns immutable-style named and

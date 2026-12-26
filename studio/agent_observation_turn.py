@@ -771,11 +771,12 @@ def _plan(db,agent,route,generation,*,automatic=False):
                 if failed and failed["reconciled"]:
                     continue
         # A held mixed page can contain a source whose independent grant has
-        # since been replaced. A settled old result cannot apply to that page,
-        # but should not strand unrelated current observations. Require positive
-        # evidence of local retirement and the exact known model receipt;
-        # unknown receipts and current/unavailable sources still block. Keep the
-        # original held goal, receipt and fingerprint for exact recovery/audit.
+        # since been replaced. An old result cannot apply to that page, but
+        # should not strand unrelated current observations. Require positive
+        # retirement and a settled original receipt, or an unleased first
+        # decision with no reservation (the model receipt is written before
+        # dispatch). Unknown receipts and current/unavailable sources still
+        # block. Keep the original goal and fingerprint for exact recovery.
         if goal["state"]!="held" or not goal["offer"]:
             return None
         from . import agent_inference, agent_local
@@ -784,9 +785,11 @@ def _plan(db,agent,route,generation,*,automatic=False):
             retired=bool(page and any(_retired(db,agent,item) for item in page["items"]))
             receipt=agent_inference.receipt(db,agent.actor,
                 agent_local.decision_key(agent.identity,goal["id"],goal["step"]))
+            unspent=(receipt is None and goal["step"]==0 and not goal["lease"]
+                     and agent_store.digest(page)==json.loads(goal["config"]).get("attention_page"))
         except (KeyError,TypeError,ValueError):
             return None
-        if not retired or not receipt or receipt["state"] not in ("completed","failed"):
+        if not retired or not (unspent or receipt and receipt["state"] in ("completed","failed")):
             return None
     # Unconsidered exact pages remain available, across the durable mixed inbox.
     from . import agent_messages

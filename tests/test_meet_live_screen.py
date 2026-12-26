@@ -82,7 +82,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
         with store.database(path,write=True) as db:
             db.execute("""INSERT INTO org_accounts
                 (member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(?,'email','agentmail','example',?,'test',?)""",(invite.actor,invite.address,NOW))
+                VALUES(%s,'email','agentmail','example',%s,'test',%s)""",(invite.actor,invite.address,NOW))
         api=Attendee()
         lobby=cloud_meet.Lobby("ws://"+HOST)
         sessions=asyncio.Queue()
@@ -135,11 +135,11 @@ class LiveScreen(IsolatedAsyncioTestCase):
                              [("Studio",MESSAGE)] if owner else [])
             self.assertFalse(org_spoken.history(db,self.other,NOW+5))
             # Check every table including tool receipts, notes and any future caches.
-            dump="\n".join(db.iterdump())
-            self.assertNotIn(URL,dump)
-            self.assertNotIn(PHOTO,dump)
-            self.assertNotIn("Can you see the slide?",dump)
-            self.assertNotIn("I see a grey slide.",dump)
+            from tests.native_signed_checks import stored_text
+            dump=stored_text(db)
+            for private in (URL,PHOTO,"Can you see the slide?","I see a grey slide."):
+                self.assertNotIn(private,dump)
+                self.assertNotIn(private.encode().hex(),dump.lower())
             self.assertNotIn(grey().hex(),dump.lower())
 
     async def owner_request(self,swarm,live,speak):
@@ -184,7 +184,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
         # The provider receipt is neither a chat answer nor a second model call.
         with store.database(swarm.db_path) as db:
             self.assertIsNone(db.execute("SELECT 1 FROM org_turns").fetchone())
-            self.assertIsNone(db.execute("SELECT 1 FROM org_chat_answers WHERE message=?",
+            self.assertIsNone(db.execute("SELECT 1 FROM org_chat_answers WHERE message=%s",
                                          (saved["event_id"],)).fetchone())
             self.assertFalse(org_meet_chat.pending(db,db.execute("SELECT ticket FROM org_calls").fetchone()[0],NOW))
 

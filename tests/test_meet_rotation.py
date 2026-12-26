@@ -91,7 +91,7 @@ class Rotation(IsolatedAsyncioTestCase):
         email="pending@example.invalid"
         with store.database(self.path,write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
-                       key_ref,checked_at) VALUES(?,'email','agentmail','pending-member',?,'fixture',?)""",
+                       key_ref,checked_at) VALUES(%s,'email','agentmail','pending-member',%s,'fixture',%s)""",
                        (actor,email,self.now))
         invite=cloud_calendar.Invitation(actor,"elsewhere","https://meet.google.com/xyz-efgh-hij",
                                          self.now-10,self.now+120,email)

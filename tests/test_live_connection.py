@@ -286,7 +286,7 @@ class Connection(TestCase):
 
     def status(self):
         with self.f.db() as db:
-            return tuple(db.execute("SELECT status,remote FROM org_calls WHERE ticket=?",(TICKET,)).fetchone())
+            return tuple(db.execute("SELECT status,remote FROM org_calls WHERE ticket=%s",(TICKET,)).fetchone())
 
     def test_encrypted_slot_creates_live_without_sending_studio_any_model_key(self):
         self.assertEqual(self.start()["sdp"],audio_sdp(answer=True))

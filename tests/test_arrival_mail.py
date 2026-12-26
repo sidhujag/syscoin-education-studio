@@ -9,7 +9,7 @@ from studio import agent_arrival, agent_arrival_mail as mail, agent_inference, a
 from studio import org_arrivals, org_arrival_mail as server, org_chat, org_formation, org_replies, org_shared_work, org_store as store
 from studio import organization
 from studio.agent import Agent
-from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace, reopen_workspace
 
 
 QUESTION = "Which build failed?\nBuild 1 passed. Build 2 failed."
@@ -19,12 +19,11 @@ class Mail(TestCase):
     def setUp(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("No network")))
-        self.path = directory / "organization"
         self.now = 1_800_000_000
+        self.path = self.enterContext(native_workspace("demo",now=self.now))
         self.swarm = SimpleNamespace(db_path=self.path, model_provider="local")
         self.agent = Agent.create(directory / "agent", "Leo Grey")
         self.requests = []
-        seeded_roster.init(self.path, now=self.now)
         with store.database(self.path, write=True) as db:
             self.assertEqual(server.external(db), set())
             token = org_arrivals.invite(db, self.now)
@@ -68,7 +67,7 @@ class Mail(TestCase):
         return self.action("group_message", group_id=room, revision=revision, body=body)["event_id"]
 
     def reopen(self):
-        seeded_roster.init(self.path, now=self.now)
+        self.path = self.swarm.db_path = reopen_workspace(self,self.path)
         self.agent = Agent(self.agent.path)
 
     def messages(self):
@@ -109,7 +108,7 @@ class Mail(TestCase):
         offered={m["id"]:m["source"] for m in self.messages()}
         self.assertIn(prior,offered)
         with store.database(self.path,write=True) as db:
-            db.execute("INSERT INTO org_delivery VALUES(?,?,?)",(prior,1,"Retained old cursor"))
+            db.execute("INSERT INTO org_delivery VALUES(%s,%s,%s)",(prior,1,"Retained old cursor"))
         self.reopen()
         self.assertEqual([m["id"] for m in self.messages()],[current])
         # Even an older worker retaining the original offered source cannot
@@ -122,8 +121,8 @@ class Mail(TestCase):
                                      source=offered[current])["result"],result["result"])
         self.assertEqual(self.messages(),[])
         with store.database(self.path) as db:
-            self.assertEqual(tuple(db.execute("SELECT position,takeaway FROM org_delivery WHERE event_id=?",(prior,)).fetchone()),(1,"Retained old cursor"))
-            self.assertEqual([tuple(r) for r in db.execute("SELECT id,unread FROM org_events WHERE id IN (?,?) ORDER BY id",(prior,current))],[(prior,1),(current,0)])
+            self.assertEqual(tuple(db.execute("SELECT position,takeaway FROM org_delivery WHERE event_id=%s",(prior,)).fetchone()),(1,"Retained old cursor"))
+            self.assertEqual([tuple(r) for r in db.execute("SELECT id,unread FROM org_events WHERE id IN (%s,%s) ORDER BY id",(prior,current))],[(prior,1),(current,0)])
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrival_mail WHERE operation LIKE 'reply:%'").fetchone()[0],1)
 
     def test_cold_model_answer_before_delivery_and_no_unknown_retry(self):
@@ -214,9 +213,9 @@ class Mail(TestCase):
         self.reopen()
         sent = mail.deliver(self.agent, handoff, "Third.", self.exchange)["result"]["event"]
         with store.database(self.path) as db:
-            self.assertEqual(tuple(db.execute("SELECT peer_id,reply_to FROM org_events WHERE id=?", (sent,)).fetchone()),
+            self.assertEqual(tuple(db.execute("SELECT peer_id,reply_to FROM org_events WHERE id=%s", (sent,)).fetchone()),
                              ("engineering", handoff))
-            self.assertEqual(tuple(db.execute("SELECT question,answer FROM org_chat_routes WHERE event=?",
+            self.assertEqual(tuple(db.execute("SELECT question,answer FROM org_chat_routes WHERE event=%s",
                                                (handoff,)).fetchone()), (origin, sent))
         self.assertEqual([m["id"] for m in self.messages()], [unrelated])
         self.assertEqual(len(self.history()), 1)
@@ -227,8 +226,8 @@ class Mail(TestCase):
         messages = self.messages()
         self.assertEqual([m["id"] for m in messages], [first, second])
         with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_events SET unread=0 WHERE id=?", (first,))
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (second, self.now+100))
+            db.execute("UPDATE org_events SET unread=0 WHERE id=%s", (first,))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (second, self.now+100))
         self.assertEqual(self.messages(), [])
         for key in (first, second, other):
             data = dict(event=key, body="Hello", source=messages[0]["source"])
@@ -252,7 +251,7 @@ class Mail(TestCase):
             self.assertEqual(server.external(db,[self.actor,"engineering","unknown"]),{self.actor})
             self.assertEqual(server.external(db,["engineering"]),set())
             self.assertTrue(server.any_external(db))
-            self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active").fetchone()[0], 42)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active=1").fetchone()[0], 42)
         # An archived-only independent member still determines the historic
         # shared-work display, even though current roster cards are hosted.
         from studio import cloud_view
@@ -265,15 +264,15 @@ class Mail(TestCase):
         def hold_before_commit(request):
             if request["action"] == "deliver":
                 with store.database(self.path, write=True) as db:
-                    db.execute("INSERT INTO org_held_events VALUES(?,?)", (event, self.now+300))
+                    db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (event, self.now+300))
             return self.exchange(request)
         self.assertRaises(ValueError, mail.run_one, self.agent, hold_before_commit)
         self.assertEqual(len(self.history()), 1)
         with store.database(self.path, write=True) as db:
-            db.execute("DELETE FROM org_held_events WHERE event_id=?", (event,))
+            db.execute("DELETE FROM org_held_events WHERE event_id=%s", (event,))
         sent = mail.run_one(self.agent, self.exchange)["reply"]
         with store.database(self.path, write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (sent, self.now+300))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (sent, self.now+300))
         self.reopen()
         self.assertRaises(ValueError, mail.deliver, self.agent, event, "Build 2 failed.", self.exchange)
         self.assertEqual(len(self.history()), 2)
@@ -310,7 +309,7 @@ class Mail(TestCase):
         self.owner("Use 0.125 SYS instead.", member_id="engineering", supersedes=original)
         with store.database(self.path) as db:
             self.assertNotIn(check, [r["event"] for r in org_replies.pending(db, self.now, actor="coordinator")])
-            self.assertEqual(db.execute("SELECT answer FROM org_chat_routes WHERE event=?", (check,)).fetchone()[0], result)
+            self.assertEqual(db.execute("SELECT answer FROM org_chat_routes WHERE event=%s", (check,)).fetchone()[0], result)
         self.assertRaises(ValueError, mail.deliver, self.agent, check, "First chart", self.exchange)
         self.assertNotIn("Cypress", str(self.requests))
 
@@ -332,7 +331,7 @@ class Mail(TestCase):
         self.owner()
         with store.database(self.path, write=True) as db:
             db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(?,0,?,?,'local','preparing')""", (self.actor, self.now, self.now+60))
+                VALUES(%s,0,%s,%s,'local','preparing')""", (self.actor, self.now, self.now+60))
         self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "busy")
         with store.database(self.path, write=True) as db:
             store.interrupt(db, self.now, self.actor)
@@ -345,7 +344,7 @@ class Mail(TestCase):
 
     def test_lead_must_transfer_and_sponsored_disconnect_preserves_roster(self):
         with store.database(self.path, write=True) as db:
-            db.execute("UPDATE org_members SET rank='manager' WHERE id=?", (self.actor,))
+            db.execute("UPDATE org_members SET rank='manager' WHERE id=%s", (self.actor,))
             store.hire(db, self.now, store.member(db, self.actor), "staff", "Elena")
         with self.assertRaisesRegex(ValueError, "Transfer"):
             agent_arrival.call(self.agent, "leave", {}, self.exchange)
@@ -418,7 +417,7 @@ class Mail(TestCase):
         request, = self.messages()
         self.assertIn("chairs", request["quote"]["text"])
         with store.database(self.path, write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (first, self.now+30))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (first, self.now+30))
         self.assertEqual(self.messages(), [])
         self.assertRaises(ValueError, mail.deliver, self.agent, event, "Twelve.", self.exchange)
 
@@ -450,7 +449,7 @@ class Mail(TestCase):
             self.assertEqual((answer["reply_to"], answer["answers"]), (question, [question]))
             self.assertEqual(thread["group"]["status"]["waiting"], ["engineering"])
             self.assertEqual([r["event"] for r in org_replies.pending(db, self.now)], [first])
-            self.assertLess(db.execute("SELECT seen FROM org_chat_members WHERE group_id=? AND member_id=?",
+            self.assertLess(db.execute("SELECT seen FROM org_chat_members WHERE group_id=%s AND member_id=%s",
                                        (room, self.actor)).fetchone()[0], first)
             self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 0)
 
@@ -477,7 +476,7 @@ class Mail(TestCase):
             room_log = org_chat.history(db, self.now, f"group:{room}")
             self.assertEqual([m["id"] for m in room_log["items"]], [other, event])
             self.assertFalse(any(m.get("answers") for m in room_log["items"]))
-            self.assertLess(db.execute("SELECT seen FROM org_chat_members WHERE group_id=? AND member_id=?",
+            self.assertLess(db.execute("SELECT seen FROM org_chat_members WHERE group_id=%s AND member_id=%s",
                                        (room, self.actor)).fetchone()[0], other)
         self.action("remove_group", group_id=room, revision=1, members=[self.actor])
         self.assertRaises(ValueError, mail.deliver, self.agent, event, "", self.exchange)
@@ -498,10 +497,10 @@ class Mail(TestCase):
         self.assertRaises(ValueError, mail.deliver, self.agent, event, "Changed.", self.exchange)
         with store.database(self.path) as db:
             self.assertEqual([tuple(r) for r in db.execute(
-                "SELECT member,answer FROM org_chat_routes WHERE event=? ORDER BY member", (event,))],
+                "SELECT member,answer FROM org_chat_routes WHERE event=%s ORDER BY member", (event,))],
                 [("engineering", None), (self.actor, sent)])
             self.assertEqual(len(org_chat.history(db, self.now, f"group:{room}")["items"]), 2)
-            self.assertEqual(db.execute("SELECT seen FROM org_chat_members WHERE group_id=? AND member_id=?",
+            self.assertEqual(db.execute("SELECT seen FROM org_chat_members WHERE group_id=%s AND member_id=%s",
                                         (room, self.actor)).fetchone()[0], event)
         self.action("remove_group", group_id=room, revision=1, members=[self.actor])
         self.assertRaises(ValueError, mail.deliver, self.agent, event, "Version 7.", self.exchange)
@@ -562,11 +561,11 @@ class Mail(TestCase):
         self.assertEqual(request["id"], post["event_id"])
         self.assertNotIn("Private decision", str(request))
         with store.database(self.path, write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (origin, self.now+30))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (origin, self.now+30))
         self.assertRaises(ValueError, mail.deliver, self.agent, request["id"], "Early.", self.exchange)
         self.assertEqual(self.messages(), [])
         with store.database(self.path, write=True) as db:
-            db.execute("DELETE FROM org_held_events WHERE event_id=?", (origin,))
+            db.execute("DELETE FROM org_held_events WHERE event_id=%s", (origin,))
         sent = mail.deliver(self.agent, request["id"], "Build checked.", self.exchange)["result"]["event"]
         with store.database(self.path) as db:
             waiting, = org_replies.pending(db, self.now, actor="engineering")

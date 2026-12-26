@@ -91,7 +91,7 @@ class Activity(TestCase):
         old = archived.brief(db, now, request)["project_id"]
         new = archived.brief(db, now, dict(request, title="Current", body="Fresh."))["project_id"]
         # Reopen an old desktop-linked row whose source can no longer be read.
-        db.execute("UPDATE org_briefs_workflow SET source_id='old',source_version='1' WHERE project_id=?", (old,))
+        db.execute("UPDATE org_briefs_workflow SET source_id='old',source_version='1' WHERE project_id=%s", (old,))
         self.hidden(f"project:{old}")
         self.assertIn(f"project:{new}", self.keys())
         self.assertFalse(org_lineage._state(db, now, old)[0])
@@ -102,7 +102,7 @@ class Activity(TestCase):
         self.assertEqual(org_coordination.evidence_issue(db,now,org_coordination.brief(db,new)),"")
         self.assertNotIn(request["body"],str(activity.cards(db,now)))
         self.assertEqual(self.detail(f"project:{new}")["summary"],"Fresh.")
-        db.execute("UPDATE org_briefs_workflow SET source_id='' WHERE project_id=?", (old,))
+        db.execute("UPDATE org_briefs_workflow SET source_id='' WHERE project_id=%s", (old,))
         self.hidden(f"project:{old}")
         self.assertFalse(org_lineage._state(db, now, old)[0])
 
@@ -163,19 +163,22 @@ class Activity(TestCase):
         self.p.decide("protocol", title="Rollout", lead="auxpow")
         for i in range(28):
             self.p.decide("auxpow", 1, body=f"Milestone {i}")
-        self.db.execute("PRAGMA query_only=ON")
-        earlier = self.db.total_changes
-        self.assertEqual(self.keys(), ["project:1"])
-        entries, cursor = [], 0
-        while True:
-            detail = self.detail("project:1", cursor)
-            entries.extend(detail["events"])
-            cursor = detail["before"]
-            if not cursor:
-                break
-            self.assertEqual(cursor, entries[-1]["id"])
-        self.assertEqual([e["id"] for e in entries], list(range(29, 0, -1)))
-        self.assertEqual(self.db.total_changes, earlier)
+        self.p.checkpoint(write=False)
+        revision=self.p.path.revision()
+        with store.database(self.p.path) as db:
+            self.db=db
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            self.assertEqual(self.keys(), ["project:1"])
+            entries, cursor = [], 0
+            while True:
+                detail = self.detail("project:1", cursor)
+                entries.extend(detail["events"])
+                cursor = detail["before"]
+                if not cursor:
+                    break
+                self.assertEqual(cursor, entries[-1]["id"])
+            self.assertEqual([e["id"] for e in entries], list(range(29, 0, -1)))
+        self.assertEqual(self.p.path.revision(),revision)
 
     def test_malformed_and_unknown_keys_do_not_fall_back_to_latest(self):
         self.p.decide("protocol", title="Local only")
@@ -193,13 +196,13 @@ class Activity(TestCase):
         key=org_projects.apply(self.db,self.p.person("protocol"),self.p.now,
             dict(action="create",id=0,title="Reading",body="What caught your attention?",
                  status="active",lead_id="auxpow"))
-        self.db.execute("INSERT INTO org_reading VALUES(?,?)",("auxpow",key))
+        self.db.execute("INSERT INTO org_reading VALUES(%s,%s)",("auxpow",key))
         with self.assertRaises(store.Conflict):
             activity.member(self.db, "auxpow")
         self.p.work("auxpow")
         self.hidden("project:1")
         # Explicit historical completion receipt, preserving the source mark.
-        row=self.db.execute("SELECT * FROM org_projects WHERE id=?",(key,)).fetchone()
+        row=self.db.execute("SELECT * FROM org_projects WHERE id=%s",(key,)).fetchone()
         org_projects._record(self.db,dict(row,lead_id=row["manager_id"],status="paused"),
                              self.p.now+1,None,"reassign","Simulated reading · unsure · Private exercise.",
                              assigned=True,notify_manager=True)
@@ -240,7 +243,7 @@ class Activity(TestCase):
             source = f.finish(db, job)
             self.assertEqual(f.review(db, quality.vote(job)), "met")
         with store.database(f.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             task, = activity.cards(db, now, f.boss)
             detail = activity.detail(db, now, task["key"])
             self.assertEqual(task["supervisor"], f.boss)
@@ -335,8 +338,8 @@ class Activity(TestCase):
         self.assertEqual(detail["patch"],"")
         self.assertIsNone(detail["receipt"])
         with store.database(f.path,write=True) as db:
-            db.execute("UPDATE org_coding SET patch=?,status='accepted'",(prior.PATCH,))
-            db.execute("INSERT INTO org_code_reviews VALUES(1,?,'accept','Checked the change.',?)",(prior.HEAD,f.now))
+            db.execute("UPDATE org_coding SET patch=%s,status='accepted'",(prior.PATCH,))
+            db.execute("INSERT INTO org_code_reviews VALUES(1,%s,'accept','Checked the change.',%s)",(prior.HEAD,f.now))
         detail,=cloud_engineering.read(f.service,{"job":"1"})["jobs"]
         self.assertEqual(detail["status"],"accepted")
         self.assertTrue(detail["current"])

@@ -47,6 +47,10 @@ def quantiles(samples):
 
 class PolicyBackpressure(Exception):
     """Expected admission stop, separately counted and verified no write."""
+    def __init__(self,message,*,task_conflicts=0,task_retries=0):
+        super().__init__(message)
+        self.task_conflicts=task_conflicts
+        self.task_retries=task_retries
 
 
 _POLICY_BUSY="Two messages are already waiting with this person."
@@ -171,10 +175,13 @@ class Metrics:
             self.running+=1
             self.active_max=max(self.active_max,self.running)
         try:
-            action()
+            result=action()
+            if isinstance(result,dict):
+                r.update(result)
             r["success"]=True
         except PolicyBackpressure as exc:
-            r.update(success=False,policy_rejection=str(exc))
+            r.update(success=False,policy_rejection=str(exc),
+                     task_conflicts=exc.task_conflicts,task_retries=exc.task_retries)
         except Exception as exc:
             # Do not reinterpret a failed operation as throughput or silently retry.
             r.update(success=False,error=type(exc).__name__+": "+str(exc)[:200])
@@ -193,6 +200,8 @@ class Metrics:
                     successful_per_second=round(len(success)/(ended-started),3),
                     errors=dict(Counter(r["error"] for r in self.results if "error" in r)),
                     policy_rejections=dict(Counter(r["policy_rejection"] for r in self.results if "policy_rejection" in r)),
+                    task_optimistic_conflicts=sum(r.get("task_conflicts",0) for r in self.results),
+                    task_refresh_retries=sum(r.get("task_retries",0) for r in self.results),
                     signed_requests=dict(Counter(action for r in self.results for action in r.get("signed_requests",[]))),
                     queue_max=max(self.queued,default=0),inflight_max=self.active_max,
                     end_to_end=quantiles([r["total"] for r in self.results]),
@@ -344,11 +353,7 @@ class Fleet:
             with org_store.database(self.workspace) as db:
                 assert db.execute("SELECT count(*) FROM org_arrival_mail WHERE operation=%s",("post:"+op,)).fetchone()[0]==1
         elif kind=="task":
-            grant=c.work.sync()["grant"]
-            current=c.work.task_history(peer.target,grant=grant)["task"]
-            step=next(step for step in ("update","volunteer") if "" in current["offers"].get(step,()))
-            c.work.task(peer.target,step,grant=grant,operation=op,stamp=current["stamp"],
-                        body=f"Synthetic next step {a.serial}")
+            return self.task_update(a,peer,op)
         elif kind=="method":
             board=c.work.sync()
             c.work.publish(dict(recipe(a.target),title=f"Release method {a.serial}"),grant=board["grant"],operation=op)
@@ -367,6 +372,43 @@ class Fleet:
             process_inbox(c)
         else:
             raise AssertionError(kind)
+
+    def task_update(self,actor,peer,operation):
+        client=actor.client
+        # One deliberate goal/action. A refresh never silently turns an
+        # update into a different task decision or changes an old receipt.
+        step=None; old_ops=[]; conflicts=retries=0
+        for attempt in range(3):
+            grant=client.work.sync()["grant"]
+            current=client.work.task_history(peer.target,grant=grant)["task"]
+            offers=current["offers"]
+            if step is None:
+                step=next((candidate for candidate in ("update","volunteer") if "" in offers.get(candidate,())),None)
+            if step is None or "" not in offers.get(step,()):
+                raise PolicyBackpressure("Task choice no longer offered",task_conflicts=conflicts,task_retries=retries)
+            op=operation if attempt==0 else f"{operation}-refresh-{attempt}"
+            stamp=current.get("assignment_stamp",current["stamp"]) if step=="update" else current["stamp"]
+            try:
+                client.work.task(peer.target,step,grant=grant,operation=op,stamp=stamp,
+                                 body=f"Synthetic next step {operation}")
+            except org_store.Conflict as exc:
+                if str(exc)!="Refresh this opportunity, assignment and current output.":
+                    raise
+                conflicts+=1
+                old_ops.append(op)
+                # The old checksum and operation remain immutable in the
+                # actual SDK outbox. Confirm it never committed, then prepare
+                # a deliberate fresh operation with the new offered stamp.
+                assert client.work.reconcile(op) is None
+                if attempt<2:
+                    retries+=1
+                continue
+            if old_ops:
+                with org_store.database(self.workspace) as db:
+                    assert db.execute("SELECT count(*) FROM org_peer_writes WHERE operation=ANY(%s)",
+                                      ([*old_ops,op],)).fetchone()[0]==1
+            return dict(task_conflicts=conflicts,task_retries=retries)
+        raise PolicyBackpressure("Task refresh limit reached",task_conflicts=conflicts,task_retries=retries)
 
     def acl_race(self):
         # Exact concurrent authority transition on two actual signed agents;

@@ -4,7 +4,7 @@ from unittest import TestCase
 from studio import org_briefs, org_experiments as experiments, org_learning as studies
 from studio import org_store as store, org_work, org_study_evidence as pins
 from tests import test_org_learning as fixtures, test_storyboard
-from tests.native_pg_fixture import reopen_workspace
+from tests.native_pg_fixture import reopen_workspace, restart_community
 
 def repeat_design(origin,subject,**changes):
     """A fresh exact community repeat uses current explicit design fields."""
@@ -176,7 +176,7 @@ class Succession(TestCase):
             self.original,self.other,*_=[self.keep(db,design["id"]) for design in designs]
             self.successor=store.retire(db,f.now,store.member(db,"community-spanish"),"Role rotation",True)
             self.assertNotIn(self.original["id"],[x["id"] for x in studies.lessons(db,f.now,limit=2)])
-        f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
+        restart_community(self,f)
 
     def keep(self,db,ident,decision=fixtures.LEARN):
         row=studies.get(db,self.f.now,ident)
@@ -224,7 +224,7 @@ class Succession(TestCase):
             f.submit(person,"join",consent=True)
             f.submit(person,"attempt")
             f.submit(person,"outcome",step="completed")
-        f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
+        restart_community(self,f)
         with store.database(f.path) as db:
             counted=studies.get(db,f.now,new["id"])
             self.assertEqual(counted["method_use"],"observed")
@@ -239,7 +239,7 @@ class Succession(TestCase):
         # The third and fourth groups use the original control. Only the saved
         # method links them to a participant in the second group.
         f.submit(self.treatment[0],"withdraw")
-        f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
+        restart_community(self,f)
         with store.database(f.path,write=True) as db:
             for item in (adopted,successor):
                 report=studies.get(db,f.now,item["id"])
@@ -304,7 +304,7 @@ class Succession(TestCase):
         f.now+=1  # invite() returns the newest cohort by start time.
         changed=f.invite(f.b,baseline=self.original["subject"])
         self.assertNotEqual(original,changed)
-        f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
+        restart_community(self,f)
         with store.database(f.path) as db:
             for subject in (original,changed):
                 with self.subTest(subject=subject):
@@ -335,7 +335,7 @@ class Succession(TestCase):
             failed=self.keep(db,row["id"],decision)
             self.assertTrue(failed["verified"])
             self.assertFalse(failed["shared"] or failed["meets_threshold"])
-        f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
+        restart_community(self,f)
         with store.database(f.path,write=True) as db:
             self.assertTrue(experiments._retired(db,f.now,earlier))
             with self.assertRaises(store.Conflict):

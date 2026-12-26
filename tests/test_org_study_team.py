@@ -115,7 +115,7 @@ class TeamJourney(TestCase):
             self.assertFalse(item["verified"] or item["reviewers"] or item["assigned_reviewers"])
 
     def test_historical_study_lead_and_teammate_across_cold_reads(self):
-        from tests.native_pg_fixture import reopen_workspace
+        from tests.native_pg_fixture import reopen_workspace, restart_community
         f=fixtures.Onboarding()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -143,7 +143,7 @@ class TeamJourney(TestCase):
         self.assertNotIn(reviewer,(author,lead,helper))
         f.period(people,subject,completions=5,resolved=5,returns=4)
         owner.now=running["end"]
-        owner.path=owner.s.swarm.db_path=reopen_workspace(self,owner.path)
+        restart_community(self,owner)
         with store.database(owner.path) as db:
             row=studies.get(db,owner.now,running["id"])
             self.assertEqual(row["status"],"review")

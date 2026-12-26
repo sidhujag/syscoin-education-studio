@@ -14,7 +14,7 @@ from tests import historical_developer_fixture as pilot
 from studio import cloud_learning, developer_evidence as proof, org_community, org_developers as developer
 from studio import org_learning as studies, org_store as store
 from tests import test_org_learning
-from tests import seeded_roster
+from tests.native_pg_fixture import restart_community
 
 
 DAY, WEEK = store.DAY, org_community.WEEK
@@ -36,7 +36,7 @@ class CommunityGuard(TestCase):
         running = f.begin(subject, "return_7d")
         f.period(new, subject, completions=0, resolved=2, returns=5)
         human.now += WEEK
-        seeded_roster.init(human.path, human.now)
+        restart_community(self,human)
         with store.database(human.path, write=True) as db:
             self.assertEqual(studies.tick(db,human.now),1)
             self.assertEqual(studies.tick(db,human.now),0)
@@ -112,7 +112,7 @@ class Cohorts(TestCase):
         for target in ("socket.socket.connect","socket.getaddrinfo"):
             self.enterContext(patch(target,side_effect=AssertionError("Offline test only")))
         self.folder = Path(self.enterContext(TemporaryDirectory()))
-        self.p = pilot.HistoricalDeveloper(self.folder)
+        self.p = pilot.HistoricalDeveloper(self,self.folder)
         self.start = self.p.now
         self.old, self.new = self.p.people[:6], self.p.people[6:12]
         self.alice, self.bob = self.old[:2]
@@ -281,7 +281,7 @@ class Cohorts(TestCase):
         self.assertEqual(self.measure()["status"],"inconclusive")
         self.assertEqual((self.measure()["builds"],self.measure()["recorded"]),(4,1))
         with store.database(p.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM org_developer_receipts WHERE member=?",
+            self.assertFalse(db.execute("SELECT 1 FROM org_developer_receipts WHERE member=%s",
                                          (row["id"],)).fetchone())
 
     def test_version_change_closes_old_work_but_preserves_withdrawal(self):

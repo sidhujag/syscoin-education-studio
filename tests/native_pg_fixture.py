@@ -58,6 +58,16 @@ def reopen_workspace(testcase, workspace):
     return pg_workspace.Workspace(pool, SOURCES)
 
 
+def restart_community(testcase, fixture):
+    """Cold current test actor/owner service, replacing its own previous pool."""
+    previous=fixture.path
+    fixture.path=fixture.s.swarm.db_path=reopen_workspace(testcase,previous)
+    if hasattr(fixture.s,"pool"):
+        fixture.s.pool=fixture.path.pool
+    previous.pool.close()
+    return fixture.path
+
+
 class SyntheticVectorEncoder:
     """Deterministic normalized 384-component vectors, no model files."""
     def __init__(self, tag="fixture-a"):

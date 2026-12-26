@@ -4,7 +4,7 @@ from unittest import TestCase
 from studio import cloud_identity, cloud_learning, cloud_readings
 from studio import org_learning, org_projects, org_store as store, org_work
 from tests import test_org_learning as fixtures
-from tests import seeded_roster
+from tests.native_pg_fixture import restart_community
 
 WEEK=7*store.DAY
 GUIDE="Elige zkSYS Genesis (57057) en el ejemplo. Comprueba el identificador sin conectar una cartera."
@@ -36,7 +36,6 @@ class Tutorial(TestCase):
         trial.setUp()
         self.f=f=trial.f
         with store.database(f.path,write=True) as db:
-            org_learning.install(db)
             db.execute("UPDATE org_control SET enabled=1,budget=96")
         controls,self.people=f.viewers[:6],f.viewers[6:]
         self.control=f.invite(controls[0])
@@ -90,7 +89,7 @@ class Tutorial(TestCase):
         for user in self.people[:returns]:
             f.submit(user,"return",confirmed=True)
         f.now+=WEEK
-        seeded_roster.init(f.path,f.now)
+        restart_community(self,f)
         with store.database(f.path,write=True) as db:
             org_learning.tick(db,f.now)
 
@@ -109,7 +108,7 @@ class Tutorial(TestCase):
             self.assertNotIn(self.people[1].email,str(row))
             self.assertNotIn(GUIDE,str(row))
         self.f.submit(self.people[1],"withdraw")
-        seeded_roster.init(self.f.path,self.f.now)
+        restart_community(self,self.f)
         for item in visits,setup:
             self.assertNotIn("exposure",self.read(item))
         with store.database(self.f.path) as db:
@@ -194,7 +193,7 @@ class Tutorial(TestCase):
         scope=f.member(b)["tutorial"]["scope"]
         with store.database(f.path,write=True) as db:
             marketing_copy(db,f.now,GUIDE,self.work)
-        seeded_roster.init(f.path,f.now)
+        restart_community(self,f)
         self.assertNotIn("tutorial",f.member(a))
         self.assertNotIn("tutorial",f.member(b))
         with self.assertRaises(store.Conflict):
@@ -218,7 +217,7 @@ class Tutorial(TestCase):
         self.assertTrue(first["shared"])
         old=self.people[0]
         self.next_cohort()
-        seeded_roster.init(f.path,f.now)
+        restart_community(self,f)
         with store.database(f.path,write=True) as db:
             method=org_learning.get(db,f.now,first["id"],"operations")
             self.assertEqual(method["receipt"],first["receipt"])
@@ -236,7 +235,7 @@ class Tutorial(TestCase):
         self.assertEqual(row["exposure"]["numerator"],0)
         self.assertFalse(row["verified"])
         f.submit(old,"withdraw")
-        seeded_roster.init(f.path,f.now)
+        restart_community(self,f)
         for item in first,second:
             self.assertNotIn("exposure",self.read(item))
             self.assertTrue(self.read(item)["withdrawn"])
@@ -264,6 +263,6 @@ class Tutorial(TestCase):
         f.submit(self.people[0],"join",consent=True)
         self.confirm(self.people[0])
         guide("withdraw")
-        seeded_roster.init(f.path,f.now)
+        restart_community(self,f)
         self.assertNotIn("exposure",self.read(current))
         self.assertTrue(self.read(current)["withdrawn"])

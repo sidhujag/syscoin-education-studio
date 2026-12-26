@@ -5,7 +5,7 @@ from unittest import TestCase
 
 from studio import org_learning as studies, org_store as store, org_weekly
 from tests import seeded_roster
-from tests.native_pg_fixture import reopen_workspace
+from tests.native_pg_fixture import reopen_workspace, restart_community
 
 
 NOW=1800000000
@@ -438,7 +438,7 @@ class Onboarding(TestCase):
             self.assertEqual(early["observed"]["first_stops"]["network"],1)
             self.assertEqual(early["baseline"]["first_stops"]["network"],4)
         f.now+=7*store.DAY
-        f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
+        restart_community(self,f)
         with store.database(f.path,write=True) as db:
             self.assertEqual(studies.tick(db,f.now),4)
             self.assertEqual(studies.tick(db,f.now),0)
@@ -483,7 +483,7 @@ class Onboarding(TestCase):
         with store.database(f.path,write=True) as db:
             self.assertEqual(studies.tick(db,f.now),4)
             self.assertEqual(studies.tick(db,f.now+1),0)
-        f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
+        restart_community(self,f)
         with store.database(f.path) as db:
             self.assertEqual(studies.summary(db,f.now)["counts"],{"withdrawn":4})
 

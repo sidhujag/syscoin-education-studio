@@ -149,7 +149,7 @@ def _withdraw(db, now, person, state):
     developers.forget(db,person)
     rows = db.execute("SELECT ticket FROM org_community_posts WHERE author=%s AND ticket IS NOT NULL",
                       (person,)).fetchall()
-    db.execute("DELETE FROM org_community_posts WHERE author=%s", (person,))  # Cascades to exchanges.
+    db.execute("DELETE FROM org_community_posts WHERE author=%s", (person,))
     for (ticket,) in rows:
         # Community-only tickets have no public threads. Preserve a separate owner handoff if
         # it has since acquired evidence outside this project. Case history contains no posts.

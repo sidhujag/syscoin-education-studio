@@ -20,14 +20,14 @@ def _efforts(model):
 
 
 def policy(db):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_session_policy'").fetchone():
+    if db.table_exists("org_session_policy"):
         return db.execute("SELECT * FROM org_session_policy WHERE id=1").fetchone()
 
 
 def active(db):
     if not policy(db):
         return 0
-    return db.execute(f"""SELECT coalesce(sum(helpers+1),0) FROM org_sessions
+    return db.execute(f"""SELECT coalesce(sum(helpers+1),0)::bigint FROM org_sessions
                           WHERE state IN {ACTIVE}""").fetchone()[0]
 
 
@@ -36,12 +36,12 @@ def retired(db, actor, now):
     if not policy(db):
         return
     # Queued includes a reservation that hasn't passed _begin. Revoke its token.
-    db.execute("""UPDATE org_sessions SET state='cancelled',cancel=1,token='',updated=?
-                  WHERE actor=? AND state='queued'""",(now,actor))
+    db.execute("""UPDATE org_sessions SET state='cancelled',cancel=1,token='',updated=%s
+                  WHERE actor=%s AND state='queued'""",(now,actor))
     # A send or poll may be in flight. Keep its lease and usage hold until the
     # worker returns or times out. The receipt path rechecks member activity.
-    db.execute(f"""UPDATE org_sessions SET cancel=1,due=CASE WHEN token='' THEN min(due,?) ELSE due END
-                   WHERE actor=? AND state IN {ACTIVE}""",(now,actor))
+    db.execute(f"""UPDATE org_sessions SET cancel=1,due=CASE WHEN token='' THEN LEAST(due,%s) ELSE due END
+                   WHERE actor=%s AND state IN {ACTIVE}""",(now,actor))
 
 
 _VISIBLE = """(org_sessions.note IS NULL OR EXISTS (SELECT 1 FROM org_notes n WHERE n.id=org_sessions.note
@@ -49,7 +49,7 @@ _VISIBLE = """(org_sessions.note IS NULL OR EXISTS (SELECT 1 FROM org_notes n WH
 
 
 def visible_sql(db):
-    """Read the indexed invalidation marker, even for pre-upgrade workspaces."""
+    """Read the exact retained task invalidation marker when present."""
     if not org_evidence.installed(db):
         return _VISIBLE
     return _VISIBLE+""" AND (org_sessions.state!='completed' OR NOT EXISTS(
@@ -74,13 +74,13 @@ def for_call(db, who, now, query=None, *, turns=()):
         return []
     actor=who["id"]
     if turns:
-        criteria="actor=? AND turn IN (SELECT value FROM json_each(?))"
+        criteria="actor=%s AND turn IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"
         args=(actor,store.compact(turns))
     elif ids:
-        criteria="(actor=? OR ?=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')) AND id IN (SELECT value FROM json_each(?))"
+        criteria="(actor=%s OR %s=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')) AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"
         args=(actor,actor,store.compact(ids))
     else:
-        criteria=f"actor=? AND (state IN {OPEN} OR updated>?)"
+        criteria=f"actor=%s AND (state IN {OPEN} OR updated>%s)"
         args=(actor,now-store.DAY)
     rows=list(db.execute(f"""SELECT id,title,state,answer,actor,updated,event_id,turn
         FROM org_sessions WHERE {visible_sql(db)} AND {criteria}
@@ -96,7 +96,7 @@ def for_call(db, who, now, query=None, *, turns=()):
 
 def current(db, references):
     predicate=visible_sql(db)
-    return all(db.execute(f"SELECT 1 FROM org_sessions WHERE id=? AND state=? AND {predicate}",
+    return all(db.execute(f"SELECT 1 FROM org_sessions WHERE id=%s AND state=%s AND {predicate}",
                           ref).fetchone() for ref in references)
 
 
@@ -116,8 +116,8 @@ def cards(db, now):
 
 
 def references(db, job):
-    return [r[0] for r in db.execute("""SELECT DISTINCT v.value FROM org_session_lookups l,
-             json_each(l.note_ids) v WHERE l.job=?""", (job["id"],))]
+    return [r[0] for r in db.execute("""SELECT DISTINCT v.value::bigint FROM org_session_lookups l
+             CROSS JOIN LATERAL jsonb_array_elements_text(l.note_ids::jsonb) v(value) WHERE l.job=%s""", (job["id"],))]
 
 
 def sources_current(db,job,now,inputs):

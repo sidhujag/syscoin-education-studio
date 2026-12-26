@@ -10,11 +10,11 @@ BEGIN
         -- A fresh, administrator-owned namespace is required. Fail on an existing name.
         CREATE SCHEMA studio_extensions AUTHORIZATION postgres;
         REVOKE ALL ON SCHEMA studio_extensions FROM PUBLIC;
-        CREATE EXTENSION vector WITH SCHEMA studio_extensions VERSION '0.8.2';
+        CREATE EXTENSION vector WITH SCHEMA studio_extensions VERSION '1.0.0';
     END IF;
     IF NOT EXISTS (
         SELECT FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
-        WHERE e.extname = 'vector' AND e.extversion = '0.8.2'
+        WHERE e.extname = 'vector' AND e.extversion = '1.0.0'
           AND e.extowner = 'postgres'::regrole AND n.nspowner = e.extowner
           AND n.nspname = 'studio_extensions'
     ) OR EXISTS (

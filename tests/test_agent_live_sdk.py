@@ -116,7 +116,10 @@ class Live(TestCase):
                     cls.config[shared] = profile
 
     def setUp(self):
-        self.enterContext(patch.dict(os.environ,{"ANAM_TURN":json.dumps(TURN_RELAY)},clear=True))
+        fixture_env={"ANAM_TURN":json.dumps(TURN_RELAY)}
+        if endpoint:=os.environ.get("STUDIO_TEST_PG_URL"):
+            fixture_env["STUDIO_TEST_PG_URL"]=endpoint
+        self.enterContext(patch.dict(os.environ,fixture_env,clear=True))
         self.enterContext(patch("socket.socket.connect",side_effect=AssertionError("No real provider.")))
         self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("No DNS.")))
         self.enterContext(patch.object(openai,"DefaultHttpxClient",side_effect=lambda **kw:

@@ -343,6 +343,10 @@ class Worklog(TestCase):
             clone(empty,1000,goal=other_goal)
             old_root=db.execute("SELECT id FROM org_peer_entries WHERE goal=%s LIMIT 1",(other_goal,)).fetchone()[0]
             clone(contribution,3000 if large_archive else 300,goal=other_goal,target=old_root)
+            # A retained contribution from a different objective may have
+            # the same numeric target as an empty current root. It cannot
+            # supply that root's assignment signal.
+            clone(contribution,1,goal=other_goal,target=empty)
             event=dict(db.execute("SELECT * FROM org_peer_task_events WHERE target=%s LIMIT 1",(t.key,)).fetchone())
             columns=[k for k in event if k!="id"]
             db.executemany(f"INSERT INTO org_peer_task_events({','.join(columns)}) VALUES({','.join('%s' for _ in columns)})",

@@ -510,7 +510,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         def exchange(packet):
             read_only=org_arrivals.read_only(packet)
             with org_store.database(self.worker.f.path,write=not read_only) as db:
-                if read_only:db.execute("PRAGMA query_only=ON")
+                if read_only:self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 response=org_arrivals.exchange(db,self.worker.now,packet,deployment="test-build",
                   handler=partial(org_arrival_mail.handle,service=service))
             if "tool" in packet["data"]:

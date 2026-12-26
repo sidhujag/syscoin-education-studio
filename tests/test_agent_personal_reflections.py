@@ -395,6 +395,36 @@ class Reflections(TestCase):
                 card,=self.projection["reminders"]
                 self.assertEqual(card["source"],"Summary: Friday.")
 
+    def test_copied_input_clause_is_not_independent_source_corroboration(self):
+        for index,(prefix,later,reverse) in enumerate((
+                ("Start with Summary.","Which choir performs today?",False),
+                ("Summary.","What is IT?",True),
+                ("Start with Summary.","What is WHO?",False))):
+            person=self.slot(f"CopiedClause{index}")
+            original=" ".join(("When is registration?",prefix) if reverse else (prefix,"When is registration?"))
+            brief=" ".join(("Town service guide.",prefix) if reverse else (prefix,"Town service guide."))
+            with patch(__name__+".ANSWER","Summary: Friday."):
+                source=self.turn(original,lesson("Timing","Use the admissions office."),
+                                 brief=brief,person=person)
+            self.turn(prefix,brief=later,person=person)
+            card,=self.projection["reminders"]
+            self.assertNotIn("source",card)
+            from studio import agent_recall
+            with person.store() as db:
+                reflection=agent_recall.exact_record(db,card["source_id"],person)
+                self.assertIn(source,[link["id"] for link in reflection["links"]])
+                self.assertIn("Summary: Friday.",agent_recall.exact_record(db,source,person)["text"])
+            self.turn(original,brief=brief,person=person)
+            card,=self.projection["reminders"]
+            self.assertEqual(card["source"],"Summary: Friday.")
+        person=self.slot("IndependentClauses")
+        with patch(__name__+".ANSWER","Registration Friday."):
+            self.turn("When is registration?",lesson("Timing","Use the admissions office."),
+                      brief="Registration details.",person=person)
+        self.turn("When is registration?",brief="Please check.",person=person)
+        card,=self.projection["reminders"]
+        self.assertEqual(card["source"],"Registration Friday.")
+
     def test_ambiguous_terse_answer_can_be_opened_by_agent_from_its_pointer(self):
         with patch(__name__+".ANSWER","Friday."):
             source=self.turn("Start with Summary. When is registration?",

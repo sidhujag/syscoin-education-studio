@@ -1179,18 +1179,30 @@ def _source_relevance(query, prior, auxiliary=""):
     # an entire earlier input segment, however, is not itself evidence of
     # the result's relevance (for example a shared formatting instruction).
     named=_labels(record,writing=True)
-    inputs=[agent_recall._terms(s) for value in (original,brief)
-            for s in client_terms._sentences(value)]
-    evidence=agent_recall._terms(result)
-    corroborated=evidence & agent_recall._terms(original) & agent_recall._terms(brief)
     def literal(text):
         return " ".join(client_terms._words(text))
+    inputs=[]
+    by_clause={}
+    for value in (original,brief):
+        for sentence in client_terms._sentences(value):
+            focus=agent_recall._terms(sentence)
+            inputs.append(focus)
+            if span:=literal(sentence):
+                by_clause.setdefault(span,set()).update(focus)
+    # A copied input clause contributes only once, even across both fields.
+    # Require genuinely distinct clause contributions for corroboration.
+    seen=set()
+    supported=set()
+    for focus in by_clause.values():
+        supported.update(seen & focus)
+        seen.update(focus)
+    evidence=agent_recall._terms(result)
+    corroborated=evidence & agent_recall._terms(original) & agent_recall._terms(brief) & supported
     source_spans=[" "+literal(value)+" " for value in (original,brief)]
     def clauses(*values):
         return {span for value in values for sentence in client_terms._sentences(value)
                 if (span:=literal(sentence))}
-    source_clauses=clauses(original,brief)
-    covers_request=bool(source_clauses) and source_clauses <= clauses(query,auxiliary)
+    covers_request=bool(by_clause) and by_clause.keys() <= clauses(query,auxiliary)
     def match(text):
         related=anchored=False
         complete=True

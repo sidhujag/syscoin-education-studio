@@ -82,7 +82,7 @@ class PodRecords(TestCase):
         self.f.snapshot()
         self.notes.put_note(self.db,A,"weekday",0,"Weekday",TEXT)
         item,=self.f.lookup("@private:label:Weekday")[0]
-        self.db.commit()
+        self.f.writer.close()
         with store.database(self.f.path,write=True) as db:
             self.assertEqual(self.notes.read_note(db,A,item["slot"],1),TEXT)
             self.notes.forget(db,A,item["slot"],1)

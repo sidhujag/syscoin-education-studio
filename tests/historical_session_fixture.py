@@ -42,7 +42,7 @@ def _install_steering(db):
 
 
 
-def install(db):
+def install(db, *, include_workflow=True):
     if current:=policy(db):
         if "team_caps" not in current.keys():
             db.execute("ALTER TABLE org_session_policy ADD COLUMN team_caps TEXT NOT NULL DEFAULT '{}'")
@@ -58,7 +58,8 @@ def install(db):
         for name in ("effort","verify"):
             if name not in columns:
                 db.execute(f"ALTER TABLE org_sessions ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
-        _dependent_tables(db)
+        if include_workflow:
+            _dependent_tables(db)
         return
     for statement in (
         """CREATE TABLE org_session_policy(id BIGINT PRIMARY KEY, revision BIGINT NOT NULL,
@@ -86,7 +87,8 @@ def install(db):
         f"CREATE UNIQUE INDEX org_session_pending ON org_sessions(actor) WHERE state IN {OPEN}",
     ):
         db.execute(statement)
-    _dependent_tables(db)
+    if include_workflow:
+        _dependent_tables(db)
 
 
 def _columns(db, table):

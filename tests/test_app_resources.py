@@ -1,10 +1,10 @@
 """Offline Apps adapters and their original signed receivers, on disposable workspaces."""
 
-from contextlib import closing
 from dataclasses import replace
 import json
 import os
-import sqlite3
+from re import fullmatch
+from psycopg import sql
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -25,7 +25,7 @@ def menu(ctx):
 
 
 def member(db, now, deployment, agent):
-    row = db.execute("SELECT * FROM org_arrivals WHERE identity=? AND state='placed'", (agent.identity,)).fetchone()
+    row = db.execute("SELECT * FROM org_arrivals WHERE identity=%s AND state='placed'", (agent.identity,)).fetchone()
     return Context(db, now, row["member"], deployment=deployment, row=row)
 
 
@@ -44,22 +44,56 @@ def selected(ctx, name):
     return access.native, access.native.tools[command].describe()
 
 
+def _native_comparison(db, now, packet, deployment):
+    """Run the actual domain handler against the same untouched native state.
+
+    Only this isolated, exclusive test schema may restore its own sequence
+    positions after rolling back the comparison. PostgreSQL sequence allocation
+    is deliberately nontransactional; the real signed App must receive exactly
+    the same identity values that the original signed domain request received.
+    """
+    schema,=db.execute("SELECT current_schema()").fetchone()
+    assert db.write and not db.scoped and fullmatch(r"test_[0-9a-f]{32}",schema)
+    # Verify all persistent shared rows, receipts, grants and revision after
+    # rollback. This is test-only synthetic data; no copied database image.
+    tables=[name for name, in db.execute("""SELECT relname FROM pg_class c JOIN pg_namespace n ON
+        n.oid=c.relnamespace WHERE n.nspname=%s AND c.relkind IN ('r','p') ORDER BY relname""",(schema,))]
+    rows_query=sql.SQL(" UNION ALL ").join(sql.SQL("SELECT {} AS name, coalesce(array_agg(to_jsonb(r)::text "
+        "ORDER BY to_jsonb(r)::text),ARRAY[]::text[]) FROM {} r").format(sql.Literal(name),sql.Identifier(schema,name))
+        for name in tables)
+    def rows():
+        return dict(map(tuple,db.execute(rows_query)))
+    names=[name for name, in db.execute("""SELECT relname FROM pg_class c JOIN pg_namespace n ON
+        n.oid=c.relnamespace WHERE n.nspname=%s AND c.relkind='S' ORDER BY relname""",(schema,))]
+    def sequences():
+        return {name:tuple(db.execute(sql.SQL("SELECT last_value,is_called FROM {}").format(
+            sql.Identifier(schema,name))).fetchone()) for name in names}
+    prior_rows,prior_sequences=rows(),sequences()
+    try:
+        with db.transaction(force_rollback=True):
+            receipt=org_arrivals.exchange(db,now,packet,handler=True,deployment=deployment)
+            expected=wire._verify(packet["workspace"],b"reply",receipt)["result"]
+    except ValueError as exc:
+        expected=type(exc)
+    finally:
+        for name,current in sequences().items():
+            if current!=prior_sequences[name]:
+                db.execute("SELECT setval(%s::regclass,%s,%s)",(
+                    sql.Identifier(schema,name).as_string(),*prior_sequences[name]))
+        assert sequences()==prior_sequences, "Native comparison changed fixture identity allocation"
+        assert rows()==prior_rows, "Native comparison changed fixture authority or receipts"
+    return expected
+
+
 def signed(db, now, deployment, agent, name, *, key="", **args):
-    """Use the real connector. Compare its signed operation on an isolated legacy copy."""
+    """Compare the actual signed native App with its actual domain receiver."""
     ctx = member(db, now, deployment, agent)
     offer, tool = selected(ctx, name)
 
     def transport(request):
         row, fields, request_id, signer = org_arrivals.application(db, request)
         packet = dict(agent_apps.domain(fields), signature=fields["data"]["proof"])
-        with closing(sqlite3.connect(":memory:")) as original:
-            original.row_factory = sqlite3.Row
-            original.deserialize(db.serialize())
-            try:
-                receipt = org_arrivals.exchange(original, now, packet, handler=True, deployment=deployment)
-                expected = wire._verify(packet["workspace"], b"reply", receipt)["result"]
-            except ValueError as exc:
-                expected = type(exc)
+        expected = _native_comparison(db,now,packet,deployment)
         current, _ = selected(replace(ctx, row=row), name)
         try:
             result = current.execute(fields["data"], SimpleNamespace(fields=fields)).data
@@ -68,15 +102,14 @@ def signed(db, now, deployment, agent, name, *, key="", **args):
                 raise
             raise AssertionError("Only the native tool refused this request.") from exc
         if expected != result:
-            raise AssertionError("The native and legacy receipts differ.")
-        db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+            raise AssertionError("The native and direct signed receipts differ.")
+        db.execute("UPDATE org_arrivals SET serial=%s WHERE id=%s", (fields["serial"], row["id"]))
         return org_arrivals.reply(row, "placed", request_id, signer, dict(item=result))
 
     with agent.store() as local:
         transport.studio_origin = wire._link(local)["origin"]
     return agent_apps.Client(agent, transport).call(offer.app.profile(), tool, args,
                                                     request_id=key or agent_apps.request_id())
-
 
 def tools(client, name):
     app = next(a for a in client.catalog()["items"] if a["id"] == "studio." + name)
@@ -110,8 +143,7 @@ class Resources(TestCase):
         f = self.f
         with f.db() as db:
             ctx = member(db, f.now, f.service.config.deployment, self.agent)
-            db.execute("PRAGMA query_only=ON")
-            before = db.total_changes
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             tools = menu(ctx)
             self.assertIn("studio.resources.catalog", tools)
             self.assertIn("studio.compute.status", tools)
@@ -125,8 +157,9 @@ class Resources(TestCase):
             self.assertFalse(menu(replace(ctx, actor="coordinator")))
             self.assertFalse(any(t.command.startswith("host_") and t.command != "host_result"
                                  for t in tools.values()))
-            self.assertEqual(db.total_changes, before)
-            self.assertFalse(cpu.installed(db))
+            self.assertTrue(cpu.installed(db))
+            self.assertFalse(db.execute("SELECT 1 FROM org_peer_cpu_grants LIMIT 1").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_peer_cpu_jobs LIMIT 1").fetchone())
 
     def test_owner_controls_require_fresh_session_and_control_lock(self):
         event = self.read()["use"]
@@ -639,7 +672,7 @@ class Hosts(TestCase):
         self.assertEqual(h.sweep(), "idle")
 
     def call(self, name, **args):
-        with self.h.f.db() as db:
+        with self.h.f.db(True) as db:
             return signed(db, NOW, "fixture", self.h.f.agent, "hosts." + name, **args)
 
     def test_capacity_then_launch_from_two_real_signers(self):
@@ -678,7 +711,7 @@ class Hosts(TestCase):
         key = "sample-capacity-01"
         self.call("request", **args, key=key, method="capacity", arguments={}, purpose="Check space")
         self.assertEqual(h.sweep(), "completed")
-        with h.f.db() as db:
+        with h.f.db(True) as db:
             ctx = member(db, NOW + 181, "fixture", h.f.agent)
             self.assertNotIn("studio.hosts.request", menu(ctx))
             answer = signed(db, NOW + 181, "fixture", h.f.agent, "hosts.result", **args, operation=key)

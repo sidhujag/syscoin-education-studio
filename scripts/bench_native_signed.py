@@ -239,6 +239,8 @@ class Fleet:
         self.workspace=workspace
         self.root=root
         self.n=n
+        self.coordinator_in_workload=n>=100
+        self.applicants=n-int(self.coordinator_in_workload)
         config=cloud.Config("https://signed-bench.example.invalid","fixture.apps.googleusercontent.com",
                             "owner@example.invalid",(),ROOT,"",deployment="benchmark")
         self.config=config
@@ -259,10 +261,9 @@ class Fleet:
         with org_store.database(self.workspace,write=True) as db:
             org_shared_work.change(db,int(time.time()),GOAL,True)
         clients=[]
-        refs={}
-        for low in range(0,self.n,12):
+        for low in range(0,self.applicants,12):
             disk_guard(self.root)
-            high=min(low+12,self.n)
+            high=min(low+12,self.applicants)
             for i in range(low,high):
                 with org_store.database(self.workspace,write=True) as db:
                     invitation=org_arrivals.invite(db,int(time.time()),batch=batch)
@@ -271,10 +272,15 @@ class Fleet:
                 clients.append(client)
             view=founder.work.placements()
             packet=view["packet"]
-            available={p["name"]:p["application"] for p in packet["applications"] if not p["current"]}
-            refs.update({i:available[f"Researcher {i:04d}"] for i in range(low,high)})
-            rows=[place(refs[i], "founder" if i==0 else refs[(i-1)//12], "engineering",
-                        rank="manager" if i*12+1<self.n else "staff",role="Build investigator") for i in range(low,high)]
+            # Application/manager references are review-scoped, never
+            # durable actor IDs. Re-resolve exact visible names from this
+            # fresh review rather than using an earlier applicant pointer.
+            available={p["name"]:p["application"] for p in packet["applications"]}
+            available.update({r["name"]:r["manager"] for r in packet["leads"]})
+            def ref(i):
+                return available[f"Researcher {i:04d}"]
+            rows=[place(ref(i),"founder" if i==0 else ref((i-1)//12),"engineering",
+                        rank="manager" if i*12+1<self.applicants else "staff",role="Build investigator") for i in range(low,high)]
             # Small charts require the real entire chart; later reviews allow
             # exact bounded deltas and retain the omitted existing placements.
             partial=(packet["rules"].get("partial_required") or packet["rules"].get("remaining_applications")
@@ -285,8 +291,10 @@ class Fleet:
             else:
                 plan["placements"]=list(current(packet).values())+rows
             result=founder.work.place(view,plan,operation=f"batch-{low}")
-            assert result["placed"]==high-low, result
+            assert result.get("placed")==high-low,(low,plan,result)
         self.actors=[Actor(c,c.status()["member"]) for c in clients]
+        if self.coordinator_in_workload:
+            self.actors.append(Actor(founder,founder.status()["member"]))
         assert len({a.member for a in self.actors})==self.n
         # Synthetic private note background, current domain storage (not fake
         # identity rows). Every actor uses signed reads in the measured phase.
@@ -305,7 +313,7 @@ class Fleet:
             a.target=a.client.work.publish(need(),grant=grant,operation=a.next())["id"]
         # A real public program with exact source/review and a current tool
         # listing. Only the isolated synthetic copy example may execute here.
-        actor=self.actors[-1]
+        actor=self.actors[-2 if self.coordinator_in_workload else -1]
         artifact=copy_tool()
         artifact.pop("tests")
         artifact.update(abi=agent_wasm.ABI,runtime="wasmtime=="+agent_wasm.ENGINE)
@@ -666,7 +674,9 @@ def main():
             fleet=Fleet(workspace,Path(root),count)
             start=time.perf_counter();fleet.seed()
             print(json.dumps(dict(actors=count,seed_seconds=round(time.perf_counter()-start,2),
-                pool_max=workspace.pool._connections.max_size,footprint=footprint(fleet),acl_before=fleet.acl_race(),
+                pool_max=workspace.pool._connections.max_size,active_memberships=fleet.applicants+1,
+                coordinator_in_workload=fleet.coordinator_in_workload,
+                footprint=footprint(fleet),acl_before=fleet.acl_race(),
                 replay_order=fleet.replay_order_race(),serial_replay=fleet.same_serial_race())),flush=True)
             for index,kind in enumerate(sorted(set(MIX))):
                 fleet.actor_action(index%fleet.n,kind)

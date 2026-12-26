@@ -7496,18 +7496,37 @@ test("Private screen · reconnecting leaves sharing off until the next click",as
   assert.equal(await p.evaluate(()=>probe.picks.length),2);
 });
 
+// Wait for the resolved value of each receiver check. A Promise itself
+// is truthy, even when getStats() has not yet observed the media.
+async function waitForSample(p,check,arg,{timeout=4000}={}){
+  let timer;
+  const expired=new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(new Error("Receiver check timed out: "+check)),timeout);
+  });
+  try{
+    while(!await Promise.race([expired,p.evaluate(check,arg)]))
+      await Promise.race([expired,new Promise(resolve=>setTimeout(resolve,16))]);
+  }finally{clearTimeout(timer);}
+}
+
+test("Receiver sample deadline wins a settled false check",async()=>{
+  let attempts=0;
+  const page={evaluate:()=>Promise.resolve(++attempts>=8)};
+  await assert.rejects(waitForSample(page,()=>false,null,{timeout:25}),/Receiver check timed out/);
+});
+
 test("Native local codec transport only · H264 decodes after sharing and audio survives stop (not TURN)",async t=>{
   const capability=await browser.newPage();
   const available=await capability.evaluate(()=>RTCRtpSender.getCapabilities("video").codecs.some(c=>/^video\/H264$/i.test(c.mimeType)));
   await capability.close();
   if(!available){t.skip("This Chromium build has no native H264 decoder; actor RTC qualification is separate.");return;}
   const {p,share}=await screenCall(t,{mode:"loopback"});
-  await p.waitForFunction(async()=>[...await probe.remote.getStats()].some(([,m])=>
+  await waitForSample(p,async()=>[...await probe.remote.getStats()].some(([,m])=>
     m.type==="inbound-rtp"&&m.kind==="audio"&&m.packetsReceived>3));
   assert.equal(await p.evaluate(async()=>[...await probe.remote.getStats()].some(([,m])=>
     m.type==="inbound-rtp"&&m.kind==="video"&&m.bytesReceived>0)),false);
   await share.click();
-  await p.waitForFunction(async()=>{
+  await waitForSample(p,async()=>{
     const stats=await probe.remote.getStats();
     return [...stats.values()].some(m=>m.type==="inbound-rtp"&&m.kind==="video"&&m.bytesReceived>0&&
       m.framesDecoded>=2&&stats.get(m.codecId)?.mimeType.toLowerCase()==="video/h264");
@@ -7516,7 +7535,7 @@ test("Native local codec transport only · H264 decodes after sharing and audio 
   await p.waitForFunction(()=>probe.video()===null&&probe.tracks[0].readyState==="ended");
   const after=await p.evaluate(async()=>[...(await probe.remote.getStats()).values()].find(m=>
     m.type==="inbound-rtp"&&m.kind==="audio").packetsReceived);
-  await p.waitForFunction(async n=>[...(await probe.remote.getStats()).values()].some(m=>
+  await waitForSample(p,async n=>[...(await probe.remote.getStats()).values()].some(m=>
     m.type==="inbound-rtp"&&m.kind==="audio"&&m.packetsReceived>n+3),after);
   await p.click("#hangup");
   await p.evaluate(()=>probe.remote.close());

@@ -373,22 +373,36 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     ranked=[((len(subject & body),*rank),row) for rank,row,body in ranked]
     result, private = [], []
 
-    def include(row):
+    def projection(row):
         key, name = row["id"], row.get("sender_name", "")
         source = "meet" if row["via"] == "Meet" else "voice"
         item = dict(ref=f"{source}:{key}", at=row["at"], via=row["via"],
                     sender=row["sender"], text=row["text"])
         if name:
             item["display_name"] = name
-        if len(encode([*result, item]).encode()) <= 3600:
+        return item
+
+    def include(row, reserve=()):
+        item=projection(row)
+        if len(encode([*result, item, *reserve]).encode()) <= 3600:
             result.append(item)
             if live_refs is not None and row["room_id"] == live:
                 live_refs.append(item["ref"])
             return True
         return False
 
-    for _, row in sorted(ranked or literal, key=lambda pair: pair[0], reverse=True):
-        if include(row):
+    ordered=sorted(ranked or literal, key=lambda pair: pair[0], reverse=True)
+    # Reserve one real topical remark by an exact named speaker, not every
+    # mention of a name. Keep the original relevance order and byte bound.
+    preferred=next((row for rank,row in ordered if rank[0] and rank[1]
+                    and len(encode([projection(row)]).encode())<=3600),None) if ranked else None
+    reserve=[projection(preferred)] if preferred else []
+    for _, row in ordered:
+        if row is preferred:
+            reserve=[]
+        elif reserve and len(result)+1>=limit:
+            continue
+        if include(row,reserve):
             if len(result) >= limit:
                 return result
             if adjacent and row["via"] == "Studio call":

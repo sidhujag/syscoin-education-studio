@@ -113,6 +113,61 @@ class Speech(TestCase):
         self.assertIn(("Nia",topic),[(r["display_name"],r["text"]) for r in rows])
         self.assertNotIn("speech",self.history("Will the orchid timetable change?",agent=self.p.agent))
 
+    def test_positive_named_speaker_keeps_one_bounded_subject_result(self):
+        topic="The orchid timetable moves to May."
+        self.say(("user",topic),meeting=True,label="Nia")
+        self.say(("user","Collect the roof samples."),meeting=True,label="Will")
+        competitors=(("Ruth","The orchid timetable postponement moves to June."),
+                     ("Ipek","The orchid timetable postponement needs review."),
+                     ("Noor","The orchid timetable postponement was confirmed."))
+        for name,text in competitors:
+            self.say(("user",text),meeting=True,label=name)
+        query="What did Nia say about the orchid timetable postponement?"
+        for limit in (1,2,3):
+            with self.subTest(limit=limit):
+                rows=self.history(query,limit=limit)["speech"]
+                self.assertEqual(len(rows),limit)
+                self.assertIn(("Nia",topic),[(r["display_name"],r["text"]) for r in rows])
+                if limit>1:
+                    self.assertNotEqual(rows[0]["display_name"],"Nia")
+        rows=self.history("Will the orchid timetable postponement change?")["speech"]
+        self.assertEqual({r["display_name"] for r in rows},{name for name,_ in competitors})
+        rows=self.history("What did Nia and Will say about the orchid timetable postponement?")["speech"]
+        self.assertIn(("Nia",topic),[(r["display_name"],r["text"]) for r in rows])
+        self.assertNotIn("Will",{r["display_name"] for r in rows})
+        rows=self.history("What did Nia say?")["speech"]
+        self.assertEqual((rows[0]["display_name"],rows[0]["text"]),("Nia",topic))
+        self.assertNotIn("speech",self.history(query,agent=self.p.agent))
+
+    def test_oversized_named_speaker_does_not_exclude_fitting_subject_results(self):
+        from studio import org_peer_dialogue, org_voice_recall
+        oversized="The orchid timetable postponement. "+"日本語確認事項 "*165
+        self.say(("user",oversized),meeting=True,label="Nia")
+        competitors=(("Ruth","The orchid timetable moves to June."),
+                     ("Ipek","Check the orchid timetable."),
+                     ("Noor","The orchid timetable was confirmed."))
+        for name,text in competitors:
+            self.say(("user",text),meeting=True,label=name)
+        with self.p.db() as db:
+            row,=[r for r in org_voice_recall.rows(db,self.f.member,self.p.now) if r.get("sender_name")=="Nia"]
+            self.assertTrue(org_peer_dialogue.reference_safe(row["text"]))
+            self.assertGreater(len(row["text"].encode()),3600)
+        rows=self.history("What did Nia say about the orchid timetable postponement?")["speech"]
+        self.assertEqual({r["display_name"] for r in rows},{name for name,_ in competitors})
+
+    def test_positive_named_speaker_reserves_exact_byte_capacity(self):
+        from studio.agent_store import encode
+        named="The orchid timetable moves to May. "+"日本語確認事項 "*75
+        short="The orchid timetable postponement needs review."
+        large="The orchid timetable postponement was confirmed. "+"日本語確認事項 "*100
+        self.assertGreater(len((named+large).encode()),3600)
+        for name,text in (("Nia",named),("Ruth",short),("Noor",large)):
+            self.say(("user",text),meeting=True,label=name)
+        rows=self.history("What did Nia say about the orchid timetable postponement?")["speech"]
+        self.assertEqual([(r["display_name"],r["text"]) for r in rows],
+                         [("Ruth",short),("Nia",named.strip())])
+        self.assertLessEqual(len(encode(rows).encode()),3600)
+
     def test_signed_meet_has_participant_and_current_label_only_in_private_history(self):
         self.say(("user", "The Cypress release has been delayed."), meeting=True, label="Rowan Dale")
         seeded_roster.init(self.p.path, self.p.now)

@@ -3,26 +3,17 @@ import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import cloud_updates, cloud_view, org_appearance, pg_workspace
+from studio import cloud_updates, cloud_view, org_appearance
 from tests import test_appearance as fixtures
-from tests.independent_fixtures import _Pool, _Workspace
+from tests.native_pg_fixture import interrupt_write
 
 
 class AppearanceUpdates(TestCase):
-    def exercise(self, postgres):
+    def exercise(self):
         f=fixtures.Appearance()
         self.addCleanup(f.doCleanups)
         f.setUp()
         team=f.team
-        if postgres:
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=team.path.read_bytes()):
-                team.path=team.service.swarm.db_path=pg_workspace.Workspace(pool,None)
-        else:
-            pool=_Pool(workspace_image=team.path.read_bytes())
-            self.addCleanup(pool.db.close)
-            team.path=team.service.swarm.db_path=_Workspace(pool)
 
         def roster(owner):
             return {row["id"]:row["portrait"] for row in cloud_view.snapshot(team.service.swarm,now=team.now,
@@ -49,7 +40,7 @@ class AppearanceUpdates(TestCase):
             publish.reset_mock() # existing roster placement hint
             self.assertEqual(roster(True)[member],"")
             old=roster(True)
-            with patch.object(pg_workspace,"_persist",side_effect=InterruptedError):
+            with interrupt_write():
                 with self.assertRaises(InterruptedError):
                     f.aster.activate(candidate,application=f.application)
             self.assertEqual(roster(True),old)
@@ -88,9 +79,6 @@ class AppearanceUpdates(TestCase):
                 self.assertFalse(org_appearance.visible(db,candidate["asset"]))
                 self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
-    def test_sqlite(self):
-        self.exercise(False)
-
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Disposable PostgreSQL")
     def test_postgres(self):
-        self.exercise(True)
+        self.exercise()

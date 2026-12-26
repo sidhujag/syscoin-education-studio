@@ -1,4 +1,4 @@
-"""Signed exchanges in temporary blocks, plus an opt-in isolated PG integration."""
+"""Signed exchanges and notification isolation on disposable native PostgreSQL."""
 from tests import seeded_roster
 import asyncio
 import os
@@ -9,30 +9,22 @@ from studio import agent_arrival, agent_arrival_mail as mail, agent_peers, agent
 from studio import cloud_updates, org_chat, org_peer_compute, org_store as store, org_updates, pg_workspace
 from tests import test_peer_compute as cpu, test_peer_hosts, test_peer_placement, test_peer_tasks
 from tests import test_peer_services
-from tests.independent_fixtures import _Pool, _Workspace
 from tests.independent_fixtures import current, place
+from tests.native_pg_fixture import native_workspace
 from tests.test_peer_records import need, records
 
 
 class ChannelStateUpdates(TestCase):
     def test_group_state_changes_refresh_only_current_members(self):
-        self._state(postgres=False)
+        self._state()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
-    def test_group_state_changes_refresh_only_current_members_postgres(self):
-        self._state(postgres=True)
-
-    def _state(self, *, postgres):
+    def _state(self):
         from studio import org_groups, organization
-        from tests.test_agent_chat import Channels, PostgresChannels
-        f=(PostgresChannels if postgres else Channels)()
+        from tests.test_agent_chat import Channels
+        f=Channels()
         self.addCleanup(f.doCleanups)
         f.setUp()
         p=f.team
-        if not postgres:
-            pool=_Pool(workspace_image=p.path.read_bytes())
-            self.addCleanup(pool.db.close)
-            p.path=p.service.swarm.db_path=_Workspace(pool)
         room=f.create()
         f.join(room,f.ada,f.bob)
         f.join(room,f.ada,f.cam,"former")
@@ -137,9 +129,8 @@ class Updates(TestCase):
         self.ada, self.bob, self.cam, self.dan = workers
         self.a, self.b, self.c, self.d = [agent_arrival.call(x,"status",{},p.exchange)["member"]
                                          for x in workers]
-        self.pool = _Pool(workspace_image=p.path.read_bytes())
-        self.addCleanup(self.pool.db.close)
-        self.ws = p.path = p.service.swarm.db_path = _Workspace(self.pool)
+        self.ws = p.path
+        self.pool = self.ws.pool
         self.publish = self.enterContext(patch.object(cloud_updates, "publish"))
 
     def check(self, owner="", members=None):
@@ -148,7 +139,6 @@ class Updates(TestCase):
             return
         self.publish.assert_called_once()
         pg, namespace, area, hints = self.publish.call_args.args
-        self.assertIs(pg.db, self.pool.db)
         self.assertEqual((namespace,area,hints), (self.ws.record_namespace,owner,members or {}))
         self.publish.reset_mock()
 
@@ -218,7 +208,7 @@ class Updates(TestCase):
             org_chat.post(db,p.now,dict(group_id=group,revision=3,body="More details are available."))
         self.check("chat", {self.b:"chat", self.c:"chat"})
 
-    def test_savepoint_rollback_coalescing_and_no_persistent_triggers(self):
+    def test_savepoint_rollback_coalescing_and_no_persistent_journal(self):
         with self.p.db() as db:
             self.message(db,self.b)
             db.execute("SAVEPOINT skip")
@@ -227,29 +217,29 @@ class Updates(TestCase):
             db.execute("RELEASE skip")
             self.message(db,self.b)
             db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(?,1,1,2,'offline','working')""",(self.b,))
+                VALUES(%s,1,1,2,'offline','working')""",(self.b,))
         self.check("all", {self.b:"all"})
-        with store.database(_Workspace(self.pool)) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_temp_master").fetchall())
-            self.assertFalse(db.execute("""SELECT 1 FROM sqlite_master
-                WHERE name='studio_changes' OR name LIKE 'notify_%'""").fetchall())
-            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=?", (self.c,)).fetchone()[0],0)
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+        with store.database(self.ws) as db:
+            self.assertFalse(db.table_exists("studio_changes"))
+            self.assertFalse(db.table_exists("studio_block"))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=%s", (self.c,)).fetchone()[0],0)
         with self.p.db() as db:
             db.execute("UPDATE org_turns SET deadline=99")
+            db.execute("UPDATE org_turns SET status=status")
         self.check()
         with self.p.db() as db:
             db.execute("UPDATE org_turns SET status='completed'")
         self.check("work", {self.b:"work"})
 
-    def test_no_hints_when_a_write_or_persist_fails_or_nothing_changed(self):
+    def test_no_hints_when_a_write_or_native_constraint_fails_or_nothing_changed(self):
         revision = self.ws.revision()
         with self.assertRaises(InterruptedError), self.p.db() as db:
             self.message(db,self.b)
             raise InterruptedError
-        with patch.object(pg_workspace,"_persist",side_effect=InterruptedError), \
-                self.assertRaises(InterruptedError), self.p.db() as db:
+        from psycopg.errors import CheckViolation
+        with self.assertRaises(CheckViolation), self.p.db() as db:
             self.message(db,self.a)
+            db.execute("INSERT INTO org_control(id,goal) VALUES(2,'Invalid singleton')")
         with self.p.db() as db:
             db.execute("SELECT 1")
         self.assertEqual(self.ws.revision(),revision)
@@ -260,53 +250,62 @@ class Updates(TestCase):
             for _ in range(1000):
                 self.message(db,self.d)
             db.executemany("""INSERT INTO org_arrivals(reference,invite_hash,expires)
-                VALUES(?,'',0)""", ((str(i),) for i in range(2000)))
+                VALUES(%s,'',0)""", ((str(i),) for i in range(2000)))
         self.publish.reset_mock()
         original = org_updates.collect
-        ticks = []
+        scans = []
         def measured(db, watched):
-            db.set_progress_handler(lambda:ticks.append(1),100)
-            try:
+            execute = db.execute
+            def explain(query, params=None):
+                if isinstance(query,str) and query.lstrip().upper().startswith(("SELECT","WITH")):
+                    plan = execute("EXPLAIN (ANALYZE,FORMAT JSON) "+query,params).fetchone()[0][0]["Plan"]
+                    stack=[plan]
+                    while stack:
+                        node=stack.pop()
+                        stack.extend(node.get("Plans",[]))
+                        if node.get("Relation Name") in ("org_events","org_arrivals"):
+                            scanned=(node.get("Actual Rows",0)+node.get("Rows Removed by Filter",0))*node.get("Actual Loops",1)
+                            scans.append((node["Relation Name"],scanned))
+                return execute(query,params)
+            with patch.object(db,"execute",side_effect=explain):
                 return original(db,watched)
-            finally:
-                db.set_progress_handler(None,0)
+        with self.p.db() as db:
+            db.execute("ANALYZE org_events")
+            db.execute("ANALYZE org_arrivals")
         with patch.object(org_updates,"collect",side_effect=measured), self.p.db() as db:
             self.message(db,self.a)
         self.check("chat", {self.a:"chat"})
-        self.assertLess(len(ticks),50)
+        self.assertEqual({name for name,_ in scans},{"org_events","org_arrivals"})
+        self.assertTrue(all(count<100 for _,count in scans),scans)
 
-    def test_private_proposal_creation_decision_and_unrelated_polling(self):
+    def test_unrelated_polling_and_version_changes_do_not_wake_members(self):
         with self.p.db() as db:
-            db.execute("""CREATE TABLE org_patch_proposals(id INTEGER PRIMARY KEY,
-                actor TEXT, reviewer TEXT, decision TEXT, reason TEXT)""")
-            db.execute("INSERT INTO org_patch_proposals VALUES(1,?,?,'','Private')",(self.b,self.a))
-        self.check("work", {self.a:"work",self.b:"work"})
-        with self.p.db() as db:
-            db.execute("UPDATE org_patch_proposals SET decision=decision")
             db.execute("UPDATE org_control SET version=version+1")
             db.execute("UPDATE org_arrivals SET serial=serial+1")
             db.execute("UPDATE org_minds SET next_at=next_at+100")
+            db.execute("UPDATE org_members SET role=role")
         self.check()
         with self.p.db() as db:
-            db.execute("UPDATE org_patch_proposals SET decision='decline'")
             self.message(db,self.c)
-        self.check("all", {self.a:"work",self.b:"work",self.c:"chat"})
+        self.check("chat", {self.c:"chat"})
 
-    def test_notifications_are_inside_the_outer_transaction_after_blocks(self):
+    def test_notifications_are_inside_the_outer_transaction_after_rows(self):
         revision = self.ws.revision()
-        self.pool.db.execute("CREATE TABLE hints(area)")
+        with self.pool.connection() as pg:
+            pg.execute("CREATE TABLE hints(area TEXT)")
         def queue(pg, namespace, owner, members):
             self.assertIs(pg, self.pool.local.connection)
-            self.assertEqual(pg.db.execute("SELECT revision FROM studio_workspace").fetchone()[0],revision+1)
-            pg.db.execute("INSERT INTO hints VALUES(?)",(owner,))
+            self.assertEqual(pg.execute("SELECT revision FROM studio_workspace").fetchone()[0],revision+1)
+            pg.execute("INSERT INTO hints VALUES(%s)",(owner,))
         self.publish.side_effect = queue
-        with self.assertRaises(InterruptedError), self.pool.connection():
+        with self.assertRaises(InterruptedError), self.pool.connection() as outer:
             with self.p.db() as db:
                 self.message(db,self.b)
-            self.assertEqual(self.pool.db.execute("SELECT area FROM hints").fetchone()[0],"chat")
+            self.assertEqual(outer.execute("SELECT area FROM hints").fetchone()[0],"chat")
             raise InterruptedError
         self.assertEqual(self.ws.revision(),revision)
-        self.assertFalse(self.pool.db.execute("SELECT * FROM hints").fetchall())
+        with self.pool.connection() as pg:
+            self.assertFalse(pg.execute("SELECT * FROM hints").fetchall())
 
     def test_optional_capture_collection_or_publishing_failure_preserves_write(self):
         for module, method in ((org_updates,"watch"),(org_updates,"collect"),(cloud_updates,"publish")):
@@ -314,7 +313,7 @@ class Updates(TestCase):
                     self.assertLogs(pg_workspace.LOG,level="WARNING"), self.p.db() as db:
                 self.message(db,self.b)
         with store.database(self.ws) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=?", (self.b,)).fetchone()[0],3)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=%s", (self.b,)).fetchone()[0],3)
 
     def test_paused_sharing_keeps_chat_and_sponsor_readers_departures_excluded(self):
         self.p.share(False)
@@ -327,9 +326,9 @@ class Updates(TestCase):
         with self.p.db() as db:
             for actor in (self.a,self.b,self.c,self.d):
                 self.message(db,actor)
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (self.b,))
-            db.execute("UPDATE org_arrivals SET sponsor='hosted' WHERE member=?", (self.a,))
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?", (self.p.now,self.d))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (self.b,))
+            db.execute("UPDATE org_arrivals SET sponsor='hosted' WHERE member=%s", (self.a,))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s", (self.p.now,self.d))
         # Cam loses a direct report as well as receiving a chat. The
         # sponsored, reading-only and retired members remain excluded.
         self.check("all", {self.c:"all","coordinator":"work"})
@@ -364,10 +363,10 @@ class Updates(TestCase):
                     stamp=records(page)[task]["task"]["stamp"])
         self.check("work", {"coordinator":"work",self.a:"work", self.b:"work"})
         with self.p.db() as db:
-            db.execute("UPDATE org_members SET role='Other' WHERE id=?", (self.b,))
+            db.execute("UPDATE org_members SET role='Other' WHERE id=%s", (self.b,))
         self.publish.reset_mock()
         with self.p.db() as db:
-            db.execute("UPDATE org_peer_entries SET state='withdrawn' WHERE id=?", (task,))
+            db.execute("UPDATE org_peer_entries SET state='withdrawn' WHERE id=%s", (task,))
         self.check("work", {self.a:"work"})
         client.publish(need(),grant=client.sync()["grant"],operation="studio")
         self.check("work", dict.fromkeys(("coordinator",self.a,self.b,self.c,self.d),"work"))
@@ -415,18 +414,18 @@ class Updates(TestCase):
         worker=agent_peers.Client(self.dan,self.p.exchange)
         grant=worker.sync()["grant"]
         with self.p.db() as db:
-            position=tuple(db.execute("SELECT parent_id,sector,rank,role FROM org_members WHERE id=?",(self.d,)).fetchone())
+            position=tuple(db.execute("SELECT parent_id,sector,rank,role FROM org_members WHERE id=%s",(self.d,)).fetchone())
         self.publish.reset_mock()
         result=update("nested-move",lambda ids:[place(ids["Bob"],ids["Eli"],"engineering",rank="manager",role="Build lead")])
         self.assertEqual(result["changed"],2)  # the chart counts changed ancestry, too
         with self.p.db() as db:
-            self.assertEqual(tuple(db.execute("SELECT parent_id,sector,rank,role FROM org_members WHERE id=?",(self.d,)).fetchone()),position)
+            self.assertEqual(tuple(db.execute("SELECT parent_id,sector,rank,role FROM org_members WHERE id=%s",(self.d,)).fetchone()),position)
         self.check("work",dict.fromkeys(("coordinator",self.a,self.c,e,f,self.b,self.d),"work"))
         self.assertNotEqual(worker.sync()["grant"],grant)
         self.check()
         with self.p.db() as db:
             db.execute("SAVEPOINT move_back")
-            db.execute("UPDATE org_members SET parent_id=? WHERE id=?",(f,self.b))
+            db.execute("UPDATE org_members SET parent_id=%s WHERE id=%s",(f,self.b))
             db.execute("ROLLBACK TO move_back")
             db.execute("RELEASE move_back")
         self.check()
@@ -434,8 +433,8 @@ class Updates(TestCase):
         with self.p.db() as db:
             # Both changes commit. The changed seat pin is visible to all
             # current colleagues, not an intermediate reporting grant.
-            db.execute("UPDATE org_members SET parent_id=? WHERE id=?",(f,self.b))
-            db.execute("UPDATE org_members SET parent_id=? WHERE id=?",(e,self.b))
+            db.execute("UPDATE org_members SET parent_id=%s WHERE id=%s",(f,self.b))
+            db.execute("UPDATE org_members SET parent_id=%s WHERE id=%s",(e,self.b))
         self.check("work",dict.fromkeys(("coordinator",self.a,self.c,e,f,self.b,self.d),"work"))
         self.assertNotEqual(worker.sync()["grant"],grant)
         self.check()
@@ -497,9 +496,7 @@ class Updates(TestCase):
         self.check("work", dict.fromkeys(("coordinator",self.a,self.b,self.c,self.d,member),"work"))
 
     def test_cpu_terminal_result_and_status_reads(self):
-        pool = _Pool()
-        self.addCleanup(pool.db.close)
-        workspace = _Workspace(pool)
+        workspace = self.enterContext(native_workspace("demo"))
         with store.database(workspace,write=True) as db:
             signer = cpu.prepare(db,cpu.NOW)
             cpu.sample(db,cpu.NOW)
@@ -521,15 +518,8 @@ class Updates(TestCase):
 
 
 class CpuTerminalUpdates(TestCase):
-    def _completion(self, *, postgres):
-        if postgres:
-            from tests.pg_fixture import pg_pool
-            self.enterContext(seeded_roster.workspace())
-            workspace = pg_workspace.Workspace(self.enterContext(pg_pool()),None)
-        else:
-            pool = _Pool()
-            self.addCleanup(pool.db.close)
-            workspace = _Workspace(pool)
+    def _completion(self):
+        workspace = self.enterContext(native_workspace("demo"))
         with patch.object(org_updates.time,"time",return_value=cpu.NOW+1), \
              patch.object(cloud_updates,"publish") as publish:
             with store.database(workspace,write=True) as db:
@@ -569,7 +559,7 @@ class CpuTerminalUpdates(TestCase):
             # new seat cannot see the original grant/job in signed inventory.
             for parent in ("engineering-team","protocol"):
                 with store.database(workspace,write=True) as db:
-                    db.execute("UPDATE org_members SET parent_id=? WHERE id='auxpow'",(parent,))
+                    db.execute("UPDATE org_members SET parent_id=%s WHERE id='auxpow'",(parent,))
                 self.assertEqual(status(),dict(grants=[],jobs=[]))
             complete(job,{})
             self.assertEqual(status(),dict(grants=[],jobs=[]))
@@ -587,25 +577,18 @@ class CpuTerminalUpdates(TestCase):
             self.assertEqual([c.args[2:] for c in publish.call_args_list],[("chat",{"auxpow":"chat"})])
 
     def test_terminal_receipt_only_wakes_exact_current_cpu_binding(self):
-        self._completion(postgres=False)
+        self._completion()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL.")
-    def test_terminal_receipt_only_wakes_exact_current_cpu_binding_postgres(self):
-        self._completion(postgres=True)
 
 
 class HostTerminalUpdates(TestCase):
-    def _completion(self, *, postgres):
+    def _completion(self):
         from studio import org_arrivals, org_peer_resources
-        from tests.test_agent_chat import Channels, PostgresChannels
-        f=(PostgresChannels if postgres else Channels)()
+        from tests.test_agent_chat import Channels
+        f=Channels()
         self.addCleanup(f.doCleanups)
         f.setUp()
         p=f.team
-        if not postgres:
-            pool=_Pool(workspace_image=p.path.read_bytes())
-            self.addCleanup(pool.db.close)
-            p.path=p.service.swarm.db_path=_Workspace(pool)
         provider=f.bob.work
         caller=f.dan.work
         manager=f.cam.work
@@ -642,7 +625,7 @@ class HostTerminalUpdates(TestCase):
                 # Retain the exact outcome and private-response withholding
                 # even though the new placement cannot reopen that receipt.
                 with store.database(p.path) as db:
-                    row=db.execute("SELECT state,response,outcome FROM org_peer_host_jobs WHERE id=?",
+                    row=db.execute("SELECT state,response,outcome FROM org_peer_host_jobs WHERE id=%s",
                                    (target["id"],)).fetchone()
                     self.assertEqual(row["state"],"succeeded")
                     self.assertEqual(row["response"] is None,withheld)
@@ -733,30 +716,23 @@ class HostTerminalUpdates(TestCase):
             hints([])
 
     def test_terminal_host_receipt_only_wakes_exact_current_binding(self):
-        self._completion(postgres=False)
+        self._completion()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL.")
-    def test_terminal_host_receipt_only_wakes_exact_current_binding_postgres(self):
-        self._completion(postgres=True)
 
 
 class SignedServiceUpdates(TestCase):
-    def _service(self, postgres=False):
+    def _service(self):
         service = test_peer_services.SignedServices()
         self.addCleanup(service.doCleanups)
-        service.setUp(postgres=postgres)
+        service.setUp(postgres=True)
         service.prepare()
         return service
 
     def test_result_wakes_only_caller_once_dispatch_and_reads_do_not(self):
         self._result()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
-    def test_result_wakes_only_caller_once_postgres(self):
-        self._result(postgres=True)
-
-    def _result(self, postgres=False):
-        service = self._service(postgres)
+    def _result(self):
+        service = self._service()
         with patch.object(cloud_updates,"publish") as publish:
             service.call(service.request)
             self.assertTrue(service.tick())
@@ -769,8 +745,10 @@ class SignedServiceUpdates(TestCase):
             self.assertFalse(service.tick())
             publish.assert_not_called()
 
-    def _restricted(self, postgres=False):
-        service = self._service(postgres)
+    def _restricted(self, *, mixed_chat=False):
+        from contextlib import nullcontext
+        from studio import org_requests
+        service = self._service()
         queued = service.call(service.request)
         self.assertEqual(queued["state"], "queued")
         manager = service.w.leads["engineering"]
@@ -782,11 +760,19 @@ class SignedServiceUpdates(TestCase):
             service.denied(service.lookup)
             self.assertNotIn("services",service.call(dict(action="catalog"))["resources"])
             publish.reset_mock()
-            self.assertTrue(service.tick())
+            report=org_requests.report
+            def settle(db,row,now,*args,**kwargs):
+                report(db,row,now,*args,**kwargs)
+                store.event(db,now,"owner","message","Fixture question","Check the example.",
+                            peer=service.w.members[1],notify=True)
+            with patch.object(org_requests,"report",settle) if mixed_chat else nullcontext():
+                self.assertTrue(service.tick())
             service.transport.assert_not_called()
-            # Owner audit changes; no second wake for the worker, which
-            # cannot read its service state while the category is restricted.
-            self.assertEqual([c.args[2:] for c in publish.call_args_list],[("work",{})])
+            self.assertEqual(service.usage(),(0,0,1))
+            # Owner audit changes; no second work wake for the restricted
+            # actor, but a legitimate chat in the same commit still arrives.
+            expected=("all",{service.w.members[1]:"chat"}) if mixed_chat else ("work",{})
+            self.assertEqual([c.args[2:] for c in publish.call_args_list],[expected])
             publish.reset_mock()
             service.denied(service.lookup)
             self.assertNotIn("services",service.call(dict(action="catalog"))["resources"])
@@ -794,17 +780,13 @@ class SignedServiceUpdates(TestCase):
             self.assertFalse(service.tick())
             publish.assert_not_called()
         with service.w.db() as db:
-            self.assertEqual(db.execute("SELECT state FROM org_service_requests WHERE id=?",(queued["id"],)).fetchone()[0],"held")
+            self.assertEqual(db.execute("SELECT state FROM org_service_requests WHERE id=%s",(queued["id"],)).fetchone()[0],"held")
 
     def test_restricted_service_terminal_keeps_audit_without_second_wake(self):
         self._restricted()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
-    def test_restricted_service_terminal_keeps_audit_without_second_wake_postgres(self):
-        self._restricted(postgres=True)
-
-    def _moved(self, postgres=False):
-        service = self._service(postgres)
+    def _moved(self):
+        service = self._service()
         self.assertEqual(service.call(service.request)["state"],"queued")
         w = service.w
         w.now += 1
@@ -831,98 +813,20 @@ class SignedServiceUpdates(TestCase):
     def test_changed_seat_current_token_can_read_original_service_state(self):
         self._moved()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
-    def test_changed_seat_current_token_can_read_original_service_state_postgres(self):
-        self._moved(postgres=True)
 
-
-    def _historical(self, postgres=False):
-        from studio import cloud_services, org_grants, org_requests
-        service = test_peer_services.SignedServices()
-        self.addCleanup(service.doCleanups)
-        service.setUp(postgres=postgres)
-        w, actor = service.w, service.actor
-        # Valid older independent workspace with retained general service
-        # accounting. Only the historical fixture enables the old route to
-        # seed exact reservation receipts; no hosted work or network runs.
-        with w.db(write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
-            targets = cloud_services.targets(db,w.now)
-            target, = [t for t in targets if t["action"]=="service_read"]
-            grant = org_grants.manage(db,w.now,dict(action="grant",operation="service_read",target=target["target"],
-                actor=actor,team=False,day_limit=3,expires_at=w.now+3600,max_micros=80,limit_micros=240,
-                evidence="Historical receipt",remedy="Inspect the old attempt",confirm=True),targets)
-            org_requests._install(db)
-            selected, = org_requests.discover(db,actor,w.now,target["target"])
-            for number in range(3):
-                plan,encoded=org_requests.prepare(selected,"check",dict(id=f"fixture-{number}"))
-                self.assertTrue(org_requests.enqueue(db,w.now,store.member(db,actor),selected,plan,encoded,
-                    f"historical:fixture-{number}"))
-            db.execute("UPDATE org_control SET enabled=0,epoch=epoch+1")
-
-        def missing(db, table):
-            return not org_peer_access.installed(db,table)
-
-        from studio import org_peer_access
-        with w.db() as db:
-            self.assertTrue(missing(db,"org_peer_service_jobs"))
-            self.assertTrue(missing(db,"org_peer_service_grants"))
-        with patch.object(cloud_updates,"publish") as publish:
-            self.assertTrue(service.tick())
-            self.assertEqual([c.args[2:] for c in publish.call_args_list],[("work",{})])
-            publish.reset_mock()
-            # Empty optional child schema is valid even if an older restored
-            # image has no direct signed grant table. A reader may not install it.
-            with w.db(write=True) as db:
-                db.execute("""CREATE TABLE org_peer_service_jobs(
-                    id INTEGER PRIMARY KEY REFERENCES org_service_requests(id),
-                    grant_id INTEGER NOT NULL REFERENCES org_peer_service_grants(grant_id),
-                    packet TEXT NOT NULL, payload TEXT NOT NULL, plan TEXT NOT NULL)""")
-            publish.assert_not_called()
-            self.assertTrue(service.tick())
-            self.assertEqual([c.args[2:] for c in publish.call_args_list],[("work",{})])
-            publish.reset_mock()
-            # Another legitimate event in the same write must survive even
-            # though the historical service has no independent recipient.
-            report=org_requests.report
-            def settle(db,row,now,*args,**kwargs):
-                report(db,row,now,*args,**kwargs)
-                store.event(db,now,"owner","message","Fixture question","Check the example.",peer=w.members[1],notify=True)
-            with patch.object(org_requests,"report",settle):
-                self.assertTrue(service.tick())
-            self.assertEqual([c.args[2:] for c in publish.call_args_list],[("all",{w.members[1]:"chat"})])
-            publish.reset_mock()
-            self.assertFalse(service.tick())
-            publish.assert_not_called()
-        service.transport.assert_not_called()
-        with w.db() as db:
-            self.assertTrue(missing(db,"org_peer_service_grants"))
-            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_service_jobs").fetchone()[0],0)
-            self.assertEqual([tuple(r) for r in db.execute("SELECT state,response FROM org_service_requests ORDER BY id")],
-                             [("held",None)]*3)
-            self.assertEqual(tuple(org_grants._usage(db,w.now,grant["id"])),(0,0,3))
-
-    def test_legacy_service_terminal_without_direct_grant_table_keeps_other_hints(self):
-        self._historical()
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
-    def test_legacy_service_terminal_without_direct_grant_table_keeps_other_hints_postgres(self):
-        self._historical(postgres=True)
+    def test_restricted_service_terminal_keeps_other_current_hints(self):
+        self._restricted(mixed_chat=True)
 
 
 class PermissionUpdates(TestCase):
     def test_signed_permission_changes_wake_only_current_receiver(self):
-        self._permissions(postgres=False)
+        self._permissions()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
-    def test_signed_permission_changes_wake_only_current_receiver_postgres(self):
-        self._permissions(postgres=True)
-
-    def _permissions(self, *, postgres):
+    def _permissions(self):
         from studio import cloud_assembly, cloud_learning
         service = test_peer_services.SignedServices()
         self.addCleanup(service.doCleanups)
-        service.setUp(postgres=postgres)
+        service.setUp(postgres=True)
         service.share()
         w, actor = service.w, service.actor
         with w.db(write=True) as db:
@@ -952,8 +856,8 @@ class PermissionUpdates(TestCase):
                 return dict(action="grant",actor=actor,scope=member["scope"],slot=cpu.SLOT,revision=1,
                             limit=4,minutes=30,operation=operation)
 
-            # A newly created optional schema, grant and decision receipt all
-            # roll back together. No phantom callback or usable permission.
+            # Grant and decision receipt roll back together. No phantom
+            # callback or usable permission.
             approval=service.permission()
             with w.db(write=True) as db:
                 db.execute("SAVEPOINT grant_probe")
@@ -983,8 +887,8 @@ class PermissionUpdates(TestCase):
             check({actor:"work"})
             self.assertFalse(service_menu())
             check()
-            # Retained legacy general/team permission is not a signed direct
-            # service binding, even to an otherwise current placed manager.
+            # General/team permission does not create a signed direct service
+            # binding, even to an otherwise current placed manager.
             service.approve(service.permission(team=True))
             check()
             service.revoke()
@@ -1087,7 +991,6 @@ class Postgres(IsolatedAsyncioTestCase):
         p.call(dict(action="apply",stamp=view["stamp"],grant=view["grant"],operation="other-team",
                     plan=dict(partial=True,placements=[place(ref,sector="developers",rank="manager",role="Developer lead")])))
         e=agent_arrival.call(eve,"status",{},p.exchange)["member"]
-        p._large_chart_backend()
         endpoint=service(p.path.pool,p.path.record_namespace)
         async with (cloud_updates.listen(endpoint,a) as former,cloud_updates.listen(endpoint,c) as new,
                     cloud_updates.listen(endpoint,b) as moved,cloud_updates.listen(endpoint,d) as peer,
@@ -1130,16 +1033,12 @@ class Postgres(IsolatedAsyncioTestCase):
 
 class OversightUpdates(TestCase):
     def test_team_work_refreshes_current_supervisors(self):
-        self._check(postgres=False)
+        self._check()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL.")
-    def test_team_work_refreshes_current_supervisors_postgres(self):
-        self._check(postgres=True)
-
-    def _check(self, *, postgres):
+    def _check(self):
         from tests.peer_workspace import peer_workspace
         from tests.test_peer_records import recipe, evidence
-        with peer_workspace(postgres=postgres) as w:
+        with peer_workspace(postgres=True) as w:
             a,b=(agent_peers.Client(x,w.transport) for x in w.agents)
             root=w.founder.work
             lead=w.leads["engineering"].work
@@ -1180,7 +1079,7 @@ class OversightUpdates(TestCase):
                 # Savepoint rollback never wakes anyone.
                 with w.db(write=True) as db:
                     db.execute("SAVEPOINT ignored")
-                    db.execute("UPDATE org_peer_entries SET state='withdrawn' WHERE id=?",(ref,))
+                    db.execute("UPDATE org_peer_entries SET state='withdrawn' WHERE id=%s",(ref,))
                     db.execute("ROLLBACK TO ignored")
                     db.execute("RELEASE ignored")
                 check()
@@ -1197,7 +1096,7 @@ class OversightUpdates(TestCase):
                 # A still-authorized withdrawal of stale history changes only
                 # the existing team circle, never a former oversight reader.
                 with w.db(write=True) as db:
-                    db.execute("UPDATE org_peer_entries SET state='withdrawn' WHERE id=?",(key,))
+                    db.execute("UPDATE org_peer_entries SET state='withdrawn' WHERE id=%s",(key,))
                 check({x.sync()["actor"]:"work" for x in (b,lead)})
                 self.assertNotIn(key,records(root.sync()))
                 self.assertNotIn(key,records(other.sync()))
@@ -1222,7 +1121,7 @@ class OversightUpdates(TestCase):
 
 
 class PausedContactUpdates(TestCase):
-    def _check(self, postgres=False):
+    def _check(self):
         from contextlib import ExitStack
         from types import SimpleNamespace
         from studio import (agent_anam_provision, agent_chat, agent_host,
@@ -1231,12 +1130,8 @@ class PausedContactUpdates(TestCase):
         from studio.agent import Agent
         from tests.test_agent_arrival import PROFILE
         from tests.test_peer_exact_branch import ExactBranch
-        t=ExactBranch.fixture(self,postgres)
+        t=ExactBranch.fixture(self,True)
         p=t.p
-        if not postgres:
-            pool=_Pool(workspace_image=p.path.read_bytes())
-            self.addCleanup(pool.db.close)
-            p.path=p.service.swarm.db_path=_Workspace(pool)
         # A separate signed listener with a real local worker origin. Its
         # transport stays entirely inside the disposable fixture.
         def send(packet):
@@ -1259,14 +1154,14 @@ class PausedContactUpdates(TestCase):
         reader=t.dan.sync()["actor"]
         excluded=clients.pop(reader)
         with p.db() as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(reader,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(reader,))
         p.share(False)
         with self.assertRaises(ValueError):
             excluded.contacts()
         before={actor:client.contacts()["items"] for actor,client in clients.items()}
         self.assertTrue(all(bob in {row["id"] for row in rows} and reader not in {row["id"] for row in rows}
                             for rows in before.values()))
-        with patch.object(cloud_updates,"publish",wraps=cloud_updates.publish if postgres else None) as publish:
+        with patch.object(cloud_updates,"publish",wraps=cloud_updates.publish) as publish:
             # A rolled-back roster edit cannot emit a refresh.
             with p.db() as db:
                 db.execute("SAVEPOINT contact_leave")
@@ -1277,21 +1172,18 @@ class PausedContactUpdates(TestCase):
             self.assertEqual({actor:c.contacts()["items"] for actor,c in clients.items()},before)
             def leave():
                 self.assertEqual(agent_arrival.call(t.bob.agent,"leave",{},p.exchange)["state"],"left")
-            if postgres:
-                from tests.test_cloud_updates import get,service
-                endpoint=service(p.path.pool,p.path.record_namespace)
-                async def delivered():
-                    async with (cloud_updates.listen(endpoint,listener_id) as recipient,
-                                cloud_updates.listen(endpoint,bob) as departed,
-                                cloud_updates.listen(endpoint,reader) as excluded):
-                        leave()
-                        self.assertEqual(await get(recipient),"chat")
-                        for updates in (departed,excluded):
-                            with self.assertRaises(TimeoutError):
-                                await asyncio.wait_for(updates.get(),.05)
-                asyncio.run(delivered())
-            else:
-                leave()
+            from tests.test_cloud_updates import get,service
+            endpoint=service(p.path.pool,p.path.record_namespace)
+            async def delivered():
+                async with (cloud_updates.listen(endpoint,listener_id) as recipient,
+                            cloud_updates.listen(endpoint,bob) as departed,
+                            cloud_updates.listen(endpoint,reader) as excluded):
+                    leave()
+                    self.assertEqual(await get(recipient),"chat")
+                    for updates in (departed,excluded):
+                        with self.assertRaises(TimeoutError):
+                            await asyncio.wait_for(updates.get(),.05)
+            asyncio.run(delivered())
             self.assertEqual([c.args[2:] for c in publish.call_args_list],
                              [("work",dict.fromkeys(clients,"chat"))])
             area=publish.call_args.args[3][listener_id]
@@ -1326,7 +1218,3 @@ class PausedContactUpdates(TestCase):
 
     def test_paused_contact_departure_refreshes_chat_without_work(self):
         self._check()
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL.")
-    def test_paused_contact_departure_refreshes_chat_without_work_postgres(self):
-        self._check(postgres=True)

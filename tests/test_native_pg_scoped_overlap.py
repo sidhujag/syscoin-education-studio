@@ -39,7 +39,7 @@ class ScopedOverlap(TestCase):
                 finally:
                     release.set()
                 first=low.result(timeout=10)
-        self.assertLess(other["event"],first["event"])
+        self.assertLess(other["result"]["event"],first["result"]["event"])
 
     def test_distinct_task_roots_complete_while_first_transition_held(self):
         a,b,c,d=self.fleet.actors

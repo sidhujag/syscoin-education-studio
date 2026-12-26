@@ -891,13 +891,12 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.worker.rows("agent_model_runs"))
 
 
-def cold_renderer(testcase):
+def cold_renderer(testcase,worker,member):
     """Reconnect the same sealed operator slot after configuring its renderer."""
     from studio.agent import Agent
     from studio import agent_cloud
     from studio.pg_store import Pool
     from tests.test_agent_hiring import PARENT
-    worker=testcase.worker
     hiring=worker.f
     previous=hiring.personal
     with previous.connection() as pg:
@@ -910,7 +909,7 @@ def cold_renderer(testcase):
     hiring.fleet=agent_cloud.Fleet(fresh,hiring.key)
     worker.agent=hiring.agent=Agent(hiring.fleet.slot(PARENT))
     testcase.assertEqual(worker.agent.identity,identity)
-    testcase.assertEqual(worker.record()["member"],testcase.member)
+    testcase.assertEqual(worker.record()["member"],member)
     previous.close()
 
 
@@ -929,4 +928,4 @@ class PostgresSignedUtterance(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         await SignedMedia.asyncSetUp(self)
-        cold_renderer(self)
+        cold_renderer(self,self.worker,self.member)

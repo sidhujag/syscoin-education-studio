@@ -88,4 +88,4 @@ class RendererDuration(IsolatedAsyncioTestCase):
 class PostgresRendererDuration(RendererDuration):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        fixture.cold_renderer(self)
+        fixture.cold_renderer(self,self.worker,self.member)

@@ -4,10 +4,18 @@ SQL belongs to each domain module. This boundary does not translate SQL,
 change parameter types, serialize a database, or hide transaction commits.
 """
 from collections.abc import Sequence
+import json
 from contextlib import contextmanager
 from uuid import uuid4
 
 from psycopg import sql
+
+
+def fence(pg, family, *keys, shared=False):
+    """Typed transaction-scoped native lock; collisions only add waiting."""
+    name = "studio_scope:" + json.dumps([family, *keys], ensure_ascii=True, separators=(",", ":"))
+    mode = "_shared" if shared else ""
+    pg.execute(f"SELECT pg_advisory_xact_lock{mode}(hashtext(current_schema()),hashtext(%s))", (name,))
 
 
 class Row(Sequence):

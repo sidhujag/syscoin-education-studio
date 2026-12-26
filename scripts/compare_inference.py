@@ -4,12 +4,12 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from studio import agent_inference as ai, agent_models, org_expenses
+from studio import agent_inference as ai, agent_models, client_expenses
 
 
 FIRST, SECOND = agent_models.LOCAL
 GOAL = "Which build failed?"
-OBJECTIVE = org_expenses.objective_id(GOAL)
+OBJECTIVE = client_expenses.objective_id(GOAL)
 CHECKS = (
     ("test-log", "Build 1 passed.\nBuild 2 failed. Retry after cache warmup.\nBuild 3 passed.",
      "Build 2 failed. Retry after cache warmup."),
@@ -62,7 +62,7 @@ def compare(path):
             retired = selected()
         assert (override, recovered, retired) == (FIRST, SECOND, FIRST)
         return dict(observed=observed, after_restart=next_step, override=override, undo=recovered,
-                    after_withdrawal=retired, costs=org_expenses.summary(db, OBJECTIVE))
+                    after_withdrawal=retired, costs=client_expenses.summary(db, OBJECTIVE))
     finally:
         db.close()
 

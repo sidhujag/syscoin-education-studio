@@ -16,7 +16,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
-from studio import agent_inference, agent_models, agent_tools, org_expenses, org_store
+from studio import agent_inference, agent_models, agent_tools, client_expenses, org_expenses, org_store
 from tests import seeded_roster
 from studio.agent import Agent
 from studio.agent_connector import Studio
@@ -145,15 +145,16 @@ def _ledger(root):
     with closing(sqlite3.connect(":memory:")) as merged:
         for member in [*LIMITS, "studio"]:
             path = root / (member + ".db")
+            ledger = org_expenses if member == "studio" else client_expenses
             with (org_store.database(path) if member == "studio" else Agent(path).store()) as db:
-                portions[member] = org_expenses.summary(db, objective)
-                for goal, kind, actor, ref, bill, price, state, inputs, outputs in org_expenses.portable(db):
+                portions[member] = ledger.summary(db, objective)
+                for goal, kind, actor, ref, bill, price, state, inputs, outputs in ledger.portable(db):
                     # The user of a shared method and its host both retain the
                     # same receipt. The monetary projection must count it once.
-                    org_expenses.record(merged, 0, objective=goal, kind=kind, actor=actor,
+                    client_expenses.record(merged, 0, objective=goal, kind=kind, actor=actor,
                                         usage_ref=ref, charge_ref=bill, cost_micros=price,
                                         state=state, inputs=inputs, outputs=outputs)
-        return dict(stores=portions, combined=org_expenses.summary(merged, objective))
+        return dict(stores=portions, combined=client_expenses.summary(merged, objective))
 
 
 def scripted_vote(root, event):

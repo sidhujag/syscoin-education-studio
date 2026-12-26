@@ -10,7 +10,7 @@ import os
 from time import perf_counter_ns
 
 from scripts.autonomous_build import _build, _sample
-from studio import agent_peer_work as work, agent_peers, org_expenses
+from studio import agent_peer_work as work, agent_peers, client_expenses
 from tests import peer_reviews
 from tests.peer_workspace import peer_workspace
 
@@ -98,7 +98,7 @@ def _hosted(team):
 
 def _reconcile(team, index, attempts):
     with team.reopen(index).store() as db:
-        record = org_expenses.summary(db, org_expenses.objective_id(team.goal))
+        record = client_expenses.summary(db, client_expenses.objective_id(team.goal))
     counts = _cost(attempts)
     if (record["kinds"].get("ordinary", 0) != counts["model_calls"]
             or record["kinds"].get("tools", 0) != counts["tool_calls"]

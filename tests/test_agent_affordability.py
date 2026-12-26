@@ -4,7 +4,7 @@ import os
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_decisions, agent_inference as ai, agent_local, agent_models, model, org_expenses
+from studio import agent_decisions, agent_inference as ai, agent_local, agent_models, model, client_expenses
 from studio import source_ref
 from studio.agent import Agent
 from studio.agent_cloud import Fleet
@@ -46,7 +46,7 @@ class Worker(TestCase):
 
     def evidence(self, objective=OBJECTIVE):
         with self.a.store() as db:
-            return ai.measurements(db, self.a.actor, org_expenses.objective_id(objective))
+            return ai.measurements(db, self.a.actor, client_expenses.objective_id(objective))
 
     def paired_offer(self, ceiling):
         self.grant(CHEAP, 1, budget_micros=ceiling)
@@ -380,7 +380,7 @@ class Worker(TestCase):
         restored = Agent.restore(self.f.root / "clone", self.f.root / "saved")
         with restored.store() as db:
             def choice(**kw):
-                return ai.choose(db, restored.actor, objective=org_expenses.objective_id(question), **kw)["route"]
+                return ai.choose(db, restored.actor, objective=client_expenses.objective_id(question), **kw)["route"]
             self.assertEqual(choice(), cpu.SECOND)
             self.assertEqual(choice(effort="medium"), cpu.FIRST)
             self.assertEqual(choice(task="plan"), cpu.FIRST)
@@ -466,7 +466,7 @@ class Worker(TestCase):
         with self.a.store(write=True) as db:
             for n, ref in enumerate(report["usage_refs"], start=1):
                 if ref.startswith("wasm:"):
-                    org_expenses.settle(db, agent_local.now(), ref, n * 100)
+                    client_expenses.settle(db, agent_local.now(), ref, n * 100)
                 else:
                     request, = db.execute("SELECT request_id FROM agent_model_runs WHERE usage_ref=?", (ref,)).fetchone()
                     ai.reconcile(db, self.a.actor, request, now=agent_local.now(), evidence="bill-" + str(n),
@@ -477,5 +477,5 @@ class Worker(TestCase):
         item, = self.evidence()
         self.assertEqual((item["attempts"], item["completed"], item["known_micros"]), (1, 0, 600))
         with self.a.store() as db:
-            raw, = ai.request_measurements(db, self.a.actor, org_expenses.objective_id(OBJECTIVE))
+            raw, = ai.request_measurements(db, self.a.actor, client_expenses.objective_id(OBJECTIVE))
         self.assertEqual((raw["attempts"], raw["completed"], raw["failed"], raw["known_micros"]), (2, 1, 1, 400))

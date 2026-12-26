@@ -12,7 +12,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from studio import agent_arrival_mail, agent_cli, agent_cloud as cloud, agent_inference as ai
-from studio import agent_models, agent_store, client_provider, cloud_usage, org_expenses, org_store, organization
+from studio import agent_models, agent_store, client_provider, cloud_usage, client_expenses, org_store, organization
 from studio.agent import Agent
 from tests import provider_fixtures as http
 from tests.peer_workspace import peer_workspace
@@ -102,7 +102,7 @@ class ModelPool(TestCase):
                 self.grant(worker, OTHER)
                 self.assertEqual(self.invoke(cold, "extra", OTHER)["state"], "held")
                 with cold.store() as db:
-                    totals = org_expenses.summary(db, "build")
+                    totals = client_expenses.summary(db, "build")
                     self.assertEqual((totals["attempts"], totals["reported_micros"]), (8, 56))
                     self.clean(db.serialize())
                 self.clean(cold.inspect())
@@ -154,7 +154,7 @@ class ModelPool(TestCase):
                 self.assertEqual(self.invoke(worker, "fresh", OTHER)["state"], "held")
                 client.request.assert_called_once()
                 with worker.store() as db:
-                    self.assertEqual(org_expenses.summary(db, "build")["attempts"], 1)
+                    self.assertEqual(client_expenses.summary(db, "build")["attempts"], 1)
 
     def test_no_new_privileges_no_leak_on_reply_and_no_budget_reset(self):
         self.grant(self.a, budget_micros=8)

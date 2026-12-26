@@ -10,7 +10,7 @@ from threading import Thread
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_inference as ai, agent_models as models, org_expenses
+from studio import agent_inference as ai, agent_models as models, client_expenses
 from tests import provider_fixtures as http
 
 
@@ -61,7 +61,7 @@ class Personal(TestCase):
             self.assertEqual(self.invoke("next", actor="beth")["route"], SECOND)
             self.assertEqual(self.invoke("third", actor="beth", route=FIRST)["route"], FIRST)
             self.assertEqual(self.invoke("fourth", actor="beth")["route"], SECOND)
-        self.assertEqual(org_expenses.summary(self.db, "build")["attempts"], 5)
+        self.assertEqual(client_expenses.summary(self.db, "build")["attempts"], 5)
 
     def test_blind_comparison_withdrawal_rollback_and_cold_replay(self):
         kwargs = dict(objective="build", prompt=PROMPT, expected=FULL, check_id="qa-2")
@@ -98,7 +98,7 @@ class Personal(TestCase):
                 self.assertEqual(self.invoke(route=OPENAI)["state"], "held")
             call.assert_not_called()
         self.assertIsNone(ai.receipt(self.db, "alice", "check"))
-        self.assertFalse(list(org_expenses.portable(self.db)))
+        self.assertFalse(list(client_expenses.portable(self.db)))
 
     def test_no_advantage_from_retrying_a_failed_check_or_only_missing_answers(self):
         ai.benchmark(self.db, "alice", objective="build", check_id="both-miss", reviewer="owner",
@@ -159,7 +159,7 @@ class Personal(TestCase):
                                      spent_micros=23, text="The result.", inputs=4, outputs=3)
         self.assertEqual(self.invoke(route=OPENAI), saved)
         self.assertEqual(saved["cost_micros"], 23)
-        self.assertEqual(len(list(org_expenses.portable(self.db))), 1)
+        self.assertEqual(len(list(client_expenses.portable(self.db))), 1)
         for field in (PROMPT, SECRET, "TEST_MODEL", "key_env"):
             self.assertNotIn(field, json.dumps(self.snapshot))
 
@@ -295,7 +295,7 @@ class Personal(TestCase):
         with patch.object(models, "complete", return_value=("Answer", (0, 0))):
             result = self.invoke(route=OPENAI)
         self.assertIsNone(result["cost_micros"])
-        self.assertEqual(org_expenses.summary(self.db, "build")["unknown"], 1)
+        self.assertEqual(client_expenses.summary(self.db, "build")["unknown"], 1)
 
     def test_revoked_then_identically_reapproved_does_not_release_the_old_answer(self):
         self.authorize()
@@ -317,5 +317,5 @@ class Personal(TestCase):
             ai.reconcile(self.db, "alice", request, now=12, evidence="ref1", spent_micros=22)
         with self.assertRaises(ValueError):
             ai.reconcile(self.db, "alice", "b", now=12, evidence="ref1", spent_micros=22)
-        summary = org_expenses.summary(self.db, "build")
+        summary = client_expenses.summary(self.db, "build")
         self.assertEqual((summary["unknown"], summary["reported_micros"]), (1, 22))

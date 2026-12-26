@@ -595,63 +595,29 @@ class Placement(TestCase):
                     small=self.preview()
                 self.assertEqual(copies.call_count,0)
                 self.assertEqual(small["packet"]["applications"][0]["name"],name)
-        compact=server._brief
-        def check_packet(packet):
-            # The signed intake profile consists of flat display strings.
-            # Neither trial excerpts nor the returned chart may change the
-            # complete packet that supplies the stamp and full profile reads.
-            self.assertTrue(all(not item["current"] and all(type(v) in (str,bool) for v in item.values())
-                                for item in packet["applications"]))
-            original=placement.encode(packet)
-            self.assertGreater(len(original.encode()),64000)
-            result=compact(packet)
-            self.assertEqual(placement.encode(packet),original)
-            return result
-        with patch.object(server,"_brief",check_packet), patch.object(server,"deepcopy",wraps=server.deepcopy) as copies:
-            view=self.preview()
+        writer=agent_peers.Client(self.agent,self.exchange)
+        with patch.object(server,"deepcopy",wraps=server.deepcopy) as copies:
+            views=list(writer.placement_pages())
         self.assertEqual(copies.call_count,0)
+        self.assertGreater(len(views),1)
+        view=views[0]
         self.assertEqual(self.preview(),view)
-        self.assertLessEqual(len(placement.encode(view["packet"]).encode()),64000)
-        entries=view["packet"]["applications"]
+        entries=[]
+        for page in views:
+            self.assertEqual(view["stamp"],page["stamp"])
+            self.assertLessEqual(len(placement.encode(page).encode()),65536)
+            self.assertLessEqual(len(page["packet"]["applications"]),40)
+            entries.extend(page["packet"]["applications"])
         self.assertEqual(len(entries),99)
         self.assertEqual(len({r["application"] for r in entries}),99)
-        self.assertTrue(all(r["excerpt"] for r in entries))
-        # All identities and original display values remain exact on demand,
-        # even when visible names can collide in the compact prompt.
-        originals=[]
-        for item in entries:
-            full=self.call(dict(action="profile",stamp=view["stamp"],application=item["application"]))
-            originals.append({k:full[k] for k in PROFILE})
-        self.assertCountEqual(originals,list(people.values()))
-        self.approve(calls=3)
-        seen=[]
-        def decide(route,prompt,**kwargs):
-            packet=json.loads(prompt)
-            self.assertLessEqual(len(prompt.encode()),64000)
-            pending=[item for item in packet["applications"] if not item["current"]]
-            entries=[]
-            for item in pending[:40]:
-                entries.append(place(item["application"]) if not seen else defer(item["application"]))
-                seen.append(item["application"])
-            schema=kwargs["schema"]
-            self.assertEqual(set(schema["required"]),set(schema["properties"]))
-            if len(packet["applications"])<=40:
-                self.assertNotIn("partial",schema["properties"])
-                entries.extend(dict(application=item["application"],role=item["role"],**item["assignment"])
-                               for item in packet["applications"] if item["current"])
-                return json.dumps(dict(placements=entries)),(20,30)
-            self.assertEqual(kwargs["grammar"]["properties"]["placements"]["maxItems"],40)
-            self.assertIn("partial",schema["required"])
-            return json.dumps(dict(partial=True,placements=entries)),(20,30)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
-            for state in ("ready","ready","completed"):
-                self.assertEqual(placement.idle(self.agent,self.exchange),state)
-            self.assertEqual(placement.idle(self.agent,self.exchange),"idle")
-            self.assertEqual(model.call_count,3)
-        with self.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='placed'").fetchone()[0],2)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='declined'").fetchone()[0],98)
-            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],0)
+        self.assertCountEqual([{k:r[k] for k in PROFILE} for r in entries],list(people.values()))
+        full=writer.applicant(view,entries[-1]["application"])
+        self.assertEqual(full,entries[-1])
+        self.submit("New pending")
+        with self.assertRaises(ValueError):
+            writer.placement_page(view,pending=view["chart"]["pending"]["next"])
+        self.assertEqual(writer.place(view,dict(partial=True,placements=[defer(entries[-1]["application"])]),
+                                     operation="stale-page"),{"held":True})
 
     def test_wide_deep_contact_directory_has_complete_snapshot_pinned_pages(self):
         from studio import sdk
@@ -676,7 +642,8 @@ class Placement(TestCase):
         founder=agent_peers.Client(self.agent,self.exchange)
         def chart():
             view=founder.placements()
-            refs={r["name"].split("界")[0]:r["application"] for r in view["packet"]["applications"]}
+            refs={r["name"].split("界")[0]:r["application"] for page in founder.placement_pages()
+                  for r in page["packet"]["applications"]}
             self.assertEqual(set(refs),set(names))
             return view,refs
         def sector(i):
@@ -771,17 +738,19 @@ class Placement(TestCase):
             candidate=sdk.Client.create(self.root/f"large{index}",self.exchange)
             self.assertEqual(candidate.join(token,dict(PROFILE,name=name,role=long_role,
                 region="地域"*40,qualifications="確認"*400,introduction="開発"*600))["state"],"submitted")
+        writer=agent_peers.Client(self.agent,self.exchange)
         def read():
-            view=self.preview()
-            self.assertLessEqual(len(placement.encode(view["packet"]).encode()),64000)
+            pages=list(writer.placement_pages())
+            view=pages[0]
             members={}
-            for item in view["packet"]["applications"]:
-                # Detail is not another permission and the original long labels
-                # remain exact even on an excerpted display.
-                original=item
-                if item["name"] not in names:
-                    original=self.call(dict(action="profile",stamp=view["stamp"],application=item["application"]))
-                members[original["name"]]=original
+            for page in pages:
+                self.assertEqual(page["stamp"],view["stamp"])
+                self.assertLessEqual(len(placement.encode(page).encode()),65536)
+                self.assertLessEqual(len(page["packet"]["applications"]),40)
+                for item in page["packet"]["applications"]:
+                    self.assertNotIn(item["name"],members)
+                    self.assertEqual(item["role"],long_role)
+                    members[item["name"]]=item
             return view,members
         def apply(view,entries,operation,partial=True):
             plan=dict(placements=entries)
@@ -791,8 +760,8 @@ class Placement(TestCase):
                          plan=plan,operation=operation)
             return self.call(request)
         view,members=read()
-        self.assertEqual(len(members),99)
-        self.assertEqual(view["packet"]["rules"]["remaining_applications"],1)
+        self.assertEqual(len(members),100)
+        self.assertGreater(view["packet"]["rules"]["remaining_applications"],0)
         # Never treat a full plan over an incomplete window as a complete
         # review, even if it explicitly declined every shown applicant.
         self.assertEqual(apply(view,[defer(r["application"]) for r in members.values()],
@@ -827,10 +796,9 @@ class Placement(TestCase):
         view,members=read()
         self.assertEqual(len(members),100)
         self.assertTrue(view["packet"]["rules"]["partial_required"])
-        self.assertTrue(any(p.get("role_excerpt") for p in view["packet"]["applications"]))
         with self.db() as db:
             original=[tuple(row) for row in db.execute(
-                "SELECT id,parent_id,sector,rank,role FROM org_members WHERE active ORDER BY id")]
+                "SELECT id,parent_id,sector,rank,role FROM org_members WHERE active=1 ORDER BY id")]
             self.assertEqual(len(original),100)
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],1)
         # Moving a manager with omitted reports is still subject to the full
@@ -838,12 +806,8 @@ class Placement(TestCase):
         lead=members["Lead 0"]
         invalid=place(lead["application"],manager="founder",rank="manager",sector="Other",role=long_role)
         self.assertEqual(apply(view,[invalid],"invalid-delta"),{"held":True})
-        excerpt=next(p for p in view["packet"]["applications"] if p.get("role_excerpt"))
-        full=self.call(dict(action="profile",stamp=view["stamp"],application=excerpt["application"]))
-        self.assertEqual(full["role"],long_role)
-        self.assertNotEqual(excerpt["role"],full["role"])
-        self.assertEqual(apply(view,[dict(application=excerpt["application"],role=excerpt["role"],
-                                         **excerpt["assignment"])],"truncated-role"),{"held":True})
+        self.assertEqual(writer.applicant(view,lead["application"])["role"],long_role)
+        self.assertEqual(apply(view,[defer(members[name]["application"]) for name in names[:41]],"over-batch"),{"held":True})
         # Reference worker can finish the final actual pending review using
         # one small delta while keeping the 99 current positions byte-exact.
         self.approve()
@@ -852,13 +816,16 @@ class Placement(TestCase):
             self.assertLessEqual(len(prompt.encode()),64000)
             self.assertTrue(packet["rules"]["partial_required"])
             applicant,=[p for p in packet["applications"] if not p["current"]]
-            return json.dumps(dict(partial=True,placements=[defer(applicant["application"])])),(30,20)
+            plan=dict(partial=True,placements=[defer(applicant["application"])])
+            if "review" in kwargs["schema"]["properties"]:
+                plan["review"]="apply"
+            return json.dumps(plan),(30,20)
         with patch.object(agent_models,"complete",side_effect=decide) as model:
             self.assertEqual(placement.idle(self.agent,self.exchange),"completed")
             model.assert_called_once()
         with self.db() as db:
             self.assertEqual(original,[tuple(row) for row in db.execute(
-                "SELECT id,parent_id,sector,rank,role FROM org_members WHERE active ORDER BY id")])
+                "SELECT id,parent_id,sector,rank,role FROM org_members WHERE active=1 ORDER BY id")])
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],0)
         result=placement.status(self.agent,"review")["last"]
         self.assertEqual((result["active"],result["changed"],result["declined"]),(100,0,1))

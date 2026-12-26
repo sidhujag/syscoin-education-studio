@@ -10,7 +10,6 @@ import unittest
 from unittest.mock import patch
 
 from studio import app_mcp, client_json, org_store
-from tests import seeded_roster
 
 
 _SDK = unittest.skipUnless(find_spec("mcp") and find_spec("httpx2"), "Install the hosted MCP dependencies")
@@ -609,6 +608,14 @@ class Remote(unittest.TestCase):
                 self.message = {"result": result}
                 self._invoke(version)
 
+    def reopen(self, ui):
+        from tests.native_pg_fixture import reopen_workspace
+        previous=ui.p.path
+        ui.p.path=ui.service.swarm.db_path=reopen_workspace(self,previous)
+        if hasattr(ui.service,"pool"):
+            ui.service.pool=ui.p.path.pool
+        previous.pool.close()
+
     def _app(self):
         from tests.test_studio_apps import Apps, CALL
 
@@ -638,7 +645,7 @@ class Remote(unittest.TestCase):
             answer = ui.client.call(app, tool, {"id": 3}, request_id=request)
             self.assertEqual(answer["state"], state)
             self.assertNotIn("data", answer)
-            seeded_roster.init(ui.p.path, now=ui.p.now)
+            self.reopen(ui)
             self.assertEqual(ui.client.call(app, tool, {"id": 3}, request_id=request), answer)
             self.assertEqual(len(self.calls), index)
 
@@ -657,7 +664,7 @@ class Remote(unittest.TestCase):
                             arguments=args, version=tool["version"])
                 worker = ui.client.call(app, tool, args, request_id=request)
                 owner = ui.api(call)["item"]
-                seeded_roster.init(ui.p.path, now=ui.p.now)
+                self.reopen(ui)
                 self.assertEqual(ui.client.receipt(app, request), worker)
                 self.assertEqual(ui.client.call(app, tool, args, request_id=request), worker)
                 self.assertEqual(ui.api(call)["item"], owner)

@@ -285,24 +285,116 @@ class StandingRoles(TestCase):
         self.assertEqual(task, dict(changes_requested=2, pending=2))
         self.assertNotIn("Please add a case.", encode(self.packets[-1]))
 
+    def review_choice(self, action, *, apply=None, send=None):
+        def answer(route, prompt, **kw):
+            packet=json.loads(prompt)
+            self.packets.append(packet)
+            self.assertLessEqual(len(prompt.encode()),64000)
+            schema=kw["schema"]
+            self.assertIn(action,schema["properties"]["review"]["enum"])
+            result=dict(review=action,placements=apply(packet) if apply else [])
+            if "partial" in schema["required"]:
+                result["partial"]=True
+            return json.dumps(result),(20,35)
+        self.model.side_effect=answer
+        return agent_placement.idle(Agent(self.p.agent.path),send or self.p.exchange)
+
+    def placement_requests(self):
+        return [packet["data"] for packet in self.p.sent if packet["action"]=="placement"]
+
+    def seen_review_markers(self):
+        with self.p.agent.store() as db:
+            return {r[0] for r in db.execute("SELECT marker FROM peer_placement_seen WHERE operation='review'")}
+
     @patch.object(org_peer_placement, "_NOTICE_PAGE", 1)
-    def test_all_pages_must_match_the_signed_preview_before_charging(self):
-        self.p.approve(review=True, calls=3)
-        a = self.judgment("A")
-        self.assertEqual(self.wake(), "ready")
+    def test_explicit_notice_navigation_does_not_ack_unreviewed_pages_or_mutate(self):
+        for result in ("A","B","C"):
+            self.judgment(result)
+        first=self.preview()
+        self.assertEqual(first["notice_summary"]["count"],3)
+        second=self.by["Aster"].placement_notices(first,first["more"])
+        third=self.by["Aster"].placement_notices(first,second["more"])
+        self.p.approve(review=True,calls=4)
+        self.p.sent.clear()
+        self.assertEqual(self.review_choice("notices-next"),"ready")
+        self.assertEqual([r["action"] for r in self.placement_requests()],["preview"])
+        self.assertEqual(self.seen_review_markers(),set())
+        self.p.sent.clear()
+        self.assertEqual(self.review_choice("apply",apply=lambda p:list(current(p).values())),"ready")
+        requests=self.placement_requests()
+        self.assertEqual([r["action"] for r in requests],["preview","notices","apply"])
+        self.assertEqual((requests[1]["start"],requests[1]["stamp"],requests[2]["stamp"]),
+                         (first["more"],first["stamp"],first["stamp"]))
+        self.assertEqual(self.seen_review_markers(),{second["notices"][0][1]})
+        self.assertNotIn(first["notices"][0][1],self.seen_review_markers())
+        self.assertNotIn(third["notices"][0][1],self.seen_review_markers())
+        self.assertEqual(self.review_choice("wait"),"ready")
+        count=self.model.call_count
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.model.call_count,count)
+        self.assertEqual(self.seen_review_markers(),{second["notices"][0][1]})
+
+    @patch.object(org_peer_placement, "_NOTICE_PAGE", 1)
+    def test_selected_notice_page_rechecks_original_stamp_without_auto_walk_or_charge(self):
+        self.p.approve(review=True,calls=4)
+        self.judgment("A")
+        self.assertEqual(self.wake(),"ready")
         self.judgment("B")
-        self.judgment("A", target=a)
-
+        self.judgment("C")
+        self.assertEqual(self.review_choice("notices-next"),"ready")
+        seen=self.seen_review_markers()
+        count=self.model.call_count
         def interrupt(request):
-            if request["data"]["action"] == "notices":
-                self.judgment("C")
+            if request["action"]=="placement" and request["data"]["action"]=="notices":
+                self.judgment("D")
             return self.p.exchange(request)
+        self.assertEqual(self.wake(send=interrupt),"held")
+        self.assertEqual(self.model.call_count,count)
+        self.assertEqual(self.seen_review_markers(),seen)
+        self.p.sent.clear()
+        self.assertEqual(self.review_choice("notices-next"),"ready")
+        self.assertEqual([r["action"] for r in self.placement_requests()],["preview"])
 
-        self.assertEqual(self.wake(send=interrupt), "held")
-        self.assertEqual(self.model.call_count, 1)
-        self.assertEqual([self.wake(), self.wake()], ["ready", "idle"])
-        self.assertEqual(self.model.call_count, 2)
-        self.assertEqual(member(self.packets[-1])["evidence"]["task_work"]["changes_requested"], 3)
+    @patch("studio.org_formation.PLACEMENT_BATCH", 2)
+    def test_model_deliberately_browses_current_managers_while_retaining_pending_window(self):
+        self.p.submit("Delta")
+        self.p.submit("Epsilon")
+        self.p.approve(review=True,calls=3)
+        self.p.sent.clear()
+        self.assertEqual(self.review_choice("current-next"),"ready")
+        first=self.packets[-1]["rules"]["chart"]
+        self.assertEqual([r["action"] for r in self.placement_requests()],["preview"])
+        self.assertEqual(self.seen_review_markers(),set())
+        self.p.sent.clear()
+        def choose(packet):
+            chart=packet["rules"]["chart"]
+            self.assertEqual((chart["pending"]["start"],chart["current"]["start"]),
+                             (first["pending"]["start"],first["current"]["next"]))
+            candidate,=[r for r in packet["applications"] if not r["current"]]
+            return [place(candidate["application"])]
+        self.assertEqual(self.review_choice("apply",apply=choose),"ready")
+        reads=self.placement_requests()
+        self.assertEqual([r["action"] for r in reads],["preview","chart","apply"])
+        self.assertEqual(reads[1]["stamp"],reads[2]["stamp"])
+        self.assertTrue(reads[2]["plan"]["partial"])
+        with self.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],1)
+
+    @patch("studio.org_formation.PLACEMENT_BATCH", 2)
+    def test_changed_chart_never_rebinds_saved_window_to_new_people(self):
+        self.p.submit("Delta")
+        self.p.approve(review=True,calls=4)
+        self.assertEqual(self.review_choice("current-next"),"ready")
+        self.p.submit("Epsilon")
+        self.p.sent.clear()
+        self.assertEqual(self.review_choice("wait"),"ready")
+        self.assertEqual([r["action"] for r in self.placement_requests()],["preview"])
+        self.assertEqual(self.packets[-1]["rules"]["chart"]["current"]["start"],0)
+        count=self.model.call_count
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.model.call_count,count)
+        with self.p.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],2)
 
     def test_plain_intake_never_sends_requests_or_feedback_and_legacy_approval_is_not_expanded(self):
         target = self.post()
@@ -468,7 +560,7 @@ class StandingRoles(TestCase):
         self.assertEqual(self.wake(), "idle")
         self.assertEqual(self.model.call_count, 2)
 
-    def test_multilingual_excerpts_preserve_signed_original_request_and_long_intake(self):
+    def test_multilingual_bounded_page_preserves_signed_original_request_and_long_intake(self):
         target = self.post()
         request = "請" * 299 + "改"
         self.act(target, "interest", request)
@@ -480,10 +572,11 @@ class StandingRoles(TestCase):
             agent_arrival.join(Agent.create(self.p.root/name, name), token, profile, self.p.exchange)
         preview = self.preview()
         self.assertLessEqual(len(encode(preview["packet"]).encode()), 64000)
-        self.assertEqual(len(preview["packet"]["applications"]), 99)
+        self.assertLessEqual(len(preview["packet"]["applications"]),40)
+        self.assertEqual((preview["chart"]["pending"]["count"],preview["chart"]["current"]["count"]),(96,3))
+        self.assertIsNotNone(preview["chart"]["pending"]["next"])
         bo = member(preview["packet"])
-        self.assertTrue(bo["excerpt"])
-        self.assertIn(" … ", bo["evidence"]["task_work"]["interest"])
+        self.assertEqual(bo["evidence"]["task_work"]["interest"],request)
         profile = dict(action="profile", application=bo["application"], stamp=preview["stamp"], standing=True)
         self.assertEqual(self.p.call(profile)["evidence"]["task_work"]["interest"], request)
         self.assertRaises(ValueError, self.p.call, dict(profile, standing=False))

@@ -121,7 +121,6 @@ class _Job:
         self.target = dict(host=host, id=job["id"])
         self.key = digest([client.workspace, host, job["id"]])
         self.lease = token_hex(16)
-        self.unissued = ()
 
     def _claim(self):
         now = int(time.time())
@@ -251,24 +250,6 @@ class _Job:
         hiring._activate(self.agent, self.cfg, operation, self_start=False, checkpoint=checkpoint)
         return result
 
-    def _release_unused(self, db):
-        # Only a fresh signed answer that *none* of the remaining invitations
-        # exists can free reservations. Never discard a pending mailbox effect.
-        if not self.unissued:
-            return
-        workspace, reference, _ = hiring._authority(db, self.cfg)
-        rows = {r["operation"]: r for r in hiring._slots(db)}
-        for operation, person in self.unissued:
-            row = rows.get(operation)
-            if not row:
-                continue
-            if (row["workspace"] != workspace or row["parent_ref"] != reference
-                    or row["terms"] != hiring._terms(self.cfg) or row["profile"] != encode(person)
-                    or bool(row["self_start"]) != self.cfg.self_start or row["inbox"]
-                    or row["state"] != "draft" and not (self.cfg.mode == "private" and row["state"] == "ready")):
-                raise ValueError
-            db.execute("UPDATE operator_hires SET state='unused' WHERE operation=?", (operation,))
-
     def _execute(self, completed):
         method, args = self.job["method"], self.job["arguments"]
         if method == "capacity" and args == {}:
@@ -299,8 +280,6 @@ class _Job:
                 self._expired(completed, prior, work.pop(0)[1])
                 continue
             if check["current"] is not True:
-                if check.get("unissued") is True:
-                    self.unissued = work
                 return _outcome(completed, work) if completed else None
             closed = check.get("closed")
             if closed and (self.cfg.self_start or "recover" not in progress
@@ -347,7 +326,6 @@ class _Job:
                     if not db.execute("UPDATE operator_jobs SET result=? WHERE key=? AND lease=? AND deadline>?",
                                       (encode(result), self.key, self.lease, int(time.time()))).rowcount:
                         return "held"
-                    self._release_unused(db)
             receipt = self.client.resource(dict(action="host_finish", **self.target, **result))
             state = receipt["state"]
             if receipt["id"] != self.target["id"] or state not in (result["state"], "withheld"):

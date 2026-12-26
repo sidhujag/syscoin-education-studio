@@ -1,5 +1,4 @@
 """Owner Knowledge. Real public versions, signed peer writes and no tool reads."""
-import sqlite3
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
@@ -10,30 +9,32 @@ from studio.agent_peers import Client
 from studio.agent_store import digest, encode
 from tests import test_org_agent_library as signed, independent_fixtures as guides
 from tests.peer_workspace import peer_workspace
+from tests.native_pg_fixture import native_workspace
+from tests.native_pg_metrics import trace_statements,index_exists
+from tests.native_signed_checks import measured,assert_read_only
 from tests.test_peer_records import evidence, need, recipe
 
 
 class Startup(TestCase):
     def test_public_guides_before_the_first_invitation(self):
-        db = sqlite3.connect(":memory:")
-        self.addCleanup(db.close)
-        db.row_factory = sqlite3.Row
-        db.deserialize(org_founder.initial(None))
-        db.execute("PRAGMA query_only=ON")
-        now = 1_800_000_000
-        with patch.object(org_peers, "Board", side_effect=AssertionError("Unopened board")):
-            page = library.page(db, now, search="Managed agent sessions")
-            card = page["items"][0]
-            self.assertEqual(card["title"], "Managed agent sessions")
-            item = library.page(db, now, item=card["key"])["item"]
-            self.assertEqual(item["kind"], "guide")
-            self.assertEqual(item["scope"], "Public guide")
-            self.assertIn("sessions.create", item["example"])
-            self.assertEqual(item["checked"], "2026-12-17")
-            self.assertTrue(item["source"].startswith("https://"))
-            self.assertEqual(item["task_key"], "")
-        self.assertEqual(db.total_changes, 0)
-        self.assertFalse(db.execute("SELECT 1 FROM org_arrivals").fetchone())
+        workspace=self.enterContext(native_workspace())
+        revision=workspace.revision()
+        now=1_800_000_000
+        with store.database(workspace) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            with patch.object(org_peers,"Board",side_effect=AssertionError("Unopened board")):
+                page=library.page(db,now,search="Managed agent sessions")
+                card=page["items"][0]
+                self.assertEqual(card["title"],"Managed agent sessions")
+                item=library.page(db,now,item=card["key"])["item"]
+                self.assertEqual(item["kind"],"guide")
+                self.assertEqual(item["scope"],"Public guide")
+                self.assertIn("sessions.create",item["example"])
+                self.assertEqual(item["checked"],"2026-12-17")
+                self.assertTrue(item["source"].startswith("https://"))
+                self.assertEqual(item["task_key"],"")
+            self.assertFalse(db.execute("SELECT 1 FROM org_arrivals").fetchone())
+        self.assertEqual(workspace.revision(),revision)
 
     def test_independent_operator_check_and_use_counts_do_not_repeat_as_local(self):
         w = self.enterContext(peer_workspace(postgres=False))
@@ -68,14 +69,12 @@ class Owner(TestCase):
         self.enterContext(patch.object(guide_sources, "OFFICIAL", ()))
 
     def page(self, **options):
-        def guard(action, name, *args):
-            if action==sqlite3.SQLITE_READ and name in ("org_peer_artifacts", "org_peer_task_events"):
-                return sqlite3.SQLITE_DENY
-            return sqlite3.SQLITE_OK
-        with store.database(self.p.path) as db:
-            db.execute("PRAGMA query_only=ON")
-            db.set_authorizer(guard)
-            return library.page(db, self.p.now, **options)
+        with store.database(self.p.path) as db,trace_statements() as statements:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            result=library.page(db,self.p.now,**options)
+        assert_read_only(statements)
+        self.assertFalse(any("org_peer_artifacts" in q or "org_peer_task_events" in q for q in statements),statements)
+        return result
 
     def detail(self, key):
         return self.page(item=key)["item"]
@@ -120,7 +119,7 @@ class Owner(TestCase):
     def test_private_notes_revisions_contact_details_and_unsafe_sources(self):
         with self.p.db() as db:
             key = self.f.note(db, "Public package", source="https://docs.example.org/input?code=hidethis")
-            db.execute("INSERT INTO org_authors VALUES(?, 'owner')", (key,))
+            db.execute("INSERT INTO org_authors VALUES(%s, 'owner')", (key,))
             self.f.note(db, "Member", shared=False, member_id=self.f.actor)
             self.f.note(db, "Team", shared=False, group_id=self.f.ada)
             self.f.note(db, "Department", shared=False)
@@ -144,10 +143,10 @@ class Owner(TestCase):
             fragment = self.f.note(db, "Spoken fragment")
             visible = self.f.note(db, "Shared directly")
             work = archived.brief(db, self.p.now, dict(track="joint", title="Release", body="Review build"))
-            db.execute("INSERT INTO org_brief_links VALUES('note',?,?)", (note,work["project_id"]))
+            db.execute("INSERT INTO org_brief_links VALUES('note',%s,%s)", (note,work["project_id"]))
             db.execute("""CREATE TABLE IF NOT EXISTS org_meet_parts(
                        note INTEGER PRIMARY KEY,head INTEGER,position INTEGER,spacer TEXT)""")
-            db.execute("INSERT INTO org_meet_parts VALUES(?,?,0,'')", (fragment,fragment))
+            db.execute("INSERT INTO org_meet_parts VALUES(%s,%s,0,'')", (fragment,fragment))
         card, = self.page(kind="note")["items"]
         self.assertEqual(card["key"], f"knowledge:{visible}")
         for hidden in (note, fragment, 2**63):
@@ -166,7 +165,7 @@ class Owner(TestCase):
         self.p.share(True)
         self.assertEqual(self.detail(key)["revision"], 1)
         with self.p.db() as db:
-            db.execute("UPDATE org_members SET active=0, retired_at=? WHERE id=?", (self.p.now, self.f.ada))
+            db.execute("UPDATE org_members SET active=0, retired_at=%s WHERE id=%s", (self.p.now, self.f.ada))
         self.assertFalse(self.page()["items"])
         self.assertRaises(store.Conflict, self.detail, key)
 
@@ -306,23 +305,29 @@ class Owner(TestCase):
             db.execute("""WITH RECURSIVE d(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM d WHERE i<10000)
                 INSERT INTO org_peer_entries(goal,actor,seat,name,created,kind,target,audience,circle,details,state)
                 SELECT goal,actor,seat,name,created,kind,target,audience,circle,details,state
-                FROM org_peer_entries, d WHERE id=?""", (self.t.key,))
+                FROM org_peer_entries, d WHERE id=%s""", (self.t.key,))
         with store.database(self.p.path) as db:
-            steps = []
-            db.set_progress_handler(lambda: steps.append(1), 1000)
-            card, = library.page(db,self.p.now,search="first error")["items"]
-            self.assertEqual(card["key"], f"method:{ref}")
-            self.assertEqual(library.page(db,self.p.now,item=card["key"])["item"]["title"], card["title"])
-            # A single full walk of this board would exceed this work bound.
-            self.assertLess(len(steps), 60)
+            work,queries=[],[]
+            with measured(db,work=work,sql=queries):
+                card,=library.page(db,self.p.now,search="first error")["items"]
+                self.assertEqual(card["key"],f"method:{ref}")
+                self.assertEqual(library.page(db,self.p.now,item=card["key"])["item"]["title"],card["title"])
+            assert_read_only(queries)
+            self.assertLess(sum(work),60)
 
     def test_old_workspace_without_query_index_has_no_read_side_migration(self):
         ref = self.t.post(self.t.ada, recipe(self.t.key))
         expected = self.detail(f"method:{ref}")
         with self.p.db() as db:
             db.execute("DROP INDEX org_peer_references")
-        self.assertEqual(self.detail(f"method:{ref}"), expected)
+        self.assertEqual(self.detail(f"method:{ref}"),expected)
+        with store.database(self.p.path) as db:
+            self.assertFalse(index_exists(db,"org_peer_references"))
         self.t.bob.sync()
         with self.p.db() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_references'").fetchone())
-        self.assertEqual(self.detail(f"method:{ref}"), expected)
+            self.assertFalse(index_exists(db,"org_peer_references"))
+            # Explicit fixture-only restoration of the deliberately dropped
+            # eager index. Ordinary current reads/writes need no migration DDL.
+            org_peers.install(db)
+            self.assertTrue(index_exists(db,"org_peer_references"))
+        self.assertEqual(self.detail(f"method:{ref}"),expected)

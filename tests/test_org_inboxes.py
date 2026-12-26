@@ -10,7 +10,7 @@ class InboxTests(TestCase):
         self.f = scripted.History()
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
-        self.f.update("UPDATE org_minds SET next_at=?,review_at=0", self.f.now+store.DAY)
+        self.f.update("UPDATE org_minds SET next_at=%s,review_at=0", self.f.now+store.DAY)
         self.f.update("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref)
             VALUES('rpc','email','botsinbox','stub','office@example.invalid','historical')""")
 
@@ -25,4 +25,4 @@ class InboxTests(TestCase):
             child = store.hire(db,self.f.now,store.member(db,"protocol"),"staff",role="Protocol editor",owner=True)
             self.assertEqual(org_directory.email(db,child)["connected_providers"],[])
             self.assertFalse(hasattr(inbox,"provisioning"))
-            self.assertFalse(db.execute("SELECT 1 FROM org_enrollment WHERE member_id=?",(child,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_enrollment WHERE member_id=%s",(child,)).fetchone())

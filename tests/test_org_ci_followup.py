@@ -13,7 +13,7 @@ class HistoricalFollowup(PriorProposal):
         with store.database(self.path,write=True) as db:
             db.execute("""CREATE TABLE org_ci_followups(job INTEGER PRIMARY KEY,authority,proof DEFAULT '',
                 checked INTEGER DEFAULT 0,proposal)""")
-            db.execute("INSERT INTO org_ci_followups VALUES(1,1,?,?,?)", (
+            db.execute("INSERT INTO org_ci_followups VALUES(1,1,%s,%s,%s)", (
                 store.compact(dict(job=1,pull=25,head=HEAD,failed=["build"])) if proof else "",
                 self.now if checked else 0,1 if proposal else None))
 

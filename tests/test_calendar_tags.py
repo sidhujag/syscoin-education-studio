@@ -195,7 +195,7 @@ class CalendarTags(TestCase):
         with self.team.db(True) as db:
             row=store.member(db,ACTOR)
             for role in ("Temporary role",row["role"]):
-                db.execute("UPDATE org_members SET role=? WHERE id=?",(role,ACTOR))
+                db.execute("UPDATE org_members SET role=%s WHERE id=%s",(role,ACTOR))
         self.assertNotIn("calendar_tag",self.messages())
         self.assert_absent(event(next_tag))
 

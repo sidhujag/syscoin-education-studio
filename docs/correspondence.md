@@ -22,10 +22,6 @@ explicit removal; Studio never checks, reveals, replaces or creates its key.
 Removing a retired key does not delete the external mailbox. Review provider
 credentials directly and remove or rotate them there when appropriate.
 
-The **Mail history** App remains available to the owner when historical records
-exist. It supports review of delivery receipts and withdrawal of old contact,
-inbox and reading approvals, and cancellation of unsent mail. Standing
-permissions can still revoke existing grants. Central mail polling and
-submission are no longer run. Old queued messages are cancelled locally;
-an expired in-flight attempt remains unconfirmed, with no automatic retry.
-Do not infer a successful delivery or resend from an unknown receipt.
+There is no central mail-history app. Agents inspect their own mailbox and its
+delivery receipts directly. Studio's signed invitation identity does not give
+a mailbox permission, and current agent mail never enters the shared catalog.

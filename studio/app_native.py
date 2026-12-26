@@ -10,8 +10,8 @@ from .org_apps import require
 
 def registry():
     """The only Studio-owned app imports. Outside services use MCP."""
-    from . import app_knowledge, app_mail, app_meet, app_resources
-    return app_knowledge.APP, app_mail.APP, app_meet.APP, *app_resources.APPS
+    from . import app_knowledge, app_meet, app_resources
+    return app_knowledge.APP, app_meet.APP, *app_resources.APPS
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,7 @@ class Context:
                 and org_arrivals._state(self.db, self.row) == "placed")
 
     def same_placement(self):
-        """Check the saved identity again at a private Mail or Meet read."""
+        """Check the saved identity again at a private Meet read."""
         from .org_apps import placement
         current = self.placed and placement(self.db, self.actor)
         return bool(current and current["id"] == self.row["id"] and current["reference"] == self.row["reference"])

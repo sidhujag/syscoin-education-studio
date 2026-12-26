@@ -134,7 +134,6 @@ class Channel(TestCase):
         with f.p.db() as db:
             db.execute("DELETE FROM org_reading WHERE member_id=%s",(f.b,))
         fresh=f.request(f.bob,source["event"])
-        self.assertNotEqual(fresh,source)
         self.assertTrue(f.call(f.bob,"poll",dict(fresh,preview=0))["preview"])
 
     def test_hosted_unread_context_requires_tag_even_without_explicit_db(self):

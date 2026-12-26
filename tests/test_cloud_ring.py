@@ -6,8 +6,7 @@ from dataclasses import replace
 from importlib.util import find_spec
 import os
 from secrets import token_bytes
-import sqlite3
-from threading import Lock
+from threading import local
 import time
 from types import SimpleNamespace as Item
 from unittest import IsolatedAsyncioTestCase, skipUnless
@@ -29,14 +28,15 @@ def result():
 
 
 def placed(test, one, two):
-    from tests import test_agent_hiring
-    f = test_agent_hiring.Hiring()
+    from tests.test_peer_placement import Placement
+    f = Placement()
     test.addCleanup(f.doCleanups)
     f.setUp()
+    f.send=f.exchange
+    f.service.config.deployment="test-build"
     test.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1"))
     test.assertTrue(wire.voice(f.agent,f.send,enabled=True,worker=True)["enabled"])
-    path = Item(record_namespace="private-workspace",org_database=lambda write=False:
-                org_store.database(f.path,write=write))
+    path=f.path
     key = urlsafe_b64encode(token_bytes(32)).decode()
     def service(pool):
         return Item(swarm=Item(db_path=path,org_deployment="test-build",model_provider=None,
@@ -59,41 +59,31 @@ def setup(test, one, two):
     return f
 
 
-class Memory:
-    """Execute real checks and updates with just the PostgreSQL dialect adapted."""
-    def __init__(self):
-        self.lock = Lock()
-        self.db = sqlite3.connect(":memory:",check_same_thread=False)
-        self.db.create_function("clock_timestamp",0,time.time)
-        self.db.create_function("to_timestamp",1,lambda v:v)
+class NativeHints:
+    """Real native ring rows, with controlled loss of the post-commit hints."""
+    def __init__(self,pool):
+        self.pool=pool
+        self.local=local()
         self.observers, self.hints = {}, []
         self.loop = asyncio.get_running_loop()
         self.queued = asyncio.Event()
         self.drop = False
+        self.original_publish=cloud_updates.publish
 
     @contextmanager
     def connection(self):
-        with self.lock:
-            self.outgoing = []
-            with self.db:
-                self.db.execute("BEGIN IMMEDIATE")
-                yield self
-            for address in self.outgoing:
+        self.local.outgoing=[]
+        try:
+            with self.pool.connection() as pg:
+                yield pg
+            for address in self.local.outgoing:
                 self.loop.call_soon_threadsafe(self._emit,address)
-
-    def execute(self, sql, args=()):
-        if sql.startswith(("SET LOCAL","SELECT pg_advisory")):
-            return
-        if sql.startswith("SELECT to_regclass"):
-            return self.db.execute("SELECT max(name) FROM sqlite_master WHERE name='studio_live_ring'")
-        sql = (sql.replace("%s","?").replace("least(","min(").replace("*interval '1 second'","")
-               .replace("extract(epoch FROM deadline-clock_timestamp())","deadline-clock_timestamp()")
-               .replace("FOR UPDATE SKIP LOCKED","").replace("FOR UPDATE",""))
-        return self.db.execute(sql,args)
+        finally:
+            del self.local.outgoing
 
     def row(self):
-        with self.lock:
-            return self.db.execute("SELECT ticket,target,attempt,state,deadline,packet FROM studio_live_ring").fetchone()
+        with self.pool.connection() as pg:
+            return pg.execute("SELECT ticket,target,attempt,state,deadline,packet FROM studio_live_ring").fetchone()
 
     @asynccontextmanager
     async def listen(self,service,member):
@@ -106,7 +96,10 @@ class Memory:
 
     def publish(self, pg, namespace, owner, members):
         self.hints.append((namespace,owner,members))
-        self.outgoing.extend(members)
+        if hasattr(self.local,"outgoing"):
+            self.local.outgoing.extend(members)
+        else:
+            self.original_publish(pg,namespace,owner,members)
 
     def _emit(self, address):
         self.queued.set()
@@ -192,8 +185,8 @@ async def bounded_renewal(test,pool):
 @skipUnless(find_spec("psycopg") and find_spec("cryptography"), "Install the cloud dependencies.")
 class Handoff(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.pool = pool = Memory()
-        self.addCleanup(pool.db.close)
+        from tests.pg_fixture import pg_pool
+        self.pool = pool = NativeHints(self.enterContext(pg_pool()))
         self.enterContext(patch.object(cloud_updates,"listen",pool.listen))
         self.enterContext(patch.object(cloud_updates,"publish",pool.publish))
         self.enterContext(patch.object(ring,"_WAIT",.6))
@@ -436,7 +429,7 @@ class Handoff(IsolatedAsyncioTestCase):
     async def test_ciphertext_change_prevents_offer_exposure(self):
         task = await self.ready()
         with self.pool.connection() as pg:
-            pg.execute("UPDATE studio_live_ring SET packet=?", (b"invalid",))
+            pg.execute("UPDATE studio_live_ring SET packet=%s", (b"invalid",))
         self.listen()
         with self.assertRaises(live.Refused):
             await task

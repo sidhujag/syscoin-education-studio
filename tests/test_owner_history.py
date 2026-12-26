@@ -30,7 +30,8 @@ class OwnerHistory(TestCase):
             for owner in (False, True):
                 view = cloud_view.snapshot(self.service.swarm, owner=owner)
                 self.assertNotIn("app_revision", view)
-        self.assertIn("studio.mail", hub.native)
+        self.assertIn("studio.meet", hub.native)
+        self.assertNotIn("studio.mail", hub.native)
 
     def test_caption_alone_does_not_load_an_installation(self):
         with self.fixture.p.db() as db:

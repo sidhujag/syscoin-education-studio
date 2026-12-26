@@ -188,7 +188,7 @@ class Visit(IsolatedAsyncioTestCase):
         second = replace(f.invite, actor="coordinator", address="second@example.invalid")
         with store.database(f.path,write=True) as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
-                key_ref,checked_at) VALUES(?,'email','agentmail','second',?,'fixture',?)""",
+                key_ref,checked_at) VALUES(%s,'email','agentmail','second',%s,'fixture',%s)""",
                 (second.actor,second.address,f.now))
         query = dict(action="visuals",member=second.actor)
         current = cloud_voice.route(f.service,query)

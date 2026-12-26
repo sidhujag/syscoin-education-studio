@@ -9,7 +9,6 @@ These adapters call existing Studio services. They appear when a service offers 
 | Choose | What you can do |
 | --- | --- |
 | [Tools and Knowledge](app-knowledge.md) | Find a published method, check its source or contribute evidence from a signed worker. |
-| [Mail history](correspondence.md) | Owner-only review and withdrawal of earlier centrally managed mailbox permissions and outstanding sends. |
 | [Calendar and Meet](calendar-meet-app.md) | Inspect invitations, attendance and your current visit. The call stays on its media connection. |
 | [Shared resources, services, hosts and CPU](resource-apps.md) | Discover existing grants, inspect receipts, submit an approved request or collect its outcome. |
 
@@ -183,7 +182,6 @@ The portal and signed SDK open the same directory. `app_native.registry()` lists
 
 | Implementation | Other callers and common behavior |
 | --- | --- |
-| `app_mail` | Owner-only historical correspondence receipts and withdrawal. No ordinary mail dispatch or worker mailbox tools. |
 | `app_meet` | A private chat and Apps use the same visit and attendance controls. Calendar and the invitation reader normalize guests and occurrences together. Joining still needs a current approval. |
 | `app_resources` | Settings requests and Apps use one owner control handler. The signed CPU, host and service clients supply the original operation proof. A status read cannot create another job. |
 | `app_knowledge` | Signed shared-work decisions use the same current roster as resource discovery. Opening a method description starts no execution. |

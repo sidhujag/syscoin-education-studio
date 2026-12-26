@@ -7391,10 +7391,16 @@ async function waitForSample(p,check,arg,{timeout=4000}={}){
     timer=setTimeout(()=>reject(new Error("Receiver check timed out: "+check)),timeout);
   });
   try{
-    while(!await Promise.race([p.evaluate(check,arg),expired]))
-      await new Promise(resolve=>setTimeout(resolve,16));
+    while(!await Promise.race([expired,p.evaluate(check,arg)]))
+      await Promise.race([expired,new Promise(resolve=>setTimeout(resolve,16))]);
   }finally{clearTimeout(timer);}
 }
+
+test("Receiver sample deadline wins a settled false check",async()=>{
+  let attempts=0;
+  const page={evaluate:()=>Promise.resolve(++attempts>=8)};
+  await assert.rejects(waitForSample(page,()=>false,null,{timeout:25}),/Receiver check timed out/);
+});
 
 test("Native local codec transport only · H264 decodes after sharing and audio survives stop (not TURN)",async t=>{
   const capability=await browser.newPage();

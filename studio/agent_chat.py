@@ -40,19 +40,21 @@ class Client(agent_arrival.Connection):
         """Read the current audience, revision and optional creator authority."""
         return self._call("get",group_id=group_id)
 
-    def contacts(self, *, after=None, grant=None, ids=None, before_apply=None):
-        """Current contacts: exact IDs or bounded, snapshot-pinned pages."""
+    def contacts(self, *, after=None, grant=None, ids=None, query=None, before_apply=None):
+        """Current contacts: exact IDs or bounded, snapshot-pinned search/pages."""
         if ids is not None:
-            if after is not None or grant is not None:
+            if after is not None or grant is not None or query is not None:
                 raise ValueError("Choose exact contacts or a contact page.")
             return self._call("contacts",ids=contact_ids(ids),before_apply=before_apply)
-        if after is None:
-            if grant is not None:
-                raise ValueError("Choose the original contacts page.")
-            return self._call("contacts",before_apply=before_apply)
-        fields=dict(after=after)
+        if after is None and grant is not None:
+            raise ValueError("Choose the original contacts page.")
+        fields=dict(after="" if after is None else after)
         if grant is not None:
             fields["grant"]=grant
+        if query is not None:
+            if not isinstance(query,str) or len(query)>200:
+                raise ValueError("Choose a bounded contact search.")
+            fields["query"]=query
         return self._call("contacts",before_apply=before_apply,**fields)
 
     def preference(self, contact, mode, *, operation):

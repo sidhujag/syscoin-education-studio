@@ -873,17 +873,36 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media,
                               candidates=candidates, scope=scope)
         contacts=[]
+        partial=False
         if not data and candidates is None:
-            directory=_contacts(db,who)
             from . import org_founder, org_peer_access
-            if directory and not applicant["sponsor"] and org_founder.independent(db):
+            independent=not applicant["sponsor"] and org_founder.independent(db)
+            # A large organization must not make ordinary inbox transport
+            # exceed the signed response bound. Keep exact sender/lead labels
+            # and expose explicit paged contacts rather than auto-fetching the
+            # complete directory. Small responses retain the original shape.
+            partial=bool(independent and db.execute("""SELECT 1 FROM org_members
+                WHERE active=1 LIMIT 1 OFFSET 32""").fetchone())
+            related=None
+            if partial:
+                related={m["sender"] for m in inbox}
+                related.add(org_roster.coordinator(db))
+                if who["parent_id"]:
+                    related.add(who["parent_id"])
+                related.discard(actor)
+                related.discard("owner")
+            directory=_contacts(db,who,ids=related) if partial else _contacts(db,who)
+            if directory and independent:
                 scope=scope or org_peer_access.Scope(db,now,actor,read_only=True)
                 items,_=_contact_items(db,directory,scope)
                 eligible={item["id"]:{k:v for k,v in item.items() if k!="seat"} for item in items}
-                contacts=[eligible[key] for key in directory if key in eligible]
+                contacts=[eligible[key] for key in directory
+                          if key in eligible and (related is None or key in related)]
             else:
                 contacts=list(directory.values())
         view = dict(enabled=bool(communication), busy=bool(busy), messages=list(inbox), contacts=contacts)
+        if partial:
+            view["contacts_partial"]=True
         if (ctl["enabled"] and view["messages"] and not applicant["sponsor"] and
                 (private := _private_text(db, now, actor, view["messages"]))):
             view["private_text"] = private

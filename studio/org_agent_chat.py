@@ -278,7 +278,8 @@ def _read(db, now, applicant, scope, data):
         items = [dict(group_id=r["id"],title=r["title"],revision=r["revision"],owner_visible=True,
                       admin=_admin(db,r["id"],applicant,scope)) for r in groups.values()]
         return dict(items=items[:20],before=items[19]["group_id"] if len(items)>20 else 0)
-    if action=="contacts" and set(data) in ({"action"},{"action","after"},{"action","after","grant"},{"action","ids"}):
+    if action=="contacts" and (set(data)=={"action","ids"} or set(data)<=
+            {"action","after","grant","query"}):
         from . import org_arrival_mail
         if "ids" in data:
             from .agent_chat import contact_ids
@@ -295,9 +296,15 @@ def _read(db, now, applicant, scope, data):
         for item in items:
             if (state:=preferences.get(item["id"])) and state[0]!="normal":
                 item["preference"]=state[0]
-        if "after" in data:
-            from . import org_peer_resources
-            answer=org_peer_resources.inventory_page(items,scope.seat(actor).grant,"contacts",data,"items")
+        if ids is None:
+            from . import org_peer_resources, org_roster
+            query=org_roster._name_key(store.clean(data.get("query",""),200,"contact search",optional=True))
+            if query:
+                terms=query.split()
+                items=[item for item in items if all(term in org_roster._name_key(" ".join(
+                    item[field] for field in ("id","name","role","sector"))) for term in terms)]
+            namespace=["contacts",query] if query else "contacts"
+            answer=org_peer_resources.inventory_page(items,scope.seat(actor).grant,namespace,data,"items")
         else:
             answer=dict(items=items)
         # Auxiliary signed recipient-only cutoff, independent of the contact

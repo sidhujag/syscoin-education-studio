@@ -101,10 +101,10 @@ def _current_task(db):
         AND (o.receipt::jsonb->>'status')='pass'
         AND (o.receipt::jsonb->>'session_id')=org_sessions.session
         AND (o.receipt::jsonb->>'outcome_id')!='' AND org_sessions.session!=''
-        AND (o.receipt::jsonb#>>'{evaluations,-1,id}')!=''
-        AND (o.receipt::jsonb->>'turn_id')=(o.receipt::jsonb#>>'{evaluations,-1,turn_id}')
-        AND (o.receipt::jsonb#>>'{evaluations,-1,status}')='completed'
-        AND (o.receipt::jsonb#>>'{evaluations,-1,verdict}')='pass'
+        AND (o.receipt::jsonb#>>'{{evaluations,-1,id}}')!=''
+        AND (o.receipt::jsonb->>'turn_id')=(o.receipt::jsonb#>>'{{evaluations,-1,turn_id}}')
+        AND (o.receipt::jsonb#>>'{{evaluations,-1,status}}')='completed'
+        AND (o.receipt::jsonb#>>'{{evaluations,-1,verdict}}')='pass'
         AND trim(verify)!='' AND q.reviewed IS NOT NULL AND jsonb_array_length(t.targets::jsonb)>0
         AND jsonb_array_length(t.targets::jsonb)=jsonb_array_length(t.evidence::jsonb)
         AND jsonb_array_length(t.targets::jsonb)=(SELECT count(DISTINCT (value->>'target'))

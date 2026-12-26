@@ -229,55 +229,67 @@ class Activity(TestCase):
             self.assertIn(sources.LAYOUT, str(item))
             self.assertEqual(len(item["events"]), 2)
 
-    def test_research_grant_becomes_task_then_review_then_withdrawal(self):
-        f = self.fixture(quality.Quality)
-        now = quality.NOW + 4
-        with store.database(f.path, write=True) as db:
-            quality.assigned(db)
-            scope, = activity.cards(db, now, quality.AUTHOR)
-            self.assertEqual((scope["key"], scope["creator"]), ("research:1", "owner"))
-            job = f.launch(db)
-            item, = activity.cards(db, now, quality.AUTHOR)
-            self.assertEqual((item["key"], item["state"]), ("session:1", "queued"))
-            self.assertIsNone(activity.card(db, now, "research:1"))
-            source = f.finish(db, job)
-            self.assertEqual(f.review(db, quality.vote(job)), "met")
-        with store.database(f.path) as db:
+    def test_archived_review_card_remains_exact_and_hides_with_withdrawal(self):
+        from tests.archived_review_fixture import ArchivedReview
+        f=self.fixture(ArchivedReview)
+        job,source=f.result()
+        now=f.f.now+4
+        key=f"session:{job}"
+        with store.database(f.f.path) as db:
             self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
-            task, = activity.cards(db, now, f.boss)
-            detail = activity.detail(db, now, task["key"])
-            self.assertEqual(task["supervisor"], f.boss)
-            self.assertEqual(task["updated"], quality.NOW + 3)
-            self.assertEqual([r["kind"] for r in detail["events"]], ["review", "completed", "requested"])
-            self.assertEqual(detail["events"][0]["body"], "met")
-            self.assertEqual(detail["events"][1]["body"], quality.REPORT)
-            for private in ("cents", "effort", "spent", "cost_micros", "synthetic-1", "gpt-"):
-                self.assertNotIn(private, json.dumps(detail))
-        with store.database(f.path, write=True) as db:
-            org_knowledge.withdraw(db, source, now=now)
-        with store.database(f.path) as db:
-            self.assertFalse(activity.cards(db, now))
+            task,=activity.cards(db,now,f.boss)
+            detail=activity.detail(db,now,key)
+            self.assertEqual(task["key"],key)
+            self.assertEqual(task["supervisor"],f.boss)
+            self.assertEqual(task["updated"],f.f.now)
+            self.assertEqual([r["kind"] for r in detail["events"]],["review","completed","requested"])
+            self.assertEqual(detail["events"][0]["body"],"met")
+            self.assertEqual(detail["events"][1]["body"],quality.REPORT)
+            for private in ("cents","effort","spent","cost_micros","historical-fixture","archived-reviewed-"):
+                self.assertNotIn(private,json.dumps(detail))
+        f.withdraw(source)
+        f.f.restart()
+        with store.database(f.f.path) as db:
+            self.assertFalse(activity.cards(db,now))
             with self.assertRaises(store.Conflict):
-                activity.detail(db, now, "session:1")
+                activity.detail(db,now,key)
 
-    def test_withdrawing_a_brief_input_hides_queued_task_before_first_result(self):
-        f = self.fixture(quality.Quality)
-        now = quality.NOW + 4
-        with store.database(f.path, write=True) as db:
-            source = store.remember(db, quality.NOW, "owner", "personal", store.member(db, quality.AUTHOR),
-                                    "note", "Old scope", "Reference for a review.", "Owner")
-            prior = f.offer(db, quality.AUTHOR)
-            prior[0]["memory"] = [{"id": source}]
-            f.launch(db, choice=dict(quality.TASK, verify="", targets=[]), prior=prior)
-            self.assertEqual(activity.detail(db, now, "session:1")["card"]["state"], "queued")
-            with patch.object(activity, "card", wraps=activity.card) as load:
-                self.assertFalse(activity.cards(db, now, "marketing"))
+    def test_withdrawing_a_brief_input_hides_retained_queued_task_before_result(self):
+        from tests.archived_review_fixture import ArchivedReview
+        from tests import historical_session_fixture as receipts
+        f=self.fixture(ArchivedReview)
+        now=f.f.now+4
+        with store.database(f.f.path,write=True) as db:
+            receipts.install(db,include_workflow=False)
+            actor=quality.AUTHOR
+            who=store.member(db,actor)
+            source=store.remember(db,f.f.now,"owner","personal",who,
+                                  "note","Old scope","Reference for a review.","Owner")
+            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                VALUES(%s,0,%s,%s,'historical-fixture','completed') RETURNING id""",
+                (actor,f.f.now,f.f.now)).fetchone()[0]
+            event=store.event(db,f.f.now,actor,"session","Archived assignment","Recorded prior request.")
+            job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,
+                title,kind,brief,helpers,cents,created,updated,state,event_id)
+                VALUES(%s,%s,%s,'historical-fixture',%s,0,1,'Earlier check','check',
+                'Read the selected reference.',0,0,%s,%s,'queued',%s) RETURNING id""",
+                (turn,actor,who["sector"],f"queued-archive-{turn}",f.f.now,f.f.now,event)).fetchone()[0]
+            db.execute("INSERT INTO org_session_lookups VALUES(%s,%s,%s,%s)",
+                       (job,"recorded-lookup",sha256(b"recorded-lookup").hexdigest(),store.compact([source])))
+        key=f"session:{job}"
+        with store.database(f.f.path) as db:
+            detail=activity.detail(db,now,key)
+            self.assertEqual(detail["card"]["state"],"queued")
+            self.assertNotIn("Reference for a review.",str(detail))
+            with patch.object(activity,"card",wraps=activity.card) as load:
+                self.assertFalse(activity.cards(db,now,"marketing"))
                 load.assert_not_called()
-            org_knowledge.withdraw(db, source, now=now)
-        with store.database(f.path) as db:
-            self.assertFalse(activity.cards(db, now))
+        f.withdraw(source)
+        f.f.restart()
+        with store.database(f.f.path) as db:
+            self.assertFalse(activity.cards(db,now))
             with self.assertRaises(store.Conflict):
-                activity.detail(db, now, "session:1")
+                activity.detail(db,now,key)
 
     def test_support_case_shows_only_recorded_outcomes(self):
         org_cases.act(self.db, self.p.now, dict(cases.BRIEF, action="case_create", url=cases.ISSUE))

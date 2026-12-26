@@ -30,10 +30,4 @@ Withdrawal, retirement, loss of a required input or tool rollback affected eligi
 
 Use `summary(db,actor,now)` for a member, `team(db,now,sector)` for a team and `overview(db,now)` for the owner. Use `evidence(db,now,before=id)` to page backward and `receipt(db,now,id)` for the exact paired timing samples and evidence digest. Invalidated entries keep their status without exposing withdrawn inputs. The learning view excludes withdrawn and invalidated evidence.
 
-```sh
-python -B scripts/replay_credit.py
-python -B scripts/replay_credit.py --scripted
-python -B -m unittest tests.test_org_economy tests.test_org_shared_skills
-```
-
-The first replay measures this machine and can select different winners from run to run. The second uses an explicitly scripted clock for an exact 100 → 80 → 60 ns accounting example. Both use a temporary organization, scripted independent roles, local source excerpts, retries and rollback. Neither starts a provider turn.
+The historical hosted adoption and allocation writer is retired. Its archived credit and scope boundaries are covered by the native owner receipt tests; current executable tool review, withdrawal and rollback are independently tested by `tests.test_agent_connector` and `tests.test_agent_tools`. No current action can mint a hosted credit or restart a provider turn.

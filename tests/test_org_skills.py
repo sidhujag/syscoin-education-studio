@@ -1,8 +1,6 @@
 """Every example, member and measurement here uses a disposable local Studio."""
 from hashlib import sha256
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -36,8 +34,7 @@ def approved(db, *, author="auxpow", reviewer="protocol", question=PROPOSE):
 
 class Registry(TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "work.db"
-        seeded_roster.init(self.path,NOW)
+        self.path = seeded_roster.init(self,now=NOW)
         for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             self.enterContext(patch(target,side_effect=AssertionError("Offline only.")))
 
@@ -94,7 +91,7 @@ class Registry(TestCase):
                     outcome = apply(db,"protocol",action="test",id=1,revision=v+1,example=[5,12],expected=5 if v==2 else 17)
                     self.assertIn("failed" if v==2 else "passed",outcome)
                 self.assertTrue(skills.current(db,"rpc",original))
-            failures = db.execute("SELECT phase,observed FROM org_skill_trials WHERE NOT ok ORDER BY id")
+            failures = db.execute("SELECT phase,observed FROM org_skill_trials WHERE ok=0 ORDER BY id")
             self.assertEqual([tuple(r) for r in failures],[("author",25),("review",17)])
             check = skills.recent(db,"protocol",NOW)[0]
             self.assertEqual(check["baseline"]["revision"],1)
@@ -171,7 +168,9 @@ class Registry(TestCase):
                            dict(example=[1,float("nan")]),dict(example=[1,10**20]),dict(example=[1]*9),
                            dict(steps=[]),dict(field="file"),dict(scope="studio"),dict(approval=True)):
                 self.assertIn("held",apply(db,"auxpow",**dict(PROPOSE,**update)))
-            self.assertFalse(skills.installed(db))
+            self.assertFalse(db.execute("SELECT 1 FROM org_skills").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_skill_versions").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_skill_trials").fetchone())
             approved(db)
             for refs in ([],["file:/example"],["unknown"],["a"]*2,[1],["a","b"]*5):
                 with self.assertRaises(ValueError):
@@ -272,40 +271,48 @@ class Registry(TestCase):
 
 
 class ComputeReceipts(TestCase):
-    def test_real_queue_negative_and_positive_receipts_and_withdrawal(self):
-        if not hasattr(org_compute,"evidence"):
-            self.skipTest("The lookup-v1 worker is not included in this build.")
-        from studio import org_fleet, org_knowledge
-        path = Path(self.enterContext(TemporaryDirectory()))/"work.db"
-        seeded_roster.init(path,NOW)
-        with store.database(path,write=True) as db:
-            db.execute("UPDATE org_control SET enabled=1")
+    def test_retained_negative_positive_alias_receipts_and_withdrawal(self):
+        from studio import org_benchmark, org_knowledge
+        workspace=seeded_roster.init(self,now=NOW)
+        with store.database(workspace,write=True) as db:
             approved(db,question=dict(PROPOSE,field="lookup_speedup"))
-            actor = store.member(db,"rpc")
-            jobs = []
-            for n in range(3):
-                t = NOW+2*n
-                org_fleet.sample(db,"fixture",1,"Fixture CPU",t,{},offer=True)
-                ctx = {}
-                org_compute.attach(db,actor,t,ctx,dict(required=[],properties={}))
-                ident = org_compute.stage(db,actor,n+1,t,ctx,
-                    dict(action="cpu",program="lookup-v1",job=0,purpose="Measure batched lookups",
-                         seed=42,inputs=[3],fresh=n!=1))
-                jobs.append(str(ident))
-                if n==1:
-                    self.assertTrue(org_compute.evidence(db,ident)["reused"])
-                    continue
-                work = org_compute.exchange(db,t,"fixture","cpu",{})
-                self.assertEqual(work["job"],ident)
-                # Correct independent sums. The first timing misses its 3x target.
-                values = [42,4096,256,7660639,7660639,3,12,0,1]+[4+2*n,2]*5
-                org_compute.exchange(db,t+1,"fixture","cpu",dict(job=ident,output=json.dumps(values)))
-            good = skills.call(db,"rpc",NOW+7,1,1,jobs[::2])
+            actor=store.member(db,"rpc")
+            program=org_benchmark.source(42)
+            jobs=[]
+            # The central compute queue/admission was removed in favor of
+            # signed peer CPU work. Test the retained real numeric receipt
+            # reader over explicit completed synthetic execution records.
+            for n in (0,2):
+                t=NOW+2*n
+                values=[42,4096,256,7660639,7660639,3,12,0,1]+[4+2*n,2]*5
+                note=store.remember(db,t+1,"rpc","personal",actor,"note","Compute receipt",
+                                    "Recorded synthetic lookup-v1 result.","Compute receipt")
+                job=db.execute("""INSERT INTO org_compute(actor,epoch,policy,created,device,purpose,
+                    program,fingerprint,state,worker,started,finished,output,note,fresh,seed,inputs,benchmark)
+                    VALUES('rpc',1,0,%s,'cpu','Measure batched lookups',%s,'fixture','completed',
+                        'fixture-worker',%s,%s,%s,%s,1,42,'[3]','lookup-v1') RETURNING id""",
+                    (t,program,t,t+1,store.compact(values),note)).fetchone()[0]
+                jobs.append(job)
+                evidence=org_compute.evidence(db,job)
+                self.assertEqual((evidence["execution_id"],evidence["outcome"],evidence["samples"]),
+                    (job,"negative" if n==0 else "positive",1))
+            original=jobs[0]
+            alias=db.execute("""INSERT INTO org_compute(actor,epoch,policy,created,device,purpose,
+                program,fingerprint,state,started,finished,output,note,execution_id,seed,inputs,benchmark)
+                SELECT actor,epoch,policy,%s,device,purpose,program,fingerprint,state,started,finished,output,
+                    note,id,seed,inputs,benchmark FROM org_compute WHERE id=%s RETURNING id""",
+                (NOW+2,original)).fetchone()[0]
+            reused=org_compute.evidence(db,alias)
+            self.assertEqual((reused["execution_id"],reused["reused"],reused["samples"]),(original,True,0))
+            refs=list(map(str,jobs))
+            good=skills.call(db,"rpc",NOW+7,1,1,refs)
             self.assertEqual(good["value"],2)
             self.assertTrue(skills.current(db,"rpc",good))
             with self.assertRaises(ValueError):
-                skills.call(db,"rpc",NOW+7,1,1,jobs)
-            note = db.execute("SELECT note FROM org_compute WHERE id=?",(jobs[0],)).fetchone()[0]
+                skills.call(db,"rpc",NOW+7,1,1,[refs[0],str(alias),refs[1]])
+            note=db.execute("SELECT note FROM org_compute WHERE id=%s",(original,)).fetchone()[0]
             org_knowledge.withdraw(db,note,now=NOW+8)
+            self.assertIsNone(org_compute.evidence(db,original))
+            self.assertIsNone(org_compute.evidence(db,alias))
             self.assertFalse(skills.current(db,"rpc",good))
             self.assertFalse(any(row["phase"]=="run" for row in skills.recent(db,"rpc",NOW+9)))

@@ -1,11 +1,11 @@
 """Local identity metadata only. No provider or user data."""
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest import TestCase
 
 from studio import cloud_calendar, org_personal as directory, org_public, org_store as store
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 
 MEMO=dict(action="remember",id=0,revision=0,channel="email",label="Design",
@@ -24,10 +24,9 @@ class PersonalDirectory(TestCase):
     now=1_800_000_000
 
     def setUp(self):
-        folder=self.enterContext(TemporaryDirectory())
-        self.path=Path(folder)/"org"
-        seeded_roster.init(self.path,self.now)
-        self.db=self.enterContext(store.database(self.path,write=True))
+        self.path=seeded_roster.init(self,now=self.now)
+        self.writer=self.enterContext(ExitStack())
+        self.db=self.writer.enter_context(store.database(self.path,write=True))
         self.who=store.member(self.db,"rpc")
         self.context={"you":{"id":"rpc"}}
 
@@ -48,13 +47,17 @@ class PersonalDirectory(TestCase):
 
     def link(self,actor="rpc",address="office@example.invalid"):
         self.db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-            VALUES(?,'email','agentmail','private-provider-id',?,'agentmail',?)""",(actor,address,self.now))
+            VALUES(%s,'email','agentmail','private-provider-id',%s,'agentmail',%s)""",(actor,address,self.now))
         self.db.execute("INSERT INTO org_mail_pool VALUES('agentmail',1,1,0)")
 
     def project(self):
-        org_public.configure(self.db,self.now,"x",1,dict(member_id="rpc",handle="project",account_id="714915",
-            purpose="education",subreddit="",custodian="Human operator",writable=False,approved=True,fee=400000))
-        self.db.execute("UPDATE org_public_accounts SET state='ready',checked=?",(self.now,))
+        # The historical metadata reader is retained, not the hosted project
+        # provisioner. Seed only its immutable archived connection facts.
+        self.db.execute(org_public.SCHEMA[0])
+        self.db.execute("""INSERT INTO org_public_accounts(provider,revision,member_id,handle,account_id,
+            purpose,subreddit,custodian,writable,fee,state,connected,checked,next_at,cursor)
+            VALUES('x',1,'rpc','project','714915','education','','Human operator',0,400000,'ready',%s,%s,%s,%s)""",
+            (self.now,self.now,self.now,self.now))
 
     def test_summary_has_no_details_and_rechecks_exact_counts(self):
         context={"you":{"id":"rpc"}}
@@ -74,10 +77,10 @@ class PersonalDirectory(TestCase):
         for channel,identifier in (("email","second@example.invalid"),("email","third@example.invalid"),
                                     ("x","@design"),("x","tester"),("reddit","design"),("social","other")):
             self.saved(dict(MEMO,channel=channel,identifier=identifier,label="Diseño"))
-        self.db.commit()
-        seeded_roster.init(self.path,self.now+100)
-        with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+        self.writer.close()
+        cold=reopen_workspace(self,self.path)
+        with store.database(cold) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             result=directory.lookup(db,store.member(db,"rpc"),"@accounts",SimpleNamespace(personal_views=[]),
                                     self.now+100,self.context)
             self.assertEqual(len(result["accounts"]),6)
@@ -92,7 +95,7 @@ class PersonalDirectory(TestCase):
         self.link()
         self.project()
         self.db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-            VALUES('rpc','reddit','reddit','external-id','local_user','reference',?)""",(self.now,))
+            VALUES('rpc','reddit','reddit','external-id','local_user','reference',%s)""",(self.now,))
         rows,inputs=self.read()
         self.assertEqual([(r["source"],r["identifier"]) for r in rows],
             [("verified","office@example.invalid"),("verified","local_user"),("project","project")])
@@ -186,7 +189,7 @@ class PersonalDirectory(TestCase):
         self.link()
         self.project()
         for slot in ("agentmail:engineering","unknown","botsinbox:engineering"):
-            self.db.execute("UPDATE org_accounts SET provider=?",(slot,))
+            self.db.execute("UPDATE org_accounts SET provider=%s",(slot,))
             self.assertEqual([r["source"] for r in self.read()[0]],["project"])
         self.db.execute("UPDATE org_accounts SET provider='agentmail:rpc'")
         self.assertEqual([r["source"] for r in self.read()[0]],["verified","project"])

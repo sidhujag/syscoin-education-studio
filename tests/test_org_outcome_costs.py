@@ -1,13 +1,13 @@
 """Offline outcome pricing against the same decisions the owner and members use."""
-from tests import historical_session_fixture as historical_sessions
 import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_learning, org_grants, org_knowledge, org_outcome_costs as costs
-from studio import org_expenses, org_sessions, org_store as store
-from tests import test_cloud_learning as desk, test_org_grants as permissions, test_org_learning as studies, test_org_quality as quality
-from tests import seeded_roster
+from studio import cloud_learning, org_grants, org_outcome_costs as costs
+from studio import org_cost_sources, org_expenses, org_store as store
+from tests import test_cloud_learning as desk, test_org_grants as permissions, test_org_learning as studies
+from tests import historical_session_fixture as historical_sessions, historical_workspace_fixture as scripted
+from tests.native_pg_fixture import reopen_workspace
 
 
 class OutcomeCosts(TestCase):
@@ -72,106 +72,6 @@ class OutcomeCosts(TestCase):
 
 
 
-    def test_task_verifications_that_cross_goals(self):
-        case=self.fixture(quality.Quality)
-        now=quality.NOW
-        with store.database(case.path,write=True) as db:
-            def job(actor,cents):
-                task=case.launch(db,actor)
-                db.execute("UPDATE org_sessions SET started=?,spent=?,peak_cents=? WHERE id=?",
-                           (now,cents,cents,task))
-                return task,case.finish(db,task)
-            past,_=job("rpc",11)
-            db.execute("UPDATE org_control SET goal='Verify the next release'")
-            live,note=job(quality.AUTHOR,7)
-            case.review(db,quality.vote(live))
-            shown=costs.oversight(db,now+5)
-            current,previous=shown["objectives"]
-            self.assertEqual(current["tasks"]["per_outcome_micros"],70_000)
-            self.assertIsNone(previous["tasks"]["per_outcome_micros"])
-            reviewer=db.execute("SELECT reviewer FROM org_quality WHERE job=?",(past,)).fetchone()[0]
-            case.review(db,quality.vote(past),reviewer)
-            updated=costs.oversight(db,now+5)
-            self.assertEqual(updated["objectives"][0],current)
-            self.assertEqual(updated["objectives"][1]["tasks"]["outcomes"],1)
-            self.assertEqual(updated["objectives"][1]["tasks"]["per_outcome_micros"],110_000)
-            org_knowledge.withdraw(db,note,now=now+4)
-            after=costs.oversight(db,now+5)
-            self.assertEqual(shown["categories"]["tasks"],after["categories"]["tasks"])
-            self.assertEqual([r["tasks"]["outcomes"] for r in after["objectives"]],[0,1])
-
-
-    def test_sessions_keep_failed_costs_and_retract_evidence_after_withdrawal(self):
-        case=self.fixture(quality.Quality)
-        now=quality.NOW
-        with store.database(case.path,write=True) as db:
-            def read():
-                return costs.snapshot(db,now+5,members=True)[1]["tasks"]
-            first=case.launch(db)
-            self.assertFalse(costs.snapshot(db,now)[1])  # A queue reservation is not a send.
-            db.execute("UPDATE org_sessions SET started=?,spent=31,peak_cents=31,state='failed' WHERE id=?",
-                       (now,first))
-            job=case.launch(db)
-            db.execute("UPDATE org_sessions SET started=?,spent=17,peak_cents=17 WHERE id=?",(now,job))
-            note=case.finish(db,job)
-            self.assertEqual(read()["outcomes"],0)
-            before=costs.oversight(db,now+5)
-            case.review(db,quality.vote(job))
-            after=costs.oversight(db,now+5)
-            self.assertNotEqual(after["categories"]["tasks"],before["categories"]["tasks"])
-            data=read()
-            self.assertEqual((data["attempts"],data["failed"],data["outcomes"],data["negative"]),(2,1,1,1))
-            self.assertEqual(data["per_outcome_micros"],480_000)
-            self.assertEqual(data["members"][0]["member"],quality.AUTHOR)
-            self.assertNotIn(quality.BRIEF,json.dumps(data))
-            for final in (None,0,9):
-                db.execute("UPDATE org_sessions SET spent=? WHERE id=?",(final,job))
-                self.assertEqual((read()["unknown"],read()["reported_micros"]),(1,480_000))
-                self.assertIsNone(read()["per_outcome_micros"])
-            db.execute("UPDATE org_sessions SET spent=17 WHERE id=?",(job,))
-            org_knowledge.withdraw(db,note,now=now+4)
-            self.assertEqual((read()["outcomes"],read()["reported_micros"]),(0,480_000))
-            self.assertIsNone(read()["per_outcome_micros"])
-
-
-    def test_live_session_hold_not_spend_or_final_zero(self):
-        case=self.fixture(quality.Quality)
-        with store.database(case.path,write=True) as db:
-            key=case.launch(db)
-            for peak in (0,11,26):
-                db.execute("UPDATE org_sessions SET started=?,state='running',spent=?,peak_cents=? WHERE id=?",
-                           (quality.NOW,peak,peak,key))
-                row=costs.snapshot(db,quality.NOW+2)[1]["tasks"]
-                self.assertEqual(row["reported_micros"],peak*10_000)
-                self.assertEqual(row["held_micros"],max(0,20-peak)*10_000)
-                self.assertEqual((row["unknown"],row["pending"]),(1,1))
-                self.assertIsNone(row["per_outcome_micros"])
-
-
-    def test_late_higher_receipt_extends_only_the_remaining_hold_until_exact_expiry(self):
-        case=self.fixture(quality.Quality)
-        at=quality.NOW
-        with store.database(case.path,write=True) as db:
-            key=case.launch(db)
-            db.execute("""UPDATE org_sessions SET started=?,updated=?,state='failed',
-                       session='demo',spent=7,peak_cents=7 WHERE id=?""",(at,at+122,key))
-            job=db.execute("SELECT id,nonce FROM org_sessions WHERE id=?",(key,)).fetchone()
-            historical_sessions.record_peak(db,at+142,job,"demo",12)
-            historical_sessions.record_peak(db,at+150,job,"demo",12)
-        seeded_roster.init(case.path,at+160)
-        with store.database(case.path) as db:
-            db.execute("PRAGMA query_only=ON")
-            for offset,held in ((122,80_000),(141,80_000),(142,0)):
-                with self.subTest(offset=offset):
-                    now=at+store.DAY+offset
-                    self.assertEqual(historical_sessions.reserved(db,now),20 if held else 0)
-                    board=cloud_learning.view(db,now)["costs"]["tasks"]
-                    aster=costs.oversight(db,now)["categories"]["tasks"]
-                    for view in (board,board["members"][0],aster):
-                        self.assertEqual(view["reported_micros"],120_000)
-                        self.assertEqual(view.get("held_micros",0),held)
-
-
     def test_expense_reconciliation_actor_and_zero_or_unknown_prices(self):
         case=self.fixture(permissions.StandingPermissions)
         now=permissions.NOW
@@ -217,30 +117,22 @@ class OutcomeCosts(TestCase):
             self.assertEqual(cost["reported_micros"],"9007199254740993")
             self.assertEqual(cost["per_outcome_micros"],4503599627370497)
 
-
-    def test_unscored_legacy_store_can_be_read_without_mutation_or_billing_the_cap(self):
-        case=self.fixture(permissions.StandingPermissions)
-        now=permissions.NOW
-        with case.write() as db:
-            db.execute("CREATE TABLE org_session_policy(id INTEGER PRIMARY KEY)")
-            db.execute("INSERT INTO org_session_policy VALUES(1)")
-            db.execute("""CREATE TABLE org_sessions(id,actor,event_id,started,state,cents,spent,updated)""")
-            db.execute("INSERT INTO org_sessions VALUES(1,'rpc',0,?,'completed',40,14,?)",(now,now))
-        with store.database(case.path) as db:
-            db.execute("PRAGMA query_only=ON")
-            cost=costs.snapshot(db,now)[1]["unscored"]
-            self.assertEqual((cost["reported_micros"],cost["held_micros"]),(140000,260000))
-            self.assertIsNone(cost["per_outcome_micros"])
-            self.assertEqual(costs.snapshot(db,now+store.DAY)[1]["unscored"]["held_micros"],0)
-
-
-    def test_repeated_verified_result_costs_twice_but_earns_one_outcome(self):
-        case=self.fixture(quality.Quality)
+    def test_unpinned_historical_session_cannot_become_current_cost_identity(self):
+        case=self.fixture(scripted.History)
+        now=scripted.NOW
         with store.database(case.path,write=True) as db:
-            for i in range(2):
-                key=case.launch(db)
-                db.execute("UPDATE org_sessions SET started=?,spent=7,peak_cents=7 WHERE id=?",(quality.NOW,key))
-                case.finish(db,key)
-                self.assertEqual(case.review(db,quality.vote(key)),"met")
-            result=costs.snapshot(db,quality.NOW+5)[1]["tasks"]
-            self.assertEqual((result["attempts"],result["outcomes"],result["per_outcome_micros"]),(2,1,140_000))
+            job,_=historical_sessions.seed_completed(db,now,"rpc","An exact retained observation.")
+            ref=f"session:{job}"
+            db.execute("UPDATE org_sessions SET started=%s,spent=7,peak_cents=7,state='completed' WHERE id=%s",(now,job))
+            org_expenses.bind(db,now,ref,"session","rpc")
+            self.assertEqual(org_cost_sources.cumulative(db,ref),(70_000,False))
+            # Explicit synthetic prior record with no original accounting pin.
+            db.execute("DELETE FROM org_cost_usage WHERE usage_ref=%s",(ref,))
+        case.path=reopen_workspace(self,case.path)
+        revision=case.path.revision()
+        with store.database(case.path) as db:
+            self.assertNotIn(ref,org_expenses.identities(db))
+            self.assertEqual(org_cost_sources.cumulative(db,ref),(None,True))
+            self.assertNotIn(ref,str(cloud_learning.view(db,now)["unpriced"]))
+            self.assertNotIn("tasks",costs.snapshot(db,now)[1])
+        self.assertEqual(case.path.revision(),revision)

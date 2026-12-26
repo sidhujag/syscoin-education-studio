@@ -65,53 +65,63 @@ class ReviewMemory(TestCase):
         return store.remember(db,self.f.now,who["id"],"team" if lesson else "personal",who,
                               "lesson" if lesson else "note","Review",text,"Prior result")
 
-    def test_only_the_selected_review_is_an_implicit_source(self):
-        first,other=self.result("auxpow")
-        second,source=self.result()
-        context=self.reviewed(second)
-        self.assertCountEqual([v["task_id"] for v in context["quality_inbox"]],[first,second])
-        with store.database(self.f.path,write=True) as db:
-            after=db.execute("SELECT max(id) FROM org_notes").fetchone()[0]
-            note=self.note(db,NOTE)
-            lesson=self.note(db,LESSON,lesson=True)
-            org_perspective.link_results(db,context,dict(quality=q.vote(second),memory=NOTE),
-                                         after,note,lesson,None)
-        self.withdraw(other)
-        self.assertTrue(self.active(NOTE))
-        self.assertTrue(self.active(LESSON))
-        self.withdraw(source)
-        self.assertFalse(self.active(NOTE))
-        self.assertFalse(self.active(LESSON))
+
+class CurrentReviewMemory(TestCase):
+    """Current exact archived-source readers and explicit note dependency edges."""
+
+    def setUp(self):
+        from tests.archived_review_fixture import ArchivedReview
+        self.t=t=ArchivedReview()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+
+    def test_only_the_explicitly_selected_source_retires_notes(self):
+        t=self.t
+        first,other=t.result("auxpow")
+        second,source=t.result()
+        self.assertNotEqual(first,second)
+        with store.database(t.f.path,write=True) as db:
+            note=t.note(db,NOTE)
+            lesson=t.note(db,LESSON,lesson=True)
+            for key in (note,lesson):
+                org_knowledge.depends_on(db,key,[source])
+            self.assertEqual({tuple(row) for row in db.execute(
+                "SELECT source,result FROM org_note_inputs")},{(source,note),(source,lesson)})
+        t.withdraw(other)
+        self.assertTrue(t.active(NOTE))
+        self.assertTrue(t.active(LESSON))
+        t.withdraw(source)
+        self.assertFalse(t.active(NOTE))
+        self.assertFalse(t.active(LESSON))
 
     def test_named_results_in_one_packet_can_be_withdrawn_separately(self):
-        first,one=self.result("auxpow")
-        second,two=self.result()
-        first_message=self.handoff(first,"rpc",FACT)
-        second_message=self.handoff(second,"rpc",FACT)
+        t=self.t
+        first,one=t.result("auxpow")
+        second,two=t.result()
+        first_message=t.handoff(first,"rpc",FACT)
+        second_message=t.handoff(second,"rpc",FACT)
         for event,job in ((first_message,first),(second_message,second)):
-            with store.database(self.f.path) as db:
+            with store.database(t.f.path) as db:
                 self.assertEqual({key for _,key,_ in org_review_links.links(db,[event])},{job})
-        self.withdraw(one)
-        self.f.restart()
-        with store.database(self.f.path) as db:
+        t.withdraw(one)
+        t.f.restart()
+        with store.database(t.f.path) as db:
             self.assertEqual(org_review_links.hidden(db,[first_message,second_message]),{first_message})
-        self.withdraw(two)
-        with store.database(self.f.path) as db:
+        t.withdraw(two)
+        with store.database(t.f.path) as db:
             self.assertEqual(org_review_links.hidden(db,[first_message,second_message]),{first_message,second_message})
 
-    def test_explicit_lesson_influence_is_transitive_but_recall_alone_is_not(self):
-        job,source=self.result()
-        context=self.reviewed(job)
-        with store.database(self.f.path,write=True) as db:
-            after=db.execute("SELECT max(id) FROM org_notes").fetchone()[0]
-            lesson=self.note(db,LESSON,lesson=True)
-            org_perspective.link_results(db,context,dict(quality=q.vote(job)),after,None,lesson,None)
-            derivative=self.note(db,NOTE)
-            independent=self.note(db,"Print a different checklist.")
-            # Historical explicit lesson provenance, not implicit ambient recall.
+    def test_explicit_lesson_influence_is_transitive_but_unlinked_note_is_not(self):
+        t=self.t
+        _,source=t.result()
+        with store.database(t.f.path,write=True) as db:
+            lesson=t.note(db,LESSON,lesson=True)
+            org_knowledge.depends_on(db,lesson,[source])
+            derivative=t.note(db,NOTE)
+            t.note(db,"Print a different checklist.")
             org_knowledge.depends_on(db,derivative,[lesson])
-        self.withdraw(source)
-        self.f.restart()
-        self.assertFalse(self.active(LESSON))
-        self.assertFalse(self.active(NOTE))
-        self.assertTrue(self.active("Print a different checklist."))
+        t.withdraw(source)
+        t.f.restart()
+        self.assertFalse(t.active(LESSON))
+        self.assertFalse(t.active(NOTE))
+        self.assertTrue(t.active("Print a different checklist."))

@@ -87,6 +87,46 @@ class VercelHTTP(TestCase):
             self.assertEqual(c.post(API+"message",content=raw,headers={"Content-Type":"application/json"}).status_code,400)
         self.assertEqual(c.post(API+"message",json={"body":"a"*13000}).status_code, 413)
 
+    def test_fresh_owner_public_media_without_historical_ledger_is_cleanly_rejected(self):
+        from studio import cloud_public, org_public_media
+        from tests.native_signed_checks import schema
+
+        self.login()
+        anonymous=self.open()
+        viewer=self.open()
+        self.login("reader",viewer)
+        path=self.service.swarm.db_path
+        def snapshot():
+            with org_store.database(path) as db:
+                for table in ("org_public_accounts","org_public_posts","org_public_media"):
+                    self.assertFalse(db.table_exists(table))
+                counts=tuple(db.execute("SELECT count(*) FROM "+table).fetchone()[0]
+                             for table in ("org_events","org_receipts","org_turns","studio_media"))
+                return schema(db),counts,path.revision()
+        before=snapshot()
+        file="f"*64
+        fields={"media_export":{},"media_file":{"format":"svg","sha256":file,"previous":""},
+                "media_confirm":{"format":"svg","sha256":file,"remote":"124"},
+                "media_withdraw":{}}
+        with patch.object(org_public_media,"_render",side_effect=AssertionError("No media rendering")) as render:
+            for action,extra in fields.items():
+                data=dict(action=action,approved=True,post_id=1,digest="a"*64,**extra)
+                with self.subTest(action=action):
+                    self.assertEqual(anonymous.post(API+"public",json=data).status_code,401)
+                    self.assertEqual(viewer.post(API+"public",json=data).status_code,403)
+                    with self.assertRaisesRegex(ValueError,"Confirm the exact media handoff"):
+                        cloud_public.edit(self.service,data)
+                    result=self.client.post(API+"public",json=data)
+                    self.assertEqual(result.status_code,400,result.text)
+                    self.assertEqual(result.json(),{"error":"Invalid Studio request. Check the fields and limits."})
+                    self.assertIn("no-store",result.headers["cache-control"])
+                    self.assertEqual(snapshot(),before)
+            self.assertEqual(self.client.post(API+"public",json=dict(data,approved=False)).status_code,400)
+            self.assertEqual(self.client.post(API+"public",json=dict(action="questions",provider="x",page=1)).status_code,400)
+            render.assert_not_called()
+        self.assertEqual(snapshot(),before)
+        self.assert_no_hosted()
+
     def test_alias_has_its_own_sign_in_and_same_origin_requests(self):
         alias = "https://team.example.org"
         config = replace(self.config, alias=alias)

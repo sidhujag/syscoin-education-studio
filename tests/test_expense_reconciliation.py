@@ -3,10 +3,10 @@ from tests import historical_session_fixture as historical_sessions
 from types import SimpleNamespace
 from unittest import TestCase
 
-from studio import cloud_learning, org_sessions, org_learning
+from studio import cloud_learning, org_learning, org_expenses
 from studio import org_outcome_costs, org_store as store, org_study_evidence
-from tests import test_org_learning as studies, test_org_quality as tasks
-from tests import seeded_roster
+from tests import test_org_learning as studies, historical_workspace_fixture as scripted
+from tests.native_pg_fixture import reopen_workspace
 
 NOW=studies.NOW
 
@@ -18,19 +18,18 @@ class Reconciliation(TestCase):
         case.setUp()
         return case
 
-    def test_partially_allocated_legacy_study_and_remainder_share_one_objective(self):
+    def test_partially_allocated_native_study_and_remainder_survive_restart(self):
         for share in (450_000,625_000):
             with self.subTest(share=share):
                 case=self.fixture(studies.Learning)
                 running=case.call(case.propose(),"start")
-                # Running study predates the objective and invoice tables.
-                for name in ("org_cost_usage","org_cost_receipts","org_cost_outcomes","org_study_expenses"):
-                    case.db.execute("DROP TABLE "+name)
-                case.db.commit()
+                from studio import org_expenses
+                original=org_expenses.current(case.db)
+                case.finish_write()
                 payload=dict(studies.SAMPLE,action="observe",id=running["id"],revision=running["revision"],
                     request_id="once",expense_ref="Monthly invoice",cost_micros=1_250_000,allocation_micros=share)
                 for step in (1,2):
-                    seeded_roster.init(case.path,NOW+step)
+                    case.path=reopen_workspace(self,case.path)
                     with store.database(case.path,write=True) as db:
                         cloud_learning.decide(db,NOW+step,payload)
                 with store.database(case.path) as db:
@@ -38,27 +37,29 @@ class Reconciliation(TestCase):
                     self.assertEqual(owner["objectives"],org_outcome_costs.oversight(db,NOW+3)["objectives"])
                     objective,=owner["objectives"]
                     self.assertEqual((objective["objective"],objective["charges"],objective["reported_micros"],
-                                      objective["unknown"]),("unattributed",1,1_250_000,0))
+                                      objective["unknown"]),(original,1,1_250_000,0))
                     self.assertEqual(owner["costs"]["studies"]["unallocated_micros"],1_250_000-share)
                     self.assertEqual(owner["studies"][0]["spend_micros"],share)
 
-    def session(self, case, db):
-        task=case.launch(db)
-        db.execute("UPDATE org_sessions SET started=?,spent=7,peak_cents=7 WHERE id=?",(NOW,task))
-        case.finish(db,task)
-        case.review(db,tasks.vote(task))
-        return dict(db.execute("SELECT id,nonce,session,token FROM org_sessions WHERE id=?",(task,)).fetchone())
+    def session(self, db):
+        # Immutable prior completed source plus its exact original accounting
+        # pin. No historical admission, hosted provider, or quality writer.
+        task,_=historical_sessions.seed_completed(db,NOW,"rpc","An exact retained observation.")
+        db.execute("""UPDATE org_sessions SET started=%s,spent=7,peak_cents=7,cents=20,
+                    session='linked-study-fixture' WHERE id=%s""",(NOW,task))
+        org_expenses.bind(db,NOW,f"session:{task}","session","rpc")
+        return dict(db.execute("SELECT id,nonce,session,token FROM org_sessions WHERE id=%s",(task,)).fetchone())
 
-    def receive(self, db, case, job, at, amount):
+    def receive(self, db, job, at, amount):
         # This is the exact terminal-receipt branch of the old collector.
         # No remote polling/host remains. Repeated high-water receipts only.
         for _ in range(2):
             historical_sessions.record_peak(db,at+1,job,job["session"],amount)
 
     def test_late_peak_on_a_descriptive_pilot_invalidates_its_pinned_comparison(self):
-        case=self.fixture(tasks.Quality)
+        case=self.fixture(scripted.History)
         with store.database(case.path,write=True) as db:
-            job=self.session(case,db)
+            job=self.session(db)
             first=org_learning.act(db,NOW,"rpc",dict(studies.DESIGN,budget_micros=80_000,action="propose"))
             running=org_learning.act(db,NOW,"rpc",dict(action="start",id=first["id"],revision=first["revision"]))
             org_learning.act(db,NOW,"owner",dict(studies.SAMPLE,action="observe",id=first["id"],
@@ -70,19 +71,19 @@ class Reconciliation(TestCase):
             second=org_learning.act(db,at,"rpc",dict(studies.DESIGN,action="propose",
                 baseline_ref=control["baseline_ref"],baseline=control["baseline"]))
             self.assertEqual(second["baseline_cost_micros"],70_000)
-            self.receive(db,case,job,at,12)
+            self.receive(db,job,at,12)
         with store.database(case.path) as db:
             self.assertFalse(org_study_evidence.controls(db,at+2,"rpc"))
             self.assertEqual(org_learning.get(db,at+2,second["id"])["status"],"withdrawn")
 
     def linked(self, phase, *, amount=12, allocation=None, budget=80_000):
-        case=self.fixture(tasks.Quality)
+        case=self.fixture(scripted.History)
         def act(actor,action,**data):
             return org_learning.act(db,at,actor,dict(id=study["id"],revision=study["revision"],action=action,**data))
 
         at=NOW
         with store.database(case.path,write=True) as db:
-            job=self.session(case,db)
+            job=self.session(db)
             design=studies.with_control(db,at,dict(studies.DESIGN,budget_micros=budget))
             study=org_learning.act(db,at,"rpc",dict(design,action="propose"))
             study=act("rpc","start")
@@ -94,7 +95,7 @@ class Reconciliation(TestCase):
                 study=act("owner","observe",**dict(sample,source_ref="week two"))
             self.assertEqual(study["spend_micros"],allocation if allocation is not None else 70_000)
             if phase=="observed":
-                self.receive(db,case,job,at,amount)
+                self.receive(db,job,at,amount)
             at=study["end"]
             org_learning.tick(db,at)
             study=org_learning.get(db,at,study["id"])
@@ -102,7 +103,7 @@ class Reconciliation(TestCase):
                 study=act("developers","review",decision="verify",receipt=study["receipt"],
                           reason="I checked both sets of counts.",evidence_ref="independent")
                 if phase=="reviewed":
-                    self.receive(db,case,job,at,amount)
+                    self.receive(db,job,at,amount)
                     at+=2
                     with self.assertRaises(store.Conflict):
                         act("coordinator","decide",**studies.LEARN)
@@ -110,9 +111,9 @@ class Reconciliation(TestCase):
                     study=act("coordinator","decide",**studies.LEARN)
                     self.assertEqual(study["status"],"kept")
                     if phase=="adopted":
-                        self.receive(db,case,job,at,amount)
+                        self.receive(db,job,at,amount)
         at+=5
-        seeded_roster.init(case.path,at)
+        case.path=reopen_workspace(self,case.path)
         with store.database(case.path) as db:
             owner=cloud_learning.view(db,at)
             aster=org_outcome_costs.oversight(db,at)
@@ -127,7 +128,7 @@ class Reconciliation(TestCase):
             self.assertEqual(category["linked_charges"],1)
             self.assertEqual(category.get("unallocated_micros",0),peak-allocation if allocation is not None else 0)
             self.assertEqual(org_learning.summary(db,at)["known_spend_micros"],1_000_000+peak)
-            self.assertEqual(db.execute("SELECT sum(cost_micros) FROM org_study_samples WHERE study=?",
+            self.assertEqual(db.execute("SELECT sum(cost_micros) FROM org_study_samples WHERE study=%s",
                 (study["id"],)).fetchone()[0],allocation if allocation is not None else 70_000)
             if amount<=7:
                 self.assertEqual((status["status"],status["spend_micros"],status["verified"]),("kept",70_000,True))
@@ -146,7 +147,7 @@ class Reconciliation(TestCase):
             self.assertNotIn(f"study:{study['id']}",[r["baseline_ref"] for r in
                              org_study_evidence.controls(db,at,"coordinator")])
             if phase=="adopted":
-                self.assertEqual(db.execute("SELECT decision FROM org_studies WHERE id=?",
+                self.assertEqual(db.execute("SELECT decision FROM org_studies WHERE id=%s",
                     (study["id"],)).fetchone()[0],"adopt")
                 self.assertEqual(status["status"],"withdrawn")
         with store.database(case.path,write=True) as db:

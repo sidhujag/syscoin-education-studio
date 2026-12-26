@@ -2389,15 +2389,36 @@ class Scenarios:
                 return org_peer_dialogue.read(db,"coordinator",self.team.now,
                                               dict(action="conversations",thread=thread,query=query))
             from studio import org_agent_chat
+            after=db.execute("""SELECT joined_after FROM org_chat_members
+                WHERE group_id=%s AND member_id='coordinator'""",(room,)).fetchone()[0]
+            self.assertLessEqual(before,after)
+            self.assertLess(after,valid)
             with (patch.object(org_replies,"visible_parent",wraps=org_replies.visible_parent) as check,
                   patch.object(org_agent_chat,"native",wraps=org_agent_chat.native) as access,
+                  patch.object(db,"execute",wraps=db.execute) as reads,
                   patch.object(org_peer_dialogue,"_key",wraps=org_peer_dialogue._key) as compared):
+                def exact_stay():
+                    # Observe the actual native stay batch, not an obsolete
+                    # scalar helper call. Each read pins the same exact room
+                    # and current coordinator to the membership boundary.
+                    statements=[(" ".join(call.args[0].split()),call.args[1])
+                                for call in reads.call_args_list
+                                if isinstance(call.args[0],str) and len(call.args)>1]
+                    self.assertEqual([args for sql,args in statements if sql==
+                        "SELECT room FROM org_agent_channels WHERE room=ANY(%s::bigint[])"],[([room],)])
+                    self.assertEqual([args for sql,args in statements if sql==
+                        "SELECT group_id,joined_after FROM org_chat_members WHERE group_id=ANY(%s::bigint[]) AND member_id=%s"],
+                        [([room],"coordinator")])
                 self.assertEqual(read("no-match-here")["items"],[])
                 check.assert_not_called()
-                access.assert_called_once_with(db,room)
+                access.assert_not_called()
+                exact_stay()
                 self.assertNotIn(before_text,[call.args[0] for call in compared.call_args_list])
+                reads.reset_mock()
                 self.assertEqual([r["id"] for r in read("zirconium")["items"]],[valid])
-                self.assertEqual({call.args[3] for call in check.call_args_list},{valid,hidden})
+                exact_stay()
+                self.assertEqual({(call.args[2],call.args[3],call.args[4]) for call in check.call_args_list},
+                                 {(room,valid,after),(room,hidden,after)})
                 self.assertFalse({call.args[3] for call in check.call_args_list}.intersection(unrelated))
             self.assertNotIn(before,{r["id"] for r in read("zirconium")["items"]})
             self.assertNotIn(hidden,{r["id"] for r in read("zirconium")["items"]})

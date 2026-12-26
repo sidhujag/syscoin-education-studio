@@ -19,7 +19,7 @@ _REF=("project_id","work_id","pin","review_id","version","review","author")
 
 
 def installed(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_public_media'").fetchone())
+    return db.table_exists("org_public_media")
 
 
 def get(db,post):

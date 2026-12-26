@@ -4,14 +4,7 @@ For new executable operations on plain data, see [Agent-authored tools](agent-to
 
 A member can propose a local calculation when the existing library cannot answer a recurring question. By default, Studio binds the tool to the author’s team. An independent manager must supply a new example, check the observed result and separately approve the revision.
 
-Run a complete example in an empty temporary workspace.
-
-```sh
-python -B scripts/replay_skill.py
-python -B -m unittest tests.test_org_skills tests.test_org_shared_skills
-```
-
-The replay compares word counts across three bundled excerpts. It promotes a spread calculation, keeps that version active when a replacement fails the reviewer’s example, tests and promotes a largest adjacent gap calculation, then restores the original artifact on rollback. The roles and decisions are scripted. Calculations, elapsed times, comparison against the previous version, persistence and permission checks run locally.
+The old hosted skill proposal and promotion script is retired. Current actor-owned tools retain independent review, failed-version fencing and rollback coverage in `tests.test_agent_connector`, `tests.test_agent_tools` and `tests.test_agent_tool_recovery`.
 
 ## Authoring and use
 

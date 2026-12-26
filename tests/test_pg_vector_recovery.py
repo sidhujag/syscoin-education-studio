@@ -195,7 +195,7 @@ class MissingExtension(TestCase):
         import psycopg
         from tests.pg_fixture import pg_pool
         f = test_pg_vectors.Vectors()
-        f.pool = self.enterContext(pg_pool())
+        f.pool = self.enterContext(pg_pool(shared=True))
         f.site = f.open()
         f.index = f.new_index()
         key = f.note("Summit")

@@ -1,5 +1,4 @@
-"""Offline zkSYS fixture compared with the real Studio reader, queue and grader."""
-from tests import historical_session_fixture as historical_sessions
+"""Offline zkSYS fixture and current native receipts, not hosted queue admission."""
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -7,10 +6,10 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from scripts import benchmark_zksys
-from studio import cloud_readings, operations, org_compute, org_evidence, org_fleet
-from studio import org_growth, org_knowledge, org_observations, org_quality, org_rpc_benchmark as rpc
-from studio import org_sessions, org_store as store
-from tests import test_org_compute as jobs, test_org_evidence as receipts, test_org_quality as quality
+from studio import cloud_readings, operations, org_compute, org_evidence
+from studio import org_knowledge, org_lineage, org_observations, org_rpc_benchmark as rpc, org_sessions
+from studio import org_store as store
+from tests import historical_session_fixture, test_org_compute as jobs
 
 
 class GenesisFixture(TestCase):
@@ -57,17 +56,13 @@ class GenesisFixture(TestCase):
         with self.assertRaises(ValueError):
             rpc.score(42,heights[:-1])
 
-    def test_two_processes_and_a_cache_control_per_configuration(self):
+    def test_two_independent_local_processes_per_configuration(self):
         for chain in (57057,5700):
             report=benchmark_zksys.replay(42,chain)
-            first,cached,repeat=report["runs"]
+            first,repeat=report["runs"]
             self.assertEqual((report["executions"],report["samples"],report["successes"]),
                              (2,2,2 if chain==57057 else 0))
-            self.assertEqual((first["execution_id"],cached["execution_id"],repeat["execution_id"]),(1,1,3))
-            self.assertTrue(cached["reused"])
-            self.assertEqual((cached["samples"],cached["successes"]),(0,0))
-            self.assertEqual((repeat["replication_of"],repeat["same_worker"]),(1,True))
-            self.assertNotEqual(first["execution_actor"],repeat["execution_actor"])
+            self.assertTrue(all("execution_id" not in row and "reused" not in row for row in report["runs"]))
             program=rpc.source(42,chain).encode()
             self.assertEqual(first["code_sha256"],sha256(program).hexdigest())
             self.assertNotIn(b"http",program)
@@ -78,11 +73,11 @@ class GenesisFixture(TestCase):
                 self.assertEqual(row["fixture"]["configured_chain_id"],chain)
                 self.assertEqual(row["fixture"]["expected_chain_id"],57057)
                 self.assertEqual(row["fixture"]["source_pin"],rpc.PIN)
-                self.assertIsNone(row["cents"])
+                self.assertNotIn("cents",row)
                 self.assertLessEqual(len(row["output"]),2200)
                 self.assertEqual(len(json.loads(row["output"])),22)
                 self.assertEqual(row["artifact_sha256"],sha256(row["output"].encode()).hexdigest())
-                for k in ("environment","input_sha256","output","artifact_sha256","code_sha256"):
+                for k in ("python","architecture","output","artifact_sha256","code_sha256"):
                     self.assertEqual(row[k],first[k])
                 if chain==57057:
                     self.assertEqual((row["value"],row["outcome"],row["failed_cases"]),(16,"positive",[]))
@@ -96,19 +91,14 @@ class GenesisFixture(TestCase):
         lab=jobs.NumericTrials()
         self.addCleanup(lab.doCleanups)
         lab.setUp()
-        def experiment(seed,inputs):
-            with store.database(lab.path) as db:
-                return org_compute._experiment(db,dict(recent=[]),dict(action="cpu",job=0,program=rpc.NAME,
-                                                                     seed=seed,inputs=inputs))
-        for seed,inputs in ((-1,[57057]),(0,[]),(0,[57057.0]),(0,[57057,5700]),(0,[1]),(0,[True])):
+        for seed,chain in ((-1,57057),(0,[]),(0,57057.0),(0,[57057,5700]),(0,1),(0,True)):
             with self.assertRaises(ValueError):
-                experiment(seed,inputs)
-        with patch.dict("os.environ",{"VERCEL_GIT_COMMIT_SHA":"b"*40}):
-            program,_,seed,inputs,benchmark,_,commit=experiment(42,[5700])
-        self.assertEqual(program,rpc.source(42,5700))
-        key=lab.seed(program=program,seed=seed,inputs=json.loads(inputs),benchmark=benchmark)
+                rpc.source(seed,chain)
+        seed,chain=42,5700
+        program=rpc.source(seed,chain)
+        key=lab.seed(program=program,seed=seed,inputs=[chain],benchmark=rpc.NAME)
         with store.database(lab.path,write=True) as db:
-            db.execute("UPDATE org_compute SET code_commit=%s WHERE id=%s",(commit,key))
+            db.execute("UPDATE org_compute SET code_commit=%s WHERE id=%s",("b"*40,key))
         self.assertEqual(lab.receipt(key)["samples"],0)
         vector=[42,5700,3,12,1,1]+[-1]*5+[1066]+[-1]*10
         for bad in (vector[:-1],vector+[0],[41]+vector[1:],[42,57057]+vector[2:],
@@ -120,90 +110,66 @@ class GenesisFixture(TestCase):
         original=lab.receipt(key)
         self.assertEqual((original["outcome"],original["code_commit"]),("negative","b"*40))
         for seed,chain in ((43,5700),(42,57057)):
-            program,_,current,inputs,benchmark,_,_=experiment(seed,[chain])
-            old=lab.seed(state="queued",program=program,seed=current,inputs=json.loads(inputs),benchmark=benchmark)
+            old=lab.seed(state="queued",program=rpc.source(seed,chain),seed=seed,inputs=[chain],benchmark=rpc.NAME)
             other=lab.receipt(old)
             self.assertEqual(other["state"],"queued")
             self.assertNotEqual(other["input_sha256"],original["input_sha256"])
             self.assertNotEqual(other["code_sha256"],original["code_sha256"])
 
     def test_a_positive_lookup_cannot_stand_in_for_the_reader(self):
+        from studio import org_benchmark
         lab=jobs.NumericTrials()
         self.addCleanup(lab.doCleanups)
         lab.setUp()
-        from studio import org_benchmark
         original=lab.seed(program=org_benchmark.source(42),seed=42,inputs=[2],benchmark="lookup-v1")
         lab.exchange(jobs.NOW+1,job=original,output=json.dumps([42,4096,256,7660639,7660639,3,12,0,1]+[4,2]*5))
-        self.assertEqual(lab.receipt(original)["outcome"],"positive")
+        receipt=lab.receipt(original)
+        self.assertEqual(receipt["outcome"],"positive")
         with store.database(lab.path) as db:
-            context=dict(compute_pool=dict(recent=[lab.receipt(original)]))
-            choice=dict(kind="review",title="Check zksys-rpc-v1",evidence_jobs=[original],trial_check="meet_target",
-                        minimum_executions=1,benchmark_minimums={rpc.NAME:1})
-            with self.assertRaises(store.Conflict):
-                org_evidence.prepare(db,context,choice)
-            with self.assertRaises(store.Conflict):
-                org_evidence.prepare(db,context,dict(choice,title="Check lookup-v1"))
-            matched=dict(choice,benchmark_minimums={"lookup-v1":1})
-            self.assertTrue(org_evidence.prepare(db,context,matched)[0])
+            runs=org_compute.distinct_evidence(db,[original])
+            rule=dict(trial_check="meet_target",minimum_executions=1,benchmark_minimums={rpc.NAME:1})
+            self.assertFalse(org_evidence.proves(rule,runs))
+            self.assertTrue(org_evidence.proves(dict(rule,benchmark_minimums={"lookup-v1":1}),runs))
 
-    def test_negative_control_through_member_review_and_withdrawal(self):
-        lab=receipts.Evidence()
+    def test_negative_control_distinct_native_receipts_and_withdrawal(self):
+        lab=jobs.NumericTrials()
         self.addCleanup(lab.doCleanups)
         lab.setUp()
-        with lab.write() as db:
-            db.execute("UPDATE org_control SET enabled=1")
-            now=quality.NOW
-            org_fleet.sample(db,"fixture",1,"Offline CPU",now,{},offer=True)
-            def offer(actor):
-                who=store.member(db,actor)
-                ctx,schema=lab.fixture.offer(db,actor)
-                guide=org_compute.attach(db,who,now,ctx,schema)
-                self.assertIn("zksys-rpc-v1",guide)
-                historical_sessions.attach(db,who,now,ctx,schema)
-                return who,ctx
-            for n,actor in enumerate(("engineering","engineering","marketing"),1):
-                who,ctx=offer(actor)
-                request=dict(action="cpu",job=0,purpose="Offline Genesis control",program=rpc.NAME,seed=42,inputs=[5700])
-                if n==3:
-                    request.update(fresh=True,job=2,program="",seed=-1,inputs=[])
-                self.assertEqual(org_compute.stage(db,who,n,now,ctx,request),n)
-                if n!=2:
-                    self.assertEqual(org_compute.exchange(db,now,actor,"cpu",{})["job"],n)
-                    vector=[42,5700,3,12,1,1]+[-1]*5+[1066]+[-1]*10
-                    org_compute.exchange(db,now+1,actor,"cpu",dict(job=n,output=store.compact(vector)))
-                now+=2
-            owner=org_compute.overview(db,now)["jobs"]
-            _,ctx=offer(quality.AUTHOR)
-            self.assertEqual(ctx["compute_pool"]["recent"],owner)
+        vector=[42,5700,3,12,1,1]+[-1]*5+[1066]+[-1]*10
+        first=lab.seed(program=rpc.source(42,5700),seed=42,inputs=[5700],benchmark=rpc.NAME,actor="engineering")
+        lab.exchange(jobs.NOW+1,job=first,output=store.compact(vector))
+        alias=lab.alias(first)
+        second=lab.seed(program=rpc.source(42,5700),seed=42,inputs=[5700],benchmark=rpc.NAME,actor="marketing",now=jobs.NOW+3)
+        lab.exchange(jobs.NOW+4,job=second,output=store.compact(vector))
+        rule=dict(trial_check="miss_target",minimum_executions=2,benchmark_minimums={rpc.NAME:2})
+        with store.database(lab.path,write=True) as db:
             self.assertEqual(db.execute("""SELECT count(*) FROM org_notes WHERE source='Compute receipt'
                 AND body LIKE '%10/16 synthetic RPC cases matched%' AND title LIKE '%negative'""").fetchone()[0],2)
-            task=dict(title="Review zksys-rpc-v1",verify="Confirm the negative control misses its target.",
-                      targets=[dict(subject="Offline reader",test="Did both runs miss the target?",accept="yes")],
-                      minimum_executions=2,trial_check="miss_target",benchmark_minimums={rpc.NAME:2})
-            with self.assertRaises(store.Conflict):
-                lab.trial_task(db,ctx,[1,2],**task)
-            job=lab.trial_task(db,ctx,[2,3],**task)
-            row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
-            assignment=org_quality.assignment(db,row)
-            trials=assignment["compute_trials"]
-            self.assertEqual([r["execution_id"] for r in trials],[1,3])
-            for r in trials:
-                for k in ("fixture","metric","unit","value","target","outcome","failed_cases"):
-                    self.assertEqual(r[k],owner[0][k])
-            finding="Offline reader matched 10/16 synthetic cases on execution IDs 1 and 3."
-            lab.fixture.finish(db,job,"[1 yes] "+finding,helpers=0)
-            review,=lab.fixture.offer(db,lab.boss)[0]["quality_inbox"]
-            self.assertEqual(review["compute_trials"],trials)
-            self.assertFalse(org_evidence.satisfied(dict(review,trial_check="meet_target")))
-            self.assertEqual(review["benchmark_minimums"],{rpc.NAME:2})
-            self.assertTrue(org_evidence.satisfied(dict(review,title="Review lookup-v1")))
-            self.assertFalse(org_evidence.satisfied(dict(review,benchmark_minimums={"lookup-v1":2})))
-            vote=quality.vote(job,evidence=[dict(target=1,disposition="yes",quote=finding)])
-            self.assertEqual(lab.fixture.review(db,vote),"met")
-            self.assertEqual(dict(org_growth._at_work(db,quality.AUTHOR)),{"verified":1})
-            note=db.execute("SELECT note FROM org_compute WHERE id=1").fetchone()[0]
-            org_knowledge.withdraw(db,note,now=now+1)
-        with lab.write() as db:
-            self.assertEqual([r["id"] for r in org_compute.distinct_evidence(db,[1,2,3])],[3])
-            self.assertFalse(org_evidence.current(db,job))
-            self.assertNotIn("verified",dict(org_growth._at_work(db,quality.AUTHOR)))
+            self.assertFalse(org_evidence.proves(rule,org_compute.distinct_evidence(db,[first,alias])))
+            trials=org_compute.distinct_evidence(db,[alias,second])
+            self.assertEqual([r["execution_id"] for r in trials],[first,second])
+            for item in trials:
+                self.assertEqual((item["value"],item["outcome"]),(10,"negative"))
+                self.assertEqual(item["fixture"]["configured_chain_id"],5700)
+                self.assertEqual(item["failed_cases"],["ordered","reversed","idle","zero","exact-limit","other-testnet"])
+            self.assertFalse(org_evidence.proves(dict(rule,trial_check="meet_target"),trials))
+            self.assertFalse(org_evidence.proves(dict(rule,benchmark_minimums={"lookup-v1":2}),trials))
+            self.assertTrue(org_evidence.proves(rule,trials))
+            note=db.execute("SELECT note FROM org_compute WHERE id=%s",(first,)).fetchone()[0]
+            # Existing archived reader cites its own current compute source;
+            # no hosted assignment, quality or inference writer is resurrected.
+            archived,_=historical_session_fixture.seed_completed(db,jobs.NOW+5,"engineering",
+                "Offline negative control matched ten of sixteen cases.")
+            db.execute("INSERT INTO org_session_lookups VALUES(%s,%s,%s,%s)",
+                       (archived,"@brief","",store.compact([note])))
+            row=db.execute("SELECT * FROM org_sessions WHERE id=%s",(archived,)).fetchone()
+            self.assertEqual(org_sessions.references(db,row),[note])
+            self.assertTrue(org_sessions.sources_current(db,row,jobs.NOW+6,org_lineage.Inputs()))
+            self.assertTrue(org_knowledge.withdraw(db,note,now=jobs.NOW+7))
+            self.assertFalse(org_sessions.sources_current(db,row,jobs.NOW+8,org_lineage.Inputs()))
+        with store.database(lab.path) as db:
+            retained=org_compute.distinct_evidence(db,[first,alias,second])
+            self.assertEqual([r["id"] for r in retained],[second])
+            self.assertFalse(org_evidence.proves(rule,retained))
+            self.assertIsNone(org_compute.evidence(db,first))
+            self.assertIsNone(org_compute.evidence(db,alias))

@@ -358,6 +358,8 @@ def overview(db, actor, now, *, before=0, current=None, scope=None):
         else:
             # The ordered index is only a candidate directory. Each current
             # actor contributes its newest raw IDs; merge before parent reads.
+            # Distinct contiguous IDs are an exact range, not a wider read.
+            # Sparse IDs retain the exact array lookup.
             cutoff = " AND event_id<%s" if before else ""
             extra, params = (" AND event_id<%s", [seek]) if seek else ("", [])
             rows=db.execute(f"""WITH chosen AS MATERIALIZED (
@@ -366,8 +368,14 @@ def overview(db, actor, now, *, before=0, current=None, scope=None):
                     WHERE manager=%s AND seat_key=%s AND actor=d.member {cutoff}{extra}
                     ORDER BY event_id DESC LIMIT %s) x
                 ORDER BY x.event_id DESC LIMIT %s),
-                canonical AS MATERIALIZED (SELECT {columns} FROM org_peer_use
-                    WHERE id=ANY(ARRAY(SELECT event_id FROM chosen ORDER BY event_id)))
+                dense AS MATERIALIZED (SELECT min(event_id) AS lo,max(event_id) AS hi FROM chosen
+                    HAVING count(*)>1 AND max(event_id)=min(event_id)+(count(*)-1)),
+                canonical AS MATERIALIZED (
+                    SELECT u.* FROM dense d CROSS JOIN LATERAL (SELECT {columns} FROM org_peer_use
+                        WHERE id BETWEEN d.lo AND d.hi ORDER BY id OFFSET 0) u
+                    UNION ALL SELECT {columns} FROM org_peer_use
+                        WHERE id=ANY(ARRAY(SELECT event_id FROM chosen
+                            WHERE NOT EXISTS(SELECT 1 FROM dense) ORDER BY event_id)))
                 SELECT u.*,chosen.indexed_actor FROM canonical u
                 JOIN chosen ON chosen.event_id=u.id ORDER BY u.id DESC""",
                 (actors,actor,manager_key,*args,*params,page_size+1,page_size+1)).fetchall()

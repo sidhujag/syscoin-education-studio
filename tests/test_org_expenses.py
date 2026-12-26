@@ -1,5 +1,4 @@
 """Offline, disposable stores. No network or provider credentials are used."""
-from tests import historical_session_fixture as historical_sessions
 from contextlib import closing
 import json
 from pathlib import Path
@@ -14,8 +13,7 @@ from studio import org_grants, org_knowledge, org_learning, org_outcome_costs as
 from studio import org_sessions, org_skills, org_store as store
 from tests import test_cloud_learning as desk
 from tests import test_org_grants as grants, test_org_learning as studies
-from tests import test_org_quality as tasks
-from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 NOW=studies.NOW
 
@@ -117,7 +115,7 @@ class HistoricalExpenses(TestCase):
         f.post(dict(first,expense_ref="Invoice-42",allocation_micros=450_001))
         split=f.read()["costs"]["studies"]
         self.assertEqual((split["reported_micros"],split["unallocated_micros"]),(1_200_000,749_999))
-        seeded_roster.init(f.path,NOW+1)
+        f.path=f.swarm.db_path=reopen_workspace(self,f.path)
         with f.write() as db:
             proposal=org_learning.act(db,NOW,"auxpow",dict(studies.DESIGN,metric="return_7d",action="propose"))
             trial=org_learning.act(db,NOW,"auxpow",dict(action="start",id=proposal["id"],revision=1))
@@ -150,50 +148,40 @@ class HistoricalExpenses(TestCase):
         self.assertEqual((row["charges"],row["reported_micros"]),(2,2_400_000))
 
 
-    def test_old_read_and_migration_keep_pinned_observations_unchanged(self):
+    def test_cold_native_read_keeps_pinned_observations_unchanged(self):
         f=self.fixture(studies.Learning)
         for metric in ("onboarding_completion","return_7d"):
             f.observe(f.call(f.propose(metric=metric),"start"))
-        f.db.execute("DROP TABLE org_study_expenses")
-        f.db.execute("DROP TABLE org_cost_usage")
-        records=list(map(tuple,f.db.execute("SELECT * FROM org_study_samples")))
-        f.db.execute("PRAGMA query_only=ON")
-        legacy,=self.check_views(f.db,NOW)
-        self.assertEqual((legacy["objective"],legacy["reported_micros"]),("unattributed",1_200_000))
-        f.db.execute("PRAGMA query_only=OFF")
+        records=list(map(tuple,f.db.execute("SELECT * FROM org_study_samples ORDER BY study,ref")))
+        original=self.check_views(f.db,NOW)
+        f.finish_write()
         for _ in range(2):
-            org_learning.install(f.db)
-            self.assertEqual(list(map(tuple,f.db.execute("SELECT * FROM org_study_samples"))),records)
-            self.assertEqual(self.check_views(f.db,NOW),[legacy])
+            f.path=reopen_workspace(self,f.path)
+            with store.database(f.path) as db:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                self.assertEqual(list(map(tuple,db.execute("SELECT * FROM org_study_samples ORDER BY study,ref"))),records)
+                self.assertEqual(self.check_views(db,NOW),original)
 
 
-    def test_session_and_grant_late_receipts_use_the_original_objective_after_a_restart(self):
-        f=self.fixture(tasks.Quality)
-        with store.database(f.path,write=True) as db:
+    def test_delayed_grant_receipts_keep_each_original_objective_after_restart(self):
+        f=self.fixture(grants.StandingPermissions)
+        with f.write() as db:
             original=costs.current(db)
-            job=f.launch(db)
-            db.execute("UPDATE org_sessions SET started=?,spent=7,peak_cents=7 WHERE id=?",(NOW,job))
-            note=f.finish(db,job)
-            f.review(db,tasks.vote(job))
             grants.issue(db)
-            claim=grants.reserve(db,"try-a",max_micros=40)
-            org_grants.finish(db,NOW,claim,"unknown",spent_micros=10)
+            first=grants.reserve(db,"try-a",max_micros=40)
+            org_grants.finish(db,NOW,first,"unknown",spent_micros=10)
             db.execute("UPDATE org_control SET goal='A new priority'")
-        seeded_roster.init(f.path,NOW+1)
-        with store.database(f.path,write=True) as db:
-            org_grants.finish(db,NOW+2,claim,"failed",spent_micros=20)
-            receipt,=self.check_views(db,NOW+2)
-            self.assertEqual((receipt["objective"],receipt["failed"],receipt["outcomes"]),(original,1,1))
-            self.assertEqual(receipt["per_outcome_micros"],70_020)
-            current=db.execute("SELECT id,nonce,session FROM org_sessions WHERE id=?",(job,)).fetchone()
-            for _ in range(2):
-                historical_sessions.record_peak(db,NOW+3,current,current["session"],12)
-            row,=self.check_views(db,NOW+3)
-            self.assertEqual((row["reported_micros"],row["charges"],row["unknown"]),(120_020,2,1))
-            self.assertIsNone(row["per_outcome_micros"])
-            org_knowledge.withdraw(db,note,now=NOW+4)
-            row,=self.check_views(db,NOW+4)
-            self.assertEqual((row["outcomes"],row["reported_micros"]),(0,120_020))
+            latest=costs.current(db)
+            second=grants.reserve(db,"try-b",max_micros=40)
+            self.assertTrue(org_grants.finish(db,NOW,second,"succeeded",spent_micros=12,receipt="accepted"))
+        f.path=reopen_workspace(self,f.path)
+        with f.write() as db:
+            self.assertTrue(org_grants.finish(db,NOW+2,first,"failed",spent_micros=20))
+            self.assertFalse(org_grants.finish(db,NOW+3,first,"failed",spent_micros=22))
+            rows={r["objective"]:r for r in self.check_views(db,NOW+3)}
+            self.assertEqual(set(rows),{original,latest})
+            self.assertEqual((rows[original]["reported_micros"],rows[original]["failed"],rows[original]["charges"]),(20,1,1))
+            self.assertEqual((rows[latest]["reported_micros"],rows[latest]["charges"]),(12,1))
 
 
     def test_actual_operation_attached_to_two_studies_is_one_charge(self):
@@ -231,18 +219,21 @@ class HistoricalExpenses(TestCase):
         self.assertIsNone(row["per_outcome_micros"])
 
 
-    def test_migration_after_an_old_writer_keeps_both_links_without_new_billing(self):
+    def test_cold_retry_keeps_both_native_links_without_new_billing(self):
         f=self.fixture(desk.Fixture)
         first=f.study()
-        f.post(first)
+        saved=f.post(first)
+        original=f.read()["objectives"]
         with f.write() as db:
-            db.execute("DELETE FROM org_study_expenses")
-            db.execute("DELETE FROM org_cost_usage")
+            refs=list(map(tuple,db.execute("SELECT * FROM org_study_expenses ORDER BY observation")))
+            pins=list(map(tuple,db.execute("SELECT * FROM org_cost_usage ORDER BY usage_ref")))
         for _ in range(2):
-            seeded_roster.init(f.path,NOW+1)
-            rebuilt=f.read()["objectives"]
-            self.assertEqual([(r["objective"],r["reported_micros"]) for r in rebuilt],
-                             [("unattributed",1_200_000)])
+            f.path=f.swarm.db_path=reopen_workspace(self,f.path)
+            self.assertEqual(f.post(first),saved)
+            self.assertEqual(f.read()["objectives"],original)
+            with store.database(f.path) as db:
+                self.assertEqual(list(map(tuple,db.execute("SELECT * FROM org_study_expenses ORDER BY observation"))),refs)
+                self.assertEqual(list(map(tuple,db.execute("SELECT * FROM org_cost_usage ORDER BY usage_ref"))),pins)
 
 
     def test_generated_tool_chain_missing_price_owner_http_replay_and_receipt_reuse(self):

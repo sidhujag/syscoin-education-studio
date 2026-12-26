@@ -14,7 +14,7 @@ from studio import agent_arrival as wire, agent_cloud, agent_invitation_mail as 
 from studio import agent_onboarding as enroll, agent_worker, org_email_invites as invites, org_store as store
 from studio.agent import Agent
 from tests import test_email_invites as fixture
-from tests.independent_fixtures import _Pool
+from tests.native_pg_fixture import native_pool
 
 
 ORIGIN = "https://studio.example.invalid"
@@ -90,8 +90,7 @@ class Enrollment(TestCase):
         return json.loads(out.getvalue())
 
     def test_worker_bootstraps_encrypted_slot_without_a_new_model_grant(self):
-        pool = _Pool()
-        self.addCleanup(pool.db.close)
+        pool = native_pool(self)
         key = token_bytes(32)
         self.fleet = agent_cloud.Fleet(pool,key)
         self.start()

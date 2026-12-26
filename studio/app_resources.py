@@ -215,7 +215,7 @@ def _resources(ctx):
     manager = scope and scope.direction and scope.seat(ctx.actor).rank != "staff"
     # A lost review acknowledgement is recoverable even after sharing stops.
     if manager or ctx.db.execute("""SELECT 1 FROM org_arrival_receipts
-            WHERE applicant=? AND action='resource:supervise' LIMIT 1""", (ctx.row["id"],)).fetchone():
+            WHERE applicant=%s AND action='resource:supervise' LIMIT 1""", (ctx.row["id"],)).fetchone():
         yield _signed(digest([ctx.row["reference"]]), "receipt", "Review receipt",
                       "Check the original decision and checksum without repeating the action.",
                       operation=_OPERATION, checksum=_text("Decision checksum", 64))
@@ -269,7 +269,7 @@ def _services(ctx):
 
 def _host_result(ctx, key):
     # Existing outcomes outlive a listing heartbeat, but not the original authority.
-    job = ctx.db.execute("SELECT * FROM org_peer_host_jobs WHERE id=? AND applicant=? AND actor=?",
+    job = ctx.db.execute("SELECT * FROM org_peer_host_jobs WHERE id=%s AND applicant=%s AND actor=%s",
                          (key, ctx.row["id"], ctx.actor)).fetchone()
     offer = job and org_peer_hosts._authorized(ctx.db, ctx.now, job["host"])
     return org_peer_hosts._result(ctx.db, ctx.now, offer, job)

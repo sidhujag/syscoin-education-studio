@@ -1,7 +1,7 @@
 """Signed outside workers and the real service queue. All transport stays in this process."""
 import json
 import os
-import sqlite3
+from psycopg import IntegrityError
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
@@ -17,6 +17,7 @@ from studio import org_formation, org_grants, org_peer_resources, org_peer_servi
 from studio import org_store, organization
 from studio.agent_store import digest
 from tests.peer_workspace import peer_workspace
+from tests.native_pg_metrics import measure_reads,index_exists
 from tests.independent_fixtures import current
 from tests.test_org_requests import PowerLoss, profile
 
@@ -25,11 +26,11 @@ _KEY = "synthetic-only-service-fixture"
 
 
 class SignedServices(TestCase):
-    def setUp(self, *, postgres=False):
+    def setUp(self):
         for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
             guard = self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
             self.addCleanup(guard.assert_not_called)
-        self.w = w = self.enterContext(peer_workspace(postgres=postgres))
+        self.w = w = self.enterContext(peer_workspace())
         self.actor = w.members[0]
         self.deployment = w.service.config.deployment
         self.number = 0
@@ -156,32 +157,27 @@ class SignedServices(TestCase):
         self.revoke()
         self.assertNotIn("response", self.call(self.lookup))
 
-    def test_empty_restored_service_jobs_without_grants_have_no_result(self):
-        from studio import org_requests
+    def test_empty_native_service_jobs_without_grants_have_no_result(self):
         self.share()
         menu = self.menu()
         self.assertEqual(menu["services"], [])
         request = dict(action="result", operation="not-present", grant=menu["grant"])
         self.denied(request)
         with self.w.db(write=True) as db:
-            org_grants.install(db)
-            org_requests._install(db)
-            # An empty optional child can be restored without its parent.
-            db.execute("""CREATE TABLE org_peer_service_jobs(
-                id INTEGER PRIMARY KEY REFERENCES org_service_requests(id),
-                grant_id INTEGER NOT NULL REFERENCES org_peer_service_grants(grant_id),
-                packet TEXT NOT NULL, payload TEXT NOT NULL, plan TEXT NOT NULL)""")
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
-            self.assertFalse(org_peer_services.access.installed(db, "org_peer_service_grants"))
-            schema = db.execute("PRAGMA schema_version").fetchone()[0]
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_service_grants").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_service_jobs").fetchone()[0],0)
+            # Fresh native schema enforces parent receipt authority immediately.
+            with self.assertRaises(IntegrityError), db.transaction():
+                db.execute("INSERT INTO org_peer_service_jobs VALUES(1,1,'p','d','plan')")
         self.assertEqual(self.menu(), menu)
         self.denied(request)
         with self.w.db() as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertIsNone(org_peer_services.status(db, self.w.now, self.actor, 1))
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0], schema)
-            self.assertFalse(org_peer_services.access.installed(db, "org_peer_service_grants"))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_service_grants").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_service_jobs").fetchone()[0],0)
         self.transport.assert_not_called()
-        # A genuine new approval installs its own parent and retains the
+        # A genuine new approval creates its current parent row and retains the
         # ordinary exact signed request/result/receipt path.
         self.prepare()
         queued = self.call(self.request)
@@ -193,12 +189,6 @@ class SignedServices(TestCase):
         self.assertEqual(self.call(self.request), result)
         self.transport.assert_called_once()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_empty_restored_service_jobs_without_grants_have_no_result_postgres(self):
-        fixture = SignedServices()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp(postgres=True)
-        fixture.test_empty_restored_service_jobs_without_grants_have_no_result()
 
     def test_exact_service_result_seeks_original_audit_not_retained_history(self):
         self.prepare()
@@ -216,65 +206,62 @@ class SignedServices(TestCase):
             with self.w.db() as db:
                 scope=org_peer_resources._scope(db,self.w.now,self.actor)
                 row=org_peer_services._record(db,self.actor,key=queued["id"])
-                ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
+                with measure_reads() as work:
                     result=org_peer_services._result(scope,self.deployment,row)
-                finally:
-                    db.set_progress_handler(None,0)
                 self.assertEqual(result,expected)
-                return len(ticks)
+                return work.blocks
         small=measured()
         with self.w.db(write=True) as db:
-            old=dict(db.execute("SELECT * FROM org_peer_use WHERE resource='services' AND reference=?",(earlier["id"],)).fetchone())
+            old=dict(db.execute("SELECT * FROM org_peer_use WHERE resource='services' AND reference=%s",(earlier["id"],)).fetchone())
             fields=[k for k in old if k!="id"]
             for i in range(12000):
                 row=dict(old,operation=f"retained-service-{i}",reference=queued["id"]+1000+i,at=self.w.now-12001+i)
-                db.execute(f"INSERT INTO org_peer_use({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",tuple(row[k] for k in fields))
+                db.execute(f"INSERT INTO org_peer_use({','.join(fields)}) VALUES({','.join('%s' for _ in fields)})",tuple(row[k] for k in fields))
+            db.execute("ANALYZE org_peer_use")
         self.assertLessEqual(measured(),small+20)
         self.assertEqual(self.call(self.lookup),expected)
         with self.w.db(write=True) as db:
-            db.execute("UPDATE org_peer_use SET at=? WHERE operation LIKE 'retained-service-%'",(self.w.now,))
+            db.execute("UPDATE org_peer_use SET at=%s WHERE operation LIKE %s",(self.w.now,"retained-service-%"))
         self.assertLessEqual(measured(),small+20)
         self.assertEqual(self.call(self.lookup),expected)
         with self.w.db(write=True) as db:
-            audit=db.execute("SELECT id,request FROM org_peer_use WHERE resource='services' AND reference=?",(queued["id"],)).fetchone()
+            audit=db.execute("SELECT id,request FROM org_peer_use WHERE resource='services' AND reference=%s",(queued["id"],)).fetchone()
             key,proof=audit
-            db.execute("UPDATE org_peer_use SET request=? WHERE id=?",(old["request"],key))
+            db.execute("UPDATE org_peer_use SET request=%s WHERE id=%s",(old["request"],key))
         self.assertNotIn("response",self.call(self.lookup))
         with self.w.db(write=True) as db:
-            db.execute("UPDATE org_peer_use SET request=? WHERE id=?",(proof,key))
+            db.execute("UPDATE org_peer_use SET request=%s WHERE id=%s",(proof,key))
             db.execute("DROP INDEX org_peer_service_reference")
-            schema=db.execute("PRAGMA schema_version").fetchone()[0]
         self.assertEqual(self.call(self.lookup),expected)
         with self.w.db(write=True) as db:
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_service_reference'").fetchone())
+            self.assertFalse(index_exists(db,"org_peer_service_reference"))
             count=db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0]
+            db.execute("""CREATE INDEX org_peer_service_reference
+                ON org_peer_use(reference,actor,binding) WHERE resource='services'""")
+            db.execute("""CREATE FUNCTION synthetic_abort_knowledge() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                  IF NEW.resource='knowledge' THEN RAISE EXCEPTION 'Synthetic rollback' USING ERRCODE='23514'; END IF;
+                  RETURN NEW;
+                END $$""")
             db.execute("""CREATE TRIGGER synthetic_abort_knowledge BEFORE INSERT ON org_peer_use
-                WHEN NEW.resource='knowledge' BEGIN SELECT RAISE(ABORT,'Synthetic rollback'); END""")
+                FOR EACH ROW EXECUTE FUNCTION synthetic_abort_knowledge()""")
         grant=self.call(dict(action="catalog"))["resources"]["knowledge"]
         search=dict(action="knowledge",grant=grant,purpose="Check current local evidence.",query="Synthetic fixture query",ids=[])
-        with self.assertRaises((sqlite3.IntegrityError,HTTPStatusError)):
+        with self.assertRaises((IntegrityError,HTTPStatusError)):
             self.call(search)
         with self.w.db(write=True) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_service_reference'").fetchone())
+            self.assertTrue(index_exists(db,"org_peer_service_reference"))
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0],count)
-            db.execute("DROP TRIGGER synthetic_abort_knowledge")
+            db.execute("DROP TRIGGER synthetic_abort_knowledge ON org_peer_use")
+            db.execute("DROP FUNCTION synthetic_abort_knowledge()")
         self.call(search)
         with self.w.db() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_service_reference'").fetchone())
+            self.assertTrue(index_exists(db,"org_peer_service_reference"))
         self.assertLessEqual(measured(),small+20)
         self.assertEqual(self.call(self.request),expected)
         self.assertEqual(self.usage(),(50,0,2))
         self.assertEqual(self.transport.call_count,2)
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_exact_service_result_seeks_original_audit_not_retained_history_postgres(self):
-        fixture=SignedServices()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp(postgres=True)
-        fixture.test_exact_service_result_seeks_original_audit_not_retained_history()
 
     def test_compute_uses_one_reservation_and_rejects_another_over_budget(self):
         self.connection("service_compute")
@@ -485,20 +472,17 @@ class SignedServices(TestCase):
 
 class CurrentServiceScope(TestCase):
     def test_owner_and_profile_label_stale_bound_approval(self):
-        self._bound_approval(postgres=False)
+        self._bound_approval()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_owner_and_profile_label_stale_bound_approval_postgres(self):
-        self._bound_approval(postgres=True)
 
-    def _bound_approval(self, *, postgres):
+    def _bound_approval(self):
         from studio import cloud_inspection
-        f=self.case(postgres=postgres)
+        f=self.case()
         w=f.w
         old=f.approved["id"]
         def read():
             with w.db() as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 board=cloud_learning.view(db,w.now,deployment=f.deployment)
                 profile=cloud_inspection.view(db,w.service.swarm,f.actor,w.now)
                 return ({g["id"]:g for g in board["grants"]},
@@ -517,15 +501,15 @@ class CurrentServiceScope(TestCase):
             status(old,"active","active")
             approval.assert_called_once() # reuse the owner form's current-seat snapshot
         with w.db() as db:
-            saved=list(db.execute("SELECT * FROM org_peer_service_grants WHERE grant_id=?",(old,)).fetchone())
+            saved=list(db.execute("SELECT * FROM org_peer_service_grants WHERE grant_id=%s",(old,)).fetchone())
         f.share(False)
         status(old,"paused","paused")
         f.share(True)
         self.assertFalse(f.menu()["services"])
         self.assertTrue(status(old,"paused","paused")["available"])
         with w.db() as db:
-            self.assertEqual(db.execute("SELECT status FROM org_grants WHERE id=?",(old,)).fetchone()[0],"active")
-            self.assertEqual(list(db.execute("SELECT * FROM org_peer_service_grants WHERE grant_id=?",(old,)).fetchone()),saved)
+            self.assertEqual(db.execute("SELECT status FROM org_grants WHERE id=%s",(old,)).fetchone()[0],"active")
+            self.assertEqual(list(db.execute("SELECT * FROM org_peer_service_grants WHERE grant_id=%s",(old,)).fetchone()),saved)
         with self.assertRaises(org_store.Conflict): f.approve()
         f.revoke()
         status(old,"revoked")
@@ -566,22 +550,19 @@ class CurrentServiceScope(TestCase):
         f.transport.assert_not_called()
 
     def test_current_authority_is_bounded_without_changing_the_full_placement_stamp(self):
-        self._scope(postgres=False)
+        self._scope()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_current_authority_is_bounded_without_changing_the_full_placement_stamp_postgres(self):
-        self._scope(postgres=True)
 
-    def case(self, *, postgres):
+    def case(self):
         f=SignedServices()
         self.addCleanup(f.doCleanups)
-        f.setUp(postgres=postgres)
+        f.setUp()
         f.prepare()
         return f
 
-    def _scope(self, *, postgres):
+    def _scope(self):
         from studio import org_peer_access, org_peer_placement
-        f=self.case(postgres=postgres)
+        f=self.case()
         w=f.w
         queued=f.call(f.request)
         old_menu=f.menu()
@@ -589,31 +570,28 @@ class CurrentServiceScope(TestCase):
 
         def project():
             with w.db() as db:
-                db.execute("PRAGMA query_only=ON")
-                row=db.execute("SELECT * FROM org_service_requests WHERE id=?",(queued["id"],)).fetchone()
-                ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                row=db.execute("SELECT * FROM org_service_requests WHERE id=%s",(queued["id"],)).fetchone()
+                with measure_reads() as work:
                     scope=org_peer_resources._scope(db,w.now,f.actor)
                     view=dict(catalog=org_peer_resources._catalog(db,scope),
                               approval=org_peer_services.approval(db,w.now,f.deployment),
                               current=bool(org_peer_services.current(db,w.now,row,f.deployment)))
-                finally:
-                    db.set_progress_handler(None,0)
                 self.assertEqual(view["catalog"]["grant"],scope.seat(f.actor).grant)
-                return view,len(ticks)
+                return view,work.blocks
         original,baseline=project()
         self.assertTrue(original["current"])
         count=12000
         with w.db(write=True) as db:
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                     personality,interests,active,created_at,retired_at)
-                VALUES(?,'coordinator','studio','staff',?,'Prior role','Global','','',0,1,2)""",
+                VALUES(%s,'coordinator','studio','staff',%s,'Prior role','Global','','',0,1,2)""",
                 ((f"archive-{i}",f"Former member {i}") for i in range(count)))
             db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
-                VALUES(?,'left',?,?,?,1)""",((w.batch,f"archive-{i}",f"prior-{i}","old") for i in range(count)))
-            db.executemany("INSERT INTO org_peer_positions VALUES(?,1)",((f"archive-{i}",) for i in range(count)))
-            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",((f"archive-{i}",) for i in range(count)))
+                VALUES(%s,'left',%s,%s,%s,1)""",((w.batch,f"archive-{i}",f"prior-{i}","old") for i in range(count)))
+            db.executemany("INSERT INTO org_peer_positions VALUES(%s,1)",((f"archive-{i}",) for i in range(count)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(%s)",((f"archive-{i}",) for i in range(count)))
+            db.execute("ANALYZE org_members,org_arrivals,org_peer_positions,org_reading")
         view,ticks=project()
         self.assertEqual(view,original)
         self.assertLessEqual(ticks,baseline+80)
@@ -631,7 +609,7 @@ class CurrentServiceScope(TestCase):
                 offer=org_formation._snapshot(db,w.batch,w.now,True,bounded=True)
                 evidence,notices=org_peer_placement._signals(scope,offer,standing)
                 revisions=dict(db.execute("SELECT actor,revision FROM org_peer_positions"))
-                grants=list(map(list,db.execute("""SELECT id,revision,status,expires_at,expires_at>?
+                grants=list(map(list,db.execute("""SELECT id,revision,status,expires_at,expires_at>%s
                     FROM org_grants ORDER BY id""",(w.now,))))
                 old_basis=[w.batch,scope.grant,org_store.settings(db)["version"],revisions,
                            offer.packet,evidence,grants]
@@ -649,7 +627,7 @@ class CurrentServiceScope(TestCase):
         self.assertEqual(f.menu(),old_menu)
         self.assertEqual(w.founder.work.placements()["stamp"],chart["stamp"])
         with w.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+            self.assertFalse(index_exists(db,"org_active_role"))
         with w.db(write=True) as db:
             db.execute("CREATE INDEX org_active_role ON org_members(sector,rank) WHERE active=1")
         for role in ("Packaging checks","Build verification"):
@@ -668,15 +646,12 @@ class CurrentServiceScope(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_positions WHERE actor LIKE 'archive-%'").fetchone()[0],count)
 
     def test_expiry_renewal_and_exact_old_receipts(self):
-        self._expiry(postgres=False)
+        self._expiry()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_expiry_renewal_and_exact_old_receipts_postgres(self):
-        self._expiry(postgres=True)
 
-    def _expiry(self, *, postgres):
+    def _expiry(self):
         for dispatch in (False,True):
-            f=self.case(postgres=postgres)
+            f=self.case()
             queued=f.call(f.request)
             previous=f.approved["id"]
             if dispatch:

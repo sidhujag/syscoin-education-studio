@@ -1,9 +1,6 @@
 """Independent simulated readers use only local fixture inputs."""
 from tests import historical_delivery_fixture as historical_delivery
 import json
-from pathlib import Path
-import sqlite3
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -56,29 +53,22 @@ def start_panel(target):
     if not hasattr(target,"execute"):
         with org_store.database(target,write=True) as db:
             return start_panel(db)
-    target.execute("""INSERT OR IGNORE INTO org_reading(member_id)
-                   SELECT id FROM org_members WHERE sector='community' AND rank='staff'""")
+    target.execute("""INSERT INTO org_reading(member_id)
+                   SELECT id FROM org_members WHERE sector='community' AND rank='staff' ON CONFLICT DO NOTHING""")
 
 
 class ReaderTests(TestCase):
     def setUp(self):
         for target in ("socket.socket.connect", "subprocess.Popen"):
             self.enterContext(patch(target, side_effect=AssertionError("No external action")))
-        self.db = sqlite3.connect(":memory:")
-        self.addCleanup(self.db.close)
-        self.db.executescript("""PRAGMA foreign_keys=ON;
-            CREATE TABLE org_members(id TEXT PRIMARY KEY,name TEXT NOT NULL);
-            INSERT INTO org_members VALUES('reader-a','A'),('reader-b','B');""" + readers.SCHEMA)
-        self.schema = org_brain.schema(False, org_brain.READS)
 
 
     def test_stored_storyboard_handoffs_reach_reader_in_order_and_creator_can_recall_them(self):
-        path = Path(self.enterContext(TemporaryDirectory())) / "storyboards.sqlite"
-        seeded_roster.init(path, NOW)
+        path=seeded_roster.init(self,NOW)
         start_panel(path)
         with org_store.database(path, write=True) as db:
             actor, facilitator = db.execute("""SELECT id,parent_id FROM org_members
-                WHERE rank='staff' AND sector='community' AND active ORDER BY id LIMIT 1""").fetchone()
+                WHERE rank='staff' AND sector='community' AND active=1 ORDER BY id LIMIT 1""").fetchone()
             author = org_store.member(db, facilitator)
             examples = []
             for label in ("Execution", "Settlement"):
@@ -112,7 +102,7 @@ class ReaderTests(TestCase):
                 if i:
                     self.assertEqual(mail["batch"]["previous"], "One example read.")
                 historical_delivery.acknowledge(db, actor, batch, "One example read.")
-                unread = db.execute("SELECT unread FROM org_events WHERE id=?", (event,)).fetchone()[0]
+                unread = db.execute("SELECT unread FROM org_events WHERE id=%s", (event,)).fetchone()[0]
                 self.assertEqual(unread, 1 - i)
 
 
@@ -137,7 +127,7 @@ class IndividualWork(TestCase):
                       body="Which term needs an example?")
             org_projects.apply(db,lead,NOW,task)
             key=org_projects.apply(db,lead,NOW,dict(task,title="A new example"))
-            db.execute("INSERT INTO org_reading VALUES(?,?)",(actor,key))
+            db.execute("INSERT INTO org_reading VALUES(%s,%s)",(actor,key))
             seen=[]
             def check(rows):
                 seen.extend(rows)

@@ -61,13 +61,13 @@ class Guides(TestCase):
             confirm_spend=True),model=name,key_revision=1)
         org_capacity.start(db,4,now,deployment="local",ceiling=4)
         turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-            VALUES(?,1,?,?,'fixture','completed')""",("rpc",now,now+60)).lastrowid
+            VALUES(%s,1,%s,%s,'fixture','completed') RETURNING id""",("rpc",now,now+60)).fetchone()[0]
         context={}
         historical_sessions.attach(db,actor,now,context,{"properties":{},"required":[]})
         historical_sessions.stage(db,actor,turn,now,context,
             dict(kind="review",title="Check references",brief="Compare both excerpts.",
                 cents=10,helpers=0),inputs=inputs)
-        return db.execute("SELECT * FROM org_sessions WHERE turn=?",(turn,)).fetchone()
+        return db.execute("SELECT * FROM org_sessions WHERE turn=%s",(turn,)).fetchone()
 
     def test_guide_read_before_staging_is_required_until_collection(self):
         with store.database(self.f.path,write=True) as db:
@@ -137,7 +137,7 @@ class Guides(TestCase):
                 self.assertIn("held",self.action(db,**fields))
             self.assertIn("v1",self.action(db))
             reader="rpc"
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(reader,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(reader,))
             self.assertIsNone(self.action(db,reader))
             self.assertEqual(self.search(db,actor=reader),{"matches":[]})
             guide_sources.OFFICIAL=(OFFICIAL,)

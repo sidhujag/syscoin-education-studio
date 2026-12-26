@@ -107,6 +107,18 @@ class Search(TestCase):
             self.assertEqual([r["id"] for r in self.search("state tax",agent=agent,
                 apps=[health],kinds=["app"])["items"]],["health_tax"])
 
+    def test_owner_and_signed_find_keep_literal_identifier_terms(self):
+        for query,good,bad in (("HTTP logs","http_logs","server_logs"),
+                              ("IT contacts","it_contacts","sales_contacts"),
+                              ("US states","us_states","canada_states"),
+                              ("branch IN","branch_in","branch_out")):
+            apps=[dict(EXTERNAL,id=key,name=key,_operations=[]) for key in (bad,good)]
+            for agent in (True,False):
+                for ordered in (apps,apps[::-1]):
+                    with self.subTest(query=query,agent=agent,ordered=ordered):
+                        result=self.search(query,agent=agent,apps=ordered,kinds=["app"])
+                        self.assertEqual([r["id"] for r in result["items"]],[good,bad])
+
     def test_both_readers_one_query_and_exact_detail(self):
         f, t = self.f, self.f.t
         with self.p.db() as db:

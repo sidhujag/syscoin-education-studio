@@ -134,6 +134,16 @@ def _fit(item, inputs):
     return False, 0
 
 
+def _literal_key(value):
+    """A literal label hint, independent of aliases; retain punctuation."""
+    return " ".join(text_rules.canonical_casefold(_BOUNDARY.sub(" ",value)).replace("_"," ").split())
+
+
+def _literal_words(value):
+    return set(client_terms._words(_BOUNDARY.sub(" ",value)))
+
+
+
 def _scores(items, query, semantic, inputs):
     lower = query.casefold()
     display = text_rules.canonical_casefold(query)
@@ -143,6 +153,11 @@ def _scores(items, query, semantic, inputs):
         literal &= ~_REQUEST_BITS
     words = client_terms._words(query)
     tail = words[-1] if words and len(words[-1]) >= 2 else ""
+    # A technical name can contain ordinary function words. Retain this
+    # literal evidence without rewriting the existing softer concept rank.
+    omitted = {word for word in _literal_words(query) if len(word)<=64} - set(client_terms._terms(_BOUNDARY.sub(" ",query)))
+    phrase = (_literal_key(query) if omitted or any(not (c.isalnum() or c.isspace() or c=="_") for c in query)
+              else "")
     if semantic:
         from .app_semantics import key
     needle = "" if semantic else _literal(lower, subjects, tail)
@@ -193,18 +208,32 @@ def _scores(items, query, semantic, inputs):
         partial = bool(tail and tail not in found and tail in subjects and
                        any(term.startswith(tail) for term in labels))
         similarity = semantic.get(key(item, query), 0) if semantic else 0
-        if not (exact or prefix or found or partial or similarity):
+        matched = exact or prefix or found or partial or similarity
+        if not matched and (subjects or not omitted):
             continue
+        literal_only, literal_rank = False, ()
+        if omitted or phrase:
+            literal_names = (*fields[:4],*operations)
+            omitted_labels = omitted & _literal_words(" ".join(literal_names)) if omitted else set()
+            literal_only = bool(not subjects and omitted and omitted_labels==omitted)
+            if not matched and not literal_only:
+                continue
+            omitted_body = (omitted_labels | (omitted & _literal_words(fields[-1]))
+                            if omitted_labels!=omitted else omitted_labels)
+            literal_phrase = bool(phrase and any(_literal_key(label)==phrase for label in literal_names if label))
+            literal_rank = (literal_phrase,len(omitted_labels),len(omitted_body))
         # Keep exact and complete label matches first. A confident semantic
         # match can beat a single incidental word in a longer question.
         # At equal concept and label coverage, prefer the actual words the
         # caller used over an alias expansion (not a different permission).
-        coverage = len(found) + partial
-        full = bool(subjects and coverage == len(subjects))
+        coverage = len(found) + partial + (len(omitted) if literal_only else 0)
+        full = bool(subjects and coverage == len(subjects)) or literal_only
         score = (exact, folded, full, coverage + 2 * similarity, len(found), prefix,
                  len(subjects & labels), (literal & literal_labels).bit_count(),
                  (literal & literal_terms).bit_count(),
                  len(concepts & all_terms), _fit(item, inputs))
+        if literal_rank:
+            score += literal_rank
         yield score, item
 
 

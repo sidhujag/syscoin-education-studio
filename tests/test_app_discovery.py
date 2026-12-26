@@ -74,6 +74,25 @@ class Directory(TestCase):
         self.assertEqual(names(operations,"state tax"),["B","A"])
         self.assertEqual(names(operations,"health tax"),["A","B"])
 
+    def test_literal_identifier_terms_survive_soft_stopword_filter(self):
+        for query,good,bad in (("HTTP logs","http_logs","server_logs"),
+                              ("IT contacts","it_contacts","sales_contacts"),
+                              ("US states","us_states","canada_states"),
+                              ("branch IN","branch_in","branch_out"),
+                              ("C++ build","c++_build","c#_build")):
+            rows=[dict(name=bad),dict(name=good)]
+            for ordered in (rows,rows[::-1]):
+                with self.subTest(query=query,ordered=ordered):
+                    first=search(ordered,query,limit=1)
+                    self.assertEqual(first["items"],[dict(name=good)])
+                    self.assertEqual(first["next"],1)
+                    self.assertEqual(search(ordered,query,1,limit=1)["items"],[dict(name=bad)])
+                    self.assertEqual(search(ordered,good,limit=1)["items"],[dict(name=good)])
+        self.assertEqual(names([dict(name="read_http_history"),dict(name="server_history")],"HTTP"),
+                         ["read_http_history"])
+        self.assertEqual(names([dict(name="provider",_operations=["read_it_contacts"]),
+                                dict(name="other",_operations=["read_sales_contacts"])],"IT contacts")[0],"provider")
+
     def test_same_tool_different_providers_remains_a_choice(self):
         first = dict(app="river", name="report", title="Service report", provider="West", version="r1")
         second = dict(first, app="peak", provider="East", version="e1")

@@ -180,10 +180,12 @@ class Agent:
         from .client_terms import _terms, _words
         query=plain(query, 2000)
         terms=set(_terms(query))
+        literal={word for word in _words(query) if len(word)<=64}
         if not terms:
             # Explicit search can name a literal token even when it is
             # normally a low-value word in a conversational query.
-            terms={word for word in _words(query) if len(word)<=64}
+            terms=literal
+        omitted=literal-terms
         with self.store() as db:
             profile = agent_store.preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0])
             limit = profile.get("recall", 6)
@@ -194,7 +196,7 @@ class Agent:
                     indexed=set(_words(row["text"]))
                     score=len(terms & indexed)
                     if score:
-                        yield score, row
+                        yield ((score,len(omitted & indexed)) if omitted else score), row
             # Stable bounded ranking projects only the notes being returned.
             return [dict(row) for _, row in nlargest(limit, candidates(), key=lambda pair: pair[0])]
 

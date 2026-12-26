@@ -493,7 +493,12 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(restoreScroll!==null){input.scrollTop=restoreScroll;restoreScroll=null;}
     box.scrollTop=pinned?box.scrollHeight:top;
   }
-  new ResizeObserver(fitDraft).observe(input);
+  // Shortening a wrapped placeholder can resize the observed field itself.
+  // Measure the current conversation after this resize delivery has finished.
+  let fitFrame;
+  new ResizeObserver(()=>{
+    if(fitFrame===undefined)fitFrame=requestAnimationFrame(()=>{fitFrame=undefined;fitDraft();});
+  }).observe(input);
   input.addEventListener("focus",fitDraft);
   function resize(){
     const size=messageSize(input.value);

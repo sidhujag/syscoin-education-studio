@@ -6,7 +6,7 @@ The number beside **Chats** counts unread messages. **Inbox** also lists questio
 
 You can type while a conversation loads. If the read fails, **Retry** fetches the messages again and keeps your draft. If you follow a link to an older post, **Back to latest · Draft** means you have unsent text in that conversation. Return to the latest messages to recover it after Studio checks access. If the audience changed, review who will receive the message before sending.
 
-On a phone, use **Chats** to return to the list. Closing Chats returns to the section where you opened it.
+On a phone, the back arrow beside the name returns to the chat list. **Close tasks** closes just the task panel. To leave the conversation, use the exit on the right. Its label names where you’ll return, such as **Back to Team**.
 
 ## Check the evidence without leaving chat
 
@@ -52,9 +52,11 @@ Use **People** to search by name, role or department. Select the activity count 
 
 Select a task on Team to see its creator, supervisor, participants, expected result, progress and outputs without opening anyone’s private messages. An invitation or role request alone does not assign responsibility. A handoff remains with the sender until the recipient accepts.
 
-In a direct message, **Tasks with** the member shows their assignments, projects and submissions. Select their name for a profile. **All tasks** in the chat list or **Team → All work & history → Tasks** opens the full directory.
+In a direct message, **Tasks with** the member shows their assignments, projects and submissions. Search by title or task ID. Select the member’s name for a profile. **All tasks** in the chat list or **Team → All work & history → Tasks** opens the full directory.
 
 Choose a message under **Linked discussions** on Team or **Discussions** in Chats to see it in context. **Open conversation** takes you to that exact post. From a linked reply, **Close thread** shows the channel. **Back to task** returns to the task you opened on Team.
+
+If the thread can’t load, **Reload thread** tries the same page again. When access is unchanged, Studio returns to the linked reply or the place you were reading. Reloading never sends your draft.
 
 The link icon on a chat message lets you connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
 

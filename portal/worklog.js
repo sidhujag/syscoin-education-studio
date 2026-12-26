@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, taskLabel as label } from "./ui.js";
+import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { messageSize, mentionPicker } from "./chat.js";
 import { mediaViewer } from "./media.js";
@@ -91,7 +91,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   const embedded=root.id==="directory-work";
   const scroller=embedded?document.scrollingElement:root;
   const searchBar=node("form","task-search"),taskQuery=node("input");
-  taskQuery.type="search";taskQuery.placeholder=taskQuery.ariaLabel="Search tasks by title or ID";
+  taskQuery.type="search";taskQuery.placeholder="Title or ID";taskQuery.ariaLabel="Search tasks by title or ID";
   taskQuery.maxLength=100;taskQuery.autocomplete="off";
   const searchSubmit=node("button","task-action","Search");searchSubmit.type="submit";
   const searchStatus=node("span","sr");searchStatus.setAttribute("role","status");
@@ -786,6 +786,14 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   });
   // Keep the same reviewed revision pin with its known recipient labels.
   let group,root,page,cursor,request,reviewed,pending,readAt,progress,sending=false,notice="";
+  // A linked reply belongs to a page in the current channel, not just to
+  // its first network request. Only an explicit action renews reader intent.
+  let requestedReply,restorePage,reload;
+  const motion=watchReaderScroll({events:log,focused:()=>document.activeElement===log?log:null,
+    position:()=>log.scrollTop,limit:()=>Math.max(0,log.scrollHeight-log.clientHeight)});
+  log.addEventListener("focusout",e=>{
+    if(requestedReply&&e.relatedTarget!==log&&(!reload||e.relatedTarget!==reload))requestedReply.follow=false;
+  });
   const hasRecipients=()=>!!(group?.members?.length||group?.people?.length);
   const mentions=mentionPicker({input,menu,members:()=>[...(group?.members||[]),...(group?.people||[]).map(p=>p.id)],
     author:id=>group?.people?.find(p=>p.id===id)?.name||name(id),
@@ -822,10 +830,14 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       closed?"Replies are unavailable.":size.over?size.hint:
       review?"Membership changed. Review who will see your reply.":notice||size.hint;
   }
-  function suspend(){
-    request=page=null;
+  function clearPage(){
+    page=reload=null;
     for(const file of log.querySelectorAll(".chat-file"))file.release();
-    log.replaceChildren();controls();
+    log.replaceChildren();
+  }
+  function suspend(){
+    request=requestedReply=restorePage=null;
+    clearPage();controls();
   }
   function reset(){
     root=cursor=reviewed=pending=null;sending=false;input.value=notice="";mentions.clear();
@@ -835,7 +847,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(sending)return false;
     return !hasDraft()||confirm(pending?"Delivery is unconfirmed. Leave without checking this reply?":"Discard the unsent thread reply?");
   }
-  function pageButton(label,before,focus){
+  function pageButton(label,before){
     const channel=thread(),parent=root,at=cursor;
     const action=button(label,()=>{
       if(!current()||!action.isConnected||!log.contains(action)||thread()!==channel||root!==parent||cursor!==at)return;
@@ -843,16 +855,39 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       // only while the reader stays there, and retire the action immediately.
       log.focus({preventScroll:true});
       action.remove();
-      load(before,focus);
+      load(before,action===reload?requestedReply?.id||null:null);
     },"discussion-earlier");
     return action;
   }
-  function draw(next,focus,end){
-    const restore=page&&rememberPosition(log),previous=new Map([...log.children].map(n=>[n.key,n]));
+  function dividerFor(next){
+    // Keep native keyboard focus on every still-valid action, even if
+    // the reply count changes or a neighboring page boundary expires.
+    const divider=log.querySelector(".discussion-divider")||node("div","discussion-divider");
     const count=next.root.discussion?.count||0;
-    const divider=node("div","discussion-divider",count?count+(count===1?" reply":" replies"):"No replies yet");
-    if(next.before)divider.append(pageButton("Earlier replies",next.before));
-    if(cursor)divider.append(pageButton("Back to latest",null));
+    const label=count?count+(count===1?" reply":" replies"):"No replies yet";
+    if(!divider.firstChild){
+      divider.append(document.createTextNode(label));
+      if(cursor)divider.append(pageButton("Back to latest",null));
+    }else if(divider.firstChild.data!==label)divider.firstChild.data=label;
+    if(page?.before!==next.before){
+      const old=page?.before&&divider.querySelector("button");
+      const focused=old&&document.activeElement===old;
+      if(old)old.remove();
+      const earlier=next.before&&pageButton("Earlier replies",next.before);
+      if(earlier)divider.firstChild.after(earlier);
+      if(focused)(earlier||log).focus({preventScroll:true});
+    }
+    return divider;
+  }
+  function draw(next,end){
+    const restore=page?rememberPosition(log):restorePage;
+    const previous=new Map([...log.children].map(n=>[n.key,n]));
+    const retrying=reload&&document.activeElement===reload;
+    if(retrying)log.focus({preventScroll:true});
+    const focus=requestedReply?.id;
+    const follow=retrying||requestedReply?.follow&&document.activeElement===log&&!motion.snapshot();
+    requestedReply=restorePage=reload=null;
+    const divider=dividerFor(next);
     const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
     const rows=[next.root,...next.items],entries=rows.map(item=>{
       const {discussion,app_card,...post}=item;
@@ -876,28 +911,45 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     decorate(log,rows);page=next;readAt=Date.now();controls();
     if(focus){
       const target=log.querySelector('article[data-message="'+focus+'"]');
-      if(target)focusMessage(target);
+      if(target)focusMessage(target,follow);
       else status.textContent="This reply is no longer available.";
     }else if(end)log.scrollTop=log.scrollHeight;
     else if(restore)restore();
     else log.scrollTop=0;
     seen();
   }
+  function unavailable(transient){
+    // Retain only the reading position and the requested reply across
+    // transport failures. Retire both on a refusal or scope change.
+    if(!transient)requestedReply=restorePage=null;
+    else if(page)restorePage=rememberPosition(log);
+    if(!transient||!reload?.isConnected){
+      const focused=document.activeElement!==log&&log.contains(document.activeElement);
+      clearPage();
+      reload=pageButton("Reload thread",cursor);
+      log.append(reload);
+      if(focused)reload.focus({preventScroll:true});
+    }
+    notice="Couldn’t load the thread.";controls();
+  }
   async function load(before=cursor,focus,end=false){
     if(!current())return;
     if(!page)notice="";
     if(before!==cursor){suspend();cursor=before;}
+    if(focus!==undefined){
+      requestedReply=focus?{id:focus,follow:true}:null;
+      motion.reset();
+    }
     const read=request={};controls();
     try{
       const next=await api("conversation",null,query({member:thread(),before,root}));
       if(request!==read||!current())return;
-      if(next.thread!==thread()||next.root?.id!==root||next.group?.id!==group?.id)throw Error();
-      draw(next,focus,end);
-    }catch{
+      if(next.thread!==thread()||next.root?.id!==root||!group||next.group?.id!==group.id||
+         next.group.revision!==group.revision)return unavailable(false);
+      draw(next,end);
+    }catch(error){
       if(request!==read||!current())return;
-      suspend();
-      log.append(pageButton("Reload thread",before,focus));
-      notice="Couldn’t load the thread.";controls();
+      unavailable(!error.status||error.status>=500||[408,429].includes(error.status));
     }finally{
       if(request===read){
         request=null;
@@ -925,7 +977,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       suspend();notice=input.value="";mentions.clear();pending=reviewed=cursor=null;root=id;
     }
     show();log.focus({preventScroll:true});
-    load(focus&&info?.latest!==focus?focus+1:null,focus);
+    load(focus&&info?.latest!==focus?focus+1:null,focus||null);
   }
   input.onbeforeinput=e=>mentions.before(e);
   input.oninput=()=>{
@@ -1000,7 +1052,14 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     removed:(event,id)=>remove(log,event,id),
     update(list){
       const fresh=group!==list.group;
-      if(group?.revision!==list.group?.revision)mentions.dismiss();
+      if(group?.id!==list.group?.id||group?.revision!==list.group?.revision){
+        mentions.dismiss();
+        if(current()){
+          const focused=log.contains(document.activeElement);
+          suspend();
+          if(focused)log.focus({preventScroll:true});
+        }
+      }
       group=list.group?.id?list.group:null;
       if(!current())return;
       controls();
@@ -1201,7 +1260,10 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       }
       text("side-title",({profile:identity.startsWith("group:")?"Channel details":identity.startsWith("pair:")?"Participants":"Profile",
         work:"Tasks",shared:"Shared",discussion:"Thread",knowledge:"Knowledge"})[panel]||"");
-      $("side-close").title=$("side-close").ariaLabel=panel==="discussion"?"Close thread":"Close side panel";
+      const exit=$("side-close"),label=({profile:person?"Close profile":"Close details",
+        work:"Close tasks",shared:"Close shared items",discussion:"Close thread",knowledge:"Close knowledge"})[panel]||"Close side panel";
+      exit.title=exit.ariaLabel=label;
+      exit.querySelector("span").textContent=panel==="profile"||panel==="shared"?"Close":label;
     });
     if(panel==="profile")loadStanding(person);
     if(panel==="work")work.show(member,item,message,back);

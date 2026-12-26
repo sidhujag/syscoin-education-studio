@@ -30,9 +30,9 @@ Use a clean copy of the candidate and a fresh evidence directory. Install the cl
 evidence=$(mktemp -d)
 git rev-parse HEAD 'HEAD^{tree}'
 board='Team Work ·|Team visibility ·|Team return ·|Team masthead ·|Team activity ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
-links='Linked channel retry ·|Channel thread reload ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·'
+links='Linked channel retry ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·'
 media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·'
-chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader'
+chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·'
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
@@ -47,7 +47,11 @@ Keep the original observations separate from the current assertions. In particul
 
 The browser fixtures run offline. The signed workflow uses Studio’s in-process HTTP service, a test sign-in, signed work and a seeded question. It exercises polling, delivery and database readback. A passing run provides no evidence about live identity providers, streaming or physical devices.
 
-Check a stage with at least 16 tasks. Choose **Show more** and **Next**. Each turn reads the overview and all open pages together. Deliberately fail that request. The previous page should stay readable and one **Retry** should reach the requested page. Preserve any older two-request traces separately. Simulate a lost connection, hide the tab, then return and check that the current view wins. Scroll away and back while a card has focus. A background change should leave the reader in place.
+Check a stage with at least 16 tasks. Choose **Show more** and **Next**. Each turn reads the overview and all open pages together. Fail that request and the following automatic refresh. The previous page should stay readable. One **Retry** should reach the requested page and focus its first new task. Repeat with a delayed response and tab away and back to the same pager. The pager should retain focus. Preserve older two-request traces separately. Simulate a lost connection, hide the tab, then return and check that the current view wins. Scroll away and back while a card has focus. A background change should leave the reader in place.
+
+Check a phone chat with a draft. The second row names where the chat exits. **Close tasks** returns to the same conversation with the draft intact. Earlier checks expected an icon alone at 320 and 390 pixels. Keep those results, then check the visible destination for Team, Work and Settings. At 472 pixels check that Knowledge fits on one line in both a private chat and a channel.
+
+Follow a task to a reply near the end of a long thread. Let the first read fail. Try both automatic recovery and **Reload thread** after another failure. Check for the selected reply inside the visible thread. Tab to **Earlier replies** or **Back to latest**, allow a refresh, then press Enter. The action should still work. Wait for the network response when testing an unchanged control. A repeated failure can keep the same button. Also test a changed channel audience while the earlier reply is still loading.
 
 At 320 px, highlight the last of eight mention matches in both the channel and a thread. Reduce the window height while editing. Enter and Tab may accept only a visible choice. Check each touch target, then return from a linked reply using **Close thread** and **Back to task**. Repeat with enlarged text and a long assignment title in Profile.
 

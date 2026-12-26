@@ -60,23 +60,27 @@ function reason(item,name){
 export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,decision}){
   const root=$("team-board"),status=$("board-status"),questions=$("board-questions"),columns=$("board-lanes");
   let latest,day,flight,again=false,showQuestions=false,questionPage=0;
-  // Keep the requested pages for retry. The controls follow the last
-  // successfully displayed snapshot until the new one arrives.
+  // Keep the last successful pages separate from the reader's next turn.
+  // A failed poll may replace Retry without changing its destination.
   const pages=new Map();
+  let pendingTurn=null;
+  function resetPages(){
+    pages.clear();pendingTurn=null;
+  }
   const focused=()=>root.contains(document.activeElement)?document.activeElement:null;
   const motion=watchReaderScroll({events:document,scrollEvents:window,focused,
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   // Keep keyboard and screen-reader order in step with the visual order
   // when a window narrows, including while a task is open.
   const stacked=matchMedia("(max-width:819px)");
-  let vertical=stacked.matches,reading,carried;
+  let vertical=stacked.matches,reading,carried,focusVisit=0;
   function remember(){
     const el=document.activeElement;
     reading=root.contains(el)?{id:marker(el),width:innerWidth,height:innerHeight,
       full:el!==carried&&!motion.focused()&&elementPlacement(el)?.full}:null;
   }
   root.addEventListener("focusin",remember);
-  root.addEventListener("focusout",()=>{reading=carried=null;});
+  root.addEventListener("focusout",()=>{focusVisit++;reading=carried=null;});
   window.addEventListener("scroll",()=>{
     // The browser can scroll the new layout before dispatching resize.
     if(reading?.width===innerWidth&&reading.height===innerHeight)remember();
@@ -96,7 +100,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     root.removeAttribute("aria-busy");
   }
   function clear(){
-    cancel();pages.clear();latest=day=null;showQuestions=false;
+    cancel();resetPages();latest=day=null;showQuestions=false;
     motion.reset();reading=carried=null;
     for(const target of [columns,questions,status])target.replaceChildren();
     status.hidden=true;
@@ -201,6 +205,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
           // A delayed page from the previous expansion must stay retired,
           // even if the owner expands the questions again before it arrives.
           questionPage++;
+          if(pendingTurn?.key===key)pendingTurn=null;
           pages.delete(key);
           latest.extra.delete(key);
         }
@@ -340,10 +345,10 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       }
     },move);
   }
-  function notify(message,change){
+  function notify(message){
     const note=node("p","",message);
     note.setAttribute("role","status");
-    const retry=action("Retry",()=>{cancel();refresh(change,true);},"quiet board-retry");
+    const retry=action("Retry",()=>{cancel();refresh(pendingTurn,true);},"quiet board-retry");
     retry.dataset.boardAction="retry";
     status.hidden=false;
     status.replaceChildren(note,retry);
@@ -355,8 +360,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     // An unchanged button can outlive its cursor after a workspace change.
     const {page,trail:shown=[]}=latest.extra.get(key)||{};
     const trail=forward?[...shown,(page||groupFor(latest.overview,key)).before]:shown.slice(0,-1);
-    if(trail.length)pages.set(key,trail);else pages.delete(key);
-    refresh({key,trail,action:document.activeElement.dataset.boardAction});
+    pendingTurn={key,trail,action:document.activeElement.dataset.boardAction};
+    refresh(pendingTurn);
   }
   async function refresh(change=null,retry=false){
     if(!visible()||document.hidden)return;
@@ -365,7 +370,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(day&&day!==bounds){
       // Yesterday's completions and every continuation cursor expire
       // together. Keep open work and questions while the new day loads.
-      cancel();pages.clear();change=null;
+      cancel();resetPages();
       if(latest){
         latest.pendingDay=true;
         latest.extra.delete("done");
@@ -384,14 +389,20 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       showProgress(status,"Loading work…","Still loading work…");
     }
     const active=new Map(pages),requestedPage=questionPage;
+    if(pendingTurn){
+      const {key,trail}=pendingTurn;
+      if(trail.length)active.set(key,trail);else active.delete(key);
+    }
     // A turn and a passive refresh both read the overview and every
     // requested slice from one snapshot, including the newly selected page.
     const expanded=new URLSearchParams();
     for(const key of groups)if(active.has(key))expanded.set(key,active.get(key).at(-1));
     const extra=new Map();
+    // Tab away and back starts a new visit, even on the same DOM button.
+    const visit=focusVisit;
     const ownsTurn=()=>{
       const origin=document.activeElement;
-      return change&&(retry?origin.classList.contains("board-retry"):
+      return change&&change===pendingTurn&&visit===focusVisit&&(retry?origin.classList.contains("board-retry"):
         origin.dataset.boardAction===change.action&&change.action?.startsWith(change.key+"-"));
     };
     try{
@@ -401,7 +412,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       }catch(e){
         if(!current()||!expanded.size||![400,409].includes(e.status))throw e;
         // The workspace or authority changed since those cursors were issued.
-        active.clear();pages.clear();change=null;overview=await read();
+        active.clear();resetPages();overview=await read();
       }
       if(!current())return;
       // Commit the complete snapshot only after checking its visible slices.
@@ -432,24 +443,27 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       if(requestedPage!==questionPage){
         active.delete("decisions");extra.delete("decisions");
       }
-      pages.clear();for(const [key,trail] of active)pages.set(key,trail);
+      // An automatic recovery can retire a focused Retry before Enter.
+      // Give that reader the same useful destination as a manual retry.
+      const onRetry=visit===focusVisit&&document.activeElement.classList.contains("board-retry");
+      const destination=ownsTurn()||onRetry?pendingTurn:null;
+      resetPages();for(const [key,trail] of active)pages.set(key,trail);
       latest={overview,extra};
-      const origin=document.activeElement;
-      draw(ownsTurn()?()=>{
-        const section=root.querySelector('[data-lane="'+change.key+'"]');
+      draw(destination?()=>{
+        const section=root.querySelector('[data-lane="'+destination.key+'"]');
         const rows=section?.querySelectorAll(".lane-items button");
-        return rows?.[change.trail.length?groupFor(overview,change.key).items.length:0]||rows?.[0];
-      }:retry&&origin.classList.contains("board-retry")?()=>root.querySelector(".board-decision,.team-card"):null);
+        return rows?.[destination.trail.length?groupFor(overview,destination.key).items.length:0]||rows?.[0];
+      }:retry&&onRetry?()=>root.querySelector(".board-decision,.team-card"):null);
       maintain(()=>{status.hidden=true;status.replaceChildren();});
     }catch(e){
       if(!current())return;
       maintain(()=>{
         // A refused or expired scope must never leave private cards behind.
         if(e.status===403||e.status===401){
-          latest=null;pages.clear();change=null;questions.replaceChildren();columns.replaceChildren();
+          latest=null;resetPages();questions.replaceChildren();columns.replaceChildren();
         }
         $("board-times").hidden=!latest;
-        notify(latest?"Work may be out of date. Couldn’t refresh.":"Couldn’t load work. Try again.",change);
+        notify(latest?"Work may be out of date. Couldn’t refresh.":"Couldn’t load work. Try again.");
       },ownsTurn()?()=>{
         // The failed page's control can be several screens below Retry.
         status.scrollIntoView({block:"nearest",behavior:"instant"});

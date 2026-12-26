@@ -438,6 +438,9 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   });
   $("show-chats").onclick=e=>{
     if(!allowed()||modal.open)return;
+    // Pointer activation need not focus a button. Give the native dialog
+    // the same return point for a tap, a click and a keyboard activation.
+    e.currentTarget.focus({preventScroll:true});
     showList=true;hidden=false;
     modal.classList.remove("view-only");
     modal.setAttribute("aria-labelledby","rail-title");

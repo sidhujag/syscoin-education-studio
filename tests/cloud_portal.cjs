@@ -23808,6 +23808,9 @@ for(const width of [320,390,860,1320]){
       const tab=view==="activity"?"#work-back":'[data-view="'+view+'"][aria-current=page]';
       await p.waitForSelector(tab);
       const hash=new URL(p.url()).hash,back="Back to "+label;
+      // Some browsers leave the pointer's previous focus in place.
+      if(view==="settings")await p.locator("#show-chats").evaluate(el=>
+        el.addEventListener("mousedown",event=>event.preventDefault(),{once:true}));
       await p.click("#show-chats");await p.waitForSelector(channel);
       await deskActions(p,"#rail-close");
       assert.equal(await p.getAttribute("#rail-close","aria-label"),back);
@@ -23824,7 +23827,13 @@ for(const width of [320,390,860,1320]){
       await p.click("#show-chats");await p.click(aster);await p.waitForSelector("#messages article");
       assert.equal(await p.getAttribute("#close","aria-label"),back);
       assert.equal(await p.getAttribute("#close","title"),back);
-      assert.equal(await p.isVisible("#close span"),width===1320);
+      // The phone's second row can name the destination. In a compact
+      // single row the exit keeps its accessible name and icon.
+      const named=width<=390||width===1320;
+      assert.equal(await p.isVisible("#close span"),named);
+      if(named)assert.equal(await p.innerText("#close span"),back);
+      else assert.ok(await p.isVisible("#close svg"));
+      await deskActions(p,"#rail-toggle","#close");
       await p.click("#messages .reply-action");await p.fill("#draft","Keep the quoted draft.");
       if(width<860){
         assert.equal(await p.getAttribute("#rail-toggle","aria-label"),"Back to Chats");
@@ -35881,4 +35890,354 @@ for(const width of [320,820])test("Team Work · enlarged initials leave room for
     },dir);
     assert.equal(overlap,false,dir);
   }
+});
+
+for(const width of [320,1180])for(const [offset,mode] of [[3,"Retry"],[15,"Retry"],[3,"passive"],[15,"automatic"],[15,"refocus"],[3,"changed scope"]])
+test("Team Work · failed poll during page "+offset+" then "+mode+" at "+width,async t=>{
+  const {p,board,next,retry,press,requests,failures,entries,visible,settle,handlers}=await turningBoard(t,width);
+  if(offset===15)await press(next);
+  requests.length=0;
+  const cursor=entries[offset-1].key,prior=await visible();
+  const expected=[...entries.slice(0,3),...entries.slice(offset,offset+12)].map(r=>r.key);
+  const poll=async()=>{
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
+    await p.clock.fastForward(5200);
+    const result=await response;await settle();return result.status();
+  };
+  const focus=()=>p.evaluate(()=>{
+    const el=document.activeElement;
+    return el.dataset.taskKey||el.dataset.boardAction||el.dataset.decisionId||el.id;
+  });
+  assert.ok(await board.locator(".board-decision").first().isVisible());
+  failures.push(503,503);
+  await press(next);await retry.waitFor();
+  assert.equal(await focus(),"retry");assert.deepEqual(requests,[cursor]);
+  assert.equal(await poll(),503);
+  assert.deepEqual(await visible(),prior);assert.deepEqual(requests,[cursor,cursor]);
+  assert.equal(await focus(),"retry");
+  if(mode==="changed scope"){
+    failures.push(409);
+    await p.keyboard.press("Enter");await settle();
+    assert.deepEqual(requests,[cursor,cursor,cursor,null]);
+    assert.deepEqual(await visible(),entries.slice(0,3).map(r=>r.key));
+    await press(next);
+    assert.equal(requests.at(-1),"new:"+cursor);assert.equal(await focus(),entries[offset].key);
+    return;
+  }
+  let target=entries[offset].key;
+  if(mode==="automatic"){
+    assert.equal(await poll(),200);
+  }else if(mode==="Retry"){
+    await p.keyboard.press("Enter");
+  }else{
+    const held=Promise.withResolvers(),read=Promise.withResolvers(),original=handlers["team-board"];
+    if(mode==="refocus"){
+      handlers["team-board"]=async(...args)=>{
+        const page=original(...args);read.resolve();await held.promise;return page;
+      };
+      await p.keyboard.press("Enter");await read.promise;
+    }
+    // Take a new keyboard position beyond the first decision before the response.
+    await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+    target=await focus();assert.ok(target&&!["retry","13",entries[offset].key].includes(target));
+    if(mode==="passive")assert.equal(await poll(),200);
+    else held.resolve();
+  }
+  await retry.waitFor({state:"detached"});await settle();
+  assert.deepEqual(requests,[cursor,cursor,cursor]);
+  assert.deepEqual(await visible(),expected);
+  assert.equal(await focus(),target);
+});
+
+for(const width of [320,1180])for(const failure of [false,true])
+test("Team Work · Tab away and back during a "+(failure?"failed":"successful")+" turn at "+width,async t=>{
+  const {p,next,retry,handlers,requests,failures,settle,visible}=await turningBoard(t,width);
+  const held=Promise.withResolvers(),arrived=Promise.withResolvers(),original=handlers["team-board"];
+  handlers["team-board"]=async(...args)=>{
+    const response=original(...args);arrived.resolve();await held.promise;return response;
+  };
+  if(failure)failures.push(503);
+  await next.focus();
+  await next.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  const first=await next.elementHandle();
+  await p.keyboard.press("Enter");await arrived.promise;
+  try{
+    await p.keyboard.press("Tab");
+    assert.ok(await first.evaluate(el=>el.isConnected&&el!==document.activeElement));
+    await p.keyboard.press("Shift+Tab");
+    assert.ok(await first.evaluate(el=>el.isConnected&&el===document.activeElement));
+  }finally{held.resolve();}
+  await settle();
+  assert.deepEqual(requests,["peer:3"]);
+  assert.equal((await visible()).length,failure?3:15);
+  assert.equal(await retry.isVisible(),failure);
+  assert.equal(await p.evaluate(()=>document.activeElement.dataset.boardAction||document.activeElement.dataset.taskKey),"ready-next");
+  assert.ok(await next.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el.matches(":focus-visible")&&r.top>=0&&r.bottom<=innerHeight;
+  }));
+});
+
+for(const [width,height,scale] of [[320,760,1],[320,640,2],[390,844,1],[568,300,2],[1180,760,1],[1180,760,2]])
+test("Chats exits · panel, search and return at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,start,handlers,posts}=await chatDesk(t,width<860?320:width);
+  const work=handlers.worklog,queries=[];
+  handlers.worklog=(member,before,job,q)=>{
+    const result=work(member,before,job,q);
+    if(q.has("search"))queries.push([member,q.get("search")]);
+    return {...result,search:q.get("search")||""};
+  };
+  handlers.thread_files=(thread,_c,_j,q)=>({thread,category:q.get("category"),items:[],before:0});
+  await p.setViewportSize({width,height});
+  await start();
+  const dm=p.locator('#rail-dms [data-thread="dm:eng"]'),close=p.locator("#side-close"),back=p.locator("#close");
+  await dm.press("Enter");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep my draft.");
+  const fits=async el=>{
+    const r=el.getBoundingClientRect(),{elementPlacement}=await import("/ui.js");
+    return elementPlacement(el)?.full&&el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1&&
+      (!matchMedia("(any-pointer:coarse)").matches||r.width>=44&&r.height>=44)&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  };
+  for(const [trigger,label] of [["open-work","Close tasks"],["open-shared","Close shared items"],["profile-toggle","Close profile"]]){
+    await p.locator("#"+trigger).press("Enter");await close.waitFor();
+    if(trigger==="open-work"){
+      await p.waitForSelector("#side-work .task-card");
+      if(scale===2)await p.evaluate(()=>{
+        const nodes=[...document.querySelectorAll(".chat-head,.chat-head *,.side-head,.side-head *,#side-work .task-search,#side-work .task-search *")];
+        const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+        nodes.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
+      });
+      const field=p.locator("#side-work").getByRole("searchbox",{name:"Search tasks by title or ID"});
+      assert.equal(await field.getAttribute("placeholder"),"Title or ID");
+      await field.fill("peer:31");await field.press("Enter");
+      await p.waitForSelector("#side-work:not([aria-busy=true]) .task-card");
+      assert.equal(await field.inputValue(),"peer:31");assert.deepEqual(queries,[["eng","peer:31"]]);
+    }
+    assert.equal(await close.getAttribute("aria-label"),label);
+    assert.match(await close.innerText(),/^Close/);
+    assert.equal(await back.getAttribute("aria-label"),"Back to Team");
+    if(width!==568)assert.equal((await back.innerText()).trim(),"Back to Team");
+    assert.ok(await close.evaluate(fits));assert.ok(await back.evaluate(fits));
+    if(trigger==="open-shared")await p.keyboard.press("Escape");
+    else await close.press("Enter");
+    await p.waitForSelector("#chat-side",{state:"hidden"});
+    assert.equal(await p.evaluate(()=>document.activeElement.id),trigger);
+    assert.equal(await p.inputValue("#draft"),"Keep my draft.");
+  }
+  await back.press("Enter");await p.waitForSelector("#detail",{state:"hidden"});
+  await p.locator("#show-chats").press("Enter");await dm.press("Enter");
+  await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep my draft.");
+  assert.deepEqual(posts,[]);
+});
+
+
+// Wait for the read itself, including a repeated 503. A correct refresh may
+// leave all the rendered controls in place.
+async function pollOpenThread(p){
+  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("root")==="4");
+  await p.clock.fastForward(8400);await (await response).finished();
+  await p.clock.runFor(32);
+}
+async function tabToThreadAction(p,label){
+  const action=p.locator("#side-discussion").getByRole("button",{name:label,exact:true});
+  await action.waitFor();
+  if(label!=="Reload thread")await p.locator("#side-close").focus();
+  for(let i=0;i<12&&!await action.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+  assert.ok(await action.evaluate(el=>el.matches(":focus-visible")),label);
+  return action;
+}
+
+for(const width of [320,1180])for(const mode of ["Earlier replies","Back to latest","changed cursor","draft"])
+test("Channel thread polling · "+mode+" at "+width,async t=>{
+  const {p,enter,state,handlers,posts}=await channelFixture(t,width);
+  state.start=9;state.limit=2;
+  const read=handlers.conversation,cursors=[];
+  handlers.conversation=(...args)=>{
+    if(args[3].get("root"))cursors.push(args[1]);
+    return read(...args);
+  };
+  await pauseBeforeOpen(p,2);await enter();await p.locator("#messages .thread-summary").press("Enter");
+  const log=p.locator(".discussion-list"),older=mode==="Back to latest";
+  await log.locator('[data-message="12"]').waitFor();
+  if(mode==="draft"){
+    const draft=p.locator("#discussion-draft");
+    await draft.fill("Still editing");await draft.evaluate(el=>el.setSelectionRange(2,8,"backward"));
+    await pollOpenThread(p);
+    assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+      [true,"Still editing",2,8,"backward"]);
+    assert.deepEqual(cursors,[null,null]);
+  }else{
+    if(older){
+      await log.getByRole("button",{name:"Earlier replies"}).press("Enter");
+      await log.locator('[data-message="6"]').waitFor();
+    }
+    const label=older?"Back to latest":"Earlier replies",action=await tabToThreadAction(p,label),old=await action.elementHandle();
+    const changed=mode==="changed cursor";
+    if(changed)state.replies.push({id:15,member_id:"eng",body:"One more check",created_at:now});
+    await pollOpenThread(p);
+    if(changed){
+      await log.locator('[data-message="15"]').waitFor();
+      assert.ok(!await old.evaluate(el=>el.isConnected));
+      await old.evaluate(el=>el.click());await p.waitForTimeout(80);
+      assert.deepEqual(cursors,[null,null],"The stale Earlier action must not page the new replies");
+      await tabToThreadAction(p,label);
+    }else assert.ok(await action.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")),label);
+    await p.keyboard.press("Enter");
+    await log.locator(older?'[data-message="12"]':'[data-message="6"]').waitFor();
+    assert.deepEqual(cursors,older?[null,"9","9",null]:[null,null,changed?"12":"9"]);
+  }
+  assert.deepEqual(posts,[]);
+});
+
+async function linkedReplyDesk(t,width){
+  const desk=await channelFixture(t,width),{p,open,state,user,handlers}=desk;
+  user.conversations=true;
+  for(let id=13;id<=36;id++)state.replies.push({id,member_id:"eng",body:"Device check "+id,created_at:now-360+id});
+  const card={key:"peer:31",title:"Verify the image",updated:now-44,state:"working",closed:false,
+    creator:"coordinator",assignees:["eng"],stamp:"stable",audience:"studio"};
+  handlers.snapshot().members.find(m=>m.id==="eng").assignment={key:card.key,title:card.title,at:card.updated,active:true};
+  const post={...state.replies.at(-2),title:"Launch",thread:"group:4"};
+  handlers.worklog=()=>({card,names:{coordinator:"Aster",eng:"Sam"},now,links:{items:[post]},events:[],commitments:[]});
+  const start=async()=>{
+    await pauseBeforeOpen(p,2);await open();
+    for(const step of ["#branches .task-jump","#team-task .task-conversation","#team-task .task-open"])await p.locator(step).press("Enter");
+  };
+  return {...desk,start};
+}
+
+for(const width of [320,1180])for(const mode of ["automatic","Reload thread","new focus","refocused",...(width===1180?["editing"]:[])])
+test("Channel thread polling · linked reply "+mode+" at "+width,async t=>{
+  const {p,handlers,start,posts}=await linkedReplyDesk(t,width);
+  const read=handlers.conversation,requests=[],manual=mode==="Reload thread";
+  handlers.conversation=(thread,before,job,q)=>{
+    if(q.has("root")){
+      requests.push([thread,q.get("root"),before]);
+      if(requests.length<=(manual?2:1))return {status:503,error:"Unavailable"};
+    }
+    return read(thread,before,job,q);
+  };
+  await start();
+  const reload=await tabToThreadAction(p,"Reload thread"),old=await reload.elementHandle();
+  if(mode==="refocused"){
+    await p.locator("#side-close").focus();await reload.focus();
+  }
+  if(mode==="new focus")await p.locator("#side-close").focus();
+  if(mode==="editing"){
+    await p.fill("#draft","Keep this text");await p.locator("#draft").evaluate(el=>el.setSelectionRange(2,8,"backward"));
+  }
+  await pollOpenThread(p);
+  if(manual){
+    assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement&&el.matches(":focus-visible")));
+    await p.keyboard.press("Enter");
+  }
+  const target=p.locator('.discussion-list [data-message="35"]');
+  await target.waitFor();
+  if(mode==="new focus")assert.equal(await p.evaluate(()=>document.activeElement.id),"side-close");
+  else if(mode==="editing")assert.deepEqual(await p.locator("#draft").evaluate(el=>
+    [el===document.activeElement,el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),[true,"Keep this text",2,8,"backward"]);
+  else assert.ok(await target.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&el.classList.contains("target-message")&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }),"The linked reply must be focused, marked and visible inside the thread");
+  assert.ok(!await old.evaluate(el=>el.isConnected));
+  await old.evaluate(el=>el.click());await p.waitForTimeout(80);
+  assert.deepEqual(requests,Array(manual?3:2).fill(["group:4","4","36"]));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Channel thread polling · a late reply from the previous audience stays hidden at "+width,async t=>{
+  const {p,state,handlers,posts,start}=await linkedReplyDesk(t,width);
+  const old=Promise.withResolvers(),current=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>{old.resolve();current.resolve();});
+  const read=handlers.conversation,revisions=[];
+  handlers.conversation=async(...args)=>{
+    const data=structuredClone(read(...args));
+    if(args[3].has("root")){
+      revisions.push(data.group.revision);started.resolve();
+      await (revisions.length===1?old:current).promise;
+    }
+    return data;
+  };
+  await start();await started.promise;
+  state.group.revision++;state.group.members=["eng"];
+  state.replies.splice(state.replies.findIndex(r=>r.id===35),1);
+  const thread=r=>new URL(r.url()).searchParams.get("root")==="4";
+  const fresh=p.waitForRequest(thread);
+  await p.clock.fastForward(8400);await fresh;
+  const delivered=p.waitForResponse(thread);
+  old.resolve();await (await delivered).finished();await p.clock.runFor(32);
+  const log=p.locator(".discussion-list");
+  assert.equal(await log.locator("article").count(),0);
+  current.resolve();await log.locator('[data-message="34"]').waitFor();
+  assert.equal(await log.locator('[data-message="35"],.target-message').count(),0);
+  assert.deepEqual(revisions,[2,3]);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,340],[568,300]])for(const group of [false,true])
+test("Chats profile · focus ring clears enlarged "+(group?"channel":"member")+" status at "+width+"×"+height,async t=>{
+  const {p,start,channel,posts}=await chatDesk(t,320);
+  await p.setViewportSize({width,height});
+  await start();await p.locator(group?channel:'#rail-dms [data-thread="dm:eng"]').press("Enter");
+  await p.waitForSelector("#messages article");
+  const toggle=p.locator("#profile-toggle");
+  await toggle.press("Enter");await p.waitForSelector("#side-close");
+  const state=await toggle.evaluate(button=>{
+    const nodes=[...document.querySelectorAll(".chat-head,.chat-head *,.side-head,.side-head *")];
+    const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
+    const name=document.querySelector("#person").getBoundingClientRect(),r=button.getBoundingClientRect();
+    const text=document.createRange();text.selectNodeContents(document.querySelector("#sector"));
+    const status=text.getBoundingClientRect(),head=button.closest(".chat-head");
+    return {focused:button.matches(":focus-visible"),nameWidth:name.width,gap:status.top-name.bottom,
+      room:r.bottom-status.bottom,hit:button.contains(document.elementFromPoint(r.x+r.width/2,status.top+status.height/2)),
+      fits:head.scrollWidth<=head.clientWidth,visible:r.top>=0&&r.bottom<=innerHeight};
+  });
+  assert.ok(state.focused&&state.nameWidth>=60&&state.gap>=0&&state.room>=1&&state.hit&&state.fits&&state.visible,JSON.stringify(state));
+  await p.locator("#side-close").press("Enter");await p.waitForSelector("#chat-side",{state:"hidden"});
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"profile-toggle");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Channel thread polling · a failed read retains a draft and its nearby replies at "+width,async t=>{
+  const {p,enter,handlers,state,posts}=await channelFixture(t,width);
+  for(let id=13;id<=36;id++)state.replies.push({id,member_id:"eng",body:"Device check "+id,created_at:now-360+id});
+  const read=handlers.conversation;let count=0;
+  handlers.conversation=(...args)=>args[3].has("root")&&++count===2?{status:503,error:"Unavailable"}:read(...args);
+  await pauseBeforeOpen(p,2);await enter();await p.locator("#messages .thread-summary").press("Enter");
+  const log=p.locator(".discussion-list"),draft=p.locator("#discussion-draft");
+  await log.locator('[data-message="36"]').waitFor();
+  await draft.fill("Keep these edits");await draft.evaluate(el=>el.setSelectionRange(1,7,"backward"));
+  const at=await log.evaluate(el=>{el.scrollTop=(el.scrollHeight-el.clientHeight)/2;return el.scrollTop;});
+  assert.ok(at>200);
+  await pollOpenThread(p);await log.getByRole("button",{name:"Reload thread"}).waitFor();
+  await pollOpenThread(p);await log.locator('[data-message="36"]').waitFor();
+  const after=await log.evaluate(el=>el.scrollTop);
+  assert.ok(Math.abs(at-after)<=1,JSON.stringify({at,after}));
+  assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+    [true,"Keep these edits",1,7,"backward"]);
+  assert.equal(count,3);assert.deepEqual(posts,[]);
+});
+
+
+test("Plain draft sizing · enlarged empty prompt reflows and preserves the current draft",async t=>{
+  const {p,start,rail,aster,posts}=await chatDesk(t,320);
+  await start();
+  const sam=p.locator('#rail-dms [data-thread="dm:eng"]'),draft=p.locator("#draft");
+  await sam.click();await p.waitForSelector("#messages article");
+  await p.setViewportSize({width:320,height:340});
+  const resize=async size=>draft.evaluate((el,size)=>el.style.fontSize=size+"px",size);
+  const settled=async prompt=>p.waitForFunction(prompt=>{
+    const field=document.querySelector("#draft");
+    return field.placeholder===prompt&&field.scrollHeight<=field.clientHeight+1;
+  },prompt);
+  for(let i=0;i<3;i++){
+    await resize(32);await settled("Message…");
+    await resize(16);await settled("Message Sam…");
+  }
+  await resize(32);await draft.fill("Only for Sam");
+  await rail();await p.click(aster);await p.waitForSelector("#messages:has-text('Hello from coordinator')");
+  assert.equal(await draft.inputValue(),"");
+  await rail();await sam.click();
+  await p.waitForFunction(()=>document.querySelector("#draft").value==="Only for Sam");
+  assert.deepEqual(posts,[]);
 });

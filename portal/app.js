@@ -243,8 +243,8 @@ const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabel
   renderPost:chat.renderPost,seen:()=>inbox.seen(),validate:chat.validTags,
   // Center inside the thread log only. On a short screen the surrounding
   // panel scrolls independently to reach the composer and its warnings.
-  focusMessage:post=>focusMessage(post,Math.max(0,(post.parentNode.clientHeight-post.offsetHeight)/2),
-    document.activeElement===tools.reading()),
+  focusMessage:(post,follow)=>follow?focusMessage(post,Math.max(0,(post.parentNode.clientHeight-post.offsetHeight)/2),
+    document.activeElement===tools.reading()):markMessage(post),
   assignment:id=>roster.get(id)?.assignment,
   workContact:memberContact,
   openChat:openTaskChat
@@ -395,6 +395,9 @@ function focusMessage(post,offset,takeFocus=true){
   if(takeFocus)post.focus({preventScroll:true});
   if(offset===undefined)post.scrollIntoView({block:"center"});
   else post.parentNode.scrollTop+=post.getBoundingClientRect().top-post.parentNode.getBoundingClientRect().top-offset;
+  markMessage(post);
+}
+function markMessage(post){
   post.classList.add("target-message");
   setTimeout(()=>post.classList.remove("target-message"),2600);
 }

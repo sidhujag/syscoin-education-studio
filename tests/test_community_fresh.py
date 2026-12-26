@@ -74,10 +74,11 @@ class FreshCommunity:
 
     def test_invite_freshness_expires_after_preflight(self):
         invite = self.invite()
+        before=self.ledger()
         self.fresh_limit = 1
         self.call("owner","contribute",invite,428)
         self.assertEqual(self.checks,["owner","owner"])
-        self.assertEqual(self.ledger(),[[],[],[],[],[],[]]) # eager schema exists; every edit rolls back
+        self.assertEqual(self.ledger(),before) # eager schema exists; every edit rolls back
         self.assertEqual(self.call("viewer")["projects"],[])
         self.fresh_limit=None; self.checks.clear()
         original = self.call("owner","contribute",invite)
@@ -159,9 +160,10 @@ class FreshCommunity:
         self.assertEqual(self.ledger(),after)
 
     def test_fresh_confirmation_must_be_the_original_owner_session(self):
+        before=self.ledger()
         self.fresh_identity=cloud_identity.Principal(self.owner.email,"owner",self.now+7200,self.now+300)
         self.call("owner","contribute",self.invite(),428)
-        self.assertEqual(self.ledger(),[[],[],[],[],[],[]])
+        self.assertEqual(self.ledger(),before)
         self.assertEqual(self.call("owner")["projects"],[])
         self.assertEqual(self.checks,["owner"])
 

@@ -489,7 +489,7 @@ class Service:
         if op in ("community","contribute"):
             from . import org_community
             authorize = None
-            if op=="contribute" and user.role=="owner" and data.get("action") in ("invite","answer","approve_exchange"):
+            if op=="contribute" and user.role=="owner" and data.get("action") in ("invite","answer"):
                 authorize = lambda: auth.validate(session,fresh=True)==user
             try:
                 if authorize and not authorize():

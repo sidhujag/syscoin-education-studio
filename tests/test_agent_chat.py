@@ -1043,6 +1043,8 @@ class Scenarios:
             advance_identity(db,"org_events")
             db.executemany("INSERT INTO org_chat_log(event_id,thread,inferred) VALUES(%s,%s,0)",
                            ((base+i+1,"group:"+str(room)) for i in range(12000)))
+            # Use the populated archive's statistics regardless of autoanalyze timing.
+            db.execute("ANALYZE org_chat_log, org_events, org_discussion_posts")
         self.join(room,self.ada,self.bob,"current-history-bob-again")
         view=self.ada.chat.get(room)
         with self.team.db() as db:

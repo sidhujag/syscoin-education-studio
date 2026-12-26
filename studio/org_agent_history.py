@@ -70,8 +70,10 @@ def _matches(terms, *fields):
 
 def source_filter(db):
     """Apply the same exclusions when following a quoted owner instruction."""
-    extra = """ AND NOT EXISTS (SELECT 1 FROM org_chat_answers a JOIN org_events r ON r.id=a.report
-                  WHERE a.message=e.id AND r.kind IN ('personal_account','private_note'))"""
+    # Check linked reports by ID. A join can make PostgreSQL scan the
+    # entire event archive for private reports on each history page.
+    extra = """ AND NOT EXISTS (SELECT 1 FROM org_chat_answers a WHERE a.message=e.id
+                  AND (SELECT kind FROM org_events WHERE id=a.report) IN ('personal_account','private_note'))"""
     if org_peer_access.installed(db, "org_portable_relay"):
         extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
     return extra

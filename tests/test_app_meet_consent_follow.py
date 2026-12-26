@@ -9,6 +9,7 @@ import os
 from studio import agent_arrival, app_meet, cloud_apps, cloud_meet, cloud_operator_live, cloud_voice
 from studio import org_apps, org_attendance, org_voice_access
 from studio.app_native import Context
+from tests.native_signed_checks import measured
 from tests.independent_fixtures import current as current_roles
 from tests.meet_fixtures import event
 from tests.peer_workspace import peer_workspace
@@ -86,15 +87,12 @@ class ConsentFollow(TestCase):
             if scale:
                 def measure():
                     with w.db() as db:
-                        db.execute("PRAGMA query_only=ON")
+                        self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0], "on")
                         ctx = Context(db, w.now, "owner", service=service, deployment=service.config.deployment)
                         ticks = []
-                        db.set_progress_handler(lambda: ticks.append(1) or 0, 100)
-                        try:
+                        with measured(db,work=ticks):
                             stamp = app_meet._attendance_stamp(ctx)
-                        finally:
-                            db.set_progress_handler(None, 0)
-                        return stamp, len(ticks)
+                        return stamp, sum(ticks)
                 old_grant = consent(None)
                 stamp, small = measure()
                 with w.db(write=True) as db:

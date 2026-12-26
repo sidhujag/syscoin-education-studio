@@ -5,6 +5,7 @@ from unittest.mock import Mock,patch
 from studio import org_store as store
 from tests.meet_fixtures import signed_workspace
 from tests.historical_workspace_fixture import History
+from tests.native_pg_fixture import reopen_workspace
 
 
 class SignedServiceHistory(History):
@@ -12,6 +13,7 @@ class SignedServiceHistory(History):
     def __init__(self,case,*,worker=False):
         team,child=signed_workspace(case,child=True,worker=worker)
         self.team=team
+        self.case=case
         self.actor=child
         self.peer="coordinator"
         self.path=team.path
@@ -38,5 +40,8 @@ class SignedServiceHistory(History):
 
     def restart(self):
         # Reopen committed DB rather than create another actor/fresh workspace.
+        self.path=self.team.path=self.swarm.db_path=reopen_workspace(self.case,self.path)
+        if hasattr(self.service,"pool"):
+            self.service.pool=self.path.pool
         with store.database(self.path) as db:
             assert store.member(db,self.actor)["active"]

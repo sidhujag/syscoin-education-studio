@@ -4,8 +4,9 @@ from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
-from studio import agent_apps, app_meet, cloud_apps, org_apps, org_attendance, org_roster
+from studio import agent_apps, app_meet, cloud_apps, cloud_identity, org_apps, org_attendance, org_roster
 from studio import org_store as store, org_voice_access
+from tests.native_signed_checks import measured
 from tests import test_app_meet as fixture, test_independent_voice as independent
 
 
@@ -15,8 +16,9 @@ class Pages(TestCase):
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.team = t = f.team
-        self.user = SimpleNamespace(role="owner", expires_at=t.now + 3600)
-        t.service.identity = SimpleNamespace(validate=lambda token: self.user)
+        self.user = cloud_identity.Principal("owner@example.org","owner",t.now+3600,t.now+300)
+        t.service.identity = SimpleNamespace(validate=lambda token, **kw: self.user if token=="local" else None)
+        t.service.pool=t.path.pool
         t.service.apps = org_apps.Hub(owner="owner@example.org", native=(app_meet.APP,))
         app, = self.owner(action="catalog")["items"]
         self.app = dict(app=app["id"], revision=app["revision"])
@@ -153,21 +155,15 @@ class Pages(TestCase):
             read = fixture.tools(ctx)["attendance"].handler
             for args in ({}, {"cursor": members[-18][1]}, {"member": members[-1][1]}):
                 steps = []
-                db.set_progress_handler(lambda: steps.append(1), 100)
-                try:
+                with measured(db,work=steps):
                     page = read(ctx, args).data
-                finally:
-                    db.set_progress_handler(None, 0)
-                self.assertLess(len(steps), 800)
+                self.assertLess(sum(steps), 800)
                 self.assertEqual(len(page["items"]), 1 if "member" in args else 16)
             with patch.object(org_attendance, "view", side_effect=AssertionError("Expanded every visit")), \
                     patch.object(org_voice_access, "_grant", side_effect=AssertionError("Expanded every grant")):
                 queries = []
-                db.set_trace_callback(queries.append)
-                try:
+                with measured(db,sql=queries):
                     before = app_meet.changes(ctx)
-                finally:
-                    db.set_trace_callback(None)
                 self.assertLessEqual(len(queries), 3)
                 db.execute("UPDATE org_attendance SET checked=checked+1")
                 self.assertEqual(before, app_meet.changes(ctx))

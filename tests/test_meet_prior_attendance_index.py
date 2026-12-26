@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from studio import org_attendance, org_store as store
 from tests import meet_fixtures, test_app_meet_pages, test_independent_voice
+from tests.native_signed_checks import measured, schema, relations
 
 
 class Scenario:
@@ -20,10 +21,9 @@ class Scenario:
         self.actor=test_independent_voice.ACTOR
         if self.postgres:
             from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,'_initial_image',return_value=p.path.read_bytes()):
-                p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+            from tests.native_pg_fixture import reopen_workspace
+            p.path=p.service.swarm.db_path=reopen_workspace(self,p.path)
+            p.service.pool=p.path.pool
             self.assertIsInstance(p.path,pg_workspace.Workspace)
 
     def register(self, room='room'):
@@ -37,11 +37,11 @@ class Scenario:
     def archive(self):
         p=self.team
         with p.db() as db:
-            row=dict(db.execute('SELECT * FROM org_attendance WHERE actor=? AND room=?',(self.actor,'room')).fetchone())
+            row=dict(db.execute('SELECT * FROM org_attendance WHERE actor=%s AND room=%s',(self.actor,'room')).fetchone())
             fields=list(row)
             # The ordinary sync keeps expired occurrences. Retain their real
             # shape with cleared bot receipts, distinct rooms and old bounds.
-            db.executemany('INSERT INTO org_attendance('+','.join(fields)+') VALUES('+','.join('?' for _ in fields)+')',
+            db.executemany('INSERT INTO org_attendance('+','.join(fields)+') VALUES('+','.join('%s' for _ in fields)+')',
                 (tuple(dict(row,room=f'past-{i}',ticket=f'past-ticket-{i}',binding=f'past-binding-{i}',
                             expires=p.now-900*(i+1),cleanup_until=p.now-900*(i+1)+60,checked=p.now-900*(i+1)-10,
                             begins=p.now-900*(i+2),bot='')[k] for k in fields) for i in range(12000)))
@@ -56,20 +56,17 @@ class Scenario:
         work=[]
         original=store.database
         @contextmanager
-        def counted(path,write=False):
-            with original(path,write=write) as db:
-                db.set_progress_handler(lambda:work.append(1) or 0,100)
-                try:
+        def counted(path,write=False,**options):
+            with original(path,write=write,**options) as db:
+                with measured(db,work=work):
                     yield db
-                finally:
-                    db.set_progress_handler(None,0)
         with patch.object(store,'database',counted):
             result=call()
-        return result,len(work)
+        return result,sum(work)
 
     def installed(self):
         with self.team.db() as db:
-            return bool(db.execute("SELECT 1 FROM pragma_index_list('org_attendance') WHERE name='org_attendance_prior_bot'").fetchone())
+            return "org_attendance_prior_bot" in relations(db,"i")
 
     def test_repeated_sync_and_owner_action_skip_existing_index_ddl(self):
         p=self.team
@@ -79,12 +76,9 @@ class Scenario:
         self.assertTrue(self.installed())
         with store.database(p.path,write=True) as db:
             statements=[]
-            db.set_trace_callback(statements.append)
-            try:
+            with measured(db,sql=statements):
                 self.assertIn(self.actor,org_attendance.sync(db,{self.actor:invite},p.now))
                 result=org_attendance.request(db,self.actor,p.now,visit['reference'],'leave',owner=True)
-            finally:
-                db.set_trace_callback(None)
         self.assertTrue(result['accepted'])
         with store.database(p.path) as db:
             self.assertEqual(org_attendance.view(db,self.actor,p.now)['state'],'staying out')
@@ -122,20 +116,20 @@ class Scenario:
         with self.assertRaisesRegex(RuntimeError,'rollback'):
             with store.database(p.path,write=True) as db:
                 org_attendance.sync(db,{self.actor:invite},p.now)
-                self.assertTrue(db.execute("SELECT 1 FROM pragma_index_list('org_attendance') WHERE name='org_attendance_prior_bot'").fetchone())
+                self.assertIn("org_attendance_prior_bot",relations(db,"i"))
                 raise RuntimeError('rollback')
         self.assertFalse(self.installed())
         self.assertEqual(self.page(member=self.actor),current)
         with store.database(p.path,write=True) as db:
             org_attendance.sync(db,{self.actor:invite},p.now)
-            version=db.execute('PRAGMA schema_version').fetchone()[0]
+            version=schema(db)
         fresh,unanalysed=self.measured(lambda:self.page(member=self.actor))
         self.assertEqual(fresh,current)
         self.assertLess(unanalysed,legacy_work//2)
         with store.database(p.path,write=True) as db:
             org_attendance.sync(db,{self.actor:invite},p.now)
-            self.assertEqual(db.execute('PRAGMA schema_version').fetchone()[0],version)
-            self.assertEqual(db.execute('SELECT count(*) FROM org_attendance WHERE actor=?',(self.actor,)).fetchone()[0],12002)
+            self.assertEqual(schema(db),version)
+            self.assertEqual(db.execute('SELECT count(*) FROM org_attendance WHERE actor=%s',(self.actor,)).fetchone()[0],12002)
 
         # The exact old binding can still hold entry despite expiry. A shorter
         # old Calendar window can likewise leave an unconfirmed physical exit
@@ -152,14 +146,14 @@ class Scenario:
             change,=f.owner(action='changes')['items']
             f.owner(action='acknowledge',**f.app,stamp=change['stamp'])
         with p.db() as db:
-            row=db.execute('SELECT binding,physical,begins FROM org_attendance WHERE actor=? AND room=?',(self.actor,'near')).fetchone()
+            row=db.execute('SELECT binding,physical,begins FROM org_attendance WHERE actor=%s AND room=%s',(self.actor,'near')).fetchone()
             self.assertTrue(row['physical'])
-            db.execute("UPDATE org_attendance SET bot='?',binding=? WHERE actor=? AND room='past-11999'",(row['binding'],self.actor))
+            db.execute("UPDATE org_attendance SET bot='?',binding=%s WHERE actor=%s AND room='past-11999'",(row['binding'],self.actor))
         blocked()
         confirmed('past-ticket-11999')
         with p.db() as db:
-            db.execute("""UPDATE org_attendance SET bot='?',physical=?,begins=?,expires=?,cleanup_until=?
-                WHERE actor=? AND room='past-11998'""",(row['physical'],row['begins']-100,row['begins']-1,
+            db.execute("""UPDATE org_attendance SET bot='?',physical=%s,begins=%s,expires=%s,cleanup_until=%s
+                WHERE actor=%s AND room='past-11998'""",(row['physical'],row['begins']-100,row['begins']-1,
                 row['begins']+org_attendance.FRESH+10,self.actor))
         blocked()
         confirmed('past-ticket-11998')
@@ -167,7 +161,7 @@ class Scenario:
         # Even dense unresolved records on unrelated, older occurrences do
         # not imply that this fresh invitation is blocked.
         with p.db() as db:
-            db.execute("UPDATE org_attendance SET bot='?' WHERE actor=? AND room LIKE 'past-%' AND room NOT IN ('past-11999','past-11998')",(self.actor,))
+            db.execute("UPDATE org_attendance SET bot='?' WHERE actor=%s AND room LIKE 'past-%%' AND room NOT IN ('past-11999','past-11998')",(self.actor,))
         self.assertEqual(self.page(member=self.actor),current)
         with p.db() as db:
             db.execute('DROP INDEX IF EXISTS org_attendance_prior_bot')

@@ -44,8 +44,8 @@ class Scenario:
         work=[]
         original=store.database
         @contextmanager
-        def counted(path,write=False):
-            with original(path,write=write) as db, measured(db,work=work):
+        def counted(path,write=False,**options):
+            with original(path,write=write,**options) as db, measured(db,work=work):
                 yield db
         with patch.object(store,'database',counted):
             result=self.target.exchange('poll',request)

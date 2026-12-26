@@ -1,8 +1,6 @@
 """Neutral paired scheduler: fixtures never connect to a model or live service."""
 from concurrent.futures import Future,ThreadPoolExecutor
 from contextlib import contextmanager
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
@@ -18,10 +16,12 @@ class CalendarWorker(TestCase):
             guard=self.enterContext(patch(path,side_effect=AssertionError("Offline only")))
             self.addCleanup(guard.assert_not_called)
         self.now=1770000000
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"workspace.db"
-        store.init(self.path,self.now)
+        from tests.native_pg_fixture import native_workspace
+        self.path=self.enterContext(native_workspace("independent",now=self.now))
+        self.open_database=self.path.org_database
+        self.enterContext(patch.object(self.path,"org_database",side_effect=self.open))
         self.reads=[]
-        self.swarm=SimpleNamespace(db_path=SimpleNamespace(org_database=self.open),
+        self.swarm=SimpleNamespace(db_path=self.path,
                                    org_shutdown=Event(),org_server_capacity=lambda:1,
                                    org_api_request=Mock(side_effect=AssertionError("No hosted call")),
                                    org_deployment="fixture")
@@ -37,10 +37,11 @@ class CalendarWorker(TestCase):
         self.invite_due=self.enterContext(patch.object(cloud_email_invites,"due",return_value=False))
 
     @contextmanager
-    def open(self,write=False):
+    def open(self,write=False,**options):
         self.reads.append(write)
-        with store.database(self.path,write=write) as db:
-            if not write:db.execute("PRAGMA query_only=ON")
+        with self.open_database(write=write,**options) as db:
+            if not write:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             yield db
 
     def cycles(self,count,*,blocked=None,failures=0):

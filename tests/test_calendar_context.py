@@ -50,13 +50,13 @@ class Calendar(TestCase):
         if reversal:
             t.action("join")
         if change=="verify":
-            f.update("UPDATE org_accounts SET issue='Recheck' WHERE member_id=?",actor)
+            f.update("UPDATE org_accounts SET issue='Recheck' WHERE member_id=%s",actor)
         elif change=="disconnect":
             cloud_mail.disconnect(f.path,"agentmail",2,f.now)
         else:
             # A retained alias had lost its verification across an earlier
             # revision. Seed that metadata; no ordinary provider is called.
-            f.update("UPDATE org_accounts SET issue='Recheck' WHERE member_id=?",actor)
+            f.update("UPDATE org_accounts SET issue='Recheck' WHERE member_id=%s",actor)
         self.assertEqual(t.view()["state"],"return" if reversal else "leaving")
         with t.db() as db:
             self.assertFalse(org_attendance.allowed(db,ticket,f.now))
@@ -64,7 +64,7 @@ class Calendar(TestCase):
         f.restart()
         f.now+=6
         if change!="disconnect":
-            f.update("UPDATE org_accounts SET issue='',checked_at=? WHERE member_id=?",f.now,actor)
+            f.update("UPDATE org_accounts SET issue='',checked_at=%s WHERE member_id=%s",f.now,actor)
         self.assertNotIn(actor,t.sync())
         with t.db() as db:
             self.assertFalse(org_attendance.allowed(db,ticket,f.now))

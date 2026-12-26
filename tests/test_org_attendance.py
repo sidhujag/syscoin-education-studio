@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from studio import cloud_calendar, cloud_voice, org_attendance as attendance, org_chat, org_store as store
 from tests.signed_service_fixture import SignedServiceHistory
+from tests.native_signed_checks import measured
 
 from tests.meet_fixtures import event
 
@@ -75,12 +76,9 @@ class Attendance(TestCase):
         self.f.restart()
         with self.db(True) as db:
             statements = []
-            db.set_trace_callback(statements.append)
-            try:
+            with measured(db,sql=statements):
                 self.assertIn(self.actor, attendance.sync(db, self.events, self.f.now))
                 result = attendance.request(db, self.actor, self.f.now, visit["reference"], "leave", owner=True)
-            finally:
-                db.set_trace_callback(None)
         self.assertTrue(result["accepted"])
         self.assertEqual(self.view()["state"], "staying out")
         self.assertFalse(any(sql.startswith(("CREATE", "ALTER", "INSERT INTO org_attendance"))

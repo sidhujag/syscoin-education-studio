@@ -12,22 +12,22 @@ from . import org_group_sources, org_project_sources, org_review_links, org_stor
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_brief_links(
- family TEXT NOT NULL, ref INTEGER NOT NULL, project_id INTEGER NOT NULL REFERENCES org_briefs_workflow(project_id),
+ family TEXT NOT NULL, ref BIGINT NOT NULL, project_id BIGINT NOT NULL REFERENCES org_briefs_workflow(project_id),
  PRIMARY KEY(family,ref,project_id)
-) WITHOUT ROWID;
+);
 CREATE TABLE IF NOT EXISTS org_held_events(
- event_id INTEGER PRIMARY KEY REFERENCES org_events(id), recheck_at INTEGER NOT NULL
+ event_id BIGINT PRIMARY KEY REFERENCES org_events(id), recheck_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS org_held_due ON org_held_events(recheck_at,event_id);
 CREATE TABLE IF NOT EXISTS org_brief_wakes(
  member_id TEXT PRIMARY KEY REFERENCES org_members(id),
- advanced_at INTEGER NOT NULL, prior_due INTEGER NOT NULL
+ advanced_at BIGINT NOT NULL, prior_due BIGINT NOT NULL
 );
 """
 # Appended records are committed in the same immediate transaction as the turn.
 _TABLES = {"event":"org_events", "work":"org_work", "note":"org_notes",
-           "milestone":"org_milestones", "agenda":"org_agenda", "trait":"org_traits",
-           "outlook":"org_outlooks", "reaction":"org_reactions","update":"org_project_updates"}
+           "milestone":"org_milestones", "agenda":"org_agenda",
+           "reaction":"org_reactions","update":"org_project_updates"}
 
 
 def _state(db, now, project):
@@ -41,7 +41,7 @@ def _state(db, now, project):
 def review_id(db, project, *, accepted=False):
     """Find the substantive update that supplied the visible review text."""
     where = "AND member_id IN (SELECT id FROM org_members WHERE rank='coordinator') AND status='done'" if accepted else ""
-    return db.execute(f"""SELECT max(id) FROM org_project_updates WHERE project_id=?
+    return db.execute(f"""SELECT max(id) FROM org_project_updates WHERE project_id=%s
                          AND kind!='reassign' {where}""",(project,)).fetchone()[0]
 
 
@@ -49,48 +49,49 @@ def inherit(db, family, previous, successor):
     """Carry dependencies across a manager succession or an owner reply."""
     from . import org_coordination
     if org_coordination.integrated(db):
-        db.execute("""INSERT OR IGNORE INTO org_brief_links
-                      SELECT family,?,project_id FROM org_brief_links WHERE family=? AND ref=?""",
+        db.execute("""INSERT INTO org_brief_links
+                      SELECT family,%s,project_id FROM org_brief_links WHERE family=%s AND ref=%s ON CONFLICT(family,ref,project_id) DO NOTHING""",
                    (successor,family,previous))
 
 
 def remember_wake(db, member, now):
     """Preserve the original deadline if an invitation actually advanced it."""
-    db.execute("""INSERT OR REPLACE INTO org_brief_wakes(member_id,advanced_at,prior_due)
-                  SELECT id,?,next_at FROM org_minds WHERE id=? AND next_at>?""",(now,member,now))
+    db.execute("""INSERT INTO org_brief_wakes(member_id,advanced_at,prior_due)
+                  SELECT id,%s,next_at FROM org_minds WHERE id=%s AND next_at>%s
+                  ON CONFLICT(member_id) DO UPDATE SET advanced_at=excluded.advanced_at,prior_due=excluded.prior_due""",(now,member,now))
 
 
 def supersede(db, project, now, assignment=None):
     """A new owner direction replaces pending requests, never their history."""
     from . import org_inboxes
-    refs = """SELECT ref FROM org_brief_links WHERE family='event' AND project_id=?
-              UNION SELECT ?"""
+    refs = """SELECT ref FROM org_brief_links WHERE family='event' AND project_id=%s
+              UNION SELECT %s::bigint"""
     params = (project,assignment)
     # A replacement brief supersedes the original question, even when Aster
     # has already sent a recommendation. Retain both events for history.
-    db.execute(f"""UPDATE org_events SET resolved_at=? WHERE attention=1 AND resolved_at IS NULL
+    db.execute(f"""UPDATE org_events SET resolved_at=%s WHERE attention=1 AND resolved_at IS NULL
                 AND id IN (SELECT event_id FROM org_decision_queue WHERE action IS NULL OR action IN ('escalate','direct'))
                 AND (id IN ({refs}) OR work_id IN
-                    (SELECT ref FROM org_brief_links WHERE family='work' AND project_id=?)
+                    (SELECT ref FROM org_brief_links WHERE family='work' AND project_id=%s)
                     OR id IN (SELECT event_id FROM org_decision_queue WHERE answer_id IN ({refs})))""",
                (now,*params,project,*params))
     # Keep still-open human questions visible, but never forward an old
     # question against a replacement assignment.
-    db.execute(f"""INSERT OR IGNORE INTO org_decision_queue(event_id,queued_at,action)
-                SELECT id,?,'superseded' FROM org_events WHERE attention=1 AND resolved_at IS NULL
-                AND id IN ({refs})""",(now,*params))
+    db.execute(f"""INSERT INTO org_decision_queue(event_id,queued_at,action)
+                SELECT id,%s,'superseded' FROM org_events WHERE attention=1 AND resolved_at IS NULL
+                AND id IN ({refs}) ON CONFLICT(event_id) DO NOTHING""",(now,*params))
     peers = db.execute(f"""SELECT DISTINCT peer_id FROM org_events
                           WHERE unread=1 AND id IN ({refs})""",params).fetchall()
     db.execute(f"DELETE FROM org_held_events WHERE event_id IN ({refs})",params)
     db.execute(f"DELETE FROM org_delivery WHERE event_id IN ({refs})",params)
     db.execute(f"UPDATE org_events SET unread=0 WHERE unread=1 AND id IN ({refs})",params)
     for (peer,) in peers:
-        if (db.execute("SELECT 1 FROM org_events WHERE peer_id=? AND unread=1",(peer,)).fetchone()
+        if (db.execute("SELECT 1 FROM org_events WHERE peer_id=%s AND unread=1",(peer,)).fetchone()
                 or org_inboxes.pending_invite(db,peer,now)):
             continue
         db.execute("""UPDATE org_minds SET next_at=w.prior_due FROM org_brief_wakes w
-                      WHERE id=? AND w.member_id=id AND next_at=w.advanced_at""",(peer,))
-        db.execute("DELETE FROM org_brief_wakes WHERE member_id=?",(peer,))
+                      WHERE id=%s AND w.member_id=id AND next_at=w.advanced_at""",(peer,))
+        db.execute("DELETE FROM org_brief_wakes WHERE member_id=%s",(peer,))
 
 
 def resume(db, now):
@@ -100,21 +101,21 @@ def resume(db, now):
                     (SELECT outcome FROM org_reactions r WHERE r.member_id=m.id
                      ORDER BY r.id DESC LIMIT 1) AS reaction
                   FROM org_held_events h JOIN org_events e ON e.id=h.event_id
-                  JOIN org_members m ON m.id=e.peer_id WHERE h.recheck_at<=?
+                  JOIN org_members m ON m.id=e.peer_id WHERE h.recheck_at<=%s
                   ORDER BY h.recheck_at,h.event_id LIMIT 6""",(now,)).fetchall()
     checks = Inputs()
     for item,peer,active,reaction in rows:
         blocked = checks.filter(db,now,"event",[item])
         if active and reaction != "passed":
             if not blocked:
-                db.execute("UPDATE org_events SET unread=1 WHERE id=?",(item,))
-                db.execute("UPDATE org_minds SET next_at=0 WHERE id=?",(peer,))
+                db.execute("UPDATE org_events SET unread=1 WHERE id=%s",(item,))
+                db.execute("UPDATE org_minds SET next_at=0 WHERE id=%s",(peer,))
             elif not db.execute("""SELECT 1 FROM org_brief_links l JOIN org_briefs_workflow b
-                     ON b.project_id=l.project_id WHERE family='event' AND ref=?
+                     ON b.project_id=l.project_id WHERE family='event' AND ref=%s
                      AND b.phase='archived'""",(item,)).fetchone():
-                db.execute("UPDATE org_held_events SET recheck_at=? WHERE event_id=?",(now+60,item))
+                db.execute("UPDATE org_held_events SET recheck_at=%s WHERE event_id=%s",(now+60,item))
                 continue
-        db.execute("DELETE FROM org_held_events WHERE event_id=?",(item,))
+        db.execute("DELETE FROM org_held_events WHERE event_id=%s",(item,))
 
 
 def _visible_origin(db, actor, origin):
@@ -125,9 +126,9 @@ def _visible_origin(db, actor, origin):
 
 
 def _alerts(db, ids):
-    keys = ",".join("?" for _ in ids)
-    return tuple(tuple(row) for row in db.execute(f"""SELECT id,title,unread,resolved_at,peer_id
-        FROM org_events WHERE kind='infrastructure' AND id IN ({keys}) ORDER BY id""", ids))
+    return tuple(tuple(row) for row in db.execute("""SELECT id,title,unread,resolved_at,peer_id
+        FROM org_events WHERE kind='infrastructure' AND id IN
+        (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) ORDER BY id""", (store.compact(list(ids)),)))
 
 
 def _ambient_question(context):
@@ -240,9 +241,9 @@ class Inputs:
         actor,step = who["id"],who["focus"]
         if not step or self.filter(db,now,"focus:"+actor,[1]):
             return ""
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_influences'").fetchone():
+        if db.table_exists("org_influences"):
             last = db.execute("""SELECT step,origin FROM org_influences
-                WHERE member_id=? ORDER BY turn_id DESC LIMIT 1""",(actor,)).fetchone()
+                WHERE member_id=%s ORDER BY turn_id DESC LIMIT 1""",(actor,)).fetchone()
             if last and last["step"]==step:
                 source = actor,last["origin"]
                 if not _visible_origin(db,*source) or self.filter(db,now,"note",[last["origin"]]):
@@ -341,12 +342,12 @@ class Inputs:
                 return False
         if self.verified:
             from . import org_growth
-            sql=f"""SELECT 1 FROM org_milestones WHERE id=? AND member_id=? AND reference=?
-                    AND kind=? AND {org_growth.current(db)}"""
+            sql=f"""SELECT 1 FROM org_milestones WHERE id=%s AND member_id=%s AND reference=%s
+                    AND kind=%s AND {org_growth.current(db)}"""
             if not all(db.execute(sql,key).fetchone() for key in self.verified):
                 return False
         for ident in self.note_ids:
-            if not db.execute("""SELECT 1 FROM org_notes WHERE id=? AND withdrawn_at IS NULL
+            if not db.execute("""SELECT 1 FROM org_notes WHERE id=%s AND withdrawn_at IS NULL
                               AND superseded_by IS NULL""",(ident,)).fetchone():
                 return False
         if self.episodes:
@@ -367,7 +368,7 @@ class Inputs:
         if not keys:
             return set()
         rows = db.execute("""SELECT ref,project_id FROM org_brief_links
-                WHERE family=? AND ref IN (SELECT value FROM json_each(?))""", (family,store.compact(keys)))
+                WHERE family=%s AND ref IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (family,store.compact(keys)))
         hidden, links = set(), {}
         for ref, project in rows:
             if self.scope is not None and project not in self.scope:
@@ -400,7 +401,7 @@ class Inputs:
         visible = []
         for item in items:
             refs = [r[0] for r in db.execute("""SELECT u.id FROM org_project_updates u
-                       WHERE u.project_id=? AND NOT EXISTS
+                       WHERE u.project_id=%s AND NOT EXISTS
                        (SELECT 1 FROM org_briefs_workflow WHERE project_id=u.project_id)
                        AND EXISTS (SELECT 1 FROM org_brief_links WHERE family='update' AND ref=u.id)""",
                        (item["id"],))]
@@ -417,8 +418,8 @@ class Inputs:
         if items:=context.get("practice"):
             ids=store.compact([item["id"] for item in items])
             self.verified=tuple(tuple(row) for row in db.execute("""SELECT m.id,m.member_id,m.reference,m.kind
-                FROM json_each(?) shown CROSS JOIN org_milestones m ON m.id=shown.value
-                WHERE m.member_id=? AND (m.kind IN ('verified','accepted','review','repair')
+                FROM jsonb_array_elements_text(%s::jsonb) shown JOIN org_milestones m ON m.id=shown.value::bigint
+                WHERE m.member_id=%s AND (m.kind IN ('verified','accepted','review','repair')
                     OR m.work_id IS NOT NULL)""",(ids,context["you"]["id"])))
 
     def observe_skills(self,context):
@@ -517,20 +518,15 @@ class Inputs:
                     post.pop("reply",None)
         for family,container,key in (("work",work,"mine"),("milestone",context,"practice"),
                                      ("event",context,"direct_history"),
-                                     ("question",context,"earlier"),("event",context,"earlier_owner_messages"),
-                                     ("trait",context["you"],"traits")):
+                                     ("question",context,"earlier"),("event",context,"earlier_owner_messages")):
             if key in container:
                 hidden = self.filter(db,now,family,(item["id"] for item in container[key]))
                 container[key] = [item for item in container[key] if item["id"] not in hidden]
         self._practice(db,context)
         if context["you"].get("focus"):
             context["you"]["focus"] = self.focus(db,now,context["you"])
-        if context["you"].get("outlook"):
-            row = db.execute("SELECT max(id) FROM org_outlooks WHERE member_id=?",(actor,)).fetchone()
-            if self.filter(db,now,"outlook",row):
-                context["you"]["outlook"] = ""
         if context.get("prior_reaction"):
-            row = db.execute("SELECT max(id) FROM org_reactions WHERE member_id=?",(actor,)).fetchone()
+            row = db.execute("SELECT max(id) FROM org_reactions WHERE member_id=%s",(actor,)).fetchone()
             if self.filter(db,now,"reaction",row):
                 context.pop("prior_reaction")
         reminders = context.get("agenda",[])
@@ -540,19 +536,14 @@ class Inputs:
                 item.update(title="This reminder belongs to a separate source review.",held_event=True)
         # Simulated participants have no note IDs in their prompt. The
         # private trace is ordered exactly like the recalled memory list.
-        for family in ("note","outlook"):
-            keys = [t[1] for t in trace if t[0]==family]
-            hidden = self.filter(db,now,family,keys)
-            if not hidden:
-                continue
-            if family=="note":
-                memory = context["memory"]
-                context["memory"] = [v for k,v in zip(keys[:len(memory)],memory,strict=True) if k not in hidden]
-                if "recent_dialogue" in context:
-                    context["recent_dialogue"] = [v for v in context["recent_dialogue"] if v["note"] not in hidden]
-            else:
-                context.pop("earlier_view",None)
-            trace[:] = [t for t in trace if not (t[0]==family and t[1] in hidden)]
+        keys = [t[1] for t in trace if t[0]=="note"]
+        hidden = self.filter(db,now,"note",keys)
+        if hidden:
+            memory = context["memory"]
+            context["memory"] = [v for k,v in zip(keys[:len(memory)],memory,strict=True) if k not in hidden]
+            if "recent_dialogue" in context:
+                context["recent_dialogue"] = [v for v in context["recent_dialogue"] if v["note"] not in hidden]
+            trace[:] = [t for t in trace if not (t[0]=="note" and t[1] in hidden)]
 
     @contextmanager
     def recording(self, db, now, *, question=None, actor=None):
@@ -568,26 +559,26 @@ class Inputs:
         high = {kind:db.execute(f"SELECT coalesce(max(id),0) FROM {table}").fetchone()[0]
                 for kind,table in _TABLES.items()} if self.used else {}
         def agenda():
-            return dict(db.execute("SELECT id,title FROM org_agenda WHERE member_id=?",(actor,)))
+            return dict(db.execute("SELECT id,title FROM org_agenda WHERE member_id=%s",(actor,)))
         prior = agenda() if actor else {}
         yield
         for event in self.batches:
-            db.execute("DELETE FROM org_brief_links WHERE family='batch' AND ref=?",(event,))
-            if db.execute("SELECT 1 FROM org_delivery WHERE event_id=?",(event,)).fetchone():
-                db.executemany("INSERT INTO org_brief_links VALUES('batch',?,?)",((event,p) for p in self.used))
+            db.execute("DELETE FROM org_brief_links WHERE family='batch' AND ref=%s",(event,))
+            if db.execute("SELECT 1 FROM org_delivery WHERE event_id=%s",(event,)).fetchone():
+                db.executemany("INSERT INTO org_brief_links VALUES('batch',%s,%s)",((event,p) for p in self.used))
         if actor:
-            db.execute("DELETE FROM org_brief_wakes WHERE member_id=?",(actor,))
-            db.execute("DELETE FROM org_brief_links WHERE family=?",("focus:"+actor,))
+            db.execute("DELETE FROM org_brief_wakes WHERE member_id=%s",(actor,))
+            db.execute("DELETE FROM org_brief_links WHERE family=%s",("focus:"+actor,))
             for key,title in agenda().items():
                 if key in prior and prior[key]!=title:
-                    db.execute("DELETE FROM org_brief_links WHERE family='agenda' AND ref=?",(key,))
-                    db.executemany("INSERT INTO org_brief_links VALUES('agenda',?,?)",
+                    db.execute("DELETE FROM org_brief_links WHERE family='agenda' AND ref=%s",(key,))
+                    db.executemany("INSERT INTO org_brief_links VALUES('agenda',%s,%s)",
                                    ((key,p) for p in self.used))
         for project in self.used:
             for kind,table in _TABLES.items():
-                db.execute(f"""INSERT OR IGNORE INTO org_brief_links(family,ref,project_id)
-                        SELECT ?,id,? FROM {table} WHERE id>?""",(kind,project,high[kind]))
+                db.execute(f"""INSERT INTO org_brief_links(family,ref,project_id)
+                        SELECT %s,id,%s FROM {table} WHERE id>%s ON CONFLICT(family,ref,project_id) DO NOTHING""",(kind,project,high[kind]))
             if question is not None:
-                db.execute("INSERT OR IGNORE INTO org_brief_links VALUES('question',?,?)",(question,project))
+                db.execute("INSERT INTO org_brief_links VALUES('question',%s,%s) ON CONFLICT(family,ref,project_id) DO NOTHING",(question,project))
             if actor:
-                db.execute("INSERT OR IGNORE INTO org_brief_links VALUES(?,1,?)",("focus:"+actor,project))
+                db.execute("INSERT INTO org_brief_links VALUES(%s,1,%s) ON CONFLICT(family,ref,project_id) DO NOTHING",("focus:"+actor,project))

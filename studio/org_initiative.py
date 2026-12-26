@@ -8,7 +8,7 @@ from . import org_store as store
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_patch_scopes'").fetchone()
+    return db.table_exists("org_patch_scopes")
 
 
 def _key(*parts):

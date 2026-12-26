@@ -21,7 +21,7 @@ def _grants():
 
 
 def installed(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_drafts'").fetchone())
+    return db.table_exists("org_drafts")
 
 
 def _request_id(row):

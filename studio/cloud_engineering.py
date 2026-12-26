@@ -25,7 +25,7 @@ def _state(db):
 def _rows(db, job=None, before=None):
     # A mutable registry cannot prove whether a historical job was hosted.
     # Use only the marker written with the original approval.
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_cloud_jobs'").fetchone():
+    if not db.table_exists("org_cloud_jobs"):
         return []
     return db.execute("""SELECT j.*, h.sandbox_starts, c.title, m.name AS engineer, proof.patch_sha256,
           c.revision AS case_revision,proof.repo_digest,

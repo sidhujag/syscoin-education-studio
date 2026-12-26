@@ -49,10 +49,10 @@ def worker_private(db,who,context,now):
         if messages or not org_spoken.installed(db):
             return False
         return bool(db.execute("""SELECT 1 FROM org_voice_tools t JOIN org_calls c ON c.id=t.call
-            JOIN org_notes n ON n.id=json_extract(t.result,'$.note')
+            JOIN org_notes n ON to_jsonb(n.id)=t.result::jsonb->'note'
             WHERE c.actor=%s AND c.channel='Studio call' AND c.room='' AND n.member_id=c.actor
             AND n.id=%s AND n.body=%s AND n.created_at<=%s AND n.withdrawn_at IS NULL
-            AND n.superseded_by IS NULL AND json_extract(t.result,'$.work')=1 AND t.seen_turn IS NULL""",
+            AND n.superseded_by IS NULL AND t.result::jsonb->'work' IN ('true'::jsonb,'1'::jsonb) AND t.seen_turn IS NULL""",
             (actor,voice.get("note"),voice.get("request"),now)).fetchone())
     ids=[m["id"] for m in messages if type(m.get("id")) is int and m.get("sender")=="owner"
          and m.get("kind") in ("message","decision") and m.get("body")

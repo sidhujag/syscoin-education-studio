@@ -15,7 +15,6 @@ def _hash(facts):
 
 def _protected(db, ids):
     """Include indirect outputs, including a request answered outside the room."""
-    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     events = store.compact(ids)
     result = set()
     for table, fields in (
@@ -29,12 +28,12 @@ def _protected(db, ids):
         ("org_mail_support", ("event_id",)),
         ("org_brief_links", ("ref",)),
     ):
-        if table not in tables:
+        if not db.table_exists(table):
             continue
         for field in fields:
             condition = "family='event' AND " if table == "org_brief_links" else ""
             result.update(r[0] for r in db.execute(
-                f"SELECT {field} FROM {table} WHERE {condition}{field} IN (SELECT value FROM json_each(?))",
+                f"SELECT {field} FROM {table} WHERE {condition}{field} IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))",
                 (events,)))
     return result
 
@@ -50,10 +49,10 @@ def candidates(db, rooms):
     important = _protected(db, ids)
     posts = {r["id"]:r for r in db.execute("""SELECT e.* FROM org_events e
         JOIN org_chat_log l ON l.event_id=e.id
-        WHERE e.id IN (SELECT value FROM json_each(?)) AND l.inferred=0""", (store.compact(ids),))}
+        WHERE e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) AND l.inferred=0""", (store.compact(ids),))}
     involved = {r[0] for r in db.execute("""SELECT room FROM org_group_actions
               WHERE action='checked' OR (actor='owner' AND action NOT IN ('archived','restored'))""")}
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_changes'").fetchone():
+    if db.table_exists("org_chat_changes"):
         involved.update(r[0] for r in db.execute("SELECT room FROM org_chat_changes WHERE actor='owner'"))
     rows = []
     for g in sorted(selected, key=lambda x:x["id"]):
@@ -98,7 +97,7 @@ def move(db, now, data):
     selected = None if all_pages else set(keys)
     batch = _hash(["remove-archives-v1",data["archives"],"all" if all_pages else sorted(selected)])
     if trash.installed(db):
-        prior = db.execute("SELECT rooms FROM org_chat_trash WHERE id=?",(batch,)).fetchone()
+        prior = db.execute("SELECT rooms FROM org_chat_trash WHERE id=%s",(batch,)).fetchone()
         if prior:
             return dict(deleted=batch,count=prior[0])
     current = org_groups.groups(db,now)

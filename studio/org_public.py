@@ -56,7 +56,7 @@ def digest(parts):
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_public_accounts'").fetchone() is not None
+    return db.table_exists("org_public_accounts")
 
 
 def _native(db,provider,remote):

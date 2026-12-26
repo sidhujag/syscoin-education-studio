@@ -144,3 +144,65 @@ class NativeWorkspace(TestCase):
             self.assertEqual([n.payload for n in notifications],[target])
             with w.org_database() as db:
                 self.assertEqual(db.execute("SELECT response FROM org_receipts").fetchone()[0],"{}")
+
+    def test_cold_native_reader_across_multiple_commits_and_rollback(self):
+        from tests.native_pg_fixture import reopen_workspace
+        w=self.workspace()
+        cold=reopen_workspace(self,w)
+        with w.org_database(write=True) as db:
+            db.execute("UPDATE org_control SET budget=11")
+            db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",("one","d1","{}",100))
+        with self.assertRaises(InterruptedError):
+            with w.org_database(write=True) as db:
+                db.execute("UPDATE org_control SET budget=99")
+                db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",("aborted","d2","{}",101))
+                raise InterruptedError
+        self.assertEqual(cold.revision(),2)
+        for budget,key in ((12,"two"),(13,"three")):
+            with w.org_database(write=True) as db:
+                db.execute("UPDATE org_control SET budget=%s",(budget,))
+                db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",(key,key,"{}",102))
+        self.assertEqual(w.revision(),4)
+        for reader in (cold,reopen_workspace(self,w)):
+            with reader.org_database() as db:
+                self.assertEqual(org_store.settings(db)["budget"],13)
+                self.assertEqual(list(map(tuple,db.execute(
+                    "SELECT request_id,digest FROM org_receipts ORDER BY request_id"))),
+                    [("one","d1"),("three","three"),("two","two")])
+            self.assertEqual(reader.revision(),4)
+
+    def test_current_revision_poll_reads_only_one_native_revision(self):
+        import psycopg
+        w=self.workspace()
+        execute=psycopg.Connection.execute
+        queries=[]
+        def observed(pg,query,*args,**kw):
+            queries.append(str(query))
+            return execute(pg,query,*args,**kw)
+        with patch.object(psycopg.Connection,"execute",observed):
+            self.assertEqual(w.revision(),1)
+        semantic=[q for q in queries if "studio_workspace" in q]
+        self.assertEqual(len(semantic),1)
+        self.assertIn("revision",semantic[0])
+        self.assertFalse(any("org_" in q or "studio_block" in q or
+                             q.lstrip().upper().startswith(("INSERT","UPDATE","DELETE","CREATE","ALTER","DROP"))
+                             for q in queries),queries)
+
+    def test_independent_pools_keep_both_nonoverlapping_native_commits(self):
+        from tests.native_pg_fixture import reopen_workspace
+        w=self.workspace()
+        other=reopen_workspace(self,w)
+        ready=Barrier(2)
+        def write(args):
+            site,key=args
+            ready.wait(10)
+            with site.org_database(write=True) as db:
+                db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",(key,key,"{}",100))
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            list(workers.map(write,((w,"first"),(other,"second"))))
+        cold=reopen_workspace(self,w)
+        self.assertEqual(cold.revision(),3)
+        with cold.org_database() as db:
+            self.assertEqual(list(map(tuple,db.execute("SELECT request_id,digest FROM org_receipts ORDER BY request_id"))),
+                             [("first","first"),("second","second")])
+            self.assertFalse(db.table_exists("studio_block"))

@@ -1,9 +1,7 @@
 """Synthetic media, no provider, no browser, no remote storage."""
 from tests import historical_delivery_fixture as historical_delivery
 from tests import historical_hosted_receipts as archived
-from pathlib import Path
 import json
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from xml.etree import ElementTree as ET

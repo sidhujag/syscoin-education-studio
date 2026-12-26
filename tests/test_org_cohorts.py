@@ -4,7 +4,7 @@ from unittest import TestCase
 from studio import cloud_learning, org_learning as studies
 from studio import org_store as store
 from tests import test_org_experiments as agents, test_org_learning as learning
-from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 
 class CohortTiming(TestCase):
@@ -38,7 +38,7 @@ class CohortTiming(TestCase):
             f.submit(person,"join",consent=True)
             f.submit(person,"attempt")
             f.submit(person,"question",body="Which network should I choose?")
-        seeded_roster.init(f.path,f.now)
+        f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
         design=dict(agents.DESIGN,source="community",subject=self.project)
         for key in ("baseline","baseline_ref","direction"):
             del design[key]
@@ -141,7 +141,7 @@ class CohortTiming(TestCase):
             self.fixture.action("spanish-examples","decide",vote,**learning.LEARN)
         receipt=self.cost(vote,100_000)
         self.assertEqual(receipt["result"]["revision"],vote["revision"]+1)
-        seeded_roster.init(self.f.path,self.f.now)
+        self.f.path=self.f.s.swarm.db_path=reopen_workspace(self,self.f.path)
         self.assertEqual(receipt,self.cost(vote,100_000))
         with self.assertRaises(store.Conflict):
             self.cost(vote,99_999)
@@ -203,15 +203,19 @@ class CohortTiming(TestCase):
         with store.database(self.f.path) as db:
             self.assertFalse(studies.lessons(db,self.f.now))
 
-    def test_old_review_without_cost_table_and_competing_final_receipts(self):
+    def test_current_review_without_cost_and_competing_final_receipts(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
         row=self.finish(self.begin(200))
         with store.database(self.f.path,write=True) as db:
             self.assertEqual(studies.tick(db,self.f.now),1)
-            # Match the previous installed schema in this disposable workspace.
-            db.execute("DROP TABLE org_study_costs")
-        self.assertEqual(self.read(row)["receipt"],row["receipt"])
+            # A fresh native workspace always has its receipt ledger. No
+            # confirmed cost is different from an explicitly zero final cost.
+            self.assertTrue(db.table_exists("org_study_costs"))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_study_costs").fetchone()[0],0)
+        current=self.read(row)
+        self.assertEqual(current["receipt"],row["receipt"])
+        self.assertIsNone(current["spend_micros"])
         barrier=Barrier(2)
         def record(cost):
             barrier.wait(5)
@@ -295,7 +299,7 @@ class CohortTiming(TestCase):
             f.submit(user,"outcome",step="completed" if index<5 else "network")
         for day in (7,14):
             f.now=row["start"]+day*store.DAY
-            seeded_roster.init(f.path,f.now)
+            f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
             with store.database(f.path) as db:
                 current=studies.get(db,f.now,row["id"])
                 self.assertEqual(current["status"],"running" if day==7 else "review")
@@ -312,7 +316,7 @@ class CohortTiming(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
         f.now+=1
         f.submit(self.people[0],"withdraw")
-        seeded_roster.init(f.path,f.now)
+        f.path=f.s.swarm.db_path=reopen_workspace(self,f.path)
         with store.database(f.path) as db:
             self.assertFalse(studies.lessons(db,f.now))
             self.assertEqual(studies.get(db,f.now,row["id"])["status"],"withdrawn")

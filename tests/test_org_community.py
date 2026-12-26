@@ -56,15 +56,27 @@ class Community(TestCase):
     def submit(self,user,op,**data):
         return self.act(user,op,self.member(user),**data)
 
+    def empty_state(self):
+        from tests.native_signed_checks import schema, stored_text
+        with store.database(self.path) as db:
+            # Current native Community relations are eagerly installed; an
+            # unauthorized action must still leave every existing row and
+            # relation unchanged, rather than creating a project or receipt.
+            self.assertTrue(human.installed(db))
+            for table in ("org_community_projects","org_community_members",
+                          "org_community_posts","org_community_changes"):
+                self.assertFalse(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone())
+            return schema(db),stored_text(db)
+
     def test_disabled_roles_decline_and_individual_authority(self):
+        before=self.empty_state()
         self.assertEqual(self.read(self.b),[])
         self.assertEqual(self.metrics(),{})
         with self.assertRaises(PermissionError):
             self.act(self.a,"invite",approved=True,email="unknown@example.invalid")
         with self.assertRaises(PermissionError):
             self.act(self.b,"invite",approved=True,email=self.c.email)
-        with store.database(self.path) as db:
-            self.assertFalse(human.installed(db))
+        self.assertEqual(self.empty_state(),before)
         project=self.invite(self.b)
         self.assertEqual(self.read(self.c),[])
         entry=self.member(self.b)
@@ -379,7 +391,7 @@ class Community(TestCase):
 
     @skipUnless(all(find_spec(n) for n in ("fastapi","cryptography","psycopg","psycopg_pool")),
                 "Needs hosted API dependencies")
-    def test_signed_in_api_scope_with_no_network_or_pg(self):
+    def test_signed_in_api_scope_with_no_external_network_and_native_pg(self):
         from studio import cloud
         self.enterContext(patch("time.time",return_value=self.now))
         service=cloud.Service.__new__(cloud.Service)
@@ -388,10 +400,20 @@ class Community(TestCase):
         service.config.alias=""
         service.config.model="offline"
         service.swarm=self.s.swarm
+        service.pool=self.path.pool
         actors={"allowed":self.b,"second":self.c,"owner":self.a,"old":self.a}
-        service.identity=SimpleNamespace(validate=lambda token,fresh=False:
-            actors.get(token) if not fresh or token!="old" else None)
+        def validate(token,fresh=False):
+            return actors.get(token) if not fresh or token!="old" else None
+        def confirm_owner_commit(token,expected,pg):
+            from psycopg.pq import TransactionStatus
+            # Only the external Google identity is synthetic. The final
+            # owner confirmation must occur inside the current native writer.
+            self.assertIs(service.pool.local.connection,pg)
+            self.assertEqual(pg.info.transaction_status,TransactionStatus.INTRANS)
+            return validate(token,fresh=True)==expected==self.a
+        service.identity=SimpleNamespace(validate=validate,confirm_owner_commit=confirm_owner_commit)
         app=cloud.routes(service)
+        before=self.empty_state()
 
         async def request(session,op,data=None,origin=service.config.origin):
             body=json.dumps(data).encode() if data is not None else b""
@@ -423,8 +445,7 @@ class Community(TestCase):
         call("allowed","contribute",invite,403)
         call("old","contribute",invite,428)
         call("owner","contribute",invite,403,origin="https://other.example.invalid")
-        with store.database(self.path) as db:
-            self.assertFalse(human.installed(db))
+        self.assertEqual(self.empty_state(),before)
         call("owner","contribute",invite)
         member=call("allowed")["projects"][0]["members"][0]
         self.assertEqual(call("second")["projects"],[])

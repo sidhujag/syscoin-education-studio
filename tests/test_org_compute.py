@@ -1,13 +1,13 @@
 """Retained historical numeric receipts, never an authorization to start hosted compute."""
 from hashlib import sha256
 import json
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_benchmark, org_compute as pool, org_knowledge, org_store as store
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_pg_metrics import trace_statements
 
 NOW=1_800_000_000
 ACTOR="protocol-research"
@@ -20,18 +20,16 @@ class NumericTrials(TestCase):
         for target in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
             guard=self.enterContext(patch(target,side_effect=AssertionError("Receipt only.")))
             self.addCleanup(guard.assert_not_called)
-        self.path=Path(self.enterContext(TemporaryDirectory()))/"test.db"
-        seeded_roster.init(self.path,NOW)
+        self.path=seeded_roster.init(self,NOW)
 
     def seed(self,*,state="running",now=NOW,actor=ACTOR,worker=WORKER,device="cpu",
              program="print(4)",seed=None,inputs=(),benchmark="",expiration=150):
         """Synthetic prior row entered directly; no current admission or lease."""
         with store.database(self.path,write=True) as db:
-            pool.install(db)
             key=db.execute("SELECT coalesce(max(id),0)+1 FROM org_compute").fetchone()[0]
             db.execute("""INSERT INTO org_compute(id,actor,turn,epoch,policy,created,device,
                 purpose,program,fingerprint,state,worker,started,deadline,execution_id,seed,inputs,benchmark,image)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (key,actor,key,store.settings(db)["epoch"],pool.policy(db)["revision"],now,
                  device,"Prior approved numeric fixture",program,sha256(program.encode()).hexdigest(),state,
                  worker if state=="running" else "",now if state=="running" else 0,now+expiration,
@@ -51,8 +49,8 @@ class NumericTrials(TestCase):
             key=db.execute("SELECT coalesce(max(id),0)+1 FROM org_compute").fetchone()[0]
             db.execute("""INSERT INTO org_compute(id,actor,turn,epoch,policy,created,device,purpose,program,
                 fingerprint,state,started,finished,output,note,execution_id)
-                SELECT ?,'engineering',?,epoch,policy,created+20,device,purpose,program,fingerprint,
-                    'completed',started,finished,output,note,id FROM org_compute WHERE id=?""",(key,key,original))
+                SELECT %s,'engineering',%s,epoch,policy,created+20,device,purpose,program,fingerprint,
+                    'completed',started,finished,output,note,id FROM org_compute WHERE id=%s""",(key,key,original))
             return key
 
     def test_existing_claim_is_exact_completion_only_and_cannot_be_replayed(self):
@@ -103,7 +101,7 @@ class NumericTrials(TestCase):
             self.assertEqual(original[k],reused[k],k)
         with store.database(self.path,write=True) as db:
             self.assertEqual(pool.distinct_evidence(db,[alias,ident,alias]),[original])
-            note,=db.execute("SELECT note FROM org_compute WHERE id=?",(ident,)).fetchone()
+            note,=db.execute("SELECT note FROM org_compute WHERE id=%s",(ident,)).fetchone()
             self.assertNotEqual(note,0)
             org_knowledge.withdraw(db,note,now=NOW+3)
         self.assertIsNone(self.receipt(ident))
@@ -114,7 +112,7 @@ class NumericTrials(TestCase):
         self.exchange(NOW+1,job=ident,output="4")
         alias=self.alias(ident)
         with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_compute SET execution_id=NULL,finished=?,started=0 WHERE id=?",(NOW+20,alias))
+            db.execute("UPDATE org_compute SET execution_id=NULL,finished=%s,started=0 WHERE id=%s",(NOW+20,alias))
         a=self.receipt(alias)
         self.assertTrue(a["reused"])
         self.assertIsNone(a["execution_id"])
@@ -164,11 +162,16 @@ class NumericTrials(TestCase):
         ident=self.seed()
         self.exchange(NOW+1,job=ident,output="4")
         before=self.receipt(ident)
-        seeded_roster.init(self.path,NOW+2)
+        previous=self.path
+        self.path=reopen_workspace(self,previous)
+        previous.pool.close()
         with store.database(self.path,write=True) as db:
-            queries=[]
-            db.set_trace_callback(queries.append)
-            pool.install(db)
-            pool.install(db)
-            self.assertFalse(any(q.startswith(("PRAGMA","ALTER","UPDATE")) for q in queries))
+            with trace_statements() as queries:
+                pool.expire(db,NOW+2)
+                pool.expire(db,NOW+2)
+            self.assertFalse(any(q.lstrip().upper().startswith(("CREATE","ALTER","UPDATE","INSERT","DROP"))
+                                 for q in queries),queries)
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            self.assertEqual(pool.overview(db,NOW+2)["jobs"][0],before)
         self.assertEqual(self.receipt(ident),before)

@@ -437,7 +437,7 @@ def retired(db,actor,now):
 def expire(db,now):
     if not installed(db):
         return
-    install(db)
+    # The shared schema is installed once at native Workspace bootstrap.
     _expire(db,now,store.settings(db),policy(db)["revision"])
 
 

@@ -78,7 +78,10 @@ def _rooms(db, before):
     if where:
         query += " WHERE " + " AND ".join(where)
     query += " ORDER BY updated_at DESC,(last=0) DESC,coalesce(nullif(last,0),id) DESC"
-    rows = db.execute(query, before or ())
+    # The cursor's compact byte is a 0/1 integer; the SQL sort expression
+    # is native boolean. Keep the same ordered key and bind its exact type.
+    args=(before[0],bool(before[1]),before[2]) if before else ()
+    rows = db.execute(query, args)
     while batch := rows.fetchmany(_SIZE+1):
         rooms = {row["id"]:dict(row) for row in batch}
         org_group_sources.mask(db, rooms)

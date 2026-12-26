@@ -307,7 +307,7 @@ class Context(TestCase):
     def evidence(self, db):
         # Seed a historical result, as in test_task_threads. No managed execution.
         now = self.p.now
-        historical_sessions.install(db)
+        historical_sessions.install(db,include_workflow=False)
         notice = store.event(db, now, self.b, "session", "A task", "Requested a check.")
         turn = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
             VALUES(%s,1,%s,%s,'test','completed') RETURNING id""", (self.b,now,now+100)).fetchone()[0]

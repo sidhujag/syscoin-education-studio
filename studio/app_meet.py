@@ -130,7 +130,7 @@ def _attendance_stamp(ctx):
         if org_voice_access._offered(ctx.deployment) and org_peer_access.installed(ctx.db, "org_voice_grants"):
             consent = """EXISTS (SELECT 1 FROM org_arrivals r JOIN org_voice_grants g ON g.applicant=r.id
                 WHERE r.member=a.actor AND r.state='placed' AND r.sponsor='' AND g.seat<>''
-                    AND g.seat NOT LIKE 'worker:%')"""
+                    AND g.seat NOT LIKE 'worker:%%')"""
         for row in ctx.db.execute(f"""SELECT a.actor,m.name,a.ticket,a.revision,a.expires,a.state,
                 c.status,(c.status='live' AND c.last_ping>=%s)::int,(a.state='held' AND a.bot<>'')::int,
                 CASE WHEN (a.state='ready' AND NOT (a.bot='?' AND coalesce(c.status,'')='interrupted'))

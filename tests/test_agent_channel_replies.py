@@ -153,21 +153,29 @@ class Replies(TestCase):
 class Withdrawal(TestCase):
     def test_superseded_evidence_retires_descendant_and_route(self):
         from studio import org_review_links
-        from tests import test_org_people_view as view, test_org_review_handoff as handoff
-        case = handoff.Handoffs()
+        from tests import test_org_people_view as view, test_cloud_direct_review as archived
+        case = archived.DirectReview()
         self.addCleanup(case.doCleanups)
         case.setUp()
         now = case.f.now+5
         with store.database(case.f.path,write=True) as db:
             room = view.create(db,"Checks")
-            root = view.post(db,room,"Use the approved result. "+handoff.fixture.FACT,now=now)
+            root = view.post(db,room,"Use the approved result. "+archived.FACT,now=now)
             org_review_links.bind(db,root,{case.job})
+            self.assertEqual({job for _,job,_ in org_review_links.links(db,[root])},{case.job})
             child = view.post(db,room,"Compare the versions.",parent=root,now=now)
             question = view.post(db,room,"@Aster Is that current?",parent=child,now=now)
-            self.assertIn(question,[r["event"] for r in org_replies.pending(db,now,actor="coordinator")])
-        case.t.withdraw(case.source)
+            unrelated = view.post(db,room,"Check the release calendar.",now=now)
+            current = view.post(db,room,"@Aster Is the calendar current?",parent=unrelated,now=now)
+            self.assertEqual({r["event"] for r in org_replies.pending(db,now,actor="coordinator")},
+                             {question,current})
+        case.withdraw()
+        case.f.restart()
         with store.database(case.f.path) as db:
-            self.assertNotIn(question,[r["event"] for r in org_replies.pending(db,now,actor="coordinator")])
+            self.assertEqual({r["event"] for r in org_replies.pending(db,now,actor="coordinator")},
+                             {current})
+            self.assertEqual(org_review_links.hidden(db,[root,unrelated]),{root})
+        case.f.request.assert_not_called()
 
 
 class Transport(TestCase):

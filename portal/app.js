@@ -2,7 +2,7 @@ import { $, node, text, channelLabel, pathIcon, showProgress, departmentName, me
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
-import { chatPanel, roleGuidance, messageSize } from "./chat.js";
+import { chatPanel, roleGuidance, messageSize, checkChannelButton } from "./chat.js";
 import { messageEdits, messageAt } from "./message-edits.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
@@ -1729,11 +1729,15 @@ function changeGroupStatus(group,action){
     }catch(error){
       if(!attempt)throw error;
       attempt.uncertain=!error.status||error.status>=500||[408,429].includes(error.status);
-      attempt.error=attempt.uncertain?"Channel still archived. Try restoring again.":error.message;
+      attempt.error=attempt.uncertain?"Channel still archived.":error.message;
     }finally{
       if(attempt){attempt.after=chatSequence;attempt.phase="checking";refreshRestore();}
     }
   });
+}
+function focusChannelDetails(){
+  const panel=$("chat-side");
+  panel.tabIndex=-1;panel.focus({preventScroll:true});
 }
 function groupStatus(group,paused){
   const box=$("group-status"),s=group.status;
@@ -1752,12 +1756,13 @@ function groupStatus(group,paused){
   if(box.dataset.key===signature&&box.childNodes.length)return;
   // Restore and Archive replace each other. Focus the labelled panel so
   // Enter cannot reverse the change. Short phones hide its heading.
-  if(box.contains(document.activeElement)){
-    const panel=$("chat-side");
-    panel.tabIndex=-1;panel.focus({preventScroll:true});
-  }
+  if(box.contains(document.activeElement))focusChannelDetails();
   box.dataset.key=signature;
   const actions=node("div","buttons");
+  actions.addEventListener("focusin",({target})=>{
+    if(target.matches(":focus-visible")&&!elementPlacement(target)?.full)
+      target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  });
   box.replaceChildren();
   if(info)box.append(node("p","",info));
   if(messageCursor){
@@ -1771,9 +1776,16 @@ function groupStatus(group,paused){
     if(action==="restore_group"){
       // Keep the read separate so an extra keypress cannot turn it into
       // a new restore when the channel comes back online.
-      const note=node("small"),check=node("button","","Check latest channel messages");
-      check.type="button";check.hidden=true;
-      note.role="status";note.tabIndex=-1;
+      const note=node("small"),check=checkChannelButton(()=>{
+        const state=current()&&restoreChannel(group);
+        if(!state?.check||state.disabled)return;
+        // Pointer activation need not focus a button in WebKit. Mark this
+        // control so reconciliation can return focus unless the user moved.
+        check.focus({preventScroll:true});
+        state.run();
+      });
+      check.hidden=true;
+      note.role="status";
       box.append(note);actions.append(button,check);
       button.dataset.restore="";
       button.sync=()=>{
@@ -1781,13 +1793,10 @@ function groupStatus(group,paused){
         button.ariaDisabled=String(!state||state.disabled||state.check);
         const message=channelRestores.has("group:"+group.id)?state?.message||"":"";
         if(note.textContent!==message)note.textContent=message;
-        if(!state?.check&&document.activeElement===check)note.focus({preventScroll:true});
+        if(state?.check&&check.hidden){button.ariaLabel=label;button.textContent="Restore";}
+        if(!state?.check&&document.activeElement===check)focusChannelDetails();
         check.hidden=!state?.check;
         check.ariaDisabled=String(!!state?.disabled);
-      };
-      check.onclick=()=>{
-        const state=current()&&restoreChannel(group);
-        if(state?.check&&!state.disabled)state.run();
       };
     }else actions.append(button);
     button.onclick=()=>{if(current()&&button.ariaDisabled!=="true")changeGroupStatus(group,action);};

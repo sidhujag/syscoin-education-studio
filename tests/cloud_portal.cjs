@@ -37854,6 +37854,26 @@ test("Archived thread · a subsequent archive retires the old pending receipt",a
   assert.equal(await input.inputValue(),"Review the changed channel.");
 });
 
+test("Archived thread · a keyboard check leaves room for the draft after an interrupted restore",async t=>{
+  const {p,handlers,posts,input,submit,restore,notice}=await archivedThread(t,320);
+  const save=handlers.group,read=handlers.conversation;
+  let reads=0;
+  handlers.group=body=>{save(body);return "drop";};
+  handlers.conversation=(...args)=>!args[3].has("root")&&++reads===1?{status:503,error:"Unavailable"}:read(...args);
+  await input.fill("Keep this.");
+  await restore.press("Enter");
+  const check=notice.getByRole("button",{name:"Check latest channel messages"});
+  await check.waitFor();
+  await p.setViewportSize({width:320,height:240});
+  await notice.evaluate(el=>{el.style.fontSize="26px";el.style.fontFamily="monospace";});
+  await check.press("Enter");await p.waitForSelector("#discussion-send:enabled");
+  await p.keyboard.press("Enter");
+  assert.ok(await notice.evaluate(el=>el.matches(":focus-visible")));
+  for(const target of [submit,notice])assert.ok(await target.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  assert.equal(await input.inputValue(),"Keep this.");
+  assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);
+});
+
 test("Archived thread · an interrupted profile restore has a separate read-only recovery",async t=>{
   const {p,handlers,posts,set}=await archivedThread(t,1180);
   await p.locator("#side-close").press("Enter");
@@ -37870,7 +37890,18 @@ test("Archived thread · an interrupted profile restore has a separate read-only
   assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);assert.equal(reads,2);
 });
 
-for(const [width,height] of [[320,760],[1180,760],[320,240],[568,270]])for(const interrupted of [false,true]){
+async function enlargedChannelProfile(p,width,height,font){
+  await p.setViewportSize({width,height});
+  if(height<300)await p.locator(".chat-head,.chat-head *,.side-head,.side-head *,#person-more,#person-more *").evaluateAll((nodes,font)=>{
+    const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>{
+      el.style.fontSize=2*sizes[i]+"px";
+      if(font)el.style.fontFamily=font;
+    });
+  },font);
+}
+
+for(const [width,height,font] of [[320,760],[1180,760],[320,240],[501,240,"monospace"],[568,270]])for(const interrupted of [false,true]){
   const step=interrupted?"checking a thread restore":"Restore channel";
   test("Archived thread · Profile focus after "+step+" at "+width+"×"+height,async t=>{
     const {p,handlers,posts,restore,notice}=await archivedThread(t,width);
@@ -37888,11 +37919,7 @@ for(const [width,height] of [[320,760],[1180,760],[320,240],[568,270]])for(const
     const profile=p.locator("#group-status");
     const name=interrupted?"Check latest channel messages":"Restore channel";
     const action=profile.getByRole("button",{name,exact:true});
-    await p.setViewportSize({width,height});
-    if(height<300)await p.locator(".chat-head,.chat-head *,.side-head,.side-head *,#person-more,#person-more *").evaluateAll(nodes=>{
-      const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
-      nodes.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
-    });
+    await enlargedChannelProfile(p,width,height,font);
     const focused=target=>target.evaluate(async el=>{
       const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
       return el.matches(":focus-visible")&&elementPlacement(el)?.full&&
@@ -37907,10 +37934,46 @@ for(const [width,height] of [[320,760],[1180,760],[320,240],[568,270]])for(const
     assert.ok(await focused(panel));
     await p.keyboard.press("Tab");
     assert.ok(await p.isVisible("#side-close:focus"));
+    assert.ok(await focused(p.locator("#side-close")));
     assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);
     assert.equal(reads,interrupted?2:1);
   });
 }
+
+for(const changed of [false,true])test("Archived thread · repeated Profile check stays read-only, changed checkpoint "+changed,async t=>{
+  const {p,handlers,posts,restore,notice,state}=await archivedThread(t,501);
+  const save=handlers.group,read=handlers.conversation;
+  let reads=0;
+  handlers.group=()=>"drop";
+  handlers.conversation=(...args)=>!args[3].has("root")&&++reads===1?{status:503,error:"Unavailable"}:read(...args);
+  await restore.press("Enter");
+  const name="Check latest channel messages";
+  await notice.getByRole("button",{name}).waitFor();
+  await p.locator("#side-close").press("Enter");
+  if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  const profile=p.locator("#group-status"),check=profile.getByRole("button",{name});
+  const retry=profile.getByRole("button",{name:"Restore channel",exact:true});
+  await enlargedChannelProfile(p,501,240,"monospace");
+  assert.equal(await check.innerText(),"Check latest");
+  await check.focus();
+  const box=await check.boundingBox(),click=()=>p.mouse.click(box.x+box.width/2,box.y+box.height/2);
+  if(changed){state.group.revision++;state.group.status.checkpoint="later";}
+  handlers.group=save;
+  await click();await check.waitFor({state:"hidden"});
+  assert.ok(await retry.isEnabled());
+  assert.ok(await p.isVisible("#chat-side:focus"));
+  const next=await retry.boundingBox();
+  assert.ok(next.x+next.width<=box.x);
+  await click();await p.keyboard.press("Enter");
+  assert.equal(reads,2);assert.equal(posts.length,1);
+  await retry.press("Enter");
+  await profile.getByRole("button",{name:"Archive channel"}).waitFor();
+  assert.equal(posts.length,2);
+  if(changed){
+    assert.equal(posts[1].body.checkpoint,"later");
+    assert.notEqual(posts[1].body.request_id,posts[0].body.request_id);
+  }else assert.deepEqual(posts[1],posts[0]);
+});
 
 test("Archived thread · tab return cannot replay an unresolved restore or a stale receipt",async t=>{
   const {p,handlers,posts,config,input,restore,submit,notice}=await archivedThread(t,320);

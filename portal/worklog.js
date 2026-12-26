@@ -1,6 +1,6 @@
 import { $, node, text, channelLabel, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
-import { messageSize, mentionPicker, messageAction } from "./chat.js";
+import { messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
@@ -887,10 +887,16 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   // Wait for both the channel and the thread to clear the posting restriction.
   const restricted=g=>g?.status?.restore_required===true;
   const archived=()=>restricted(group)||restricted(page?.group);
-  function clearNotice(){notice="";status.style.minHeight="";}
+  let checkedChannel=false;
+  function clearNotice(){notice="";checkedChannel=false;status.style.minHeight="";}
   function focusStatus(){
     // Repeated Enter on a read must never restore or send.
     status.tabIndex=-1;status.focus({preventScroll:true});
+    // Measure after the check has been replaced by its result. Keep a
+    // pointer user's position and any subsequent focus change intact.
+    queueMicrotask(()=>{
+      if(status.matches(":focus-visible"))status.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    });
   }
   function offerRestore(){
     const option=restoreChannel(group);
@@ -905,18 +911,20 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       return;
     }
     const label=document.createTextNode(message);
-    const action=control(check?"Check latest channel messages":"Restore to reply",()=>{
+    const activate=event=>{
       if(!current()||!ready()||busy()||pending||action.ariaDisabled==="true"||!status.contains(action)||
          !restricted(group)||group.revision!==revision||group.status.checkpoint!==checkpoint)return;
       const now=restoreChannel(group);
       if(!now||now.disabled||now.check!==check)return;
       if(check){
-        // Someone else can restore during this read. Reserve the status
-        // until the next edit so Reply cannot slide under a second tap.
-        status.style.minHeight=Math.ceil(status.getBoundingClientRect().height)+"px";
+        // Keep Reply above a second tap. Keyboard reads park focus here
+        // without reserving empty space for a previous multi-line warning.
+        checkedChannel=true;
+        status.style.minHeight=event.detail?Math.ceil(status.getBoundingClientRect().height)+"px":"";
       }
       now.run();
-    },check?"quiet":"quiet discussion-restore");
+    };
+    const action=check?checkChannelButton(activate,"quiet"):control("Restore to reply",activate,"quiet discussion-restore");
     action.checkpoint=checkpoint;action.revision=revision;action.check=check;
     action.ariaDisabled=String(disabled);
     action.onkeydown=e=>{if(e.key==="Enter"&&e.repeat)e.preventDefault();};
@@ -950,7 +958,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       !page?notice||"Loading thread…":waiting?"Updating channel members…":
       closed?"Replies are unavailable.":archived()?"Checking channel status…":size.over?size.hint:
       review?"Membership changed. Review who will see your reply.":notice||size.hint||
-      (status.style.minHeight?"Channel open.":"");
+      (checkedChannel?"Channel open.":"");
     // Once the reply is visible it is its own confirmation. Keep the
     // announcement available to screen readers without adding a second row.
     if(message===receipt){

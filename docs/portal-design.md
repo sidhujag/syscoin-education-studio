@@ -24,7 +24,7 @@ Use [Impeccable](https://github.com/pbakaus/impeccable)'s critique/audit distinc
 
 ## Reproduce Team and Chats
 
-Use a clean copy of the candidate and a fresh evidence directory. Install the cloud and tools dependencies, Node with `playwright-core` and matching Chromium. Set `STUDIO_TEST_PG_URL` to a disposable PostgreSQL instance on loopback as in [the PostgreSQL guide](agent-postgres.md). Keep test output outside the checkout.
+Use a clean copy of the candidate and a fresh evidence directory. Install the cloud and tools dependencies, Node with `playwright-core` and matching Chromium. Set `STUDIO_TEST_PG_URL` to a disposable PostgreSQL 19 instance on loopback as in [the PostgreSQL guide](agent-postgres.md). Record the actual server version with the results. Keep test output outside the checkout.
 
 ```sh
 evidence=$(mktemp -d)
@@ -39,6 +39,7 @@ STUDIO_TEST_SHOTS="$evidence/portal" node --test \
 node --test --test-name-pattern='^(Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast)' \
   tests/sidebar_close_static.cjs tests/apps_forms.cjs tests/plot_forced_colors_static.cjs
 python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_index tests.test_team_board_scale
+python -m unittest -v tests.test_worklog tests.test_worklog_headline_order tests.test_worklog_pages tests.test_people_worklog
 python -m unittest -v tests.test_cloud_discussions tests.test_cloud_portal_stream tests.test_chat_corrections
 STUDIO_TEST_TEAM_BOARD=1 STUDIO_TEAM_BOARD_EVIDENCE="$evidence/flow" \
   python -m unittest -v tests.test_team_board_live
@@ -68,7 +69,9 @@ Try **Archive channel** with two rooms of the same name. Check the room identifi
 
 Repeat after a dropped restore response. Check from **Channel details** and press Enter twice. Focus should stay visible, with **Close details** next in the tab order. If the operation never committed and the workspace changed, the exact retry should be refused. Check for a fresh read before another explicit restore. Repeat with the first request committed and verify that the original receipt resolves it.
 
-Repeat at 320 pixels from **Team → Work** using an older linked reply with newer replies in the same thread. Try **Back to latest** in the thread and leave the main channel in history. Use **Check latest channel messages** without closing the thread. Simulate a failed check, retry and verify the draft and selection survive. Repeated Enter or a double tap on the check must never reopen the channel. Restore explicitly, send once, and verify the reply and its parent in a fresh session.
+At 320 × 240, 501 × 240 and 568 × 270, double the text size and repeat with a wide monospace font. Check that **Restore** and **Check latest** fit in the panel. Tap **Check latest** twice in the same spot. Only an explicit press on **Restore** may retry the write, even when the membership changed during the check. In a thread, check with the keyboard and verify that the status, draft and send arrow remain visible.
+
+Repeat at 320 pixels from **Team → Work** using an older linked reply with newer replies in the same thread. Try **Back to latest** in the thread and leave the main channel in history. Use **Check latest** without closing the thread. Simulate a failed check, retry and verify the draft and selection survive. Repeated Enter or a double tap on the check must never reopen the channel. Restore explicitly, send once, and verify the reply and its parent in a fresh session.
 
 In **Media, files and links**, delay a page turn and resize while the pager has focus. Check the bottom boundary at both normal and enlarged text sizes. A layout adjustment alone should keep the pager visible. Scroll away and return before the response arrives. The response should respect that movement even when the browser rounds the last pixel.
 

@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, pathIcon } from "./ui.js";
+import { $, node, text, button, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -503,6 +503,12 @@ function messageMenu(article){
     dismiss();
   },true);
   return menu;
+}
+
+export function checkChannelButton(run,cls){
+  const check=button("Check latest",run,cls);
+  check.ariaLabel="Check latest channel messages";
+  return check;
 }
 
 export function messageAction(article,item,icon,first=false){

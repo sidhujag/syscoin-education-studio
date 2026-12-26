@@ -108,21 +108,25 @@ def headlines(db, now):
     if not access.installed(db) or not access.active(db):
         return {}
     view = View(db,now,"owner")
-    # Only roots with an assignment signal can headline an agent. The native
-    # indexes are installed at bootstrap; all reads share current board scope.
-    # Join each positive assignment signal independently. In particular,
-    # a missing optional task-target index must not rescan every archived
-    # receipt for each empty current opportunity. The exact same goal and
-    # root predicates apply; UNION deduplicates roots before Board decides
-    # the current branch, audience and assignment.
-    roots = [r[0] for r in db.execute("""WITH roots(id) AS MATERIALIZED (
-        SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='opportunity')
+    # Task receipts have no goal column. Consecutive entry IDs share
+    # id - row_number(), so the task index can skip intervening goals.
+    # Without that index use one range and scan the log once. In either
+    # case only an exact current opportunity can supply an assignment.
+    roots = [r[0] for r in db.execute("""WITH entries AS MATERIALIZED (
+        SELECT id,kind,target FROM org_peer_entries WHERE goal=%(goal)s),
+        roots AS (SELECT id FROM entries WHERE kind='opportunity'),
+        runs AS (
+            SELECT id, CASE WHEN (SELECT to_regclass('org_peer_task')) IS NOT NULL
+                THEN id - row_number() OVER (ORDER BY id) END AS run FROM entries),
+        spans AS (SELECT min(id) lo, max(id) hi FROM runs GROUP BY run)
         SELECT r.id FROM roots r JOIN org_peer_claims c ON c.entry=r.id
         UNION
-        SELECT r.id FROM roots r JOIN org_peer_entries c ON c.target=r.id
-          WHERE c.goal=%(goal)s AND c.kind='contribution'
+        SELECT r.id FROM roots r JOIN entries c ON c.target=r.id WHERE c.kind='contribution'
         UNION
-        SELECT r.id FROM roots r JOIN org_peer_task_events t ON t.target=r.id""",
+        SELECT r.id FROM spans
+          CROSS JOIN LATERAL (SELECT DISTINCT target FROM org_peer_task_events
+                              WHERE target BETWEEN spans.lo AND spans.hi) t
+          JOIN roots r ON r.id=t.target""",
         {"goal":view._scope.goal})]
     if not roots:
         return {}

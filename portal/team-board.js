@@ -195,7 +195,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   }
   function section(key,overview,extra){
     const group=key==="decisions"?overview.decisions:overview.lanes.find(l=>l.id===key);
-    const more=key==="decisions"?extra?.decisions:extra?.lanes[0];
+    const more=extra?.page;
     const el=node("section","team-lane");
     el.dataset.lane=key;
     const questions=key==="decisions";
@@ -340,8 +340,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(flight){again=true;return;}
     day=bounds;
     const controller=flight=new AbortController();
-    const read=(lane,cursor)=>api("team-board",null,bounds+(lane?
-      "&lane="+lane+"&before="+encodeURIComponent(cursor):""),false,controller.signal);
+    const read=(query="")=>api("team-board",null,bounds+query,false,controller.signal);
     const current=()=>controller===flight&&visible();
     root.setAttribute("aria-busy","true");
     if(!latest&&status.hidden){
@@ -352,34 +351,51 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(change){
       if(change.trail.length)active.set(change.key,change.trail);else active.delete(change.key);
     }
+    // A quiet refresh projects every visible slice in the same snapshot.
+    // Only an explicit request for a new page needs a separate lane read.
+    const direct=change?.key||[...active.keys()].find(key=>!latest?.extra.has(key));
+    const expanded=new URLSearchParams();
+    for(const [key,trail] of active)if(key!==direct)expanded.set(key,trail.at(-1));
     const extra=new Map();
     let error="";
     try{
-      const overview=await read();
+      let overview;
+      try{
+        overview=await read(expanded.size?"&"+expanded:"");
+      }catch(e){
+        if(!current()||!expanded.size||![400,409].includes(e.status))throw e;
+        // The workspace or authority changed since those cursors were issued.
+        active.clear();overview=await read();
+      }
       if(!current())return;
       const group=(body,key)=>key==="decisions"?body.decisions:body.lanes.find(g=>g.id===key);
       const valid=g=>g&&Number.isSafeInteger(g.count)&&Array.isArray(g.items)&&g.count>=g.items.length;
       if(![...Object.keys(lanes),"decisions"].every(key=>valid(group(overview,key))))throw Error();
       const identities=new Set([...overview.lanes,overview.decisions].flatMap(g=>g.items.map(item=>item.key||item.id)));
-      await Promise.all([...active].map(async([key,trail])=>{
+      for(const [key,trail] of active){
         const base=group(overview,key);
-        if(key==="decisions"&&requestedPage!==questionPage)return;
-        if(!base.before||base.before!==trail[0]){active.delete(key);return;}
-        try{
-          const body=await read(key,trail.at(-1));
-          const more=group(body,key);
-          if(!valid(more)||more.count!==base.count||!more.items.length||
-             more.items.some(item=>identities.has(item.key||item.id))){
-            active.delete(key);return;
+        if(key==="decisions"&&requestedPage!==questionPage)continue;
+        if(!base.before||base.before!==trail[0]){active.delete(key);continue;}
+        let page=overview.expanded?.[key],names=overview.names;
+        if(key===direct){
+          try{
+            const body=await read("&lane="+key+"&before="+encodeURIComponent(trail.at(-1)));
+            if(!current())return;
+            page=group(body,key);names=body.names;
+          }catch(e){
+            if(e.status===403||e.status===401)throw e;
+            if(e.status===400||e.status===409)active.delete(key);
+            else if(key!=="decisions"||requestedPage===questionPage)error="Couldn’t load additional tasks or questions.";
+            continue;
           }
-          extra.set(key,body);
-          for(const item of more.items)identities.add(item.key||item.id);
-        }catch(e){
-          if(e.status===403||e.status===401)throw e;
-          if(e.status===400||e.status===409)active.delete(key);
-          else if(key!=="decisions"||requestedPage===questionPage)error="Couldn’t load additional tasks or questions.";
         }
-      }));
+        if(!valid(page)||page.count!==base.count||!page.items.length||
+           page.items.some(item=>identities.has(item.key||item.id))){
+          active.delete(key);continue;
+        }
+        extra.set(key,{page,names});
+        for(const item of page.items)identities.add(item.key||item.id);
+      }
       if(!current())return;
       if(requestedPage!==questionPage){
         active.delete("decisions");extra.delete("decisions");

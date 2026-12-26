@@ -255,31 +255,51 @@ def _cases(db, start, end, requested):
                               next_action=row["next_action"] if lane != "done" else "")
 
 
-def read(db, now, *, day_start, day_end, lane="", before=""):
-    """Read a short overview or continue one lane in this owner snapshot."""
+def read(db, now, *, day_start, day_end, lane="", before="", expanded=None):
+    """Refresh the overview and its visible pages, or continue a single lane."""
+    if expanded is None:
+        expanded = {}
     if (type(day_start) is not int or type(day_end) is not int or not 0 <= day_start < day_end <= 2**63 - 1
-            or lane not in ("", *_LANES, "decisions") or not isinstance(before, str) or bool(lane) != bool(before)):
+            or lane not in ("", *_LANES, "decisions") or not isinstance(before, str) or bool(lane) != bool(before)
+            or not isinstance(expanded, dict) or (lane and expanded)
+            or any(name not in (*_LANES, "decisions") or not isinstance(value, str) or not value
+                   for name, value in expanded.items())):
         raise ValueError(_REFRESH)
     view = org_worklog.View(db, now, "owner")
     scope = view._scope
     context = [day_start, day_end, scope.goal if scope else "", scope.epoch if scope else None]
     pages = {name: _Page(name, context, before) for name in _LANES if not lane or name == lane}
+    # A quiet refresh reuses the same authorized rows for each displayed
+    # continuation. It must not replay every commitment once per open lane.
+    extra = {name: _Page(name, context, cursor) for name, cursor in expanded.items()}
     if pages:
         for source in (_peers(view, day_start, day_end, lane), _projects(db, now, day_start, day_end, lane),
                        _cases(db, day_start, day_end, lane)):
             for name, card in source:
                 if name in pages:
                     pages[name].add(card)
+                    if name in extra:
+                        extra[name].add(card)
     result = dict(now=now, day_start=day_start, day_end=day_end)
     authors = []
     if lane in ("", "decisions"):
         decisions = _Page("decisions", context, before)
         for question in org_decisions.owner_requests(db, now):
-            decisions.add({k: question[k] for k in ("id", "revision", "title", "question", "lead_id", "updated_at")})
+            item = {k: question[k] for k in ("id", "revision", "title", "question", "lead_id", "updated_at")}
+            decisions.add(item)
+            if "decisions" in extra:
+                extra["decisions"].add(item)
         result["decisions"] = decisions.result()
         authors = [dict(actor=item["lead_id"]) for item in result["decisions"]["items"]]
     result["lanes"] = [dict(id=name, **page.result()) for name, page in pages.items()]
     cards = [item for group in result["lanes"] for item in group["items"]]
+    if extra:
+        result["expanded"] = {name: page.result() for name, page in extra.items()}
+        for name, page in result["expanded"].items():
+            if name == "decisions":
+                authors.extend(dict(actor=item["lead_id"]) for item in page["items"])
+            else:
+                cards.extend(page["items"])
     authors.extend(dict(actor=actor) for item in cards
                    for actor in (item["reviewer"], item.get("reporter")) if actor)
     result["names"] = view._names(cards, events=authors)

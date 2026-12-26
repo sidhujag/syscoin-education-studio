@@ -603,7 +603,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     viewer.reset();media.reset();emojis(false);
     $("quote").hidden=true;$("quote").replaceChildren();
     $("person-more").hidden=true;$("manage-group").hidden=true;
-    measured=restoreScroll=null;
+    measured=restoreScroll=tabEntry=null;
     input.value="";input.placeholder="Message…";mentions.clear();input.style.removeProperty("height");
     $("draft-size").hidden=true;
     $("post").title="Send";$("attach").hidden=true;
@@ -635,7 +635,19 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       if(!e.repeat&&!busy()&&!$("post").disabled)$("send").requestSubmit($("post"));
     }
   };
+  // WebKit moves the caret to zero after focusin when tabbing back into
+  // the draft. Only restore an unchanged draft on that same keyboard step.
+  let tabEntry;
+  $("detail").addEventListener("pointerdown",()=>{tabEntry=null;},true);
+  $("detail").addEventListener("keyup",e=>{
+    const saved=tabEntry;
+    tabEntry=null;
+    if(saved&&e.key==="Tab"&&e.target===input&&active===saved.visit&&input.value===saved.value&&!input.selectionEnd)
+      input.setSelectionRange(saved.start,saved.end,saved.direction);
+  });
   $("detail").addEventListener("keydown",e=>{
+    tabEntry=e.key==="Tab"&&!e.defaultPrevented&&e.target!==input&&input.selectionEnd?
+      {visit:active,value:input.value,start:input.selectionStart,end:input.selectionEnd,direction:input.selectionDirection}:null;
     if(e.key==="Escape"&&e.target.closest("#chat-rail")){
       if(!$("rail-search").value&&!$("rail-toggle").hidden){
         e.preventDefault();$("rail-toggle").click();

@@ -141,6 +141,8 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       if(op==="team-board"){
         expected.push("start","end");
         if(url.searchParams.has("lane"))expected.push("lane","before");
+        else for(const key of ["ready","working","attention","review","done","decisions"])
+          if(url.searchParams.has(key))expected.push(key);
       }
       if(op==="worklog")for(const key of ["member","item","before","linked_before","outputs_before","thread","events","search"]){
         if(url.searchParams.has(key))expected.push(key);
@@ -30931,7 +30933,7 @@ for(const width of [320,1180])for(const mode of ["earlier","terminal","retry","p
   assert.equal(cursor,mode.startsWith("latest")?null:"42");assert.deepEqual(posts,[]);
 });
 
-for(const mode of ["wheel away","wheel return","clipped origin","first blur"])test("Owner history pager · compact reader "+mode,async t=>{
+for(const mode of ["wheel away","wheel return","wheel top","wheel middle","clipped origin","first blur"])test("Owner history pager · compact reader "+mode,async t=>{
   const {p,open,handlers,posts}=await portal(t,{width:320});await p.setViewportSize({width:320,height:220});
   handlers.snapshot().members.find(member=>member.id==="eng").independent=true;
   const started=Promise.withResolvers(),pending=Promise.withResolvers(),page=(member,before)=>({member,media_previews:true,before:before?null:42,
@@ -30944,15 +30946,40 @@ for(const mode of ["wheel away","wheel return","clipped origin","first blur"])te
   await draft.fill("Private draft.\n"+"Distinct continued text.\n".repeat(12));await draft.focus();
   for(let i=0;i<24&&!await older.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
   assert.ok(await older.evaluate(async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el).full));
-  const position=()=>chat.evaluate(el=>el.scrollTop),wheel=async dir=>{
-    const b=await chat.boundingBox(),before=await position();await p.mouse.move(b.x+10,b.y+b.height/2);await p.mouse.wheel(0,dir*900);
+  const visibleFocus=selector=>p.evaluate(async selector=>{
+    const el=document.activeElement,{full,rect:r}=(await import("/ui.js")).elementPlacement(el);
+    return el.matches(selector)&&full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  },selector);
+  if(mode==="wheel top"){
+    // Wheel the transcript itself. Native Tab must reveal each entire action.
+    const log=p.locator("#messages"),b=await log.boundingBox(),top=await log.evaluate(el=>el.scrollTop);
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,top>10?-80:80);
+    await p.waitForFunction(y=>document.querySelector("#messages").scrollTop!==y,top);
+    for(const selector of [".reply-action",".link-to-task","#quote button","#attachments .remove","#attach","#draft","#emoji","#post"]){
+      await p.keyboard.press("Tab");assert.ok(await visibleFocus(selector),selector);
+    }
+    for(let i=0;i<24&&!await older.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+    assert.ok(await visibleFocus("#older"));
+  }
+  const position=()=>chat.evaluate(el=>el.scrollTop),wheel=async (dir,distance=900)=>{
+    // Aim inside the chat gutter, outside the separately scrollable transcript.
+    const b=await chat.boundingBox(),before=await position();await p.mouse.move(b.x+5,b.y+b.height/2);await p.mouse.wheel(0,dir*distance);
     await p.waitForFunction(({before,dir})=>Math.sign(document.querySelector("#chat").scrollTop-before)===dir,{before,dir});
     assert.ok(await chat.evaluate(async el=>{let y=el.scrollTop,stable=0;for(let i=0;i<120&&stable<5;i++){await new Promise(requestAnimationFrame);stable=el.scrollTop===y?stable+1:0;y=el.scrollTop;}return stable===5;}));
   };
   if(mode==="clipped origin"){await wheel(1);assert.ok(await older.evaluate(async el=>!(await import("/ui.js")).elementPlacement(el).full));}
   await p.keyboard.press("Enter");await started.promise;await status.waitFor();assert.ok(await status.evaluate(el=>el===document.activeElement));
+  if(mode.startsWith("wheel"))assert.ok(await visibleFocus("#messages .chat-loading span"));
   const parked=await position();
-  if(mode.startsWith("wheel")){await wheel(1);if(mode==="wheel return"){await wheel(-1);assert.equal(await position(),parked);}}
+  if(mode.startsWith("wheel")){
+    await wheel(1);
+    if(mode!=="wheel away"){
+      // Shift+Tab may align Earlier with the top edge below the pager padding.
+      // Reverse the actual travel to revisit the exact parked offset.
+      const away=await position(),target=mode==="wheel return"?parked:mode==="wheel top"?0:Math.floor((parked+away)/2);
+      await wheel(-1,away-target);assert.equal(await position(),target);
+    }
+  }
   if(mode==="first blur"){await draft.tap();await status.evaluate(el=>el.focus({preventScroll:true}));assert.ok(await status.evaluate(el=>el===document.activeElement));}
   const chosen=await position();
   await p.evaluate(()=>{window.historyReveals=[];const scroll=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest("#chat"))historyReveals.push(this.id||this.tagName);return scroll.apply(this,args);};});
@@ -33948,7 +33975,8 @@ test("Team Work · chats and roster ignore delayed board reads and resume the la
   await p.clock.fastForward(5200);await p.waitForTimeout(150);
   assert.ok(reads.filter(op=>op==="snapshot").length>snapshots);
   assert.equal(calls(),opened);assert.ok(!reads.includes("worklog"));
-  await p.click("#close");await board.waitFor();await p.waitForSelector("#team-board:not([aria-busy])");
+  assert.ok(await p.isHidden("#close"));
+  await p.click("#rail-close");await board.waitFor();await p.waitForSelector("#team-board:not([aria-busy])");
   assert.equal(calls(),opened+1);
   assert.ok(posts.every(post=>post.op==="apps"));
 });
@@ -34808,8 +34836,9 @@ for(const mode of ["linked","offscreen","removed","revoked","refocused"])test("T
  assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["root","reply","reload thread","moved","edit","denied","close"])
-test("Linked channel retry · "+mode+" at "+width,async t=>{
+for(const width of [320,1180])for(const variant of ["root","reply","reload thread","moved","edit","denied","close","pointer root","pointer reply"])
+test("Linked channel retry · "+variant+" at "+width,async t=>{
+  const mode=variant.replace(/^pointer /,"");
   const {p,open,enter,handlers,user,state,posts}=await channelFixture(t,width);
   user.conversations=true;
   const card={key:"peer:31",title:"Verify the image",updated:now-44,state:"working",closed:false,
@@ -34841,9 +34870,14 @@ test("Linked channel retry · "+mode+" at "+width,async t=>{
   await p.locator(scope+" .task-open").press("Enter");
   const retry=p.locator("#messages .read-retry button");
   await retry.waitFor();
-  for(let i=0;i<30&&!await retry.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
-  assert.ok(await retry.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
-  await p.keyboard.press("Enter");
+  if(variant!==mode){
+    await p.locator("#open-shared").focus();
+    if(width<500)await retry.tap();else await retry.click();
+  }else{
+    for(let i=0;i<30&&!await retry.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+    assert.ok(await retry.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+    await p.keyboard.press("Enter");
+  }
   if(mode==="close"){
     await reading.promise;await p.locator("#close").press("Enter");await source.waitFor();
     release.resolve();await p.waitForSelector("#team-task .task-conversation:focus");
@@ -34868,11 +34902,95 @@ test("Linked channel retry · "+mode+" at "+width,async t=>{
     if(mode==="reload thread")await p.getByRole("button",{name:"Reload thread"}).press("Enter");
     const log=mode==="root"?"#messages":"#side-discussion";
     const target=p.locator(log+' article[data-message="'+post.id+'"]:focus');
-    await target.waitFor();assert.ok(await target.evaluate(el=>el.matches(":focus-visible")));
+    await target.waitFor();
+    if(variant===mode)assert.ok(await target.evaluate(el=>el.matches(":focus-visible")));
+    assert.ok(await target.evaluate(el=>{
+      const box=el.getBoundingClientRect();
+      return box.top<innerHeight&&box.bottom>0&&box.right>0&&box.left<innerWidth;
+    }));
     assert.ok((await target.innerText()).includes(post.body));
   }
   const cursor=String(post.id+1),expected=Array(3).fill([cursor,null]);
   if(["reply","reload thread"].includes(mode))expected.push([cursor,"4"]);
   if(mode==="reload thread")expected.push([cursor,"4"]);
   assert.deepEqual(requests,expected);assert.deepEqual(posts,[]);
+});
+
+test("Team Work · refreshes two open lanes together and retires invalid cursors",async t=>{
+  const {p,ready,board,cards,handlers,data,posts}=await boardDesk(t,1180);
+  const groups=["ready","working"],requests=[];
+  const rows={};
+  for(const [i,key] of groups.entries()){
+    const group=data.lanes.find(g=>g.id===key);
+    group.items.push({...cards[i?0:4],key:"peer:"+(101+i)});
+    Object.assign(group,{count:4,before:key+":3"});
+    rows[key]={offset:3,count:4,before:"",items:[{...group.items[0],key:"peer:"+(201+i),title:"Last "+key}]};
+  }
+  const original=handlers["team-board"];
+  let failure;
+  handlers["team-board"]=(a,c,j,q)=>{
+    const keys=groups.filter(key=>q.has(key));
+    requests.push(c?[q.get("lane"),c]:keys);
+    if(c)return {names:data.names,lanes:[{id:q.get("lane"),...rows[q.get("lane")]}]};
+    if(failure){const status=failure;failure=null;return {status,error:"Request unavailable"};}
+    const expanded={};
+    for(const key of keys){assert.equal(q.get(key),key+":3");expanded[key]=rows[key];}
+    return {...original(a,c,j,q),expanded};
+  };
+  await ready();
+  for(const key of groups){
+    await board.locator('[data-board-action="'+key+'-next"]').press("Enter");
+    await board.getByText("Last "+key,{exact:true}).waitFor();
+  }
+  const selected=board.locator('[data-task-key="peer:202"]');
+  assert.ok(await selected.evaluate(el=>el===document.activeElement));
+  const poll=async()=>{
+    requests.length=0;
+    await p.clock.fastForward(5200);
+    await p.waitForSelector('#team-board:not([aria-busy="true"])');
+  };
+  rows.working.items[0].update="Confirmed on two devices.";
+  await poll();await selected.getByText("Confirmed on two devices.").waitFor();
+  assert.deepEqual(requests,[groups]);assert.equal(await board.locator(".team-card").count(),12);
+  assert.ok(await selected.evaluate(el=>el===document.activeElement));
+  failure=503;
+  await poll();await board.getByText(/Work may be out of date/).waitFor();
+  assert.deepEqual(requests,[groups]);assert.equal(await board.locator(".team-card").count(),12);
+  await board.locator(".board-retry").press("Enter");await board.locator(".board-retry").waitFor({state:"hidden"});
+  assert.deepEqual(requests,[groups,groups]);
+  failure=400;
+  await poll();await selected.waitFor({state:"detached"});
+  assert.deepEqual(requests,[groups,[]]);assert.equal(await board.locator(".team-card").count(),10);
+  await board.locator('[data-board-action="ready-next"]').press("Enter");
+  await board.getByText("Last ready").waitFor();
+  failure=403;
+  await poll();await board.getByText(/Couldn’t load work/).waitFor();
+  assert.deepEqual(requests,[["ready"]]);assert.equal(await board.locator(".team-card,.board-decision").count(),0);
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+for(const height of [240,340])test("Meet video keyboard · short Profile with earlier messages at 320×"+height,async t=>{
+  const {p,handlers,posts}=await meetProfile(t,{width:320});
+  const messages=handlers.messages;
+  handlers.messages=member=>({...messages(member),before:25,items:[{id:25,member_id:member,body:"Please review by Friday.",created_at:now}]});
+  await p.clock.fastForward(4100);await p.waitForSelector("#messages [data-message='25']");
+  await p.setViewportSize({width:320,height});await p.fill("#draft","Retain this DM.");
+  await p.press("#meet-video summary","Enter");await p.waitForSelector("#meet-camera");
+  await p.press("#meet-camera","Space");
+  await p.keyboard.press("Tab");await p.keyboard.press("Tab");
+  const fits=await p.evaluate(()=>{
+    const pane=document.querySelector("#person-more"),r=pane.getBoundingClientRect(),save=document.querySelector("#meet-video-save");
+    const rect=save.getBoundingClientRect(),style=getComputedStyle(save),ring=parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset);
+    const visible=["#meet-video-save","#older","#side-close","#post"].every(id=>{
+      const el=document.querySelector(id),b=el.getBoundingClientRect(),x=b.x+b.width/2;
+      return b.height>=44&&[b.top+4,b.bottom-4].every(y=>el.contains(document.elementFromPoint(x,y)));
+    });
+    return visible&&save===document.activeElement&&save.matches(":focus-visible")&&ring>0&&
+      rect.top-ring>=r.top&&rect.bottom+ring<=r.bottom&&pane.scrollWidth<=pane.clientWidth;
+  });
+  assert.ok(fits);await p.keyboard.press("Enter");
+  await p.locator("#meet-video-status").filter({hasText:"Saved."}).waitFor();
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"meet-video-status");
+  assert.deepEqual(posts.map(row=>row.body.revision),[undefined,0]);
+  await p.tap("#side-close");assert.equal(await p.inputValue("#draft"),"Retain this DM.");
 });

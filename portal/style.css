@@ -1282,7 +1282,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 @container chat (max-width:450px) and (height > 360px){
  /* Keep the back path and conversation together. Let the tools use their own row. */
- #detail[open] .chat-head:has(#rail-toggle){
+ #detail[open]:not(.rail-only,.board-only) .chat-head:has(#rail-toggle){
   display:grid;grid-template-columns:repeat(6,minmax(0,1fr));justify-items:center;gap:0;padding:4px 10px}
  #detail[open] .chat-head .identity{grid-column:1/-1;justify-self:stretch}
  #detail[open] .chat-head #rail-toggle:not([hidden])~.identity{grid-column-start:2}
@@ -1384,6 +1384,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail .chat-head,#detail .chat-head:has(#rail-toggle:not([hidden])){padding-block:4px}
  #detail #chat{gap:3px;padding-block-end:max(6px,env(safe-area-inset-bottom));overflow-y:auto}
  #detail #messages{min-height:0;padding-block:2px}
+ /* When history or a staged reply or file shares the pane, let the chat
+    scroll before the transcript clips the status or a focused action. */
+ #detail #chat:has(:is(#pages,#quote,#attachments):not([hidden])) #messages{min-height:min(75px,calc(2lh + 4px))}
  #detail #pages{margin-top:0;padding-top:2px}
  #detail #pages button{padding-block:4px}
  #detail #chat-side .side-head{padding-block:2px}
@@ -1417,9 +1420,19 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail[open] .chat-head:has(#rail-toggle),#detail #chat-side .side-head{padding-block:0}
  #detail #draft{max-height:1lh}
 }
-@container chat (max-height:540px) and (max-width:500px){
- #detail:not(.view-only)[data-side=profile] #chat-side{flex:0 1 clamp(90px,28cqh,145px)}
- #detail[data-side=profile]:has(#pages:not([hidden])) #chat-side{flex-basis:21cqh}
+@container chat (320px < height <= 540px) and (max-width:500px){
+ /* Keep one full control and its focus ring below the Profile header, even with history open. */
+ #detail:not(.view-only)[data-side=profile] #chat-side{flex:0 1 clamp(110px,28cqh,145px)}
+ #detail[data-side=profile]:has(#pages:not([hidden])) #chat-side{flex-basis:max(110px,21cqh)}
+}
+@container chat (max-height:320px) and (max-width:500px){
+ /* On a very short phone keep Close beside the profile content. */
+ #detail:not(.view-only)[data-side=profile] #chat-side{flex-direction:row-reverse;flex:0 1 clamp(56px,24cqh,78px)}
+ #detail[data-side=profile] #person-more{flex:1;min-width:0}
+ #detail[data-side=profile] #chat-side .side-head{padding:0 5px 0 0;border-bottom:0}
+ #detail[data-side=profile] #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ #detail[data-side=profile] #chat:has(#pages:not([hidden])) #messages{min-height:1lh}
+ #detail[data-side=profile] #messages .message-post:last-child{padding-bottom:0;margin-bottom:0}
 }
 @container chat (max-height:540px) and (min-width:501px){
  #detail[data-side=profile] #chat-body{flex-direction:row}

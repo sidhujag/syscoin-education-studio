@@ -1,6 +1,7 @@
 """Current lane continuations survive an unrelated committed or rolled-back burst."""
 from concurrent.futures import ThreadPoolExecutor
 from unittest import TestCase
+from unittest.mock import patch
 
 from scripts import bench_team_board as bench
 from studio import org_store, org_team_board
@@ -31,6 +32,17 @@ class TeamBoardScale(TestCase):
         self.assertEqual(bench.pages(team, day, tasks, initial)["latency"]["n"], 10)
         cursor = next(lane["before"] for lane in initial["lanes"] if lane["id"] == "ready")
         ready = bench.snapshot(team, day, lane="ready", before=cursor)
+        # A single quiet refresh of all visible lanes visits the authorized
+        # set once, with the same results as five independent continuations.
+        visible = {lane["id"]:lane["before"] for lane in initial["lanes"]}
+        with patch.object(org_team_board, "_peers", wraps=org_team_board._peers) as peers:
+            combined = bench.snapshot(team, day, expanded=visible)
+            peers.assert_called_once()
+        self.assertEqual(combined["lanes"], initial["lanes"])
+        for name, before in visible.items():
+            separate = bench.snapshot(team, day, lane=name, before=before)
+            self.assertEqual(dict(id=name, **combined["expanded"][name]), separate["lanes"][0])
+            self.assertEqual({k:combined["names"][k] for k in separate["names"]}, separate["names"])
         revision = team.path.revision()
 
         def report(*, interrupt=False):
@@ -48,8 +60,12 @@ class TeamBoardScale(TestCase):
             self.assertEqual(bench.read(db, day), initial)
             worker.submit(report).result(timeout=30)
             self.assertEqual(bench.read(db, day), initial)
+            self.assertEqual(bench.read(db, day, expanded=visible), combined)
         self.assertEqual(team.path.revision(), revision+1)
         refreshed = bench.snapshot(team, day)
         self.assertEqual({lane["id"]: lane["count"] for lane in refreshed["lanes"]},
                          dict(ready=20, working=0, attention=40, review=20, done=20))
         self.assertEqual(bench.snapshot(team, day, lane="ready", before=cursor), ready)
+        after = bench.snapshot(team, day, expanded=visible)
+        self.assertEqual(after["expanded"]["working"]["items"], [])
+        self.assertEqual(after["expanded"]["ready"], combined["expanded"]["ready"])

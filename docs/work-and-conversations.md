@@ -44,7 +44,9 @@ The owner’s **Team → Work** view starts with the shared goal. A question abo
 | In review | A submission or other work awaiting review or closure |
 | Done today | Work completed during your local calendar day |
 
-Each task appears once. The time shows its last recorded update or completion. **Show more** opens older items in the same stage. On a phone, blockers come first and the **ready** count jumps to the queue. For earlier work, reviews and experiments, choose **All work & history**.
+Each task appears once. The time shows its last update or completion. If the visible progress report or blocker is older, **Reported** shows its age and **Updated** shows when the task last changed. **Show more** opens older items in the same stage. On a phone, blockers come first and the **ready** count jumps to the queue.
+
+For earlier work, retained sessions, reviews and experiments, choose **All work & history**. On a completed team delivery, **Responsible** shows whose contributions were approved. **Other participants** and the participation record show who else took part.
 
 Use **People** to search by name, role or department. Select the activity count to see who is working. A worker can report activity without sharing a task. **Hierarchy** shows who reports to whom.
 

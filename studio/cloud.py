@@ -181,7 +181,8 @@ class Service:
             return response(cloud_thread_files.read(self.swarm,int(time.time()),member,data.get("category"),before))
         if op=="team-board":
             from . import org_team_board
-            if (member or set(data) not in ({"start","end"},{"start","end","lane","before"})
+            expanded = {k:v for k,v in data.items() if k not in ("start","end","lane","before")}
+            if (member or not {"start","end"} <= data.keys() or ("lane" in data) != ("before" in data)
                     or not all(data.values())
                     or not all(re.fullmatch(r"[1-9][0-9]{0,9}",data[key]) for key in ("start","end"))):
                 raise ValueError("Choose a local day or continue a board lane.")
@@ -192,7 +193,7 @@ class Service:
                 raise ValueError("Choose one local day.")
             with org_store.database(self.swarm.db_path) as db:
                 return response(org_team_board.read(db,int(time.time()),day_start=start,day_end=end,
-                    lane=data.get("lane",""),before=data.get("before","")))
+                    lane=data.get("lane",""),before=data.get("before",""),expanded=expanded))
         if op in ("worklog","task-link"):
             from . import org_worklog
             with org_store.database(self.swarm.db_path,write=op=="task-link") as db:
@@ -759,7 +760,7 @@ def routes(service=None):
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before","category"} if op=="thread_files" else
-                   {"op","start","end","lane","before"} if op=="team-board" else
+                   {"op","start","end","lane","before","ready","working","attention","review","done","decisions"} if op=="team-board" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before","search"} if op=="worklog" else
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
                    {"op","member","before"} if op in ("messages","member-standing") else

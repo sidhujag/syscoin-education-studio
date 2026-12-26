@@ -17,7 +17,8 @@ function responsibleMembers(card){
   if(state==="needs_assignment")return [];
   // Closed shared tasks can have volunteers whose work wasn't part of the
   // approved delivery. They still appear under People and participation.
-  const delivered=card.closed&&!card.historical&&card.key?.startsWith("peer:");
+  // A live work state attached to an older closed receipt is stale.
+  const delivered=card.closed&&!card.historical&&!card.work_state&&card.key?.startsWith("peer:");
   if((!state&&!delivered)||!Array.isArray(card.work_assignees))return card.assignees;
   const participants=new Set(card.assignees);
   return card.work_assignees.filter(id=>participants.has(id));

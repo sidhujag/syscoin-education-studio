@@ -48,7 +48,9 @@ class TeamBoardAPI(TestCase):
                 self.assertEqual(self.owner.get(API+"team-board"+fields).status_code, 400)
         for fields in ("&member=coordinator", "&role=owner", "&item=project:1", "&start=1", "&end=1",
                        "&lane=ready", "&before=a", "&lane=&before=", "&lane=working&before=bad",
-                       "&lane=other&before=a", "&lane=ready&lane=ready&before=a"):
+                       "&lane=other&before=a", "&lane=ready&lane=ready&before=a",
+                       "&working=bad", "&working=", "&ready=a&ready=b", "&decisions=bad",
+                       "&lane=working&before=a&working=b"):
             with self.subTest(fields=fields):
                 self.assertEqual(self.owner.get(self.url+fields).status_code, 400)
         for duration in (23, 24, 25):
@@ -99,9 +101,14 @@ class TeamBoardAPI(TestCase):
         self.assertEqual(cold.get("/api/studio", params=crossed).status_code, 400)
         for size in (12, 3):
             self.assertTrue(lane["before"])
+            refreshed = self.board(cold, working=lane["before"])
+            self.assertEqual(refreshed["lanes"], first["lanes"])
             page = self.board(cold, lane="working", before=lane["before"])
             self.assertNotIn("decisions", page)
             lane, = page["lanes"]
+            self.assertEqual(refreshed["expanded"], {"working":{k:v for k,v in lane.items() if k != "id"}})
+            for person, name in page["names"].items():
+                self.assertEqual(refreshed["names"][person], name)
             self.assertEqual((lane["id"], lane["count"], len(lane["items"])), ("working", 18, size))
             self.assertEqual(lane["offset"], len(keys))
             keys.extend(item["key"] for item in lane["items"])
@@ -119,6 +126,8 @@ class TeamBoardAPI(TestCase):
         decisions = self.board()["decisions"]
         self.assertEqual((decisions["count"], len(decisions["items"])), (5, 3))
         more = self.board(lane="decisions", before=decisions["before"])
+        self.assertEqual(self.board(decisions=decisions["before"])["expanded"]["decisions"], more["decisions"])
+        self.assertEqual(self.owner.get(self.url+"&ready="+decisions["before"]).status_code, 400)
         self.assertEqual(more["lanes"], [])
         self.assertEqual(len(more["decisions"]["items"]), 2)
         item = decisions["items"][0]

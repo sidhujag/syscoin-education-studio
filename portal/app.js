@@ -1552,9 +1552,9 @@ function chatUnavailable(){
     const next=loadingMessages();
     if(pager)parkHistoryPage(pager.preferred,e.detail===0?retry:null,next,pager.current,()=>loading.before(next),()=>loading.remove());
     else{
-      // Tabbing to Retry crosses other controls. Activating it resumes the
-      // original link. A later focus move or edit can still supersede it.
-      if(document.activeElement===retry&&inboxTarget?.thread===conversation()){
+      // Activating Retry resumes the original link even in browsers where
+      // tapping a button leaves focus elsewhere. A later focus or edit wins.
+      if(inboxTarget?.thread===conversation()){
         log.tabIndex=-1;log.focus({preventScroll:true});
         inboxTarget={...inboxTarget,keepFocus:false};
       }

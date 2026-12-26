@@ -29,10 +29,14 @@ Use a clean copy of the candidate and a fresh evidence directory. Install the cl
 ```sh
 evidence=$(mktemp -d)
 git rev-parse HEAD 'HEAD^{tree}'
+board='Team Work ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
+links='Linked channel retry ·|Linked plain draft ·|Plain draft sizing ·'
+media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·'
+chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader'
+compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
-  --test-name-pattern='^(Team Work ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·|Linked plain draft ·|Plain draft sizing ·|Recording attachment and local playback|A group recording does not request)' \
-  tests/cloud_portal.cjs
-python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_scale
+  --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
+python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_index tests.test_team_board_scale
 STUDIO_TEST_TEAM_BOARD=1 STUDIO_TEAM_BOARD_EVIDENCE="$evidence/flow" \
   python -m unittest -v tests.test_team_board_live
 ```
@@ -41,4 +45,6 @@ Inspect the screenshots before reading the fixture. Identify the question that n
 
 Keep the original observations separate from the current assertions. In particular, the original route opened a private chat on task selection. The updated check requires a task reader and a separate, deliberate trip to the conversation. At a linked older message the composer stays blank and a saved draft is indicated. Back to latest restores it after access is confirmed. An audience change requires a new review.
 
-The first command uses offline browser fixtures. The signed workflow uses Studio’s in-process HTTP service, a test sign-in, signed work and a seeded question. It exercises polling, delivery and database readback. A passing run provides no evidence about live identity providers, streaming or physical devices. For projection timings and concurrent updates, use `python -m scripts.bench_team_board` separately from correctness tests.
+The browser fixtures run offline. The signed workflow uses Studio’s in-process HTTP service, a test sign-in, signed work and a seeded question. It exercises polling, delivery and database readback. A passing run provides no evidence about live identity providers, streaming or physical devices.
+
+Run `python -m scripts.bench_team_board` separately for timings and concurrent updates. Use `python -m scripts.bench_team_board --dense --samples 6` for shared tasks with many participants. Compare the overview and next page against the full task reader. Check that every participant remains reachable in the reader.

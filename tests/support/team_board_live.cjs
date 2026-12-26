@@ -109,6 +109,16 @@ async function run(){
         return brand.bottom>team.top&&team.bottom>brand.top?brand.right-team.left:0;
       });
       if(overlap>1)errors.push(width+"px brand overlaps Team by "+overlap);
+      // A rendered but offscreen prompt or blocker fails the first look.
+      for(const [root,selector] of [[request,".decision-prompt"],[request,".decision-review"],
+        [card,".team-objective"],[card,".team-progress"],[card,".team-owner"]]){
+        const clear=await root.locator(selector).evaluate(el=>{
+          const r=el.getBoundingClientRect(),x=r.left+r.width/2;
+          return r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+            el.closest("button").contains(document.elementFromPoint(x,r.top+r.height/2));
+        });
+        assert.ok(clear,width+"px "+selector+" should be visible without scrolling");
+      }
       await capture("03-board-"+width);
     }
     const ready=board.locator('[data-lane="ready"] .team-card');

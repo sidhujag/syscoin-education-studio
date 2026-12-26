@@ -4,7 +4,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from re import fullmatch
 from psycopg import sql
-from tests.native_signed_checks import measured,stored_text
+from tests.native_signed_checks import measured
 
 from studio import agent_arrival, agent_history, org_arrival_context as context
 from studio import org_agent_library as library, org_knowledge, org_peer_resources as resources, org_store
@@ -64,12 +64,17 @@ class SignedLibraryScope:
                 def sequences():
                     return {name:tuple(db.execute(sql.SQL("SELECT last_value,is_called FROM {}").format(
                         sql.Identifier(schema,name))).fetchone()) for name in names}
-                prior=stored_text(db)
+                tables=[name for name,kind in relations if kind in ("r","p")]
+                def all_rows():
+                    return {name:tuple(r[0] for r in db.execute(sql.SQL(
+                        "SELECT row_to_json(t)::text FROM {} t ORDER BY row_to_json(t)::text"
+                    ).format(sql.Identifier(schema,name)))) for name in tables}
+                prior=all_rows()
                 identities=sequences()
                 with db.transaction(force_rollback=True):
                     old,recorded,before=run(True)
                 self.assertEqual(catalog(),relations)
-                self.assertEqual(stored_text(db),prior)
+                self.assertEqual(all_rows(),prior)
                 for name,value in sequences().items():
                     if value!=identities[name]:
                         self.assertTrue(db.write and not kw.get("checking"))

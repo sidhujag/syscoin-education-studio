@@ -129,7 +129,7 @@ class DecisionHistory(TestCase):
             review = tuple(db.execute("SELECT kind,version,author,digest,reviewers FROM org_tool_reviews WHERE kind='peer' AND tool=%s", (str(key),)).fetchone())
             decision = tuple(db.execute("SELECT version,actor,decision,reason,digest,evidence,fallback,created FROM agent_tool_decisions WHERE tool=%s", (f"peer-{key}",)).fetchone())
             ids = range(top+1, top+4001)
-            db.executemany(f"INSERT INTO org_peer_entries(id,{fields}) VALUES({','.join('%s'*14)})", ((i,*entry) for i in ids))
+            db.executemany(f"INSERT INTO org_peer_entries(id,{fields}) VALUES({','.join(['%s']*14)})", ((i,*entry) for i in ids))
             db.executemany("INSERT INTO org_peer_artifacts VALUES(%s,%s)", ((i,artifact) for i in ids))
             db.executemany("INSERT INTO org_tool_reviews VALUES(%s,%s,%s,%s,%s,%s)", ((review[0],str(i),*review[1:]) for i in ids))
             db.executemany("""INSERT INTO agent_tool_decisions

@@ -90,10 +90,10 @@ def _review(team, ref):
 
 def _hosted(team):
     with team.db() as db:
-        return dict(db.execute("""SELECT count(*) turns, coalesce(sum(t.charged),0) model_calls,
+        return {key:int(value) for key,value in dict(db.execute("""SELECT count(*) turns, coalesce(sum(t.charged),0) model_calls,
             coalesce(sum(cost_micros),0) simulated_micros
             FROM org_turns t LEFT JOIN org_cost_usage u ON u.usage_ref='turn:'||t.id
-            LEFT JOIN org_cost_receipts USING(charge_ref)""").fetchone())
+            LEFT JOIN org_cost_receipts USING(charge_ref)""").fetchone()).items()}
 
 
 def _reconcile(team, index, attempts):

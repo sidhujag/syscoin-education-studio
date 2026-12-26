@@ -132,11 +132,16 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False):
     if wire:
         from . import org_agent_history
         extra += org_agent_history.source_filter(db)
-    rows = list(db.execute("""SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
-        FROM unnest(%s::bigint[]) i(id) JOIN org_events e ON e.id=i.id
-        JOIN org_chat_log l ON l.event_id=e.id
-        WHERE l.inferred=0 AND e.id NOT IN (SELECT id FROM org_simulated_events)
-        AND e.created_at BETWEEN 1 AND %s AND length(e.body)>0"""+extra,(list(ids),now)))
+    # Each candidate has a unique event ID and at most one chat projection.
+    # The exact seek must not turn into a scan of unrelated retained events
+    # when PostgreSQL estimates a larger candidate batch.
+    rows = list(db.execute("""SELECT r.* FROM unnest(%s::bigint[]) i(id)
+        CROSS JOIN LATERAL (
+            SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
+            FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
+            WHERE e.id=i.id AND l.inferred=0 AND e.id NOT IN (SELECT id FROM org_simulated_events)
+            AND e.created_at BETWEEN 1 AND %s AND length(e.body)>0"""+extra+"""
+            LIMIT 1) r""",(list(ids),now)))
     held = chat._held(db,now,[r["id"] for r in rows])
     # Resolve only the actual message authors, peers and DM titles. Archived
     # names still qualify historical evidence; unrelated roster rows do not
@@ -409,33 +414,48 @@ def _records(db, now, actor, *, key=None, ids=None):
     return result
 
 
+def _explicit_batches(db, actor, key, before, size):
+    if "org_task_threads" not in _tables(db):
+        return
+    while True:
+        bound = " AND t.event<%s" if before else ""
+        args = (key,before) if before else (key,)
+        if actor != "owner":
+            # _messages never exposes another member's direct thread,
+            # including to a coordinator. Keep every other visibility check.
+            bound += " AND (left(t.thread,3)<>'dm:' OR t.thread=%s)"
+            args += ("dm:"+actor,)
+        # Seek the exact current chat projection and exclude inferred events
+        # before fetching the candidate batch. The remaining visibility checks
+        # still run for every candidate in _messages below.
+        batch = [r[0] for r in db.execute("""SELECT t.event FROM org_task_threads t
+            CROSS JOIN LATERAL (SELECT 1 FROM org_chat_log l
+                WHERE l.event_id=t.event AND l.thread=t.thread AND l.inferred=0 LIMIT 1) l
+            WHERE t.task=%s"""+bound+" ORDER BY t.event DESC LIMIT %s",(*args,size))]
+        if not batch:
+            return
+        yield batch
+        if len(batch)<size:
+            return
+        before=batch[-1]
+
+
 def linked(db, now, actor, key, before=0):
     """Newest visible messages first. Zero means no earlier page."""
     explicit = _task(key) in ("peer","case")
     store.integer(before,0,_MAX,"before")
     if explicit:
-        rows = ()
-        if "org_task_threads" in _tables(db):
-            bound = " AND t.event<%s" if before else ""
-            args = (key,before) if before else (key,)
-            if actor != "owner":
-                # _messages never exposes another member's direct thread,
-                # including to a coordinator. Keep every other visibility check.
-                bound += " AND (left(t.thread,3)<>'dm:' OR t.thread=%s)"
-                args += ("dm:"+actor,)
-            rows = db.execute("""SELECT t.event FROM org_task_threads t
-                JOIN org_chat_log l ON l.event_id=t.event AND l.thread=t.thread
-                WHERE t.task=%s"""+bound+" ORDER BY t.event DESC",args)
-        ids = (row[0] for row in rows)
+        batches = _explicit_batches(db,actor,key,before,PAGE+1)
     else:
         records = _records(db,now,actor,key=key)
         ids = iter(sorted((i for i in records if not before or i<before),reverse=True))
+        batches = iter(lambda:list(islice(ids,64)),[])
     items = []
     def page(before):
         from . import org_chat_sources
         org_chat_sources.annotate(db,now,actor,items,task=True)
         return dict(items=items,before=before)
-    while batch := list(islice(ids,64)):
+    for batch in batches:
         visible = _messages(db,now,actor,batch)
         for event in batch:
             if event in visible:

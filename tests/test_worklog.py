@@ -453,6 +453,38 @@ class Worklog(TestCase):
     def test_explicit_task_links_seek_current_cursor(self):
         self._explicit_task_links()
 
+    def test_explicit_task_links_continue_past_a_whole_hidden_candidate_page(self):
+        key=self.key;card=self.owner(item=key)["card"]
+        def link(event,thread):
+            self.assertTrue(self.owner(op="task-link",key=key,event=event,thread=thread,
+                stamp=card["stamp"],operation=f"batch-link-{event}",link=True)["linked"])
+        original=[self.send(f"Retained direct observation {i}.") for i in range(3)]
+        for event in original:
+            link(event,self.thread)
+        expected=self.bob.worklog(item=key)["links"]
+        self.assertEqual([r["id"] for r in expected["items"]],original[::-1])
+        self.assertFalse(expected["before"])
+        ada=self.ada.sync()["actor"]
+        with self.p.db() as db:
+            room=org_chat.change(db,self.p.now,dict(action="create_group",members=[self.person,ada],
+                title="Candidate page group"))["group_id"]
+            events=[org_chat.post(db,self.p.now,dict(group_id=room,revision=1,body=f"Group observation {i}."))["event_id"]
+                    for i in range(45)]
+        for event in events:
+            link(event,f"group:{room}")
+        initial=self.bob.worklog(item=key)["links"]
+        self.assertEqual([r["id"] for r in initial["items"]],events[-20:][::-1])
+        self.assertTrue(initial["before"])
+        with self.p.db() as db:
+            org_chat.change(db,self.p.now,dict(action="remove_group",group_id=room,revision=1,members=[self.person]))
+        # Two entirely hidden candidate batches do not terminate visible
+        # paging, and a hidden old cursor still cannot reopen that room.
+        actual=self.bob.worklog(item=key)["links"]
+        self.assertEqual(actual,expected)
+        self.assertEqual(self.bob.worklog(item=key,linked_before=initial["before"])["links"],expected)
+        visible=self.owner(item=key)["links"]
+        self.assertEqual([r["id"] for r in visible["items"]],events[-20:][::-1])
+
 
     def _explicit_task_links(self):
         from studio import org_task_threads as threads
@@ -692,7 +724,8 @@ class ExactWorklogNames(TestCase):
         from tests.peer_workspace import peer_workspace
         w=self.enterContext(peer_workspace())
         a,b=[agent_peers.Client(agent,w.transport) for agent in w.agents]
-        root=a.publish(need(),grant=a.sync()["grant"],operation="archive-probe")["id"]
+        creator=a.sync()
+        root=a.publish(need(),grant=creator["grant"],operation="archive-probe")["id"]
         key=f"peer:{root}"
         page=b.sync()
         task=next(x["task"] for x in page["records"] if x["id"]==root)
@@ -702,8 +735,10 @@ class ExactWorklogNames(TestCase):
         agent_arrival.call(b.agent,"leave",{},w.transport)
         lead=w.leads["engineering"]
         actor=lead.status()["member"]
+        expected_ids={creator["actor"],actor,retired}
+        self.assertEqual(len(expected_ids),3)
 
-        def sample():
+        def sample(*, archived=False):
             with w.db() as db:
                 view=log.View(db,w.now,actor)
                 # Measure only the page-scoped label projection, not the
@@ -716,6 +751,26 @@ class ExactWorklogNames(TestCase):
                     names=view._names([page["card"]],events=page["events"],links=page["links"]["items"],
                                       commitments=page["commitments"])
                 self.assertEqual(names,page["names"])
+                self.assertEqual(set(names)-{"owner","studio"},expected_ids)
+                self.assertEqual(len(work.statements),1)
+                plan,=work.plans
+                # The tiny starting roster may use one sequential heap page.
+                # Once retained history is large, require exactly the requested
+                # IDs via the actual member PK, not a scan that filters history.
+                self.assertEqual(plan["Actual Rows"]*plan["Actual Loops"],len(expected_ids))
+                if archived:
+                    def nodes(node):
+                        yield node
+                        for child in node.get("Plans",()):
+                            yield from nodes(child)
+                    steps=list(nodes(plan))
+                    self.assertFalse(any(n["Node Type"]=="Seq Scan" for n in steps),plan)
+                    index,=[n for n in steps if n.get("Index Name")=="org_members_pkey"]
+                    self.assertEqual(index["Actual Rows"]*index["Actual Loops"],len(expected_ids))
+                    self.assertTrue(index.get("Index Cond"),index)
+                    self.assertTrue(all(not any(n.get(k,0) for k in
+                        ("Rows Removed by Filter","Rows Removed by Index Recheck","Lossy Heap Blocks"))
+                        for n in steps),plan)
                 self.assertEqual(view._names([],events=[dict(actor="owner"),dict(actor="studio")]),
                                  {"owner":"Owner","studio":"Studio"})
                 owner=log.View(db,w.now,"owner").read(dict(item=key))
@@ -724,12 +779,23 @@ class ExactWorklogNames(TestCase):
             self.assertEqual(signed,page)
             return page,owner,work.blocks
 
+        def archive(first,end):
+            with w.db(write=True) as db:
+                db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                   personality,interests,active,created_at,retired_at)
+                   VALUES(%s,%s,'engineering','staff',%s,'Old role','Global','','',0,1,2)""",
+                   ((f"archive-{i}",actor,f"Historical agent {i}") for i in range(first,end)))
         base=sample()
-        with w.db(write=True) as db:
-            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
-               personality,interests,active,created_at,retired_at)
-               VALUES(%s,%s,'engineering','staff',%s,'Old role','Global','','',0,1,2)""",
-               ((f"archive-{i}",actor,f"Historical agent {i}") for i in range(10000)))
-        current=sample()
+        archive(0,10000)
+        current=sample(archived=True)
         self.assertEqual(current[:2],base[:2])
-        self.assertLessEqual(current[2],base[2]+2)
+        # Native PostgreSQL counts repeated B-tree page hits per exact ID:
+        # the 10k fixture adds a two-level PK seek per name to the same heap.
+        self.assertLessEqual(current[2],base[2]+2*len(expected_ids))
+        archive(10000,40000)
+        larger=sample(archived=True)
+        self.assertEqual(larger[:2],base[:2])
+        # Four times the history may grow the B-tree by one level; it may
+        # not grow the chosen rows or add scans of unrelated roster pages.
+        self.assertLessEqual(larger[2],current[2]+len(expected_ids))
+        print(f"Worklog label native shared blocks: {base[2]} -> {current[2]} -> {larger[2]}")

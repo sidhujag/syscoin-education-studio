@@ -61,7 +61,9 @@ def current(db, now):
     # Seek unexpired reports, not every former applicant or old heartbeat.
     return {r["member"]: dict(state=r["state"], source="reported", at=r["seen"], expires=r["expires"])
             for r in db.execute("""SELECT a.member,p.state,p.seen,p.expires
-                FROM org_presence_reports p JOIN org_arrivals a ON a.id=p.applicant
-                JOIN org_members m ON m.id=a.member
-                WHERE a.state='placed' AND m.active=1 AND a.batch=%s
-                      AND p.expires>%s AND p.seen<=%s ORDER BY p.applicant""", (team["batch"],now,now))}
+                FROM org_presence_reports p
+                JOIN LATERAL (SELECT a.member FROM org_arrivals a
+                    JOIN org_members m ON m.id=a.member
+                    WHERE a.id=p.applicant AND a.state='placed' AND m.active=1 AND a.batch=%s
+                    LIMIT 1) a ON TRUE
+                WHERE p.expires>%s AND p.seen<=%s ORDER BY p.applicant""", (team["batch"],now,now))}

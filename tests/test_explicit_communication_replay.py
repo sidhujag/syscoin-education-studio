@@ -381,9 +381,9 @@ class LinkedCommunication(TestCase):
             note=db.execute("SELECT note FROM org_spoken WHERE call=%s",(call,)).fetchone()[0]
             grant=org_peer_access.Scope(db,f.p.now,actor).grant
             question=store.event(db,f.p.now,"owner","message",org_voice_followup.SUBJECT,words,peer=actor,notify=True)
-            db.execute("""CREATE TABLE org_voice_followups(note INTEGER PRIMARY KEY REFERENCES org_notes(id),
-                 message INTEGER NOT NULL REFERENCES org_events(id), grant TEXT NOT NULL,
-                 answer INTEGER REFERENCES org_events(id))""")
+            db.execute("""CREATE TABLE org_voice_followups(note BIGINT PRIMARY KEY REFERENCES org_notes(id),
+                 message BIGINT NOT NULL REFERENCES org_events(id), "grant" TEXT NOT NULL,
+                 answer BIGINT REFERENCES org_events(id))""")
             db.execute("INSERT INTO org_voice_followups VALUES(%s,%s,%s,NULL)",(note,question,grant))
         msg=next(m for m in agent_messages.poll(f.f.a,f.p.exchange)["result"]["messages"] if m["id"]==question)
         answer=agent_messages.deliver(f.f.a,question,"Review the token.",f.p.exchange,source=msg["source"])["result"]["event"]

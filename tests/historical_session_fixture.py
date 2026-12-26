@@ -110,6 +110,18 @@ def _dependent_tables(db):
     org_quality.install(db)
 
 
+def reference_proofs(db):
+    """Explicit retained reference links for archived source/receipt fixtures only.
+
+    The generic proof relation is independent of the retired public-post
+    excerpts schema. Never install either relation in a fresh workspace read.
+    """
+    db.execute("""CREATE TABLE IF NOT EXISTS org_reference_sources(
+        kind TEXT,entry TEXT,revision BIGINT,part TEXT,job BIGINT REFERENCES org_sessions(id),
+        source BIGINT NOT NULL REFERENCES org_notes(id),
+        PRIMARY KEY(kind,entry,revision,part,job))""")
+
+
 def seed_completed(db,now,actor,body,*,title="Reviewed result"):
     """Explicit immutable archived completed receipt for current source readers.
 

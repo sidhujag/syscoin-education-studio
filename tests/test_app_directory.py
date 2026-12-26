@@ -520,15 +520,27 @@ class SharedApps(TestCase):
     def test_plain_configuration_adds_no_catalog_queries(self):
         self.entry.pop("managed")
         self.entry.pop("coordinator")
-        self.t.install(*(dict(self.entry, id="other-"+str(i)) for i in range(200)))
-        with store.database(self.p.path) as db:
-            from tests.native_signed_checks import measured
-            statements=[]
-            with measured(db,sql=statements):
-                rows = self.service.apps.read().catalog(db, self.p.now, "owner", _CATALOG)
-            self.assertTrue(rows["items"])
-            self.assertNotIn("manage", rows)
-            self.assertEqual(len(statements), 1)
+        # The native journal and preferences tables are always installed. Even
+        # plain configuration must not reactivate a removed managed ID, or
+        # discard an owner's existing preference. Exactly two bounded domain
+        # reads cover the whole catalog, independent of configuration size.
+        for count in (1, 200):
+            with self.subTest(count=count):
+                self.t.install(*(dict(self.entry, id="other-"+str(i)) for i in range(count-1)))
+                with store.database(self.p.path) as db:
+                    statements=[]
+                    execute=db.execute
+                    def capture(query, params=None):
+                        statements.append((" ".join(query.split()),params))
+                        return execute(query, params)
+                    with patch.object(db,"execute",side_effect=capture):
+                        rows = self.service.apps.read().catalog(db, self.p.now, "owner", _CATALOG)
+                    self.assertTrue(rows["items"])
+                    self.assertNotIn("manage", rows)
+                    journal, preferences = statements
+                    self.assertEqual(journal[0], "SELECT i.app,i.policy,i.installed,i.epoch FROM unnest(%s::text[]) AS k(app) JOIN LATERAL (SELECT app,policy,installed,epoch FROM org_app_installations WHERE app=k.app ORDER BY id DESC LIMIT 1) i ON TRUE")
+                    self.assertEqual(journal[1], ([self.entry["id"]]+["other-"+str(i) for i in range(count-1)],))
+                    self.assertEqual(preferences,("SELECT * FROM org_app_preferences WHERE actor=%s",("owner",)))
 
 
 class InstallationAudience(TestCase):

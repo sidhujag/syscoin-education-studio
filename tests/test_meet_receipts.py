@@ -1232,10 +1232,12 @@ class Departures(IsolatedAsyncioTestCase):
         path,service,invite,now=signed_meet(self,worker=True)
         with org_store.database(path,write=True) as db:
             org_spoken.install(db)
-            db.execute("ALTER TABLE org_calls DROP COLUMN usage_final")
+            # The current schema represents an absent final receipt as NULL;
+            # the older interrupted row below deliberately omits usage_final.
             db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
                 remote,deployment,live_seconds) VALUES ('old','coordinator','Meet','team',%s,%s,
                 'interrupted',1,'prior','test',7)""",(now-10,now))
+            self.assertIsNone(db.execute("SELECT usage_final FROM org_calls WHERE ticket='old'").fetchone()[0])
             self.assertEqual(cloud_usage.summary(db,now)["voice_unreported"],1)
         for failed in (False,True):
             ticket="private_fixture_ticket_"+str(failed)

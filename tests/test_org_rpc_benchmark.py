@@ -108,7 +108,7 @@ class GenesisFixture(TestCase):
         self.assertEqual(program,rpc.source(42,5700))
         key=lab.seed(program=program,seed=seed,inputs=json.loads(inputs),benchmark=benchmark)
         with store.database(lab.path,write=True) as db:
-            db.execute("UPDATE org_compute SET code_commit=? WHERE id=?",(commit,key))
+            db.execute("UPDATE org_compute SET code_commit=%s WHERE id=%s",(commit,key))
         self.assertEqual(lab.receipt(key)["samples"],0)
         vector=[42,5700,3,12,1,1]+[-1]*5+[1066]+[-1]*10
         for bad in (vector[:-1],vector+[0],[41]+vector[1:],[42,57057]+vector[2:],

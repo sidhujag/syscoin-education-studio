@@ -49,7 +49,7 @@ class LinkChecks:
     @staticmethod
     def read(db, ids, *, page):
         with measure_reads() as work:
-            rows = threads._adjacent(db, threads._tables(db), ids, page=page)
+            rows = threads._adjacent(db, threads._tables(db,{"org_events","org_chat_answers","org_chat_routes","org_decision_queue"}), ids, page=page)
         assert_read_only(work.statements)
         return dict(rows),work
 

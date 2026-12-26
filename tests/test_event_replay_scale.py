@@ -327,7 +327,7 @@ class ReplayScaleCases:
                 )
                 def all_pairs(db,params,names,indexed):
                     return [org_chat.pair(params["actor"],other) for other in names if other!=params["actor"]]
-                def measured(read):
+                def capture(read):
                     queries=[]
                     with measured(db,sql=queries):
                         value=read()
@@ -335,8 +335,8 @@ class ReplayScaleCases:
                 values=[]
                 for read in checks:
                     with patch.object(org_agent_history,"_pair_threads",all_pairs):
-                        expected,old_queries=measured(read)
-                    actual,new_queries=measured(read)
+                        expected,old_queries=capture(read)
+                    actual,new_queries=capture(read)
                     self.assertEqual(actual,expected)
                     if sparse:
                         self.assertLess(new_queries,old_queries-80)

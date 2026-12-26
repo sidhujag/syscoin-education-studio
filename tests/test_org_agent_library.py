@@ -14,6 +14,7 @@ from tests.test_agent_tools import copy_tool
 from tests.test_org_semantic import Vectors
 from tests.native_pg_metrics import measure_reads, trace_statements, index_exists
 from tests.native_pg_fixture import reopen_workspace
+from tests.native_signed_checks import schema as native_schema
 
 def packed(x, y):
     from struct import pack
@@ -847,25 +848,28 @@ class LiteralIndex(TestCase):
             knowledge.withdraw(db,retired,now=w.now)
         report=caller.lesson("DA hearing","Court clerk verified the schedule.",grant=f.grant_a,
                              knowledge=resource,operation="field-da")["id"]
-        with w.db(write=True) as db:
-            # Old derived index: an alias manufactured a hit, the original DA
-            # word was not indexed, and even a withdrawn row has stale terms.
-            db.execute("PRAGMA user_version=0")
-            db.execute("DELETE FROM org_note_terms WHERE term='da'")
-            db.executemany("INSERT INTO org_note_terms VALUES('da',%s,12) ON CONFLICT(term,note_id) DO UPDATE SET weight=excluded.weight",[(wrong,),(retired,)])
-            db.execute("DELETE FROM org_field_terms WHERE term='da'")
-            db.execute("INSERT INTO org_field_terms VALUES('data availability',%s,3) ON CONFLICT(term,entry) DO UPDATE SET weight=excluded.weight",(report,))
+        def terms(db):
+            return ([tuple(r) for r in db.execute("SELECT * FROM org_note_terms ORDER BY term,note_id")],
+                    [tuple(r) for r in db.execute("SELECT * FROM org_field_terms ORDER BY term,entry")])
+        with w.db() as db:
+            # Current native writers maintain literal terms in the same
+            # transaction. There is no old SQLite index to migrate on read.
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            self.assertEqual({r[0] for r in db.execute("SELECT note_id FROM org_note_terms WHERE term='da'")},
+                             {correct,hidden})
+            self.assertFalse(db.execute("SELECT 1 FROM org_note_terms WHERE term='da' AND note_id IN (%s,%s)",
+                                        (wrong,retired)).fetchone())
+            self.assertEqual([r[0] for r in db.execute("SELECT entry FROM org_field_terms WHERE term='da'")],[report])
+            self.assertFalse(db.execute("SELECT 1 FROM org_field_terms WHERE term='data availability'").fetchone())
             original=[tuple(r) for r in db.execute("SELECT * FROM org_notes ORDER BY id")]
             reports=[tuple(r) for r in db.execute("SELECT * FROM org_field_reports ORDER BY id")]
-        with w.db() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
-            # Read-only signed view must find the original literal report even
-            # before the next writer persists the reconstructed index.
+            index=terms(db)
+            schema=native_schema(db)
             page=library.page(db,w.now,w.members[1],"DA")
             self.assertEqual([r["id"] for r in page["notes"]],[correct])
             self.assertEqual([r["id"] for r in page["lessons"]],[report])
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
-            self.assertFalse(db.execute("SELECT 1 FROM org_field_terms WHERE term='da'").fetchone())
+            self.assertEqual(terms(db),index)
+            self.assertEqual(native_schema(db),schema)
         reader=Client(f.b.agent,w.transport)
         args=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Review hearing.")
         self.assertEqual([r["id"] for r in reader.knowledge(query="DA", **args)["notes"]],[correct])
@@ -874,6 +878,8 @@ class LiteralIndex(TestCase):
             self.assertNotIn(hidden,{r["id"] for r in knowledge.search(db,"DA",only_scope="shared")})
             self.assertEqual([tuple(r) for r in db.execute("SELECT * FROM org_notes ORDER BY id")],original)
             self.assertEqual([tuple(r) for r in db.execute("SELECT * FROM org_field_reports ORDER BY id")],reports)
+            self.assertEqual(terms(db),index)
+            self.assertEqual(native_schema(db),schema)
             self.assertEqual([r[0] for r in db.execute("SELECT entry FROM org_field_terms WHERE term='da'")],[report])
             self.assertFalse(db.execute("SELECT 1 FROM org_field_terms WHERE term='data availability'").fetchone())
 

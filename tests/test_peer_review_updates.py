@@ -157,13 +157,18 @@ class PrivateReviewUpdates(TestCase):
                 ordinary=a.publish(recipe(root),grant=grant,operation="ordinary-recipe")["id"]
                 observe("recipe",anyone)
                 with w.db(write=True) as db:
+                    def journal():
+                        return tuple(tuple(r) for r in db.execute("SELECT source,ref,prior FROM pg_temp.studio_changes ORDER BY seq"))
+                    before=journal()
                     db.execute("SAVEPOINT watch_probe")
                     db.execute("UPDATE org_peer_entries SET state='checked' WHERE id=%s",(ordinary,))
-                    changed=db.execute("SELECT count(*) FROM temp.studio_changes").fetchone()[0]
+                    changed=journal()
+                    self.assertEqual(changed,before+(("peer_entries",ordinary,"active"),))
                     db.execute("UPDATE org_peer_entries SET state='checked' WHERE id=%s",(ordinary,))
-                    self.assertEqual(db.execute("SELECT count(*) FROM temp.studio_changes").fetchone()[0],changed)
+                    self.assertEqual(journal(),changed)
                     db.execute("ROLLBACK TO watch_probe")
                     db.execute("RELEASE watch_probe")
+                    self.assertEqual(journal(),before)
                 publish.assert_not_called()
                 self.assertEqual(board(b)[ordinary]["state"],"active")
 

@@ -672,7 +672,7 @@ class Hosts(TestCase):
         self.assertEqual(h.sweep(), "idle")
 
     def call(self, name, **args):
-        with self.h.f.db(True) as db:
+        with self.h.f.db() as db:
             return signed(db, NOW, "fixture", self.h.f.agent, "hosts." + name, **args)
 
     def test_capacity_then_launch_from_two_real_signers(self):
@@ -711,7 +711,7 @@ class Hosts(TestCase):
         key = "sample-capacity-01"
         self.call("request", **args, key=key, method="capacity", arguments={}, purpose="Check space")
         self.assertEqual(h.sweep(), "completed")
-        with h.f.db(True) as db:
+        with h.f.db() as db:
             ctx = member(db, NOW + 181, "fixture", h.f.agent)
             self.assertNotIn("studio.hosts.request", menu(ctx))
             answer = signed(db, NOW + 181, "fixture", h.f.agent, "hosts.result", **args, operation=key)

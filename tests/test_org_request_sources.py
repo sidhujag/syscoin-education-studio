@@ -20,6 +20,7 @@ class ServiceSources(TestCase):
             now=t.w.now-2
             self.job,self.source=historical_sessions.seed_completed(db,now,t.actor,
                 "Red v12 returned a block hash.",title="Compatibility finding")
+            historical_sessions.reference_proofs(db)
 
 
     def bind(self):

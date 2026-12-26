@@ -164,7 +164,10 @@ class Invited(TestCase):
         self.assertEqual((first["at"],second["at"]),(NOW+15,NOW+600))
         self.assertEqual(len(self.requests),1)
         with self.db() as db:
-            self.assertFalse(org_attendance.installed(db))
+            # Native startup installs the schema, not an admission.
+            self.assertIsNone(db.execute("SELECT 1 FROM org_attendance").fetchone())
+            self.assertIsNone(org_attendance.view(db,MEMBER,self.now))
+            self.assertIsNone(db.execute("SELECT 1 FROM org_calls").fetchone())
         self.now+=15
         self.assertEqual(list(self.poll(soon,later)),[MEMBER])
         self.assertEqual(self.check(first),first)

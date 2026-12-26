@@ -70,7 +70,7 @@ class TaskThreads(TestCase):
 
     def session(self):
         db = self.db
-        historical_sessions.install(db)
+        historical_sessions.install(db,include_workflow=False)
         notice = store.event(db,NOW,"auxpow","session","A task","Requested a check.")
         turn = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
             VALUES('auxpow',1,%s,%s,'test','completed') RETURNING id""",(NOW,NOW+100)).fetchone()[0]
@@ -289,6 +289,11 @@ class TaskThreads(TestCase):
 
     def test_research_session_requires_current_scope_revision(self):
         job,_ = self.session()
+        # Explicit retained task declaration for the archived source-link
+        # reader; do not start the hosted Quality workflow.
+        self.db.execute("""CREATE TABLE org_task_tests(
+            job BIGINT PRIMARY KEY REFERENCES org_sessions(id), targets TEXT NOT NULL,
+            evidence TEXT NOT NULL DEFAULT '[]')""")
         data = org_research._create(self.db,NOW,store.member(self.db,"auxpow"),"Client check",
                                     "Compare client Red.","Give the version.",["Red"],rule=None)
         scope = data["scope_id"]

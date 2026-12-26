@@ -16,7 +16,7 @@ def seed_account(db,actor,data=MEMO):
     """Synthetic historical rows only; no hosted model writer."""
     db.execute(directory.SCHEMA)
     db.execute("""INSERT INTO org_personal_accounts(member_id,revision,channel,label,identifier)
-        VALUES(?,1,?,?,?)""",(actor,data["channel"],data["label"],
+        VALUES(%s,1,%s,%s,%s)""",(actor,data["channel"],data["label"],
                              directory._identifier(data["channel"],data["identifier"])))
 
 

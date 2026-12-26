@@ -310,8 +310,7 @@ class CalendarGuests(TestCase):
         t = self.team
         with t.service.pool.connection() as pg:
             now,=pg.execute("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint").fetchone()
-        bounds=fixture.event(now,now+3600)
-        item=event(mail.ADDRESS,start=bounds["start"],end=bounds["end"])
+        item=event(mail.ADDRESS,start=now,end=now+3600)
         before=self.organization_snapshot()
         state, first = self.publish(lambda now: [item])
         self.assertEqual(state, "checked")
@@ -325,9 +324,17 @@ class CalendarGuests(TestCase):
 
     def test_placement_change_during_fetch_discards_snapshot(self):
         self.founder()
+        fetched=[]
+        with self.team.db() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM org_arrivals WHERE member=%s AND state='placed'",(OWNER,)).fetchone())
         def depart(now):
+            item=event(mail.ADDRESS,start=now,end=now+3600)
             with self.team.db(True) as db:
                 db.execute("UPDATE org_arrivals SET state='left'")
-            bounds=fixture.event(now,now+3600)
-            return [event(mail.ADDRESS,start=bounds["start"],end=bounds["end"])]
+            fetched.append(item)
+            return [item]
         self.assertEqual(self.publish(depart), ("limited", {}))
+        item,=fetched
+        self.assertEqual(item["attendees"],[dict(email=mail.ADDRESS,responseStatus="needsAction")])
+        with self.team.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_arrivals WHERE member=%s AND state='placed'",(OWNER,)).fetchone())

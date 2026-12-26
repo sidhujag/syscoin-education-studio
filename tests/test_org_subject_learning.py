@@ -4,7 +4,7 @@ from unittest import TestCase
 from studio import org_experiments as experiments, org_learning as studies, org_store as store
 from studio import org_study_evidence as pins
 from tests import test_org_learning as fixtures, test_org_study_evidence as prior
-from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace, restart_community
 
 
 class OwnerSubjects(TestCase):
@@ -23,11 +23,16 @@ class OwnerSubjects(TestCase):
 
     def cold(self,read):
         f=self.f
-        f.db.commit()
-        seeded_roster.init(f.path,f.now)
-        with store.database(f.path) as db:
-            db.execute("PRAGMA query_only=ON")
-            return read(db)
+        f.finish_write()
+        previous=f.path
+        f.path=reopen_workspace(self,previous)
+        previous.pool.close()
+        try:
+            with store.database(f.path) as db:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                return read(db)
+        finally:
+            f.start_write()
 
     def test_exact_older_negative_remains_readable_without_starting_a_trial(self):
         f=self.f
@@ -141,7 +146,7 @@ class CommunitySubjects(TestCase):
         for viewer in f.viewers[1:8]:
             f.now+=1
             separate=f.invite(viewer,baseline=unrelated)
-        seeded_roster.init(f.path,f.now)
+        restart_community(self,f)
         with store.database(f.path,write=True) as db:
             origin=studies.get(db,f.now,old.original["id"],old.successor)
             self.assertEqual((origin["observed"]["numerator"],origin["observed"]["denominator"]),(5,6))

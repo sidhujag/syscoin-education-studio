@@ -100,6 +100,9 @@ class ReplyQueueScale(TestCase):
                 [opening, origin, check],
             ])
             history(db, room)
+        # Commit only the synthetic seed before deliberately changing the
+        # optional test index. The native deferred row triggers must finish.
+        with store.database(self.path, write=True) as db:
             old_image(db)
         # Old images remain readable without a schema edit.
         with store.database(self.path) as db:
@@ -145,6 +148,7 @@ class HostedReplyQueue(TestCase):
         with initial.org_database(write=True) as db:
             room,*_=seed(db)
             history(db,room,4000)
+        with initial.org_database(write=True) as db:
             old_image(db)
         current=reopen_workspace(self,initial)
 

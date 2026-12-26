@@ -7,6 +7,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from tests.tool_signatures import sign_release
+from tests import historical_session_fixture as historical_sessions
 from studio import agent_tools, agent_wasm, org_lineage, org_reference_sources as origins, org_store as store
 from studio import org_portable_tools as registry, org_review_links
 from studio.agent import Agent
@@ -31,6 +32,8 @@ class Evidence(TestCase):
         evidence=archived.DirectReview()
         self.addCleanup(evidence.doCleanups)
         evidence.setUp()
+        with store.database(evidence.f.path,write=True) as db:
+            historical_sessions.reference_proofs(db)
         if self.postgres:
             # The second lane explicitly starts from a cold same-schema
             # native workspace, rather than transferring an old SQLite image.
@@ -60,14 +63,18 @@ class Evidence(TestCase):
         self.assertTrue(local["ok"])
         with self.author.store() as db:
             artifact=agent_tools.publish(db,self.author.actor,local["id"],local["version"])
-            self.assertEqual(artifact["manifest"]["tests"],cases)
+            # The extractor also retains one deterministic variation of the
+            # first example. It is part of the exact private authored suite.
+            marker="probe"+agent_wasm.digest(cases)[:8]
+            variation=dict(input=cases[0]["input"].replace(cases[0]["output"],marker,1),output=marker)
+            self.assertEqual(artifact["manifest"]["tests"],[*cases,variation])
         selected=self.author.share("tool",local["id"],version=local["version"])
         current,=self.author.sync(only=selected)
         self.assertEqual((current["state"],current["review"],current["digest"]),
                          ("shared","pending",artifact["digest"]))
         with store.database(evidence.f.path,write=True) as db:
             links=origins.copied(db,context,"wasm",None,name=name,purpose=purpose,
-                                 source="",examples=store.compact(cases))
+                                 source="",examples=store.compact(artifact["manifest"]["tests"]))
             origins.bind(db,"wasm",current["id"],current["version"],links)
         return current
 

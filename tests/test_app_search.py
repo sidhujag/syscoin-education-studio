@@ -238,7 +238,7 @@ class Search(TestCase):
                 dict(row,id=start+i,details=store.compact(dict(json.loads(row["details"]),title=f"Compiler retained recipe {i}")))
                 for i in range(1,12001)))
             advance_fixture_identity(db,"org_peer_entries")
-            db.execute("ANALYZE")
+            db.execute("ANALYZE org_peer_entries")
         for agent in (False,True):
             page,ticks,seen=compare("Compiler",["tool"],agent)
             self.assertEqual(page,ordinary[agent][0])

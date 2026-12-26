@@ -234,7 +234,7 @@ class Title(TestCase):
         note=org_knowledge.remember(db,sector="engineering",member_id="engineering",kind="lesson",
                                     title="Recorded evidence",body="Prior sample",source="Historical receipt",now=NOW)
         turn=db.execute("INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status) VALUES('engineering',1,%s,%s,%s,'completed') RETURNING id",(NOW,NOW+30,"historical")).fetchone()[0]
-        historical_sessions.install(db)
+        historical_sessions.install(db,include_workflow=False)
         job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,title,kind,brief,helpers,cents,created,updated,state,event_id,note)
           VALUES(%s,'engineering','engineering','historical','fixture',1,1,'Reviewed','research','Prior sample',0,0,%s,%s,'completed',%s,%s) RETURNING id""",(turn,NOW,NOW,event,note)).fetchone()[0]
         org_review_links.bind(db,event,{job})

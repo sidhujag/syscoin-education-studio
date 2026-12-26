@@ -1,7 +1,7 @@
 """Historical study receipts and current assignment, no hosted resume action."""
 from unittest import TestCase
 
-from studio import org_experiments as experiments, org_learning as studies, org_store as store, organization
+from studio import org_learning as studies, org_store as store, organization
 from tests import historical_workspace_fixture as historical, test_org_experiments as agents, test_org_learning as learning
 
 
@@ -12,7 +12,8 @@ class ResumeStudy(TestCase):
         h.setUp()
         with store.database(h.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1,budget=96")  # archived state
-            agents.historical_offers(db)
+            for table in ("org_study_offers","org_study_turns"):
+                self.assertFalse(db.table_exists(table))
             proposal=learning.with_control(db,h.now,dict(agents.DESIGN,artifact="activity"))
             row=studies.act(db,h.now,"rpc",proposal)
             row=studies.act(db,h.now,"rpc",dict(action="start",id=row["id"],revision=row["revision"],
@@ -22,7 +23,8 @@ class ResumeStudy(TestCase):
             h.now=row["end"]
             studies.tick(db,h.now)
             self.card=studies.get(db,h.now,row["id"])
-            self.assertEqual(experiments._route(db,self.card,experiments._people(db)),("operations","review"))
+            self.assertEqual((self.card["status"],self.card["assigned_reviewers"],self.card["lead_id"]),("review",["operations"],"rpc"))
+            self.assertFalse(self.card["review_complete"])
 
     def snapshot(self,actor="operations"):
         with store.database(self.host.path) as db:
@@ -50,7 +52,8 @@ class ResumeStudy(TestCase):
             with self.assertRaises(store.Conflict):
                 studies.act(db,h.now,"operations",review)
             self.assertEqual([r["actor"] for r in row["reviewers"]],["operations"])
-            self.assertEqual(experiments._route(db,row,experiments._people(db)),("rpc","decide"))
+            self.assertEqual((row["status"],row["lead_id"],row["assigned_reviewers"]),("review","rpc",["operations"]))
+            self.assertTrue(row["review_complete"])
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_closed_study_never_accepts_old_revision(self):
@@ -70,7 +73,11 @@ class ResumeStudy(TestCase):
             row=studies.act(db,h.now,"coordinator",dict(action="resolve",id=self.card["id"],
                             revision=self.card["revision"],reviewers=["auxpow"],reason="Independent check."))
             self.assertNotEqual(row["revision"],old["revision"])
-            self.assertEqual(experiments._route(db,row,experiments._people(db)),("auxpow","review"))
+            self.assertEqual((row["status"],row["assigned_reviewers"]),("review",["auxpow"]))
+            self.assertFalse(row["review_complete"])
+            with self.assertRaises(PermissionError):
+                studies.act(db,h.now,"operations",dict(action="review",id=row["id"],revision=row["revision"],
+                            receipt=row["receipt"],decision="verify",evidence_ref="old-reviewer",reason="No longer assigned."))
         h.restart()
         self.assertEqual(self.snapshot("auxpow")["revision"],row["revision"])
 
@@ -79,7 +86,8 @@ class ResumeStudy(TestCase):
         old=self.snapshot()
         with store.database(h.path,write=True) as db:
             db.execute("INSERT INTO org_reading(member_id) VALUES('operations')")
-            self.assertNotIn("operations",experiments._people(db))
+            with self.assertRaises(PermissionError):
+                studies.get(db,h.now,self.card["id"],"operations")
             with self.assertRaises(PermissionError):
                 studies.act(db,h.now,"operations",dict(action="review",id=old["id"],revision=old["revision"],
                             receipt=old["receipt"],decision="verify",evidence_ref="reader-check",reason="No authority."))

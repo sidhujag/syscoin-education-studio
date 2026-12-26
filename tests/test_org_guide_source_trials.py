@@ -1,5 +1,7 @@
 """Reviewed findings on an opt-in guide also constrain the attached experiment."""
 from unittest import TestCase
+from contextlib import ExitStack
+from tests import archived_review_fixture
 from unittest.mock import patch
 
 from studio import guide_sources, org_learning, org_guides, org_knowledge, org_lineage, org_store as store
@@ -9,7 +11,7 @@ from tests import test_org_guide_methods as methods, test_org_review_memory as r
 class TrialSources(TestCase):
     def setUp(self):
         self.enterContext(patch.object(guide_sources,"OFFICIAL",()))
-        t=reviews.ReviewMemory()
+        t=archived_review_fixture.ArchivedReview()
         self.addCleanup(t.doCleanups)
         t.setUp()
         job,self.note=t.result()
@@ -21,8 +23,8 @@ class TrialSources(TestCase):
         f.t=methods.fixtures.Learning()
         f.t.path=t.f.path
         f.t.now=t.f.now
-        f.t.db=f.db=self.enterContext(store.database(f.t.path,write=True))
-        org_learning.install(f.db)
+        f.t.scope=self.enterContext(ExitStack())
+        f.t.db=f.db=f.t.start_write()
         f.design=methods.fixtures.with_control(f.db,f.t.now,methods.fixtures.DESIGN)
         f.card("share",0)
         self.original=f.adopt(1)
@@ -39,9 +41,9 @@ class TrialSources(TestCase):
         self.assertEqual([c["revision"] for c in f.lookup(inputs=inputs)],[2])
         org_guides.remember(f.db,99,inputs.guides)
         org_knowledge.withdraw(f.db,self.note,now=f.t.now)
-        f.db.commit()
+        f.t.finish_write()
         with store.database(f.t.path) as f.db:
-            f.db.execute("PRAGMA query_only=ON")
+            self.assertEqual(f.db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertEqual([c["revision"] for c in f.lookup("@guides:1")],[1])
             self.assertEqual(f.lookup()[0]["verified_study"]["id"],self.original["id"])
             self.assertFalse(org_guides.session_current(f.db,dict(id=99,actor="rpc"),f.t.now))

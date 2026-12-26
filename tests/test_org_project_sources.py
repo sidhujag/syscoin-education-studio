@@ -1,6 +1,7 @@
 """Historical project fields and exact reviewed sources, without a hosted turn."""
 from tests import historical_delivery_fixture as historical_delivery
 from unittest import TestCase
+from tests import archived_review_fixture
 
 from studio import cloud_briefing, org_delivery, org_knowledge, org_project_sources, org_projects, org_review_links, org_store as store, org_work
 from tests import test_org_quality as q, test_org_review_memory as fixture
@@ -28,7 +29,7 @@ def work(body,prior=0):
 
 class ProjectSources(TestCase):
     def setUp(self):
-        self.t=t=fixture.ReviewMemory()
+        self.t=t=archived_review_fixture.ArchivedReview()
         self.addCleanup(t.doCleanups)
         t.setUp()
         self.f,self.boss=t.f,t.boss
@@ -131,12 +132,12 @@ class ProjectSources(TestCase):
         p=self.f
         with store.database(p.path,write=True) as db:
             self.assertTrue(store.retire(db,p.now+1,store.member(db,self.boss),'Synthetic manager succession.',True,owner=True))
-            job=db.execute('SELECT id FROM org_sessions WHERE note=?',(source,)).fetchone()[0]
-            second_member=db.execute("SELECT max(id) FROM org_project_updates WHERE project_id=? AND kind!='reassign'",(second,)).fetchone()[0]
-            earlier_title=db.execute('SELECT max(id) FROM org_project_updates WHERE project_id=? AND title=?',(first,FACT)).fetchone()[0]
+            job=db.execute('SELECT id FROM org_sessions WHERE note=%s',(source,)).fetchone()[0]
+            second_member=db.execute("SELECT max(id) FROM org_project_updates WHERE project_id=%s AND kind!='reassign'",(second,)).fetchone()[0]
+            earlier_title=db.execute('SELECT max(id) FROM org_project_updates WHERE project_id=%s AND title=%s',(first,FACT)).fetchone()[0]
             # Existing schema admits non-null legacy part strings. Preserve exact current-title fallback.
-            db.execute("INSERT INTO org_project_sources VALUES(?,'legacy',?,?)",(second_member,job,source))
-            db.execute("INSERT INTO org_project_sources VALUES(?,'legacy',?,?)",(earlier_title,job,source))
+            db.execute("INSERT INTO org_project_sources VALUES(%s,'legacy',%s,%s)",(second_member,job,source))
+            db.execute("INSERT INTO org_project_sources VALUES(%s,'legacy',%s,%s)",(earlier_title,job,source))
         p.now+=2;p.restart()
         def capture():
             with store.database(p.path) as db:

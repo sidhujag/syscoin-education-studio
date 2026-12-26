@@ -1,7 +1,8 @@
 """Historical group source pins and current owner/history/audience projections."""
 from unittest import TestCase
+from tests import archived_review_fixture
 
-from tests import historical_brain_fixture as org_brain
+from tests import historical_delivery_fixture
 from studio import org_chat, org_groups, org_group_sources, org_knowledge, org_review_links, org_store as store
 from tests import test_org_quality as q, test_org_review_memory as memory
 
@@ -18,14 +19,19 @@ def room(title=TITLE,body=OPEN,member=PEER):
 
 class GroupSources(TestCase):
     def setUp(self):
-        self.t=memory.ReviewMemory()
+        self.t=archived_review_fixture.ArchivedReview()
         self.addCleanup(self.t.doCleanups)
         self.t.setUp()
         self.f,self.boss=self.t.f,self.t.boss
         self.job,self.source=self.t.result()
 
     def _context(self, db, actor):
-        return org_brain.prepare(db,store.member(db,actor),[],self.f.now)[0]
+        who=store.member(db,actor)
+        messages,work,projects=historical_delivery_fixture.packet(db,actor,now=self.f.now)
+        contacts=[dict(id=key) for key in {who["parent_id"],*(m.get("sender") for m in messages)} if key]
+        context=dict(you=dict(id=actor),contacts=contacts,messages=messages,my_work=work,projects=projects)
+        org_chat.prepare(db,who,context,now=self.f.now)
+        return context
 
     def launch(self,*posts):
         # Explicit earlier reviewed head and opening/coalesced subject. The

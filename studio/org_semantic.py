@@ -14,18 +14,13 @@ from . import org_knowledge as knowledge
 
 LOG = logging.getLogger(__name__)
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS org_outlooks (
- id BIGINT PRIMARY KEY REFERENCES org_turns(id),
- member_id TEXT NOT NULL REFERENCES org_members(id), body TEXT NOT NULL, created_at BIGINT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS org_outlook_owner ON org_outlooks(member_id,id DESC);
 CREATE TABLE IF NOT EXISTS org_vector_format (
  id INTEGER PRIMARY KEY CHECK(id=1), tag TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS org_vectors (
  family TEXT NOT NULL, ref TEXT NOT NULL, part TEXT NOT NULL,
  model TEXT NOT NULL, vector BIGINT NOT NULL UNIQUE,
- CHECK(family IN ('note','outlook','trait','person','guide','lesson')),
+ CHECK(family IN ('note','person','guide','lesson')),
  CHECK(family='person' OR ref ~ '^(0|[1-9][0-9]{0,18})$'),
  PRIMARY KEY(family,ref,part)
 );
@@ -47,8 +42,6 @@ CREATE OR REPLACE TRIGGER org_vector_profile_changed
 # put a person's private history, journal, mail or project activity here.
 _DOCUMENTS = {
     "note": ("org_notes", "withdrawn_at IS NULL AND superseded_by IS NULL", "title,body"),
-    "outlook": ("org_outlooks", "TRUE", "body"),
-    "trait": ("org_traits", "ended_by IS NULL", "text"),
     "person": ("org_members", "active=1", "role,personality,interests"),
 }
 
@@ -92,8 +85,6 @@ def _position(family, key):
 
 
 def _parts(family, row):
-    if family == "trait":
-        return [("text",row["text"])]
     if family == "person":
         return [(k,row[k]) for k in ("role","personality","interests") if row[k].strip()]
     if family == "guide":

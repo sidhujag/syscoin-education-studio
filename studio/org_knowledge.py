@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS org_notes (
  member_id TEXT NOT NULL DEFAULT '',
  group_id TEXT NOT NULL DEFAULT '',
  kind TEXT NOT NULL CHECK (kind IN ('core','lesson','note')),
- title TEXT NOT NULL, title_key TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL,
+ title TEXT NOT NULL, title_key TEXT COLLATE "C" NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL,
  created_at DOUBLE PRECISION NOT NULL,
  shared INTEGER NOT NULL DEFAULT 0 CHECK (shared IN (0,1)),
  fingerprint TEXT NOT NULL UNIQUE,

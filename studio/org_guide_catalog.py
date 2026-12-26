@@ -18,7 +18,7 @@ def _manifest():
 
 
 def _head(db):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='org_guide_catalog_meta'").fetchone():
+    if db.table_exists("org_guide_catalog_meta"):
         return db.execute("SELECT revision,fingerprint FROM org_guide_catalog_meta WHERE id=1").fetchone()
 
 
@@ -33,12 +33,12 @@ def upgrade(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_guide_catalog_meta(
         id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, fingerprint TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_guide_catalog(
-        position INTEGER PRIMARY KEY, title TEXT, url TEXT, summary TEXT, example TEXT, version TEXT, checked TEXT)""")
+        position BIGINT PRIMARY KEY, title TEXT, url TEXT, summary TEXT, example TEXT, version TEXT, checked TEXT)""")
     if not head or head[1] != fingerprint:
         db.execute("DELETE FROM org_guide_catalog")
-        db.executemany("INSERT INTO org_guide_catalog VALUES(?,?,?,?,?,?,?)",
+        db.executemany("INSERT INTO org_guide_catalog VALUES(%s,%s,%s,%s,%s,%s,%s)",
                        ((i, *row) for i, row in enumerate(rows)))
-    db.execute("INSERT OR REPLACE INTO org_guide_catalog_meta VALUES(1,?,?)", (REVISION, fingerprint))
+    db.execute("INSERT INTO org_guide_catalog_meta VALUES(1,%s,%s) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,fingerprint=excluded.fingerprint", (REVISION, fingerprint))
 
 
 def sources(db):

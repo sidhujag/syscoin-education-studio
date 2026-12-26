@@ -113,6 +113,19 @@ class TeamBoardLive(TestCase):
                          decision=decision, question=question, answer="Keep it internal for now.",
                          post="The captions are ready for review.")
 
+        # A signed member-created channel requires explicit restoration. Owner-created
+        # channels can reopen on a new message and cannot exercise that restriction.
+        lead = web.fixture.agents["engineering"].chat
+        native = lead.create("Workshop captions", operation="captions")["group_id"]
+        contact, = lead.contacts(ids=[self.member])["items"]
+        lead.invite(lead.get(native), contact, operation="invite-reviewer")
+        invitation, = reviewer.chat.invitations()["items"]
+        reviewer.chat.accept(invitation, operation="join-captions")
+        group = lead.get(native)
+        root = lead.post(group, "How did the mobile run go?", operation="mobile")["event_id"]
+        reviewer.chat.post(reviewer.chat.get(native), "Ran normally.", operation="status", reply_to=root)
+        self.data.update(native=native, root=root, revision=group["revision"], reply="Keep this device reply")
+
     def test_owner_work_and_chats(self):
         from fastapi.testclient import TestClient
         from studio import cloud
@@ -163,3 +176,12 @@ class TeamBoardLive(TestCase):
         self.assertEqual(bodies("dm:" + self.member), [self.data["question"], self.data["answer"]])
         self.assertEqual(bodies("dm:" + web.marketing), [])
         self.assertEqual(cold.get(self.api + f"briefing&item=decision:{self.data['decision']}").status_code, 409)
+        native, root = self.data["native"], self.data["root"]
+        branch = web.ok(cold.get(self.api + f"conversation&member=group:{native}&root={root}"))
+        self.assertFalse(branch["group"]["status"]["restore_required"])
+        self.assertEqual(branch["group"]["revision"], self.data["revision"])
+        self.assertCountEqual(branch["group"]["members"], [web.engineering, self.member])
+        self.assertEqual(branch["root"]["id"], root)
+        self.assertEqual([(row["member_id"], row["body"], row["reply"]["id"]) for row in branch["items"]],
+                         [(self.member, "Ran normally.", root), ("owner", self.data["reply"], root)])
+        self.assertEqual(bodies(f"group:{native}"), ["How did the mobile run go?", "Ran normally.", self.data["reply"]])

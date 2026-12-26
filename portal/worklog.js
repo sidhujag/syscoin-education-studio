@@ -769,7 +769,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
 
 // Keep the channel's draft, inline quote, reading position and delivery
 // receipt independent from those in the open thread.
-function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,focusMessage,seen,validate,decorate,removed,apps}){
+function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,focusMessage,seen,validate,decorate,removed,apps,restoreChannel}){
   const log=node("div","discussion-list"),form=node("form","discussion-compose"),input=node("textarea");
   const submit=node("button","primary","Reply"),status=node("p","discussion-status");
   log.setAttribute("role","log");log.ariaLabel="Thread replies";log.tabIndex=0;
@@ -809,6 +809,26 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     root:log,removed(event,id){remove($("messages"),event,id);removed(event,id);}
   });
   const hasDraft=()=>!!(input.value||pending);
+  // Archiving a native channel does not change the membership revision.
+  // Wait for both the channel and the thread to clear the posting restriction.
+  const restricted=g=>g?.status?.restore_required===true;
+  const archived=()=>restricted(group)||restricted(page?.group);
+  function offerRestore(){
+    const run=restoreChannel(group);
+    if(!run){status.textContent="Restore the channel from the latest messages to reply.";return;}
+    const checkpoint=group.status.checkpoint;
+    if(status.querySelector("button")?.checkpoint===checkpoint)return;
+    const label=document.createTextNode("Channel archived. ");
+    const action=control("Restore to reply",()=>{
+      if(!current()||!ready()||busy()||pending||action.ariaDisabled==="true"||!status.contains(action)||
+         !restricted(group)||group.status.checkpoint!==checkpoint)return;
+      // Keep keyboard focus and prevent repeat restores until a fresh read.
+      action.ariaDisabled="true";label.data="Restoring channel… ";
+      run(message=>{action.ariaDisabled="false";label.data=message+" ";});
+    },"quiet");
+    action.checkpoint=checkpoint;
+    status.replaceChildren(label,action);
+  }
   function controls(){
     const checking=pending&&!sending;
     const review=reviewed!=null&&reviewed.revision!==group?.revision;
@@ -816,7 +836,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     const closed=page?.root.held||!hasRecipients();
     input.readOnly=!!pending||waiting||closed;
     const size=messageSize(input.value);
-    submit.disabled=!!sending||!checking&&(input.readOnly||size.over||!input.value.trim());
+    submit.disabled=!!sending||!checking&&(input.readOnly||archived()||size.over||!input.value.trim());
     submit.textContent=checking?"Retry":review?"Review":"Reply";
     // Live updates also call controls. Keep the original two-second timer
     // running until this send or initial thread read settles.
@@ -825,9 +845,11 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     progress=operation;
     if(sending)return showProgress(status,"Sending…","Still sending…");
     if(operation)return showProgress(status,"Loading thread…","Still loading thread…");
+    if(!checking&&!waiting&&!closed&&restricted(group))return offerRestore();
+    if(current()&&document.activeElement===status.querySelector("button"))input.focus();
     status.textContent=checking?"Delivery unconfirmed. Retry checks the original reply.":
       !page?notice||"Loading thread…":waiting?"Updating channel members…":
-      closed?"Replies are unavailable.":size.over?size.hint:
+      closed?"Replies are unavailable.":archived()?"Checking channel status…":size.over?size.hint:
       review?"Membership changed. Review who will see your reply.":notice||size.hint;
   }
   function clearPage(){
@@ -835,8 +857,32 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     for(const file of log.querySelectorAll(".chat-file"))file.release();
     log.replaceChildren();
   }
-  function suspend(){
-    request=requestedReply=restorePage=null;
+  function rememberReader(){
+    const restore=rememberPosition(log),active=document.activeElement;
+    if(!log.contains(active)||active===log)return restore;
+    // Remember only stable identifiers. Restore a replacement action only
+    // if focus is still parked on the log after the authorized read.
+    const {message,threadPage,workTrigger}=active.dataset;
+    return ()=>{
+      restore();
+      if(document.activeElement!==log)return;
+      const target=message?[...log.children].find(row=>row.dataset.message===message):
+        [...log.querySelectorAll("button")].find(b=>threadPage&&b.dataset.threadPage===threadPage||
+          workTrigger&&b.dataset.workTrigger===workTrigger);
+      if(target&&message)target.tabIndex=-1;
+      if(target)target.focus({preventScroll:true});
+    };
+  }
+  function suspend(temporary=false){
+    request=null;
+    if(!temporary)requestedReply=restorePage=null;
+    else{
+      // Hide private rows immediately. A new audience, cursor or refusal
+      // discards both the saved position and any outstanding reply target.
+      if(page)restorePage=rememberReader();
+      if(requestedReply&&reload&&document.activeElement===reload)requestedReply.follow=true;
+      if(log.contains(document.activeElement))log.focus({preventScroll:true});
+    }
     clearPage();controls();
   }
   function reset(){
@@ -857,6 +903,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       action.remove();
       load(before,action===reload?requestedReply?.id||null:null);
     },"discussion-earlier");
+    action.dataset.threadPage=before||"latest";
     return action;
   }
   function dividerFor(next){
@@ -880,7 +927,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     return divider;
   }
   function draw(next,end){
-    const restore=page?rememberPosition(log):restorePage;
+    const restore=page?rememberReader():restorePage;
     const previous=new Map([...log.children].map(n=>[n.key,n]));
     const retrying=reload&&document.activeElement===reload;
     if(retrying)log.focus({preventScroll:true});
@@ -904,6 +951,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     });
     entries.splice(1,0,divider);
     for(const old of [...log.children])if(!entries.includes(old)){
+      if(old.contains(document.activeElement))log.focus({preventScroll:true});
       for(const file of old.querySelectorAll(".chat-file"))file.release();
       old.remove();
     }
@@ -922,7 +970,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     // Retain only the reading position and the requested reply across
     // transport failures. Retire both on a refusal or scope change.
     if(!transient)requestedReply=restorePage=null;
-    else if(page)restorePage=rememberPosition(log);
+    else if(page)restorePage=rememberReader();
     if(!transient||!reload?.isConnected){
       const focused=document.activeElement!==log&&log.contains(document.activeElement);
       clearPage();
@@ -962,7 +1010,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(request){request.again=list;return;}
     // The channel can catch up just after the reply receipt. Avoid a second
     // identical read, but still pick up changed attachments and periodic checks.
-    if(page&&page.group.revision===group?.revision&&Date.now()-readAt<5000){
+    if(page&&page.group.revision===group?.revision&&restricted(page.group)===restricted(group)&&Date.now()-readAt<5000){
       const items=list.items.filter(i=>i.id===root||i.discussion?.root===root);
       const rows=new Map([page.root,...page.items].map(i=>[i.id,i]));
       if(items.length&&items[0].discussion?.latest===page.root.discussion?.latest&&
@@ -999,7 +1047,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(!current()||busy()||sending||submit.disabled)return;
     const retry=!!pending;
     if(!retry){
-      if(!ready()||page?.group.revision!==group?.revision||!hasRecipients()||page.root.held)return;
+      if(!ready()||!page||!group||page.group.revision!==group.revision||archived()||!hasRecipients()||page.root.held)return;
       if(reviewed?.revision!==group.revision){
         const recipients=recipientLabels(group,reviewed);
         if(confirm("Use these channel members?\n"+recipients.join(", "))){
@@ -1046,7 +1094,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     appTarget(){
       if(!current()||!page||page.root.id!==root||!group||page.group.revision!==group.revision)return null;
       return {destination:{thread:thread(),root},label:"Thread in #"+group.title,
-        revision:group.revision,readOnly:!ready()||!!page.root.held||!hasRecipients()};
+        revision:group.revision,readOnly:!ready()||archived()||!!page.root.held||!hasRecipients()};
     },
     trigger:()=>$("messages").querySelector('button[data-root="'+root+'"]'),
     removed:(event,id)=>remove(log,event,id),
@@ -1120,7 +1168,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
 }
 
 export function conversationTools({api,name,recipientLabels,rememberAudience,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
-  version,busy,ready,renderPost,focusMessage,seen,validate,assignment,apps,workContact}){
+  version,busy,ready,renderPost,focusMessage,seen,validate,assignment,apps,workContact,restoreChannel}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
   const targets={profile:$("person-more"),work:$("side-work"),shared:$("side-shared"),discussion:$("side-discussion"),knowledge:$("side-knowledge")};
@@ -1220,7 +1268,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const board=taskBrowser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,apps,
-    seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion")});
+    seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),restoreChannel});
   const {syncSize,restoreDock}=sizeChat({resize});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may
   // replace the article in the meantime, so retain its message ID and offset.
@@ -1345,7 +1393,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     clearStanding(temporary&&session()?.standing===true&&panel==="profile");
     clearTimeout(expires);board.reset();opening=null;
     directory.open=false;directory.hidden=true;all.reset();
-    if(panel==="discussion")discussion.suspend();
+    if(panel==="discussion")discussion.suspend(temporary);
     if(panel==="shared"||panel==="work")setPanel("");
   }
   let opening;

@@ -1067,6 +1067,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #discussion-draft{flex:1;min-height:44px;max-height:min(22dvh,170px);padding:10px 12px;line-height:1.4;resize:none}
 #discussion-send{min-height:44px;padding:8px 13px}
 .discussion-status{padding:5px 14px max(11px,env(safe-area-inset-bottom));line-height:1.35;font-size:13px}
+.discussion-status button{min-height:44px;padding:6px 10px;scroll-margin-block:5px;outline-offset:-2px}
+.discussion-status button[aria-disabled=true]{opacity:.52;cursor:default}
 @media(max-width:840px){
  #detail[data-side=discussion] #chat-main{display:none}
  .thread-summary,.thread-open{min-height:36px}

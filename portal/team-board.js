@@ -73,26 +73,32 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   // Keep keyboard and screen-reader order in step with the visual order
   // when a window narrows, including while a task is open.
   const stacked=matchMedia("(max-width:819px)");
-  let vertical=stacked.matches,reading,carried,focusVisit=0;
+  let vertical=stacked.matches,reading,carried,focusVisit=0,replacing=null;
   function remember(){
     const el=document.activeElement;
     reading=root.contains(el)?{id:marker(el),width:innerWidth,height:innerHeight,
       full:el!==carried&&!motion.focused()&&elementPlacement(el)?.full}:null;
   }
   root.addEventListener("focusin",remember);
-  root.addEventListener("focusout",()=>{focusVisit++;reading=carried=null;});
+  root.addEventListener("focusout",event=>{
+    if(event.target!==replacing)focusVisit++;
+    reading=carried=null;
+  });
   window.addEventListener("scroll",()=>{
     // The browser can scroll the new layout before dispatching resize.
     if(reading?.width===innerWidth&&reading.height===innerHeight)remember();
   },{passive:true});
-  window.addEventListener("resize",()=>{
+  function reflow(){
     const before=reading;
     if(vertical!==stacked.matches){vertical=stacked.matches;draw();}
     const current=document.activeElement;
     if(before?.full&&root.contains(current)&&marker(current)===before.id&&!elementPlacement(current)?.full)
       current.scrollIntoView({block:"nearest",behavior:"instant"});
     remember();
-  });
+  }
+  window.addEventListener("resize",reflow);
+  // WebKit may notify the new breakpoint after the window resize.
+  stacked.addEventListener("change",reflow);
   // Display only one continuation per lane at a time. Even a very large
   // workspace has a bounded overview, keyboard order and refresh cost.
   function cancel(){
@@ -289,7 +295,10 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
         if(r.bottom>top&&r.top<bottom)anchors.push({id:marker(el),lane:el.closest("[data-lane]").dataset.lane,top:r.top});
       }
     }
-    draw();
+    // Removing a focused row during redraw can fire focusout synchronously.
+    // Restoring its equivalent below continues the same keyboard visit.
+    replacing=prior;
+    try{draw();}finally{replacing=null;}
     if(!prior&&!anchors.length)return;
     const controls=[...root.querySelectorAll("button")];
     const align=(el,top)=>{
@@ -301,7 +310,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
         root.querySelector(".board-retry")||controls.find(b=>b.dataset.boardAction===lane+"-next")||$("team-work");
       if(document.activeElement!==target)target.focus({preventScroll:true});
       if(document.activeElement!==target)return;
-      if(follow||place?.full&&marker(target)!==focus){
+      // When a reader has scrolled away and back, retiring Retry should
+      // preserve the visible row below instead of revealing the Work tab.
+      if(follow||place?.full&&focus!=="retry"&&marker(target)!==focus){
         if(!move&&marker(target)===focus)align(target,place.rect.top);
         if((move||place.full)&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
         return;
@@ -443,9 +454,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       if(requestedPage!==questionPage){
         active.delete("decisions");extra.delete("decisions");
       }
-      // An automatic recovery can retire a focused Retry before Enter.
-      // Give that reader the same useful destination as a manual retry.
-      const onRetry=visit===focusVisit&&document.activeElement.classList.contains("board-retry");
+      // Unlike a pager, Retry disappears on recovery. The reader may have
+      // reached it during the request, so check the current focus here.
+      const onRetry=focused()?.classList.contains("board-retry");
       const destination=ownsTurn()||onRetry?pendingTurn:null;
       resetPages();for(const [key,trail] of active)pages.set(key,trail);
       latest={overview,extra};
@@ -453,7 +464,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
         const section=root.querySelector('[data-lane="'+destination.key+'"]');
         const rows=section?.querySelectorAll(".lane-items button");
         return rows?.[destination.trail.length?groupFor(overview,destination.key).items.length:0]||rows?.[0];
-      }:retry&&onRetry?()=>root.querySelector(".board-decision,.team-card"):null);
+      }:onRetry?()=>root.querySelector(".board-decision,.team-card"):null);
       maintain(()=>{status.hidden=true;status.replaceChildren();});
     }catch(e){
       if(!current())return;

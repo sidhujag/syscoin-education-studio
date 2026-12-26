@@ -30,8 +30,8 @@ Use a clean copy of the candidate and a fresh evidence directory. Install the cl
 evidence=$(mktemp -d)
 git rev-parse HEAD 'HEAD^{tree}'
 board='Team Work ·|Team visibility ·|Team return ·|Team masthead ·|Team activity ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
-links='Linked channel retry ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·'
-media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·'
+links='Linked channel retry ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Thread continuity ·|Archived thread ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·'
+media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·|Shared Media pager · native resize ownership'
 chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·'
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
@@ -57,7 +57,15 @@ Follow a task to a reply near the end of a long thread. Let the first read fail.
 
 At 320 px, highlight the last of eight mention matches in both the channel and a thread. Reduce the window height while editing. Enter and Tab may accept only a visible choice. Check each touch target, then return from a linked reply using **Close thread** and **Back to task**. Repeat with enlarged text and a long assignment title in Profile.
 
-From **People**, tap just inside the bottom edge of **Work** in both orientations. Check the full 44-pixel target by hit testing, including at fractional positions. Double the type and check the account, initials or portrait, owners and both timestamps for clipping and overlap. Keep first-view checks at normal size as well.
+Switch between **Work** and **People** in both directions and orientations. Tap just inside each bottom edge. Check for 44 contiguous pixels of hit area at fractional positions, including when doubled type wraps the tabs. Check the account, initials or portrait, owners and both timestamps for clipping and overlap. Keep first-view checks at normal size as well.
+
+During **Next**, let member activity change or switch between a narrow and a wide window. The first new task should take focus when the page arrives. Fail the read, move away and tab onto **Retry** while an automatic refresh is in flight. Success should take you to the same task. Moving to another control before the response should leave you there.
+
+Leave a browser tab while reading a linked reply. Verify that private rows disappear until the conversation is checked again. Return with unchanged access, then repeat with a different audience. Only the unchanged audience should restore the selected reply. Link a task to the focused reply during a refresh. Check that the action stays usable and that a different task cannot inherit its keyboard focus.
+
+Archive a member-created channel with an open thread. Draft a reply, try Enter and check that neither composer sends. Choose **Restore to reply**. A refused restoration should keep the draft and offer a way to try again. A successful restoration should keep the draft for a separate **Reply**. Reopen the conversation and verify a single reply to the intended message. Change membership and check that the owner must review the new audience first.
+
+In **Media, files and links**, delay a page turn and resize while the pager has focus. Check the bottom boundary at both normal and enlarged text sizes. A layout adjustment alone should keep the pager visible. Scroll away and return before the response arrives. The response should respect that movement even when the browser rounds the last pixel.
 
 In Chats, tab to **Close** in Profile and Shared. Check the complete focus outline, the label and each visible icon separately at up to three times normal text size and in forced colors. Preserve the older 32-pixel icon-only measurements separately. For an agent card containing an ordered series, check that the chart fills the reading column, the exact values remain readable and displaying the card makes no provider call.
 

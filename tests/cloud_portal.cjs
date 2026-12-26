@@ -30426,13 +30426,17 @@ for(const [width,scale] of [[320,2],[1180,1]])for(const change of ["vanished cur
 
 // A native viewport clamp during a held page read is layout, not reader
 // motion. Genuine gestures, clipped origin and arbitrary scroll still win.
-for(const mode of ["resize only","resize and return","wheel then resize","resize then wheel","outward boundary wheel","outward boundary wheel blocking","outward boundary wheel reordered","expired reordered outward wheel","stationary outward then raw scroll","inward boundary wheel","canceled outward then raw scroll","programmatic scroll","programmatic boundary scroll","programmatic then outward boundary","newer focus","clipped origin"])
+for(const mode of ["resize only","resize and return","wheel then resize","resize then wheel","outward boundary wheel","outward boundary wheel blocking","outward boundary wheel reordered","expired reordered outward wheel","stationary outward then raw scroll","stationary outward then raw return","inward boundary wheel","canceled outward then raw scroll","programmatic scroll","programmatic boundary scroll","programmatic then outward boundary","newer focus","clipped origin"])
  test("Shared Media pager · native resize ownership "+mode,async t=>{
    const outward=mode.startsWith("outward boundary wheel"),canceled=mode==="canceled outward then raw scroll";
    const expired=mode==="expired reordered outward wheel",reordered=mode==="outward boundary wheel reordered"||expired;
-   const stationaryRaw=mode==="stationary outward then raw scroll";
+   const stationaryReturn=mode==="stationary outward then raw return";
+   const stationaryRaw=mode==="stationary outward then raw scroll"||stationaryReturn;
    const nativeClock=outward&&mode!=="outward boundary wheel blocking"||expired||stationaryRaw||mode==="programmatic then outward boundary";
    const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,320,2,"success",nativeClock);
+   // The default touch header now rounds to a whole pixel. Enlarge the
+   // subtitle for the native clamp with a gap below minus half a pixel.
+   if(reordered)await p.locator("#sector").evaluate(el=>el.style.fontSize="1.25rem");
    const tab=p.locator('.shelf-tab[data-category="media"]'),pager=p.locator(".shelf-older"),pane=p.locator("#side-shared");
    await tab.focus();for(let i=0;i<10&&!(await pager.evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
    assert.ok(await pager.evaluate(el=>el===document.activeElement));
@@ -30456,9 +30460,9 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
      window.mediaResize={trusted:[],reveals:[],scrolls:[],events:[]};
      // A nonpassive listener makes native default scrolling occur after
      // wheel delivery. For the canceled control there is no default scroll.
-     if(mode==="outward boundary wheel blocking"||mode==="canceled outward then raw scroll"||mode==="stationary outward then raw scroll")
+     if(mode==="outward boundary wheel blocking"||mode==="canceled outward then raw scroll"||mode.startsWith("stationary outward"))
        el.addEventListener("wheel",e=>{if(mode==="canceled outward then raw scroll")e.preventDefault();},{capture:true,passive:false});
-     if(mode==="stationary outward then raw scroll")el.addEventListener("wheel",e=>{
+     if(mode.startsWith("stationary outward"))el.addEventListener("wheel",e=>{
        if(!e.isTrusted)return;
        // A separate raw change after a real, unconsumed but stationary
        // outward gesture. Do not credit this to a pending boundary wheel.
@@ -30532,6 +30536,12 @@ for(const mode of ["resize only","resize and return","wheel then resize","resize
          const events=await p.evaluate(()=>mediaResize.events),wheel=events.find(e=>e.type==="wheel"),sample=events.find(e=>e.type==="scroll"&&e.y===rotated.y-1);
          assert.equal(wheel.y,rotated.y,JSON.stringify(events));assert.ok(!wheel.canceled&&sample&&events.indexOf(sample)>events.indexOf(wheel),JSON.stringify(events));
          assert.ok(sample.stamp-wheel.stamp>=0&&sample.stamp-wheel.stamp<=500,JSON.stringify(events));
+         if(stationaryReturn){
+           // A native rebound can return to the clamp before the held response.
+           // Require both scroll events in order, independent of compositor timing.
+           await pane.evaluate((el,y)=>el.scrollTop=y,rotated.y);
+           await p.waitForFunction(y=>mediaResize.scrolls.slice(mediaResize.scrolls.indexOf(y-1)+1).includes(y),rotated.y);
+         }
        }
        await p.waitForTimeout(200);
        if(earlierInput||mode==="programmatic then outward boundary"){
@@ -34784,6 +34794,45 @@ test("Team Work · bottom edge of Work stays tappable above People search",async
   assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+for(const [width,height] of [[320,340],[390,760],[501,300],[568,320],[820,360]])
+test("Team Work · bottom edges of both tabs with single and wrapped rows at "+width,async t=>{
+  const {p,ready,board,posts}=await boardDesk(t,320);
+  await p.setViewportSize({width,height});await ready();
+  for(const scale of [1,2]){
+    if(scale===2)await p.evaluate(()=>{
+      const sizes=[...document.querySelectorAll(".mast *,#team-summary *,#team-chat *,#directory .roster-mode *")]
+        .map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+      for(const [el,size] of sizes)el.style.fontSize=2*size+"px";
+    });
+    for(const target of ["team-people","team-work"]){
+      const tab=p.locator("#"+target);
+      await tab.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+      await tab.scrollIntoViewIfNeeded();
+      const point=await tab.evaluate(el=>{
+        const r=el.getBoundingClientRect(),x=r.left+r.width/2;
+        const inside=y=>el.contains(document.elementFromPoint(x,y));
+        // A 44px rectangle can still lose its final hit row to the next tab or panel.
+        const heights=[0,.25,.5,.75].map(offset=>{
+          let run=0,longest=0;
+          for(let y=Math.floor(r.top)-2+offset;y<r.bottom+2;y++){
+            run=inside(y)?run+1:0;longest=Math.max(longest,run);
+          }
+          return longest;
+        });
+        return {x,y:r.bottom-.75,heights,edge:[.05,.5,.75,1].every(d=>inside(r.bottom-d))};
+      });
+      assert.ok(point.edge&&Math.min(...point.heights)>=44,JSON.stringify({target,width,scale,point}));
+      await p.touchscreen.tap(point.x,point.y);
+      await p.waitForSelector("#"+target+'[aria-pressed=true]');
+      if(target==="team-work"){
+        await board.locator(".board-decision").waitFor();
+        await p.waitForSelector("#team-board:not([aria-busy])");
+      }else await p.waitForSelector("#people");
+    }
+  }
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 test("Team Work · older blocker, many contributors, help and approved delivery",async t=>{
   const {p,cards,board,ready,reads,posts,handlers}=await boardDesk(t,1180);
   Object.assign(cards[1],{assignees:["eng","dev-1"],assignee_count:1000,department_count:11,
@@ -36009,6 +36058,79 @@ test("Team Work · Tab away and back during a "+(failure?"failed":"successful")+
   }));
 });
 
+for(const width of [320,1180])for(const offset of [3,15])
+test("Team Work · Tab to Retry during automatic recovery of page "+offset+" at "+width,async t=>{
+  const {p,next,retry,press,requests,failures,handlers,entries,visible,settle}=await turningBoard(t,width);
+  if(offset===15)await press(next);
+  requests.length=0;failures.push(503);
+  const cursor=entries[offset-1].key;
+  await press(next);await retry.waitFor();
+  await p.keyboard.press("Tab");
+  assert.equal(await p.evaluate(()=>document.activeElement.dataset.decisionId),"13");
+  const held=Promise.withResolvers(),arrived=Promise.withResolvers(),original=handlers["team-board"];
+  handlers["team-board"]=async(...args)=>{
+    const result=original(...args);arrived.resolve();await held.promise;return result;
+  };
+  await p.clock.fastForward(5200);await arrived.promise;
+  try{
+    await p.keyboard.press("Shift+Tab");
+    assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  }finally{held.resolve();}
+  await retry.waitFor({state:"detached"});await settle();
+  assert.deepEqual(requests,[cursor,cursor]);
+  assert.deepEqual(await visible(),[...entries.slice(0,3),...entries.slice(offset,offset+12)].map(item=>item.key));
+  assert.equal(await p.evaluate(()=>document.activeElement.dataset.taskKey),entries[offset].key);
+  assert.ok(await p.locator(".team-card:focus").evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el.matches(":focus-visible")&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+});
+
+for(const width of [320,1180])for(const reason of ["activity","resize","failure","revisit"])
+test("Team Work · redraw during Next respects the keyboard after "+reason+" at "+width,async t=>{
+  const {p,next,retry,press,requests,failures,handlers,entries,visible,zone,settle}=await turningBoard(t,width);
+  await p.setViewportSize({width,height:400});
+  // A background roster change also repaints the elapsed time for these rows.
+  for(const entry of entries)entry.updated-=58;
+  await press(next);assert.equal((await visible())[3],"peer:4");
+  const held=Promise.withResolvers(),arrived=Promise.withResolvers(),original=handlers["team-board"];
+  const snapshot=handlers.snapshot,outage=reason==="failure";
+  if(outage)failures.push(503,503);
+  handlers["team-board"]=async(...args)=>{
+    const response=original(...args);arrived.resolve();await held.promise;return response;
+  };
+  await next.focus();await next.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  await p.keyboard.press("Enter");await arrived.promise;
+  try{
+    if(reason==="resize"){
+      await p.setViewportSize({width:width===320?1180:320,height:400});
+      await p.waitForSelector('#board-lanes .team-lane:first-child[data-lane="'+(width===320?"ready":"attention")+'"]');
+    }else{
+      handlers.snapshot=()=>{
+        const data=structuredClone(snapshot());data.now+=5;
+        data.members.find(m=>m.id==="mk1").working=true;
+        return data;
+      };
+      await p.clock.fastForward(5200);
+      await zone.getByText("26m ago",{exact:true}).first().waitFor();
+    }
+    if(reason==="revisit"){
+      await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");
+    }
+    assert.ok(await next.evaluate(el=>el===document.activeElement));
+  }finally{held.resolve();}
+  await settle();
+  assert.deepEqual(requests,reason==="resize"?["peer:3","peer:15"]:["peer:3","peer:15","peer:15"]);
+  assert.equal((await visible())[3],outage?"peer:4":"peer:16");
+  assert.equal(await retry.isVisible(),outage);
+  const focused=await p.evaluate(()=>{
+    const el=document.activeElement,r=el.getBoundingClientRect();
+    return {id:el.dataset.taskKey||el.dataset.boardAction,
+      shown:el.matches(":focus-visible")&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  assert.deepEqual(focused,{id:outage?"retry":reason==="revisit"?"ready-next":"peer:16",shown:true});
+});
+
 for(const [width,height,scale] of [[320,760,1],[320,640,2],[390,844,1],[568,300,2],[1180,760,1],[1180,760,2]])
 test("Chats exits · panel, search and return at "+width+"x"+height+" text="+scale,async t=>{
   const {p,start,handlers,posts}=await chatDesk(t,width<860?320:width);
@@ -36275,6 +36397,72 @@ test("Plain draft sizing · enlarged empty prompt reflows and preserves the curr
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["linked","draft","503","refocused","changed audience","denied"])
+test("Thread continuity · tab return "+mode+" at "+width,async t=>{
+  const {p,handlers,posts,start,state}=await linkedReplyDesk(t,width);
+  const read=handlers.conversation,cursors=[];
+  handlers.conversation=(...args)=>{
+    if(args[3].has("root")){
+      cursors.push(args[1]);
+      if((mode==="503"||mode==="refocused")&&cursors.length===1)return {status:503,error:"Unavailable"};
+      if(mode==="denied"&&cursors.length===2)return {status:403,error:"Unavailable"};
+    }
+    return read(...args);
+  };
+  await start();
+  const log=p.locator(".discussion-list"),reply=log.locator('[data-message="35"]'),draft=p.locator("#discussion-draft");
+  if(mode==="503"||mode==="refocused"){
+    const reload=await tabToThreadAction(p,"Reload thread");
+    if(mode==="refocused"){await p.locator("#side-close").focus();await reload.focus();}
+  }else await reply.waitFor();
+  if(mode==="draft"){
+    await draft.fill("Keep these edits");await draft.evaluate(el=>el.setSelectionRange(1,7,"backward"));
+    await log.evaluate(el=>el.scrollTop=(el.scrollHeight-el.clientHeight)/2);
+  }
+  const at=await log.evaluate(el=>el.scrollTop);
+  await setTeamHidden(p,true);assert.equal(await log.locator("article").count(),0);
+  if(mode==="changed audience"){state.group.revision++;state.group.members=["eng"];}
+  await setTeamHidden(p,false);
+  if(mode==="denied"){
+    const reload=log.getByRole("button",{name:"Reload thread"});await reload.waitFor();
+    assert.equal(await log.locator("article").count(),0);assert.ok(!await draft.isEditable());
+    await reload.press("Enter");
+  }
+  await reply.waitFor();
+  if(mode==="changed audience"||mode==="denied"){
+    assert.equal(await log.evaluate(el=>el.scrollTop),0);
+    assert.ok(!await reply.evaluate(el=>el===document.activeElement||el.matches(".target-message")));
+  }else if(mode==="draft"){
+    assert.ok(at>200&&Math.abs(await log.evaluate(el=>el.scrollTop)-at)<=1);
+    assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+      [true,"Keep these edits",1,7,"backward"]);
+  }else assert.ok(await reply.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }),"Return to the same visible reply");
+  assert.deepEqual(cursors,Array(mode==="denied"?3:2).fill("36"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Thread continuity · keyboard task links after a row changes at "+width,async t=>{
+  const {p,state,enter,posts}=await channelFixture(t,width);
+  await pauseBeforeOpen(p,2);await enter();await p.locator("#messages .thread-summary").press("Enter");
+  const log=p.locator(".discussion-list"),row=log.locator('[data-message="9"]');
+  const action=await tabToThreadAction(p,"Link message 9 to a task"),old=await action.elementHandle();
+  state.replies[1].tasks=[{key:"peer:79",title:"Check release"}];
+  await pollOpenThread(p);
+  const chip=row.locator(".linked-task");await chip.waitFor();
+  assert.ok(!await old.evaluate(el=>el.isConnected));
+  assert.ok(await action.evaluate(el=>el.matches(":focus-visible")));
+  await p.keyboard.press("Tab");assert.ok(await chip.evaluate(el=>el.matches(":focus-visible")));
+  state.replies[1].tasks[0].title="Review release";
+  await pollOpenThread(p);
+  assert.ok(await chip.evaluate(el=>el.textContent==="Review release"&&el.matches(":focus-visible")));
+  state.replies[1].tasks[0].key="peer:80";
+  await pollOpenThread(p);
+  assert.ok(await log.evaluate(el=>el===document.activeElement),"A different task must not inherit focus");
+  assert.deepEqual(posts,[]);
+});
+
 for(const [width,height] of [[320,340],[568,300],[820,360]])
 test("Team visibility · enlarged account, task and both clocks are readable at "+width+"×"+height,async t=>{
   const {p,user,members,cards,data,ready}=await boardDesk(t,width);
@@ -36337,4 +36525,104 @@ test("Team visibility · enlarged account, task and both clocks are readable at 
     return errors;
   },{email:user.email,role:user.role});
   assert.deepEqual(failures,[]);
+});
+
+async function archivedThread(t,width,restricted=true){
+  const fixture=await channelFixture(t,width),{p,enter,state,handlers,config}=fixture;
+  const set=(archived,restore_required=archived)=>state.group.status={archived,restore_required,checkpoint:"shown"};
+  set(restricted);handlers.group=()=>{set(false);return {version:config.version,archived:false};};
+  await pauseBeforeOpen(p,2);await enter();await p.locator("#messages .thread-summary").press("Enter");
+  await p.locator('.discussion-list [data-message="12"]').waitFor();
+  return {...fixture,set,input:p.locator("#discussion-draft"),submit:p.locator("#discussion-send"),
+    restore:p.locator("#side-discussion").getByRole("button",{name:"Restore to reply"}),notice:p.locator(".discussion-status")};
+}
+for(const width of [320,1180])for(const mode of ["already archived","archive while typing","restore refused"]){
+  test("Archived thread · "+mode+" at "+width,async t=>{
+    const {p,handlers,posts,state,set,input,submit,restore,notice}=await archivedThread(t,width,mode!=="archive while typing");
+    const note="Keep this reply where I wrote it.";
+    await input.fill(note);await input.evaluate(el=>el.setSelectionRange(2,9,"backward"));
+    if(mode==="archive while typing"){assert.ok(await submit.isEnabled());set(true);await pollOpenThread(p);}
+    assert.ok(await submit.isDisabled());assert.ok(await p.isDisabled("#post"));assert.match(await notice.innerText(),/archived/i);
+    assert.deepEqual(await input.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),[note,2,9,"backward"]);
+    await p.keyboard.press("Enter");await input.evaluate(el=>el.form.requestSubmit());
+    assert.equal(await input.inputValue(),note);assert.deepEqual(posts,[]);
+    const old=await restore.elementHandle();
+    await input.press("Tab");assert.ok(await restore.evaluate(el=>el.matches(":focus-visible")&&el.getBoundingClientRect().height>=44));
+    if(mode==="restore refused"){
+      const accept=handlers.group;handlers.group=()=>({status:409,error:"Check the latest channel."});
+      await p.keyboard.press("Enter");await p.locator(".discussion-status:has-text('Check the latest channel.')").waitFor();
+      assert.ok(await submit.isDisabled());assert.equal(await input.inputValue(),note);
+      assert.deepEqual(posts.map(row=>row.op),["group"]);handlers.group=accept;
+    }
+    if(width===320)await restore.tap();else await restore.press("Enter");
+    await p.waitForSelector("#discussion-send:enabled");assert.ok(await restore.isHidden());assert.equal(await input.inputValue(),note);
+    const count=posts.length;await old.evaluate(el=>el.click());assert.equal(posts.length,count);
+    assert.deepEqual(posts.map(({op,body})=>[op,body.action,body.group_id,body.checkpoint]),
+      Array.from({length:mode==="restore refused"?2:1},()=>["group","restore_group",4,"shown"]));
+    await input.press("Enter");await p.waitForSelector('.discussion-list [data-message="13"]');
+    assert.deepEqual(posts.slice(count).map(({op,body})=>[op,body.body,body.group_id,body.reply_to]),[["group-message",note,4,4]]);
+    assert.equal(state.replies.filter(row=>row.body===note).length,1);
+  });
+}
+
+test("Archived thread · restore never accepts a new audience",async t=>{
+  const {p,state,posts,input,submit,restore}=await archivedThread(t,320);
+  await input.fill("My first recipients.");state.group.members=["eng"];state.group.revision++;
+  await pollOpenThread(p);assert.ok(await submit.isDisabled());await restore.tap();
+  await p.waitForSelector("#discussion-send:enabled:has-text('Review')");
+  p.once("dialog",dialog=>dialog.accept());await submit.press("Enter");
+  assert.equal(await submit.innerText(),"Reply");assert.equal(await input.inputValue(),"My first recipients.");
+  assert.deepEqual(posts.map(row=>row.op),["group"]);
+});
+
+test("Archived thread · an explicit lost receipt check still replays only the exact original request",async t=>{
+  const {p,state,handlers,posts,set,input,submit,restore}=await archivedThread(t,320,false);
+  const send=handlers["group-message"];let receipt;
+  handlers["group-message"]=body=>{if(receipt)return receipt;receipt=send(body);return "drop";};
+  await input.fill("Original request.");await input.press("Enter");await p.waitForSelector("#discussion-send:has-text('Retry')");
+  set(true);await pollOpenThread(p);assert.ok(await restore.isHidden());
+  assert.equal(posts.length,1);await submit.press("Enter");await restore.waitFor();
+  assert.equal(await input.inputValue(),"");assert.deepEqual(posts,[posts[0],posts[0]]);assert.equal(state.replies.length,4);
+  await input.fill("A fresh reply.");await input.press("Enter");assert.ok(await submit.isDisabled());assert.equal(posts.length,2);
+});
+
+test("Archived thread · imported history with no posting restriction can still receive a reply",async t=>{
+  const {p,set,posts,input,restore}=await archivedThread(t,320,false);
+  set(true,false);await pollOpenThread(p);assert.ok(await restore.isHidden());
+  await input.fill("No explicit restore needed.");await input.press("Enter");
+  await p.waitForSelector('.discussion-list [data-message="13"]');assert.deepEqual(posts.map(row=>row.op),["group-message"]);
+});
+
+test("Archived thread · replacing the checkpoint retires the old restore action",async t=>{
+  const {p,state,posts,restore,input}=await archivedThread(t,320);
+  const prior=await restore.elementHandle();await input.fill("No replacement action.");
+  state.group.status.checkpoint="replaced";await pollOpenThread(p);
+  assert.ok(await prior.evaluate(el=>!el.isConnected));await prior.evaluate(el=>el.click());
+  assert.equal(await input.inputValue(),"No replacement action.");assert.deepEqual(posts,[]);
+});
+
+test("Archived thread · later channel state and a delayed thread read cannot enable an early send",async t=>{
+  const {p,handlers,posts,input,restore,submit}=await archivedThread(t,320);
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),read=handlers.conversation;
+  t.after(()=>held.resolve());handlers.conversation=async(...args)=>{
+    const result=read(...args);if(args[3].has("root")){started.resolve();await held.promise;}return result;
+  };
+  await input.fill("Wait for both current reads.");const old=await restore.elementHandle();await restore.press("Enter");
+  await started.promise;assert.ok(await submit.isDisabled());await input.press("Enter");
+  await old.evaluate(el=>el.click());assert.deepEqual(posts.map(row=>row.op),["group"]);
+  held.resolve();await p.waitForSelector("#discussion-send:enabled");
+  assert.equal(await input.inputValue(),"Wait for both current reads.");assert.equal(posts.length,1);
+});
+
+test("Archived thread · one activation while restoration awaits a fresh channel read",async t=>{
+  const {p,handlers,posts,input,restore,submit}=await archivedThread(t,1180);
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),read=handlers.conversation;
+  t.after(()=>held.resolve());handlers.conversation=async(...args)=>{
+    const result=read(...args);if(!args[3].has("root")){started.resolve();await held.promise;}return result;
+  };
+  await input.fill("Keep my selection.");await restore.press("Enter");
+  await started.promise;assert.ok(await submit.isDisabled());await restore.evaluate(el=>el.click());
+  await p.waitForTimeout(80);assert.deepEqual(posts.map(row=>row.op),["group"]);
+  held.resolve();await p.waitForSelector("#discussion-send:enabled");assert.equal(await input.inputValue(),"Keep my selection.");
+  assert.ok(await input.evaluate(el=>document.activeElement===el));assert.equal(posts.length,1);
 });

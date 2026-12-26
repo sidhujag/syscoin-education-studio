@@ -240,6 +240,8 @@ const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabel
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
   posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
   version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
+  restoreChannel:group=>!messageCursor&&group.status?.archived&&group.status.checkpoint?
+    report=>changeGroupStatus(group,"restore_group",report):null,
   renderPost:chat.renderPost,seen:()=>inbox.seen(),validate:chat.validTags,
   // Center inside the thread log only. On a short screen the surrounding
   // panel scrolls independently to reach the composer and its warnings.
@@ -1639,6 +1641,21 @@ function showConversation(row,fresh=false,cursor=null){
 }
 const groupReceipts={restore:"Back in Channels.",archive:"Archived. Restore it anytime.",
   done:"Concluded.",vote:"Your agreement was recorded."};
+function changeGroupStatus(group,action,report){
+  if(busy||retired||!owner()||messageCursor||waitingRoster||selected!=="group:"+group.id)return;
+  return change(async()=>{
+    try{
+      const result=await api("group",{action,group_id:group.id,checkpoint:group.status.checkpoint,
+        version:state.version,request_id:crypto.randomUUID()});
+      if(selected==="group:"+group.id&&!chat.hasDraft()&&!tools.hasDraft()&&!pendingPost)
+        text("receipt",action==="restore_group"?groupReceipts.restore:action==="archive_group"?
+          groupReceipts.archive:result.concluded?groupReceipts.done:groupReceipts.vote);
+    }catch(error){
+      if(!report)throw error;
+      report(error.status?error.message:"Restore not confirmed. Check the channel before retrying.");
+    }
+  });
+}
 function groupStatus(group,paused){
   const box=$("group-status"),s=group.status;
   box.hidden=!s;
@@ -1665,16 +1682,7 @@ function groupStatus(group,paused){
   function option(action,label){
     const button=node("button","",label);
     button.type="button";
-    button.onclick=()=>{
-      if(busy||retired||!owner()||selected!=="group:"+group.id||box.dataset.key!==signature)return;
-      change(async()=>{
-        const result=await api("group",{action,group_id:group.id,checkpoint:s.checkpoint,
-          version:state.version,request_id:crypto.randomUUID()});
-        if(selected==="group:"+group.id&&!chat.hasDraft()&&!tools.hasDraft()&&!pendingPost)
-          text("receipt",action==="restore_group"?groupReceipts.restore:action==="archive_group"?
-            groupReceipts.archive:result.concluded?groupReceipts.done:groupReceipts.vote);
-      });
-    };
+    button.onclick=()=>{if(box.dataset.key===signature)changeGroupStatus(group,action);};
     actions.append(button);
   }
   if(s.can_agree)option("conclude_group","Agree to conclude");

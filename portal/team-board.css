@@ -70,6 +70,9 @@
 #team-all .quiet{font-size:13px;padding:6px 4px;min-height:40px}
 #team-all #board-times{margin-inline-start:auto;color:var(--muted);font-size:12px;order:2}
 #team-all:has(#board-times[hidden]) #team-sharing{margin-inline-start:auto}
+/* The board maintains the reader's position while Retry has focus.
+   Native anchoring on the directory grid can clip it during a refresh. */
+#directory.team-operating:has(.board-retry:focus){overflow-anchor:none}
 #board-status{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 0 16px}
 #board-status p,.board-retry{color:#ffcb7e}
 #board-status .board-retry{border-color:var(--hair)}
@@ -301,8 +304,8 @@
 @media(any-pointer:coarse){
   .team-overview :is(#nav button,#logout),.team-operating :is(#team-working,#ask-aster),
   #directory.team-operating .roster-mode button,#team-all .quiet,.lane-pages button.quiet,.board-retry{min-width:44px;min-height:44px}
-  /* A tap just inside a fractional tab edge can hit the next grid row. */
-  .team-operating #roster-query{margin-block-start:2px}
+  /* Fractional taps near a tab edge must clear the next row and panel. */
+  #directory.team-operating .roster-mode{row-gap:2px;margin-block-end:2px}
   .team-operating #workspace-goal:has(a:not([hidden])){min-height:44px}
   .team-operating #workspace-goal-link{display:inline-flex;align-items:center;min-height:0;margin:0}
 }

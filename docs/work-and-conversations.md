@@ -58,6 +58,8 @@ Choose a message under **Linked discussions** on Team or **Discussions** in Chat
 
 If the thread can’t load, **Reload thread** tries the same page again. When access is unchanged, Studio returns to the linked reply or the place you were reading. Reloading never sends your draft.
 
+If a channel needs to be restored, you can still draft a thread reply. **Restore to reply** reopens the channel and keeps your draft. Check who will receive it, then choose **Reply** to send it.
+
 The link icon on a chat message lets you connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
 
 **Media, files and links** lists that chat's supported image, audio and video attachments, attached Studio work and web links. Select the source to return to the message. Maximize the chat to see larger media. On narrow screens the side panel temporarily covers the messages. Closing it restores the chat, including the draft and quote. Escape closes an open panel before leaving a maximized chat.

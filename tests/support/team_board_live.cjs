@@ -279,7 +279,46 @@ async function run(){
     assert.deepEqual(reads.filter(r=>r.op==="messages"&&r.member!==data.member),[]);
     assert.deepEqual(posts.filter(r=>r.op!=="seen").map(r=>r.op),["decision","group-message"]);
     assert.ok(posts.filter(r=>r.op==="seen").every(r=>[thread,dm].includes(r.body.thread)));
+
+    const native="group:"+data.native, start=posts.length, previous=reads.length;
+    const actions=()=>posts.slice(start).filter(r=>r.op!=="seen");
+    await p.locator("#show-chats").click();
+    await p.locator('#rail-channels [data-thread="'+native+'"]').click();
+    const discussion=p.locator('#messages .thread-summary[data-root="'+data.root+'"]');
+    await discussion.waitFor();
+    if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").click();
+    await p.getByRole("button",{name:"Archive channel",exact:true}).click();
+    await p.getByRole("button",{name:"Restore channel",exact:true}).waitFor();
+    await p.locator("#side-close").click();
+    await discussion.press("Enter");
+    await visible(p.locator(".discussion-list"),"Ran normally.");
+    const reply=p.locator("#discussion-draft"),submit=p.locator("#discussion-send");
+    await reply.fill(data.reply);
+    await capture("11-archived");
+    assert.ok(await p.isDisabled("#post")&&await submit.isDisabled());
+    await reply.press("Enter");
+    assert.equal(await reply.inputValue(),data.reply);
+    assert.equal(actions().length,1);
+    const restore=p.locator("#side-discussion").getByRole("button",{name:"Restore to reply"});
+    await restore.press("Enter");
+    await p.locator("#discussion-send:enabled").waitFor();
+    assert.equal(await reply.inputValue(),data.reply);
+    assert.ok(await restore.isHidden());
+    assert.deepEqual(actions().map(({op,body})=>[op,body.action,body.group_id]),
+      [["group","archive_group",data.native],["group","restore_group",data.native]]);
+    await capture("12-restored");
+    await submit.click();
+    await visible(p.locator(".discussion-list"),data.reply);
+    await capture("13-replied");
     await p.unrouteAll({behavior:"wait"});
+    assert.equal(await reply.inputValue(),"");
+    assert.deepEqual(actions().map(r=>r.op),["group","group","group-message"]);
+    const saved=actions()[2].body;
+    assert.deepEqual([saved.group_id,saved.revision,saved.reply_to,saved.body],
+      [data.native,data.revision,data.root,data.reply]);
+    assert.ok(posts.slice(start).filter(r=>r.op==="seen").every(r=>r.body.thread===native));
+    assert.ok(reads.slice(previous).every(r=>r.op!=="messages"&&(r.op!=="conversation"||
+      r.member===native&&(!r.root||r.root===String(data.root)))));
     assert.ok(reads.some(r=>r.op==="appearance-image"&&r.asset===data.asset));
     assert.deepEqual(errors,[]);
     console.error("Verified signed progress, board retry, exact task, decision, channel post and return.");

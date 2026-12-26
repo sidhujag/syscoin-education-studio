@@ -6,26 +6,13 @@ from psycopg import errors
 from studio import (org_store, org_roster, org_knowledge, org_projects, org_readers,
                     org_coordination, org_lineage, org_chat, org_growth, org_agenda,
                     org_inboxes, org_decisions, org_work, org_delivery, pg_workspace)
-from tests.pg_fixture import pg_pool
+from tests.native_pg_fixture import native_workspace
 
-
-def core(db, sources):
-    org_store.install_core(db)
-    for schema in (org_knowledge.SCHEMA, org_projects.SCHEMA, org_readers.SCHEMA,
-                   org_readers.ASSIGNMENTS, org_coordination.SCHEMA, org_lineage.SCHEMA,
-                   org_chat.SCHEMA, org_growth.SCHEMA, org_agenda.SCHEMA,
-                   org_inboxes.SCHEMA, org_decisions.SCHEMA):
-        db.execute(schema)
-    org_store.seed_core(db,100)
 
 
 class ProjectSpine(TestCase):
     def setUp(self):
-        self.pool=self.enterContext(pg_pool())
-        self.enterContext(patch.object(pg_workspace,"_bootstrap",core))
-        self.enterContext(patch.object(pg_workspace.org_updates,"watch",return_value=None))
-        self.enterContext(patch("studio.org_guide_catalog.upgrade"))
-        self.workspace=pg_workspace.Workspace(self.pool,None)
+        self.workspace=self.enterContext(native_workspace("founder",now=100))
 
     def member(self,db,name,rank="staff",parent="coordinator"):
         key=org_roster.add(db,parent,rank,name,"Scientist","Global",101)

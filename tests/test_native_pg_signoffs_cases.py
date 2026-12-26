@@ -5,27 +5,13 @@ from unittest.mock import patch
 from studio import (org_store, org_roster, org_work, org_projects, org_signoffs,
                     org_growth, org_cases, org_engineering, org_coding, org_weekly,
                     org_improve, org_repairs, org_storyboard, org_voice_outcomes, pg_workspace)
-from tests.pg_fixture import pg_pool
-from tests.test_native_pg_projects import core
+from tests.native_pg_fixture import native_workspace
 
-
-def extended(db,sources):
-    core(db,sources)
-    for schema in (org_cases.SCHEMA,org_engineering.SCHEMA,org_coding.SCHEMA,
-                   org_weekly.SCHEMA,org_improve.SCHEMA):
-        db.execute(schema)
-    org_repairs.install(db)
-    org_storyboard.install(db)
-    org_signoffs.install(db)
 
 
 class SignoffsCases(TestCase):
     def setUp(self):
-        self.pool=self.enterContext(pg_pool())
-        self.enterContext(patch.object(pg_workspace,"_bootstrap",extended))
-        self.enterContext(patch.object(pg_workspace.org_updates,"watch",return_value=None))
-        self.enterContext(patch("studio.org_guide_catalog.upgrade"))
-        self.workspace=pg_workspace.Workspace(self.pool,None)
+        self.workspace=self.enterContext(native_workspace("founder",now=100))
 
     def test_current_exact_signoff_held_on_withdrawal_not_recreated_from_description(self):
         with self.workspace.org_database(write=True) as db:

@@ -1,10 +1,4 @@
-"""Native PG foundation transaction tests; no provider or non-loopback database.
-
-The migration is staged. This module initially exercises the real Workspace
-entry point with the roster/core schema before the other native domain
-installers are composed. Remove the bootstrap patch when the whole schema
-is native; the transaction assertions remain unchanged.
-"""
+"""Native PostgreSQL full workspace transaction and bootstrap regressions."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
 from time import monotonic, sleep
@@ -17,17 +11,11 @@ from studio import cloud_updates, org_roster, org_store, pg_workspace
 from tests.pg_fixture import pg_pool
 
 
-def core(db, _sources):
-    org_store.install_core(db)
-    org_store.seed_core(db, 100)
-
 
 class NativeWorkspace(TestCase):
     def setUp(self):
         self.pool = self.enterContext(pg_pool())
-        self.bootstrap = self.enterContext(patch.object(pg_workspace, "_bootstrap", wraps=core))
-        self.enterContext(patch.object(pg_workspace.org_updates, "watch", return_value=None))
-        self.enterContext(patch("studio.org_guide_catalog.upgrade"))
+        self.bootstrap = self.enterContext(patch.object(pg_workspace, "_bootstrap", wraps=pg_workspace._bootstrap))
 
     def workspace(self):
         return pg_workspace.Workspace(self.pool, None)

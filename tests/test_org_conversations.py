@@ -1,22 +1,19 @@
 """The owner rail preserves the existing index's ordering and title authority."""
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest import TestCase
-import sqlite3
+import re
 
 from studio import org_chat as chat, org_conversations as rail, org_store as store
 from tests import test_empty_archives, test_org_group_sources
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_signed_checks import measured,assert_read_only
 
 
 class Conversations(TestCase):
     now = 1800000000
 
     def setUp(self):
-        folder = TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.path = Path(folder.name) / "workspace.sqlite"
-        seeded_roster.init(self.path, self.now)
+        self.path=seeded_roster.init(self,self.now)
 
     def room(self, db, title):
         return chat.change(db, self.now, dict(action="create_group", title=title,
@@ -70,10 +67,10 @@ class Conversations(TestCase):
             for i in range(55):
                 actor = f"helper-{i}"
                 db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
-                    personality,interests,created_at) VALUES(?,'coordinator','studio','staff',?,
-                    'Research','Global','','',?)""",(actor, actor, self.now))
+                    personality,interests,created_at) VALUES(%s,'coordinator','studio','staff',%s,
+                    'Research','Global','','',%s)""",(actor, actor, self.now))
                 store.event(db, self.now, actor, "owner", "Private report", "private@example.invalid")
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id='helper-54'", (self.now,))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='helper-54'", (self.now,))
             store.event(db, self.now, "owner", "message", "Private", "private@example.invalid", peer="marketing")
             store.event(db, self.now, "engineering", "handoff", "Pair", "Private", peer="marketing")
             store.event(db, self.now-1, "coordinator", "owner", "Earlier", "Private")
@@ -85,29 +82,20 @@ class Conversations(TestCase):
         with store.database(self.path, write=True) as db:
             self.room(db, "Engineering")
             db.executemany("""INSERT INTO org_events(member_id,kind,title,body,created_at)
-                   VALUES('engineering',?,'Report','Never preview this',?)""",
+                   VALUES('engineering',%s,'Report','Never preview this',%s)""",
                    (("group" if i%2 else "owner", self.now+i) for i in range(10000)))
             db.execute("""INSERT INTO org_chat_log(event_id,thread)
                    SELECT id,CASE WHEN kind='group' THEN 'group:1' ELSE 'dm:engineering' END
                    FROM org_events WHERE member_id='engineering' ORDER BY id""")
         with store.database(self.path) as db:
-            steps = []
-            reads = set()
-            def authorize(action, table, column, *_):
-                if action == sqlite3.SQLITE_READ:
-                    reads.add((table, column))
-                return sqlite3.SQLITE_OK
-            db.set_authorizer(authorize)
-            db.set_progress_handler(lambda: steps.append(1), 100)
-            try:
-                self.assertEqual(rail.page(db), dict(before=None, recent=["engineering"],
-                    channels=[dict(id=1, title="Engineering", updated_at=self.now+9999)]))
-            finally:
-                db.set_progress_handler(None, 0)
-                db.set_authorizer(None)
-            self.assertLess(len(steps), 200)
-            self.assertTrue(reads.isdisjoint({("org_events","body"), ("org_events","title"),
-                                             ("org_members","personality"), ("org_people","address")}))
+            work,queries=[],[]
+            with measured(db,work=work,sql=queries):
+                self.assertEqual(rail.page(db),dict(before=None,recent=["engineering"],
+                    channels=[dict(id=1,title="Engineering",updated_at=self.now+9999)]))
+            assert_read_only(queries)
+            self.assertLess(sum(work),200)
+            for query in queries:
+                self.assertIsNone(re.search(r"\b(?:e|org_events)\.(?:body|title)\b|\b(?:m|org_members)\.personality\b|\borg_people\.address\b|SELECT\s+\*\s+FROM\s+org_events",query,re.I),query)
 
     def test_dirty_summary_uses_current_event_times_until_upgrade(self):
         with store.database(self.path, write=True) as db:
@@ -115,11 +103,16 @@ class Conversations(TestCase):
             for i in range(2):
                 chat.post(db, self.now+i, dict(group_id=room, revision=1, body=f"Post {i}"),
                           actor="engineering", answer=True)
-            db.execute("UPDATE org_events SET created_at=? WHERE body='Post 0'", (self.now+5,))
+            db.execute("UPDATE org_events SET created_at=%s WHERE body='Post 0'", (self.now+5,))
             self.assertEqual(rail.page(db)["channels"][0]["updated_at"], self.now+5)
-        seeded_roster.init(self.path, self.now+10)
-        with store.database(self.path) as db:
-            self.assertEqual(rail.page(db)["channels"][0]["updated_at"], self.now+5)
+        cold=reopen_workspace(self,self.path)
+        with store.database(cold) as db:
+            self.assertEqual(rail.page(db)["channels"][0]["updated_at"],self.now+5)
+        from studio import org_discussions
+        with store.database(cold,write=True) as db:
+            org_discussions.upgrade(db)
+        with store.database(cold) as db:
+            self.assertEqual(rail.page(db)["channels"][0]["updated_at"],self.now+5)
 
 
 class NavigationVisibility(TestCase):

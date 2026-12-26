@@ -18,19 +18,7 @@ class DirectReview(TestCase):
         # its exact source note. Never configure hosted quality or steering,
         # start a scheduler, dispatch a turn, or infer a historical review.
         with store.database(f.path,write=True) as db:
-            receipts.install(db,include_workflow=False)
-            who=store.member(db,ACTOR)
-            self.note=store.remember(db,f.now,ACTOR,"personal",who,"note",
-                "Reviewed result",FACT,"Historical exact reviewed receipt")
-            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
-                VALUES(%s,0,%s,%s,'historical-fixture','completed',%s) RETURNING id""",
-                (ACTOR,f.now,f.now,f.now)).fetchone()[0]
-            event=store.event(db,f.now,ACTOR,"session","Archived reviewed result","Completed historical check.")
-            self.job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,
-                title,kind,brief,helpers,cents,created,updated,state,event_id,answer,note)
-                VALUES(%s,%s,%s,'historical-fixture','review-fixture',0,1,'Reviewed result','check',
-                'Exact archived check',0,0,%s,%s,'completed',%s,%s,%s) RETURNING id""",
-                (turn,ACTOR,who["sector"],f.now,f.now,event,FACT,self.note)).fetchone()[0]
+            self.job,self.note=receipts.seed_completed(db,f.now,ACTOR,FACT)
 
     def withdraw(self):
         with store.database(self.f.path,write=True) as db:

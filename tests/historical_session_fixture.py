@@ -58,6 +58,7 @@ def install(db, *, include_workflow=True):
         for name in ("effort","verify"):
             if name not in columns:
                 db.execute(f"ALTER TABLE org_sessions ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+        _archive_tables(db)
         if include_workflow:
             _dependent_tables(db)
         return
@@ -87,6 +88,7 @@ def install(db, *, include_workflow=True):
         f"CREATE UNIQUE INDEX org_session_pending ON org_sessions(actor) WHERE state IN {OPEN}",
     ):
         db.execute(statement)
+    _archive_tables(db)
     if include_workflow:
         _dependent_tables(db)
 
@@ -96,13 +98,37 @@ def _columns(db, table):
         WHERE table_schema=current_schema() AND table_name=%s""",(table,))}
 
 
-def _dependent_tables(db):
-    from studio import org_quality
+def _archive_tables(db):
     _install_steering(db)
-    org_quality.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_session_lookups(
         job BIGINT REFERENCES org_sessions(id), call_id TEXT, digest TEXT NOT NULL,
         note_ids TEXT NOT NULL, PRIMARY KEY(job,call_id))""")
+
+
+def _dependent_tables(db):
+    from studio import org_quality
+    org_quality.install(db)
+
+
+def seed_completed(db,now,actor,body,*,title="Reviewed result"):
+    """Explicit immutable archived completed receipt for current source readers.
+
+    The actual existing note/source/lookup/steer contract remains testable;
+    no old hosted stage, review writer, or inference path is invoked.
+    """
+    install(db,include_workflow=False)
+    who=store.member(db,actor)
+    note=store.remember(db,now,actor,"personal",who,"note",title,body,"Historical exact reviewed receipt")
+    turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
+        VALUES(%s,0,%s,%s,'historical-fixture','completed',%s) RETURNING id""",
+        (actor,now,now,now)).fetchone()[0]
+    event=store.event(db,now,actor,"session","Archived reviewed result","Completed historical check.")
+    job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,
+        title,kind,brief,helpers,cents,created,updated,state,event_id,answer,note)
+        VALUES(%s,%s,%s,'historical-fixture',%s,0,1,%s,'check','Exact archived check',0,0,
+        %s,%s,'completed',%s,%s,%s) RETURNING id""",
+        (turn,actor,who["sector"],f"review-fixture-{turn}",title,now,now,event,body,note)).fetchone()[0]
+    return job,note
 
 
 def _departments(db):

@@ -157,8 +157,9 @@ _THREADS = """WITH RECURSIVE threads(thread) AS (
 
 # Join every thread at the owner's cursor before projecting any message bodies.
 _UNREAD = """ FROM threads t LEFT JOIN org_chat_seen s ON s.thread=t.thread
-    JOIN org_chat_log l ON l.thread=t.thread AND l.event_id>coalesce(s.through,0)
-    JOIN org_events e ON e.id=l.event_id """
+    CROSS JOIN LATERAL (SELECT * FROM org_chat_log
+        WHERE thread=t.thread AND event_id>coalesce(s.through,0) OFFSET 0) l
+    JOIN LATERAL (SELECT * FROM org_events WHERE id=l.event_id LIMIT 1) e ON TRUE """
 
 
 def _owner_unread(db, columns):
@@ -244,8 +245,9 @@ def index(db, now, *, kind="", page=1):
     per_page=128
     items = [dict(row) for row in db.execute(_THREADS+"""
         SELECT t.thread,e.id AS last,0 AS unread,e.created_at,e.member_id,'' AS preview
-        FROM threads t JOIN org_events e ON e.id=(
-          SELECT max(l.event_id) FROM org_chat_log l WHERE l.thread=t.thread)
+        FROM threads t CROSS JOIN LATERAL (SELECT event_id FROM org_chat_log
+          WHERE thread=t.thread ORDER BY event_id DESC LIMIT 1) l
+        CROSS JOIN LATERAL (SELECT id,created_at,member_id FROM org_events WHERE id=l.event_id LIMIT 1) e
         WHERE NOT starts_with(t.thread,'trash:') ORDER BY e.id DESC""")]
     from . import org_groups
     groups = {}
@@ -272,11 +274,11 @@ def index(db, now, *, kind="", page=1):
     # Count after paging. A correction can hide an older unread message even
     # when the latest preview in the same thread is still current.
     page_items={row["thread"]:row for row in items}
-    pending=dict(db.execute("""WITH threads(thread) AS (SELECT value FROM jsonb_array_elements_text(%s::jsonb))
+    pending=dict(db.execute("""WITH threads(thread) AS (SELECT unnest(%s::text[]) COLLATE "C")
         SELECT l.event_id,l.thread"""+_UNREAD+"""
         WHERE e.member_id!='owner'
           AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id
-              AND d.action IN ('escalate','direct'))""",(store.compact(list(page_items)),)))
+              AND d.action IN ('escalate','direct'))""",(list(page_items),)))
     hidden=_held(db,now,{i["last"] for i in items if i["last"]}.union(pending))
     for event_id,thread in pending.items():
         if event_id not in hidden:
@@ -285,7 +287,7 @@ def index(db, now, *, kind="", page=1):
     # snapshot. The placeholder above retains the existing packet order.
     wanted=[item["last"] for item in items if item["last"] and item["last"] not in hidden]
     previews=dict(db.execute("""SELECT id,substr(body,1,140) FROM org_events
-        WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(wanted),))) if wanted else {}
+        WHERE id=ANY(%s::bigint[])""",(wanted,))) if wanted else {}
     for item in items:
         if item["last"] in hidden:
             item["preview"]="Source on hold"

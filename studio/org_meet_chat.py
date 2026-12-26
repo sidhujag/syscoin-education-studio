@@ -261,9 +261,10 @@ def annotate(db,now,actor,items):
             """SELECT c.id,a.ticket,a.revision FROM org_calls c JOIN org_attendance a ON c.ticket=a.ticket
                WHERE c.actor=%s AND a.state='active' AND c.status='live' AND c.expires>%s AND a.expires>%s""",
             (actor,now,now))}
-    for row in db.execute("""SELECT c.* FROM org_meet_chat c JOIN org_events e ON e.id=c.message
-            WHERE e.peer_id=%s AND e.member_id='owner' AND e.kind='message'
-            AND c.message IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(actor,store.compact(list(selected)))):
+    for row in db.execute("""SELECT c.* FROM unnest(%s::bigint[]) k(id)
+            CROSS JOIN LATERAL (SELECT * FROM org_meet_chat WHERE message=k.id LIMIT 1) c
+            CROSS JOIN LATERAL (SELECT id FROM org_events WHERE id=c.message
+                AND peer_id=%s AND member_id='owner' AND kind='message' LIMIT 1) e""",(list(selected),actor)):
         live=(row["call"],row["reference"]) in visits and now<row["deadline"]
         selected[row["message"]]["meet_delivery"]=(
             "received" if row["received"] is not None else

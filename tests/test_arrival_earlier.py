@@ -254,7 +254,8 @@ class Earlier(TestCase):
     def test_meet_paused_or_departed_seat_cannot_expand_a_quote(self):
         old, _ = self.exchange("Check the archive.", "I can do that.")
         current = self.ask("What did I say in this call?", old)
-        self.assertEqual(self.early(current)[0], [])
+        self.assertEqual([(row["id"], row["text"], row["quoted"]) for row in self.early(current)[0]],
+                         [(old, "Check the archive.", True)])
         source = self.ask("Is that correct?", old)
         _, reply = self.early(source)
         self.p.share(False)

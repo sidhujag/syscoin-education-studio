@@ -1,6 +1,7 @@
 """Standing authority, turnover and accounting in disposable native PostgreSQL workspaces."""
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
+from time import monotonic, sleep
 from unittest import TestCase
 
 from studio import org_grants as grants, org_store as store
@@ -286,29 +287,38 @@ class StandingPermissions(TestCase):
             row,=grants.view(db,NOW)
             self.assertEqual(grants.find(db,NOW,"rpc","draft_pr",REPO)["id"],row["id"])
 
-    def test_parallel_revoke_and_reservation_cannot_leave_current_authority(self):
+    def test_revoked_grant_is_rechecked_after_blocked_reservation(self):
         with self.write() as db:
             key=issue(db)
-        start=Barrier(2)
-        def revoke():
-            start.wait(timeout=10)
-            with self.write() as db:
-                return grants.manage(db,NOW,dict(action="revoke",id=key,revision=1),[])
+        ready=Event()
+        waiting=[]
         def reserve_once():
-            start.wait(timeout=10)
+            # Obtain the actual backend PID before entering the authority
+            # transaction, so the test proves a genuine PostgreSQL lock wait.
+            with self.path.pool.connection() as pg:
+                waiting.append(pg.execute("SELECT pg_backend_pid()").fetchone()[0])
+                ready.set()
+                with self.write() as db:
+                    return reserve(db,key="racing",max_micros=60)
+        with ThreadPoolExecutor(max_workers=1) as worker:
             with self.write() as db:
-                return reserve(db,key="racing",max_micros=60)
-        with ThreadPoolExecutor(max_workers=2) as workers:
-            revocation=workers.submit(revoke)
-            attempt=workers.submit(reserve_once)
-            self.assertEqual(revocation.result(),dict(id=key,revision=2))
-            claimed=attempt.result()
+                self.assertEqual(grants.manage(db,NOW,dict(action="revoke",id=key,revision=1),[]),
+                                 dict(id=key,revision=2))
+                owner=db.execute("SELECT pg_backend_pid()").fetchone()[0]
+                attempt=worker.submit(reserve_once)
+                self.assertTrue(ready.wait(5))
+                deadline=monotonic()+5
+                blocked=False
+                while monotonic()<deadline and not attempt.done():
+                    blocked=db.execute("SELECT %s = ANY(pg_blocking_pids(%s))",
+                                       (owner,waiting[0])).fetchone()[0]
+                    if blocked:
+                        break
+                    sleep(.01)
+                self.assertTrue(blocked,"The exact current reservation did not fence its revocation.")
+            self.assertIsNone(attempt.result(timeout=5))
         with self.write() as db:
             self.assertIsNone(reserve(db,key="after-revoke"))
-            if claimed is not None:
-                # A reservation ordered before revocation is legitimate, but
-                # it is not authority for a later dispatch.
-                self.assertFalse(grants.current(db,NOW,claimed))
-                self.assertTrue(grants.finish(db,NOW,claimed,"failed",spent_micros=0))
+            self.assertFalse(db.execute("SELECT 1 FROM org_grant_claims WHERE grant_id=%s",(key,)).fetchone())
             row,=grants.view(db,NOW)
             self.assertEqual((row["status"],row["spent_micros"],row["held_micros"]),("revoked",0,0))

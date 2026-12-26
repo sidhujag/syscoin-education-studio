@@ -9,6 +9,7 @@ from studio import agent_relay, org_chat, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio, Unavailable, WorkspaceOffline
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
 
 
 NOW = 1_800_000_000
@@ -22,9 +23,8 @@ class Relay(TestCase):
         for key in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(key, side_effect=AssertionError("This test runs offline.")))
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.path = self.root / "workspace"
         self.now = NOW
-        seeded_roster.init(self.path, NOW)
+        self.path = seeded_roster.init(self,NOW)
         self.a = Agent.create(self.root / "one", "Mika")
         self.b = Agent.create(self.root / "two", "Bina")
         self.writer = Studio(self.path, "engineering", clock=lambda: self.now)
@@ -77,7 +77,7 @@ class Relay(TestCase):
         self.assertFalse(self.rows("SELECT id FROM org_turns"))
         self.assertEqual(self.rows("SELECT body,unread FROM org_events ORDER BY id"),
                          [(BRIEF,0),("Assignment accepted.",0),(ANSWER,0)])
-        self.assertEqual(self.rows("SELECT count(*) FROM org_chat_log WHERE thread=?",
+        self.assertEqual(self.rows("SELECT count(*) FROM org_chat_log WHERE thread=%s",
                                    org_chat.pair("engineering", "auxpow")), [(3,)])
 
     def test_direct_question_and_decline_keep_distinct_ids(self):
@@ -262,13 +262,14 @@ class Relay(TestCase):
         task = self.a.message("auxpow", BRIEF, kind="task")
         self.a.sync()
         self.b.sync()
-        offline = self.root / "offline"
-        self.path.rename(offline)
+        replacement = reopen_workspace(self,self.path)
+        self.assertEqual(replacement.record_namespace,self.path.record_namespace)
+        self.path.pool.close()
         self.assertFalse(self.b.sync())
         self.b.accept(task)
         self.b.reply(task, ANSWER)
-        self.assertFalse(self.path.exists())
-        offline.rename(self.path)
+        self.assertTrue(self.path.pool._connections.closed)
+        self.path = self.reader.workspace = self.writer.workspace = replacement
         self.b.sync()
         self.a.sync()
         self.assertEqual(self.a.outbox()[0]["state"], "answered")
@@ -277,8 +278,9 @@ class Relay(TestCase):
         task = self.a.message("auxpow", BRIEF, kind="task")
         self.a.sync()
         self.b.sync()
-        offline = self.root / "offline"
-        self.path.rename(offline)
+        replacement = reopen_workspace(self,self.path)
+        self.assertEqual(replacement.record_namespace,self.path.record_namespace)
+        self.path.pool.close()
         worker = Agent(self.b.path)
         with self.assertRaises(WorkspaceOffline):
             worker.connect(self.reader)
@@ -288,8 +290,8 @@ class Relay(TestCase):
         self.assertEqual(worker.run(goal=goal)["text"], ANSWER)
         Agent(worker.path).reply(task, goal=goal)
         self.assertEqual([r["state"] for r in worker.sync()], ["queued", "queued"])
-        self.assertFalse(self.path.exists())
-        offline.rename(self.path)
+        self.assertTrue(self.path.pool._connections.closed)
+        self.path = self.reader.workspace = self.writer.workspace = replacement
         Agent(worker.path).connect(self.reader)
         self.assertFalse(worker.connect(self.reader))
         self.a.sync()
@@ -329,8 +331,7 @@ class Relay(TestCase):
 
     def test_older_worker_cannot_address_another_workspace_by_role(self):
         # Both teams have the same role IDs, but different colleagues.
-        other = self.root / "different"
-        seeded_roster.init(other, NOW)
+        other = seeded_roster.init(self,NOW)
         colleague = Agent.create(self.root / "other", "Other engineer")
         writer = Studio(other, "engineering", clock=lambda: NOW)
         reader = Studio(other, "auxpow", clock=lambda: NOW)

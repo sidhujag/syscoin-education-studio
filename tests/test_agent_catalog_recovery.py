@@ -126,9 +126,11 @@ class Recovery(TestCase):
                 self.assertFalse(f.agent.inspect()["goals"][0]["result"])
 
     def test_reserved_delivery_waits_on_the_same_observation_without_penalty(self):
+        from tests import seeded_roster
         home = Path(self.enterContext(TemporaryDirectory()))
+        workspace=seeded_roster.init(self)
         def reopen(create=False):
-            return cooperation.charter(home, create=create, limit=2, include_update=False)
+            return cooperation.charter(home, workspace=workspace, create=create, limit=2, include_update=False)
         trial = reopen(create=True)
         for _ in range(12):
             job = trial.board.inspect()["active"]

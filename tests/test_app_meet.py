@@ -94,7 +94,7 @@ class Calendar(TestCase):
         f.publish([event])
         f.watch(event)
         first = f.messages()
-        with t.db() as db:
+        with t.db(write=True) as db:
             ctx = owner(t.service, db, t.now)
             change = tools(ctx)["attend"]
             args = dict(member=tags.ACTOR, reference=first["meet"]["reference"], intent="leave")

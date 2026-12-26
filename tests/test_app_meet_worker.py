@@ -292,7 +292,7 @@ class Visits(Workspace):
     def test_rebound_contact_before_next_poll(self):
         ref = self.live()
         with self.t.db() as db:
-            db.execute("UPDATE org_accounts SET handle='new@example.invalid' WHERE member_id=?", (voice.ACTOR,))
+            db.execute("UPDATE org_accounts SET handle='new@example.invalid' WHERE member_id=%s", (voice.ACTOR,))
         self.assertEqual(self.held()["reference"], ref)
         self.assertIsNone(self.call("my_visit")["meet"])
         self.assertTrue(self.call("leave", reference=ref)["accepted"])

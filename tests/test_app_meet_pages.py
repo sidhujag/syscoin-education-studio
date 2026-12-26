@@ -40,8 +40,8 @@ class Pages(TestCase):
                             "Reviewer", "Global", "", "", now) for member, name in members))
             org_attendance._install(db)
             db.execute("""INSERT INTO org_attendance(actor,room,binding,expires,cleanup_until,checked,
-                    state,after_event,ticket) SELECT id,'room',id,?,?,?,'ready',0,id FROM org_members
-                    WHERE id LIKE 'worker-%'""", (now+600, now+660, now))
+                    state,after_event,ticket) SELECT id,'room',id,%s,%s,%s,'ready',0,id FROM org_members
+                    WHERE id LIKE 'worker-%%'""", (now+600, now+660, now))
         return members
 
     def test_headless_owner_follows_next_and_targets_last_without_guessing(self):
@@ -75,11 +75,11 @@ class Pages(TestCase):
         last = first["items"][-1]["member"]
         cut = len(first["items"])
         with self.team.db() as db:
-            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?", (self.team.now, last))
-            db.execute("UPDATE org_attendance SET checked=0 WHERE actor=?", (members[cut][0],))
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s", (self.team.now, last))
+            db.execute("UPDATE org_attendance SET checked=0 WHERE actor=%s", (members[cut][0],))
             db.execute("""INSERT INTO org_attendance(actor,room,binding,expires,cleanup_until,checked,
                     state,after_event,ticket) SELECT actor,'other',binding,expires,cleanup_until,checked,
-                    state,after_event,'other-'||ticket FROM org_attendance WHERE actor>=? AND actor<?""",
+                    state,after_event,'other-'||ticket FROM org_attendance WHERE actor>=%s AND actor<%s""",
                        (members[cut+1][0], members[cut+21][0]))
         second = self.page(cursor=first["next"])
         self.assertEqual(second["items"][0]["member"], members[cut+21][0])
@@ -91,7 +91,7 @@ class Pages(TestCase):
     def test_small_complete_page_and_exact_id_precedence(self):
         first, other = self.fill(2)
         with self.team.db() as db:
-            db.execute("UPDATE org_members SET name=? WHERE id=?", (first[0], other[0]))
+            db.execute("UPDATE org_members SET name=%s WHERE id=%s", (first[0], other[0]))
         page = self.page()
         self.assertEqual(set(page), {"items"})
         self.assertEqual(len(page["items"]), 2)
@@ -102,7 +102,7 @@ class Pages(TestCase):
         self.owner(action="preferences", **self.app, subscribed=True)
         self.team.now += 5
         with self.team.db() as db:
-            db.execute("UPDATE org_calls SET last_ping=? WHERE ticket=?", (self.team.now, visit.ticket))
+            db.execute("UPDATE org_calls SET last_ping=%s WHERE ticket=%s", (self.team.now, visit.ticket))
             self.assertTrue(org_voice_access.permitted(db, visit.actor, self.team.service.config.deployment,
                                                        meeting=True))
         self.assertIn("rejoin", self.page()["items"][0]["actions"])
@@ -116,7 +116,7 @@ class Pages(TestCase):
         self.fill(70)
         visit = self.voice.account()
         with self.team.db() as db:
-            db.execute("UPDATE org_members SET name='Zara Vale' WHERE id=?", (visit.actor,))
+            db.execute("UPDATE org_members SET name='Zara Vale' WHERE id=%s", (visit.actor,))
             org_attendance.claim(db, visit, self.team.now)
         self.voice.consent(True)
         self.owner(action="preferences", **self.app, subscribed=True)
@@ -171,5 +171,5 @@ class Pages(TestCase):
                 self.assertLessEqual(len(queries), 3)
                 db.execute("UPDATE org_attendance SET checked=checked+1")
                 self.assertEqual(before, app_meet.changes(ctx))
-                db.execute("UPDATE org_attendance SET expires=expires-1 WHERE actor=?", (members[-1][0],))
+                db.execute("UPDATE org_attendance SET expires=expires-1 WHERE actor=%s", (members[-1][0],))
                 self.assertNotEqual(before, app_meet.changes(ctx))

@@ -107,6 +107,9 @@ class SharedApps(TestCase):
             self.assertLess(large,small*2+30)
             # No explicit INDEXED BY: a historical schema without the index
             # still has the same exact current installation and policy.
+            # Flush native deferred integrity checks before index DDL in the
+            # same transaction. Do not disable any constraint or trigger.
+            db.execute("SET CONSTRAINTS ALL IMMEDIATE")
             db.execute("DROP INDEX org_app_latest")
             self.assertEqual(state(),expected)
             db.execute("CREATE INDEX org_app_latest ON org_app_installations(app,id)")
@@ -532,7 +535,7 @@ class InstallationAudience(TestCase):
     def _check(self):
         from contextlib import contextmanager
         from studio import app_directory, agent_peers, org_arrivals
-        from tests.independent_fixtures import current, place
+        from tests.independent_fixtures import place
         from tests.test_agent_arrival import PROFILE
         f=SharedApps()
         self.addCleanup(f.doCleanups)
@@ -572,12 +575,22 @@ class InstallationAudience(TestCase):
         # the app configured for their own exact public keys.
         agents=[p.submit(f"Colleague {i:02d}") for i in range(94)]
         founder=agent_peers.Client(p.agent,p.exchange)
-        chart=founder.placements()
-        refs={row["name"]:row["application"] for row in chart["packet"]["applications"]}
-        managers=[place(refs[f"Colleague {i:02d}"],sector=f"Department {i}",rank="manager") for i in range(6)]
-        reports=[place(refs[f"Colleague {i:02d}"],refs[f"Colleague {(i-6)//15:02d}"],
-                       sector=f"Department {(i-6)//15}") for i in range(6,94)]
-        self.assertEqual(founder.place(chart,dict(partial=True,placements=managers+reports),operation="wide")["placed"],94)
+        def reviewed():
+            # This test is an explicit external SDK traversal, not an agent
+            # model prompt. Each mutation uses fresh exact signed chart pages.
+            pages=list(founder.placement_pages())
+            self.assertTrue(all(page["stamp"]==pages[0]["stamp"] for page in pages))
+            rows={row["name"]:row for page in pages for row in page["packet"]["applications"]}
+            return pages[0],rows
+        chart,rows=reviewed()
+        managers=[place(rows[f"Colleague {i:02d}"]["application"],sector=f"Department {i}",rank="manager")
+                  for i in range(6)]
+        self.assertEqual(founder.place(chart,dict(partial=True,placements=managers),operation="wide-managers")["placed"],6)
+        for start in range(6,94,40):
+            chart,rows=reviewed()
+            reports=[place(rows[f"Colleague {i:02d}"]["application"],rows[f"Colleague {(i-6)//15:02d}"]["application"],
+                           sector=f"Department {(i-6)//15}") for i in range(start,min(start+40,94))]
+            self.assertEqual(founder.place(chart,dict(partial=True,placements=reports),operation=f"wide-{start}")["placed"],len(reports))
         for agent in agents:
             self.assertEqual(agent_arrival.call(agent,"status",{},p.exchange)["state"],"placed")
             f.entry["access"]["agent:"+agent_arrival.public_key(agent)]=f.entry["access"][f.t.key]
@@ -598,10 +611,13 @@ class InstallationAudience(TestCase):
         with p.db() as db:
             invitation=org_arrivals.invite(db,p.now,batch=p.batch)
         self.assertEqual(agent_arrival.join(agents[-1],invitation,dict(PROFILE,name="Colleague 93"),p.exchange)["state"],"submitted")
-        chart=founder.placements()
-        plan=current(chart["packet"])
-        pending=next(row["application"] for row in chart["packet"]["applications"] if not row["current"])
-        founder.place(chart,dict(partial=True,placements=[place(pending,plan["Colleague 05"]["application"],"Department 5")]),operation="rejoin")
+        chart,rows=reviewed()
+        replacement=rows["Colleague 93"]
+        self.assertFalse(replacement["current"])
+        manager=rows["Colleague 05"]
+        self.assertTrue(manager["current"])
+        self.assertEqual(founder.place(chart,dict(partial=True,placements=[
+            place(replacement["application"],manager["application"],"Department 5")]),operation="rejoin")["placed"],1)
         self.assertEqual(compare(wide=True)[0]["affected"],97)
         self.assertRaises(_DENIED,f.api,old)
 

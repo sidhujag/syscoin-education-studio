@@ -458,8 +458,8 @@ class Fleet:
         marker=local()
 
         @contextmanager
-        def gated(workspace,write=False):
-            with original(workspace,write=write) as db:
+        def gated(workspace,write=False,**options):
+            with original(workspace,write=write,**options) as db:
                 yield db
                 if write and getattr(marker,"low",False):
                     marker.low=False

@@ -68,6 +68,25 @@ class Selection:
             db.execute("ROLLBACK TO old")
             db.execute("RELEASE old")
 
+    def test_exact_group_source_rejects_noncanonical_thread_spelling(self):
+        f=self.f
+        room,event=self.room("Canonical room","canonical")
+        with f.team.db() as db:
+            app=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed' ORDER BY id DESC LIMIT 1",
+                           (f.ids["Ada"],)).fetchone()
+            original=history.own_post(db,f.team.now,app,event,"group")
+            self.assertEqual(original["id"],event)
+            for thread in ("group:0"+str(room),"group:+"+str(room),"group: "+str(room),"group:99999999999999999999"):
+                with self.subTest(thread=thread):
+                    db.execute("SAVEPOINT malformed")
+                    try:
+                        db.execute("UPDATE org_chat_log SET thread=%s WHERE event_id=%s",(thread,event))
+                        self.assertIsNone(history.own_post(db,f.team.now,app,event,"group"))
+                    finally:
+                        db.execute("ROLLBACK TO malformed")
+                        db.execute("RELEASE malformed")
+            self.assertEqual(history.own_post(db,f.team.now,app,event,"group"),original)
+
     def test_exact_id_precedes_title_but_ineligible_id_uses_original_title_fallback(self):
         f = self.f
         room,event = self.room("Selected channel","selected")

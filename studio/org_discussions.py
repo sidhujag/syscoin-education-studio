@@ -201,11 +201,13 @@ class Discussions:
         if self.fast and (need := keys - self.roots.keys()):
             # Start at the few requested IDs, never a whole-room index range.
             rows = self.db.execute("""SELECT p.event,p.root,e.member_id,r.n,r.latest,a.created_at,r.a,r.b,r.c
-                FROM jsonb_array_elements_text(%s::jsonb) k JOIN org_discussion_posts p ON p.event=k.value::bigint
+                FROM unnest(%s::bigint[]) k(event)
+                CROSS JOIN LATERAL (SELECT event,root,thread FROM org_discussion_posts
+                                    WHERE event=k.event LIMIT 1) p
                 JOIN org_discussion_posts r ON r.event=p.root
                 JOIN org_events e ON e.id=p.root LEFT JOIN org_events a ON a.id=r.latest
                 WHERE p.thread=%s AND p.root>%s""",
-                (store.compact(list(need)),self.thread,self.after))
+                (list(need),self.thread,self.after))
             if self.exclude:
                 # No scan of unrelated posts in this room, even with a custom
                 # visibility check. Each selected branch is evaluated once.

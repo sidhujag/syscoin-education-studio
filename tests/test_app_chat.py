@@ -484,6 +484,44 @@ class AppChat(TestCase):
         self.assertEqual(self.shared(self.guest, self.main, query="not here"), [])
         self.assertEqual(self.shared(self.guest, self.main, events=[]), [])
 
+    def test_raw_candidate_pages_keep_hidden_batches_and_tied_sequence_keys(self):
+        self.hub.follow[self.guest]=0
+        hidden=[self.post("owner",self.main,request=f"invalid_source_{i:03d}")["event"] for i in range(29)]
+        with self.p.db() as db:
+            # Retained raw cards may no longer match their exact chat source.
+            db.execute("UPDATE org_events SET body='Edited source' WHERE id = ANY(%s::bigint[])",(hidden,))
+        self.assertEqual(self.call(self.guest,"updates"),dict(items=[],after=0,more=False))
+        visible=[self.post("owner",self.main,request=f"valid_source_{i:03d}")["event"] for i in range(14)]
+        first=self.call(self.guest,"updates")
+        self.assertEqual([r["event"] for r in first["items"]],visible[:12])
+        self.assertTrue(first["more"])
+        second=self.call(self.guest,"updates",after=first["after"])
+        self.assertEqual([r["event"] for r in second["items"]],visible[12:])
+        self.assertFalse(second["more"])
+        # Sequence zero is shared by native interactive sources. Exercise
+        # the raw cursor directly with tied retained card keys and invalid
+        # source rows; event remains the unique deterministic second key.
+        with self.p.db() as db:
+            db.execute("UPDATE org_app_cards SET seq=0 WHERE event = ANY(%s::bigint[])",(hidden+visible,))
+            rows=chat._row_pages(db,"c.thread=%s AND c.seq=0",(self.main["thread"],),descending=True,batch=3)
+            self.assertEqual([r["event"] for r in rows],visible[::-1])
+
+    def test_stamp_candidate_pairs_keep_exact_revision_and_tied_order(self):
+        cards=[self.post("owner",self.main,request=f"stamp_pair_request_{i:03d}")["event"] for i in range(8)]
+        with self.p.db() as db:
+            for event,app,revision,seq in (
+                    (cards[0],"desk","rev",0),(cards[1],"other","other-rev",0),
+                    (cards[2],"desk","other-rev",9),(cards[3],"other","rev",10),
+                    (cards[4],"desk","rev",12),(cards[5],"other","other-rev",12),
+                    (cards[6],"old","rev",13),(cards[7],"desk","rev",14)):
+                db.execute("UPDATE org_app_cards SET app=%s,revision=%s,seq=%s WHERE event=%s",
+                           (app,revision,seq,event))
+            db.execute("UPDATE org_events SET body='Edited source' WHERE id=%s",(cards[7],))
+            revisions=store.compact({"desk":"rev","other":"other-rev"})
+            expected=[cards[5],cards[4],cards[1],cards[0]]
+            for thread in (None,self.main["thread"]):
+                self.assertEqual([r["event"] for r in chat._stamp_rows(db,revisions,thread)],expected)
+
     def test_updates_seek_each_follow_floor_without_scanning_old_cards(self):
         from tests.app_pg_observe import measured_read
         first=self.post("owner",self.main)

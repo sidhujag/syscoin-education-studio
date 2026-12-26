@@ -1,6 +1,7 @@
 """Private, read-only Studio history for the authenticated independent member."""
 from heapq import merge
 from itertools import islice
+import json
 
 from . import agent_history, org_chat, org_chat_cleanup, org_chat_sources, org_dialogue, org_group_sources
 from . import org_peer_access, org_peer_dialogue as dialogue, org_people, org_review_links
@@ -83,12 +84,22 @@ def _pair_threads(db, params, names, indexed):
     # One covering seek discards empty pair intervals before preparing their
     # full history cursors. Only the existing stream decides event visibility.
     floor = " AND l.event_id>%s" if "after" in params else ""
-    args = [store.compact(pairs), params["before"]]
+    args = [pairs, params["before"]]
     if floor:
         args.append(params["after"])
-    return [row[0] for row in db.execute(f"""SELECT value FROM jsonb_array_elements_text(%s::jsonb) p
-        WHERE EXISTS (SELECT 1 FROM org_chat_log l
-                      WHERE l.thread=p.value AND l.event_id<%s{floor})""", args)]
+    return [row[0] for row in db.execute(f"""SELECT p.value FROM unnest(%s::text[]) p(value)
+        CROSS JOIN LATERAL (SELECT 1 FROM org_chat_log l
+             WHERE l.thread=p.value AND l.event_id<%s{floor} LIMIT 1) candidate""", args)]
+
+
+def _group_key(thread):
+    # Only trusted SQL references are passed here. Keep the exact canonical
+    # thread equality at the caller; a cast alone accepts alternate spellings.
+    # Cast after CASE: a constant explicit thread can otherwise make the
+    # planner fold an invalid cast in an unselected arm before execution.
+    return (f"(CASE WHEN starts_with({thread},'group:') "
+            f"AND pg_input_is_valid(substr({thread},7),'bigint') "
+            f"THEN substr({thread},7) END)::bigint")
 
 
 def _candidates(db, params, names):
@@ -101,45 +112,71 @@ def _candidates(db, params, names):
     if params.get("ambient") and org_peer_access.installed(db, "org_private_media"):
         common += " AND e.id NOT IN (SELECT event FROM org_private_media)"
     if "ids" in params:
-        common += " AND e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb))"
+        # Every exact history path below uses this same typed event anchor.
+        params=dict(params,exact_ids=json.loads(params["ids"]))
     forward = "after" in params
     if forward:
         common += " AND e.id>%(after)s"
     if params.get("recent"):
         common += """ AND ((e.member_id='owner' AND e.kind='message') OR
             (e.member_id=%(actor)s AND EXISTS (SELECT 1 FROM org_chat_answers WHERE report=e.id)))"""
-    def stream(scope,values,source=None):
-        if source is None:
-            # An explicit thread can also name exact events (an own post or
-            # quoted source). Seek those IDs first, not its entire history.
-            source=("jsonb_array_elements_text(%(ids)s::jsonb) i JOIN org_events e ON e.id=i.value::bigint JOIN org_chat_log l ON l.event_id=e.id"
-                    if "ids" in values else "org_chat_log l JOIN org_events e ON e.id=l.event_id")
-        return db.execute(f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,
+    def stream(scope,values,thread=None):
+        exact = "ids" in values
+        if exact:
+            # An exact reply or own post starts at its requested event IDs.
+            source="""unnest(%(exact_ids)s::bigint[]) i(id)
+                    CROSS JOIN LATERAL (SELECT * FROM org_events WHERE id=i.id LIMIT 1) e
+                    CROSS JOIN LATERAL (SELECT * FROM org_chat_log WHERE event_id=e.id LIMIT 1) l"""
+        else:
+            # Every ordinary stream names one authorized thread. Seek the
+            # ordered room log first, then its exact source event.
+            source="""org_chat_log l CROSS JOIN LATERAL
+                    (SELECT * FROM org_events WHERE id=l.event_id LIMIT 1) e"""
+            values=dict(values,stream_thread=thread,edge=values["after"] if forward else values["before"])
+            comparison=">" if forward else "<"
+            scope+=f" AND l.thread=%(stream_thread)s AND l.event_id{comparison}%(edge)s"
+            scope+=" AND l.event_id<%(before)s"
+        query=f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,
                 CASE WHEN %(search)s AND l.thread=%(direct)s AND (e.member_id=%(actor)s OR
                      (e.member_id='owner' AND e.peer_id=%(actor)s AND e.reply_to IS NULL)) THEN e.body END AS hint,
-                CASE WHEN e.kind='group' AND EXISTS (SELECT 1 FROM org_chat_groups g
-                     WHERE l.thread='group:'||g.id AND g.title=e.title) THEN '' ELSE e.title END AS subject,
+                CASE WHEN e.kind='group' AND (SELECT true FROM org_chat_groups g
+                     WHERE g.id={_group_key("l.thread")} AND l.thread='group:'||g.id
+                           AND g.title=e.title LIMIT 1) IS TRUE THEN '' ELSE e.title END AS subject,
                 NULL::bigint AS group_id, EXISTS(SELECT 1 FROM org_chat_answers WHERE report=e.id) AS answered
         FROM {source}
         WHERE {scope}{common} AND e.id<%(before)s AND e.id!=%(exclude)s AND e.created_at BETWEEN %(placed)s AND %(now)s
           AND l.inferred=0 AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)
           AND (%(direction)s='both' OR (%(direction)s='sent')=(e.member_id=%(actor)s))
           AND (%(author)s='' OR e.member_id=%(author)s)
-        ORDER BY l.event_id {"ASC" if forward else "DESC"}""", values)
+        ORDER BY l.event_id {"ASC" if forward else "DESC"}"""
+        if exact:
+            yield from db.execute(query,values)
+            return
+        # This is a per-stream SQL page, not a total history limit. The same
+        # read snapshot and SQL eligibility apply to each successive page.
+        size=values.get("batch",20)
+        values=dict(values,batch=size)
+        while batch:=db.execute(query+" LIMIT %(batch)s",values).fetchall():
+            yield from batch
+            if len(batch)<size:
+                break
+            values["edge"]=batch[-1]["id"]
 
     if params["thread"]:
         scope="l.thread=%(thread)s"
         if params["thread"].startswith("group:"):
-            scope += """ AND l.event_id>(SELECT joined_after FROM org_chat_members
-                WHERE %(thread)s='group:'||group_id AND member_id=%(actor)s)"""
-        yield from stream(scope,params)
+            scope += f""" AND l.event_id>(SELECT joined_after FROM org_chat_members
+                WHERE group_id={_group_key("%(thread)s::text")} AND %(thread)s='group:'||group_id
+                      AND member_id=%(actor)s)"""
+        yield from stream(scope,params,params["thread"])
         return
     if "ids" in params:
         # Exact source checks already have their event keys. Retain the
         # direct, group join watermark and current pair prefilters.
         actor=params["actor"]
-        scope="""(l.thread=%(direct)s OR EXISTS(SELECT 1 FROM org_chat_members c
-            WHERE l.thread='group:'||c.group_id AND c.member_id=%(actor)s AND l.event_id>c.joined_after)
+        scope=f"""(l.thread=%(direct)s OR (SELECT true FROM org_chat_members c
+            WHERE c.group_id={_group_key("l.thread")} AND l.thread='group:'||c.group_id
+              AND c.member_id=%(actor)s AND l.event_id>c.joined_after LIMIT 1) IS TRUE
             OR (starts_with(l.thread,'pair:') AND %(actor)s IN (e.member_id,e.peer_id)))"""
         for row in stream(scope,params):
             thread=row["thread"]
@@ -155,16 +192,15 @@ def _candidates(db, params, names):
     # merge each existing thread index lazily in event order. No shared
     # conversation outside this actor's scope needs to be scanned.
     indexed = True  # Native current schema always installs the history index.
-    source = "org_chat_log l JOIN org_events e ON e.id=l.event_id"
-    streams=[stream("l.thread=%(direct)s",params,source)]
+    streams=[stream("l.thread=%(direct)s",params,params["direct"])]
     for room,after in db.execute("SELECT group_id,joined_after FROM org_chat_members WHERE member_id=%s",
                                  (params["actor"],)):
         # A pre-join event cannot pass the final membership check.
         streams.append(stream("l.thread=%(selected)s AND l.event_id>%(joined)s",dict(
-            params,selected="group:"+str(room),joined=after),source))
+            params,selected="group:"+str(room),joined=after),"group:"+str(room)))
     for selected in _pair_threads(db, params, names, indexed):
         streams.append(stream("l.thread=%(selected)s AND %(actor)s IN (e.member_id,e.peer_id)",
-            dict(params,selected=selected),source))
+            dict(params,selected=selected),selected))
     yield from merge(*streams,key=lambda r:r["id"],reverse=not forward)
 
 
@@ -175,7 +211,8 @@ def _items(db, now, params, names, terms, *, annotate=True):
         # Match literal words only; a reply never inherits a guessed subject.
         rows = (r for r in rows if r["hint"] is None or _matches(
             terms, names.get(r["member_id"]), names[actor], r["subject"], r["hint"]))
-    while batch := list(islice(rows, 4 if params.get("recent") else 20)):
+    size=params.get("batch",4 if params.get("recent") else 20)
+    while batch := list(islice(rows,size)):
         origins = {}
         ids = {r["id"] for r in batch}
         ids.update(r["reply_to"] for r in batch if r["reply_to"])
@@ -619,6 +656,11 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
                   author="", before=2**63-1, exclude=0, after=after, wire=True)
     if ids is not None:
         params["ids"]=store.compact(ids)
+    else:
+        # The signed caller already requests its visible lookahead. Each
+        # internal stream and source-check batch need not prefetch beyond it;
+        # continue paging past rejected sources until the same visible limit.
+        params["batch"]=max(1,min(20,limit))
     # Current inbox delivery can include an addressed private message whose
     # text must not be reopened as historical context. Include precisely the
     # existing eligible delivery, not arbitrary private historical text.

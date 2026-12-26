@@ -110,8 +110,8 @@ def groups(db, now, ids=None, *, owner_chat=False):
     from . import org_discussions, org_people
     if ids is not None:
         ids = list(ids)
-    keys = None if ids is None else store.compact(ids)
-    where = " WHERE " + ("TRUE" if ids is None else "g.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%(keys)s::jsonb))")
+    keys = ids
+    where = " WHERE " + ("TRUE" if ids is None else "g.id = ANY(%(keys)s::bigint[])")
     where += org_chat_cleanup.exclude_closed(db, "g.id")
     args = {"keys": keys}
     thread = "group:"+str(ids[0]) if ids and len(ids)==1 else None
@@ -147,8 +147,8 @@ def groups(db, now, ids=None, *, owner_chat=False):
     native_rooms = set()
     if org_peer_access.installed(db,"org_agent_channels"):
         native_rooms.update(key for key, in db.execute(
-            "SELECT room FROM org_agent_channels WHERE room IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))",
-            (store.compact(list(rooms)),)))
+            "SELECT room FROM org_agent_channels WHERE room = ANY(%s::bigint[])",
+            (list(rooms),)))
     if _installed(db):
         # Votes/checks describe the exact current audience; archive and restore
         # are explicit administrative state, not reset by a membership edit.
@@ -209,9 +209,12 @@ def groups(db, now, ids=None, *, owner_chat=False):
     # A held post, even off the current history page, cannot be approved.
     from . import org_coordination
     if org_coordination.integrated(db):
+        # Drive actual linked events first. The log's unique event key
+        # supplies at most one room, never an unrelated room's entire history.
         linked = list(db.execute("""SELECT g.id,l.event_id FROM org_brief_links b
-            JOIN org_chat_log l ON l.event_id=b.ref AND b.family='event'
-            JOIN org_chat_groups g ON l.thread='group:'||g.id""" + where, args))
+            CROSS JOIN LATERAL (SELECT thread,event_id FROM org_chat_log
+                                WHERE event_id=b.ref LIMIT 1) l
+            JOIN org_chat_groups g ON l.thread='group:'||g.id""" + where + " AND b.family='event'", args))
         held = org_chat._held(db, now, [r[1] for r in linked])
         for key, event in linked:
             if key in rooms and event in held:

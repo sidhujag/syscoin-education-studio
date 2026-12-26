@@ -24,10 +24,14 @@ def _task(key):
     return match[1]
 
 
-def _tables(db):
-    return {r[0] for r in db.execute("""SELECT c.relname FROM pg_catalog.pg_class c
-        WHERE c.relnamespace=current_schema()::regnamespace
-        AND c.relkind IN ('r','p') AND left(c.relname,4)='org_'""")}
+def _tables(db, requested):
+    # Resolve just the current optional source relations the caller can use,
+    # by exact current namespace and name. No catalog-wide inventory or cache.
+    return {r[0] for r in db.execute("""SELECT k.name FROM unnest(%s::text[]) k(name)
+        CROSS JOIN LATERAL (SELECT 1 FROM pg_catalog.pg_class c
+            WHERE c.relnamespace=to_regnamespace(quote_ident(current_schema()))
+              AND c.relname=k.name AND c.relkind IN ('r','p') LIMIT 1) current_relation""",
+        (sorted(requested),))}
 
 
 def _communication_sources(db, rows):
@@ -35,7 +39,7 @@ def _communication_sources(db, rows):
     candidates={r["id"]:(r["member_id"],r["kind"]) for r in rows}
     if not candidates:
         return set()
-    tables=_tables(db)
+    tables=_tables(db,{"org_arrival_mail","org_arrival_receipts","org_people_posts","org_arrival_references"})
     found=set()
     # These are deliberately authored communications in existing transactions.
     # Do not infer provenance from a report's title, kind or a matching body.
@@ -43,8 +47,11 @@ def _communication_sources(db, rows):
            if actor=="owner" and kind in ("message","group")]
     if owner:
         for key, in db.execute("""SELECT i.id FROM unnest(%s::bigint[]) i(id)
-            JOIN org_receipts r ON r.response::jsonb->'event_id'=to_jsonb(i.id)
-            WHERE r.response::jsonb->>'event_id' ~ '^[1-9][0-9]*$'""",(owner,)):
+            CROSS JOIN LATERAL (SELECT 1 FROM org_receipts r
+                WHERE r.response::jsonb->>'event_id'=i.id::text
+                  AND jsonb_typeof(r.response::jsonb->'event_id')='number'
+                  AND r.response::jsonb->'event_id'=to_jsonb(i.id)
+                  AND r.response::jsonb->>'event_id' ~ '^[1-9][0-9]*$' LIMIT 1) r""",(owner,)):
             found.add(key)
     signed=[key for key,(actor,kind) in candidates.items()
             if actor!="owner" and not actor.startswith("human-") and kind in ("handoff","progress","group")]
@@ -52,19 +59,25 @@ def _communication_sources(db, rows):
         args=(signed,)
         if "org_arrival_mail" in tables:
             for key,actor,operation in db.execute("""SELECT r.event,a.member,r.operation
-                FROM org_arrival_mail r JOIN org_arrivals a ON a.id=r.applicant
-                WHERE a.sponsor='' AND r.event = ANY(%s::bigint[])
-                  AND (r.operation LIKE 'post:%%' OR r.operation LIKE 'reply:%%')""",args):
+                FROM unnest(%s::bigint[]) k(event)
+                CROSS JOIN LATERAL (SELECT event,applicant,operation FROM org_arrival_mail r
+                    WHERE r.event=k.event AND (r.operation LIKE 'post:%%' OR r.operation LIKE 'reply:%%')
+                    OFFSET 0) r
+                CROSS JOIN LATERAL (SELECT member FROM org_arrivals a
+                    WHERE a.id=r.applicant AND a.sponsor='' LIMIT 1) a""",args):
                 author,kind=candidates[key]
                 if actor==author and (operation.startswith("reply:") or kind=="handoff"):
                     found.add(key)
         if "org_arrival_receipts" in tables:
             for key,actor in db.execute("""SELECT i.id,a.member
                 FROM unnest(%s::bigint[]) i(id)
-                JOIN org_arrival_receipts r ON r.result::jsonb->'event_id'=to_jsonb(i.id)
-                JOIN org_arrivals a ON a.id=r.applicant
-                WHERE a.sponsor='' AND r.action='chat'
-                AND r.result::jsonb->>'event_id' ~ '^[1-9][0-9]*$'""",args):
+                CROSS JOIN LATERAL (SELECT applicant FROM org_arrival_receipts r
+                    WHERE r.action='chat' AND jsonb_typeof(r.result::jsonb->'event_id')='number'
+                      AND r.result::jsonb->>'event_id'=i.id::text
+                      AND r.result::jsonb->'event_id'=to_jsonb(i.id)
+                      AND r.result::jsonb->>'event_id' ~ '^[1-9][0-9]*$' OFFSET 0) r
+                CROSS JOIN LATERAL (SELECT member FROM org_arrivals a
+                    WHERE a.id=r.applicant AND a.sponsor='' LIMIT 1) a""",args):
                 if candidates[key]==(actor,"group"):
                     found.add(key)
     people=[key for key,(actor,kind) in candidates.items()
@@ -357,7 +370,10 @@ def _adjacent(db, tables, ids, *, page=False):
 
 
 def _records(db, now, actor, *, key=None, ids=None):
-    tables = _tables(db)
+    tables = _tables(db,{"org_task_threads","org_projects","org_coding","org_sessions","org_steers",
+        "org_decision_reviews","org_review_events","org_research_tasks","org_research_scopes",
+        "org_chat_update_work","org_attachment_pins","org_briefs_workflow","org_project_updates",
+        "org_events","org_chat_answers","org_chat_routes","org_decision_queue","org_held_events"})
     result = defaultdict(dict)
     if "org_task_threads" in tables:
         where = "t.task=%s" if key else "t.event = ANY(%s::bigint[])"
@@ -415,7 +431,7 @@ def _records(db, now, actor, *, key=None, ids=None):
 
 
 def _explicit_batches(db, actor, key, before, size):
-    if "org_task_threads" not in _tables(db):
+    if not db.table_exists("org_task_threads"):
         return
     while True:
         bound = " AND t.event<%s" if before else ""

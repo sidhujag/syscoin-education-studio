@@ -223,15 +223,21 @@ class Apps(TestCase):
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
 class AppFollowRanges(TestCase):
     def qualify(self, fixture, method, *, workspace=lambda f: f.p):
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
+        from tests.native_pg_fixture import reopen_workspace
         f=fixture(method)
         self.addCleanup(f.doCleanups)
         f.setUp()
-        pool=self.enterContext(pg_pool())
         p=workspace(f)
-        with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
-            p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        previous=p.path
+        revision=previous.revision()
+        # The source fixture already owns a native PostgreSQL workspace.
+        # Simulate a cold process using the same committed authority/receipts,
+        # not a second workspace or a transplanted SQLite image.
+        p.path=p.service.swarm.db_path=reopen_workspace(self,previous)
+        if hasattr(p.service,"pool"):
+            p.service.pool=p.path.pool
+        self.assertEqual(p.path.revision(),revision)
+        previous.pool.close()
         getattr(f,method)()
 
     def test_uneven_follow_floor_scale(self):

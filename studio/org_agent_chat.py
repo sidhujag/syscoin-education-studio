@@ -366,7 +366,7 @@ def install(db):
     db.execute("CREATE INDEX IF NOT EXISTS org_channel_invitee ON org_channel_invites(target,event)")
     db.execute("CREATE INDEX IF NOT EXISTS org_channel_invite_room ON org_channel_invites(room,state,expires)")
     db.execute("""CREATE INDEX IF NOT EXISTS org_arrival_chat_receipt_event
-        ON org_arrival_receipts(((result::jsonb->>'event_id')::bigint))
+        ON org_arrival_receipts((result::jsonb->>'event_id'))
         WHERE action='chat' AND jsonb_typeof(result::jsonb->'event_id')='number'""")
 
 
@@ -578,7 +578,7 @@ def exchange(db, now, applicant, data):
     result=_mutation(db,now,applicant,scope,data)
     if action=="post" and not db.execute("SELECT to_regclass('org_arrival_chat_receipt_event')").fetchone()[0]:
         db.execute("""CREATE INDEX org_arrival_chat_receipt_event
-            ON org_arrival_receipts(((result::jsonb->>'event_id')::bigint))
+            ON org_arrival_receipts((result::jsonb->>'event_id'))
             WHERE action='chat' AND jsonb_typeof(result::jsonb->'event_id')='number'""")
     db.execute("INSERT INTO org_arrival_receipts VALUES(%s,%s,%s,%s,%s)",(*key,checksum,encode(result)))
     return _receipt_view(db,now,applicant,result,action=action)

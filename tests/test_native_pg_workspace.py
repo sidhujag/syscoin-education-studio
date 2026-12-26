@@ -171,6 +171,37 @@ class NativeWorkspace(TestCase):
                     [("one","d1"),("three","three"),("two","two")])
             self.assertEqual(reader.revision(),4)
 
+    def test_table_exists_uses_only_the_exact_current_schema_and_relation_kind(self):
+        from studio.pg_org import Database
+        with self.pool.connection() as pg, pg.transaction(force_rollback=True):
+            primary=pg.execute("SELECT current_schema()").fetchone()[0]
+            mixed=primary+"_Mixed"
+            pg.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(mixed)))
+            pg.execute(sql.SQL("CREATE TABLE {}.{} (id bigint)").format(
+                sql.Identifier(primary),sql.Identifier("OtherOnly")))
+            pg.execute(sql.SQL("SET LOCAL search_path TO {},{}").format(
+                sql.Identifier(mixed),sql.Identifier(primary)))
+            pg.execute('CREATE TABLE "ExactCase"(id bigint)')
+            pg.execute('CREATE TABLE "Parent"(id bigint) PARTITION BY RANGE(id)')
+            pg.execute('CREATE VIEW "NotTable" AS SELECT 1 AS value')
+            pg.execute('CREATE INDEX "NotTableIndex" ON "ExactCase"(id)')
+            db=Database(pg,write=True)
+            try:
+                with patch.object(db,"execute",wraps=db.execute) as queries:
+                    self.assertTrue(db.table_exists("ExactCase"))
+                    self.assertTrue(db.table_exists("Parent"))
+                    for name in ("exactcase","OtherOnly","NotTable","NotTableIndex","Missing"):
+                        self.assertFalse(db.table_exists(name))
+                    self.assertEqual(queries.call_count,7)
+                    self.assertTrue(all(call.args[0].lstrip().startswith("SELECT") for call in queries.call_args_list))
+                # No stale schema cache on an explicit current writer.
+                pg.execute('DROP TABLE "ExactCase"')
+                self.assertFalse(db.table_exists("ExactCase"))
+                pg.execute('CREATE TABLE "ExactCase"(id bigint)')
+                self.assertTrue(db.table_exists("ExactCase"))
+            finally:
+                db.close()
+
     def test_current_revision_poll_reads_only_one_native_revision(self):
         import psycopg
         w=self.workspace()

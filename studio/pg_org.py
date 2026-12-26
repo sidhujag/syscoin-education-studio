@@ -151,9 +151,8 @@ class Database:
     def table_exists(self, name):
         """Exact relation in this workspace's current schema, never another tenant."""
         return bool(self.execute("""SELECT 1 FROM pg_catalog.pg_class c
-            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname=current_schema() AND c.relname=%s AND c.relkind IN ('r','p')""",
-            (name,)).fetchone())
+            WHERE c.relnamespace=to_regnamespace(quote_ident(current_schema()))
+            AND c.relname=%s AND c.relkind IN ('r','p')""",(name,)).fetchone())
 
 
 # PostgreSQL's durable revision is a wake hint only. A transaction changing

@@ -339,9 +339,11 @@ def _quotes(db, now, thread, targets):
         return {}
     hidden = _held(db,now,targets)
     return {r["id"]:dict(r) for r in db.execute("""SELECT e.id,e.member_id,substr(e.body,1,260) AS body
-           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
-           WHERE l.thread=%s AND e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
-           (thread,store.compact(sorted(targets)))) if r["id"] not in hidden}
+           FROM unnest(%s::bigint[]) k(id)
+           CROSS JOIN LATERAL (SELECT id,member_id,body FROM org_events WHERE id=k.id LIMIT 1) e
+           CROSS JOIN LATERAL (SELECT thread FROM org_chat_log WHERE event_id=k.id LIMIT 1) l
+           WHERE l.thread=%s""",
+           (sorted(targets),thread)) if r["id"] not in hidden}
 
 
 _HELD_BODY = "This message is awaiting source review."
@@ -371,16 +373,20 @@ def history(db, now, thread, before=None, *, owner=False, root=None):
         if discussions is None:
             raise ValueError("Choose a group discussion.")
         root, cursor = discussions.page(root,before,PAGE)
-        selector = "l.event_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"
+        source = """unnest(%s::bigint[]) k(id)
+            CROSS JOIN LATERAL (SELECT * FROM org_chat_log WHERE event_id=k.id LIMIT 1) l
+            CROSS JOIN LATERAL (SELECT * FROM org_events WHERE id=k.id LIMIT 1) e"""
+        selector, args = "TRUE", (json.loads(cursor),thread)
     else:
-        selector, cursor = "l.event_id<%s", before or 2**63-1
+        source = "org_chat_log l JOIN org_events e ON e.id=l.event_id"
+        selector,args = "l.event_id<%s",(thread,before or 2**63-1)
     rows = db.execute(f"""SELECT e.id,e.member_id,e.kind,e.created_at,e.title,e.body,e.work_id,
           e.unread,e.reply_to,l.inferred, (e.attention=1 AND e.resolved_at IS NULL)::integer AS decision,
           (e.id IN (SELECT id FROM org_simulated_events))::integer AS simulated,
           (SELECT string_agg(message::text,',' ORDER BY message) FROM org_chat_answers WHERE report=e.id) AS answers
-        FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+        FROM {source}
         LEFT JOIN org_members m ON m.id=e.member_id WHERE l.thread=%s AND {selector}
-        ORDER BY l.event_id DESC LIMIT %s""", (thread,cursor,PAGE+1+(root is not None)))
+        ORDER BY l.event_id DESC LIMIT %s""", (*args,PAGE+1+(root is not None)))
     items = [dict(row) for row in rows]
     # A branch's root always predates every reply and stays outside pagination.
     head = items.pop() if root is not None else None

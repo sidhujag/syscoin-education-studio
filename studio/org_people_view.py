@@ -29,14 +29,14 @@ def _visible(db, now, ids, rooms, names):
     """Recheck the original events, even when using the index to find candidates."""
     if not ids:
         return {}
-    rows = list(db.execute("""SELECT e.id,e.member_id,l.thread,e.created_at FROM jsonb_array_elements_text(%s::jsonb) i
-        JOIN org_chat_log l ON l.event_id=i.value::bigint JOIN org_events e ON e.id=l.event_id
-        WHERE l.inferred=0 AND e.kind='group' AND e.work_id IS NULL AND e.peer_id IS NULL
+    rows = list(db.execute("""SELECT e.id,e.member_id,l.thread,e.created_at FROM org_events e
+        JOIN org_chat_log l ON l.event_id=e.id
+        WHERE e.id = ANY(%s::bigint[]) AND l.inferred=0 AND e.kind='group' AND e.work_id IS NULL AND e.peer_id IS NULL
           AND e.created_at BETWEEN 1 AND %s
           AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_brief_links WHERE family='event' AND ref=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_held_events WHERE event_id=e.id)"""+org_chat.replay_filter(db),
-        (store.compact(list(ids)),now)))
+        (list(ids),now)))
     names.update(org_people.names(db,{r["member_id"] for r in rows}-names.keys()))
     candidates = {key:at for key,author,thread,at in rows
                   if thread in rooms and key>rooms[thread].after and author in names}

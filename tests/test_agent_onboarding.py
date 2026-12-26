@@ -89,6 +89,18 @@ class Enrollment(TestCase):
             self.assertNotIn(secret,out.getvalue())
         return json.loads(out.getvalue())
 
+    def place(self):
+        # Placement is a real chart change with a current active roster seat,
+        # not a synthetic arrival state whose member never existed.
+        from studio import org_formation
+        with store.database(self.f.path,write=True) as db:
+            view=org_formation.packet(db,self.f.opts["batch"],self.f.now)
+            applicant,=view["applications"]
+            self.assertEqual(applicant["name"],PROFILE["name"])
+            instruction=dict(application=applicant["application"],rank="staff",
+                             manager="founder",sector="studio",role=PROFILE["role"])
+            org_formation.apply(db,self.f.opts["batch"],self.f.now,dict(placements=[instruction]))
+
     def test_worker_bootstraps_encrypted_slot_without_a_new_model_grant(self):
         pool = native_pool(self)
         key = token_bytes(32)
@@ -104,7 +116,7 @@ class Enrollment(TestCase):
         self.assertEqual((agent.identity,signer),(self.open().identity,wire.public_key(self.open(),create=False)))
         with store.database(self.f.path,write=True) as db:
             self.assertEqual(db.execute("SELECT name FROM org_arrivals").fetchone()[0],PROFILE["name"])
-            db.execute("UPDATE org_arrivals SET state='placed',member='member-one'")
+        self.place()
         self.assertEqual(self.invoke(read=AssertionError("No inbox after claim"))["onboarding"],["placed"])
         self.assertEqual(self.invoke(read=AssertionError("No inbox after claim"))["onboarding"],["placed"])
         self.assertEqual(self.calls,["email_challenge","email_challenge","join","status","presence","status"])
@@ -317,8 +329,7 @@ class Enrollment(TestCase):
         self.assertEqual(self.poll(),"awaiting proof")
         self.delivered("proof")
         self.assertEqual(self.poll(),"submitted")
-        with store.database(self.f.path,write=True) as db:
-            db.execute("UPDATE org_arrivals SET state='placed',member='member-one'")
+        self.place()
         self.assertEqual(self.poll(),"placed")
         def retiring(packet):
             earlier = self.send(packet)
@@ -340,8 +351,7 @@ class Enrollment(TestCase):
         self.assertEqual(self.poll(),"submitted")
         def placing(packet):
             earlier = self.send(packet)
-            with store.database(self.f.path,write=True) as db:
-                db.execute("UPDATE org_arrivals SET state='placed',member='member-one'")
+            self.place()
             self.assertEqual(self.poll(),"placed")
             return earlier
         with self.assertRaises(wire.Superseded):

@@ -1,23 +1,17 @@
 """First-page ranking keeps only the required already authorized App rows."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 from weakref import ref
 
-from studio import agent_store, app_discovery, app_semantics, pg_workspace
+from studio import agent_store, app_discovery, app_semantics
 from tests import test_app_directory
 
 
 class AppCatalogSelection(TestCase):
-    def _selection(self, postgres=False):
+    def _selection(self):
         fixture = test_app_directory.SharedApps()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
-        if postgres:
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace, "_initial_image", return_value=fixture.p.path.read_bytes()):
-                fixture.p.path = fixture.service.swarm.db_path = pg_workspace.Workspace(pool, None)
         fixture.entry.pop("managed", None)
         fixture.entry.pop("coordinator", None)
         fixture.t.install(*(dict(fixture.entry, id=f"parcel-{i:03}", name="Café parcel" if i%2 else "Cafe\u0301 parcel",
@@ -89,7 +83,3 @@ class AppCatalogSelection(TestCase):
 
     def test_first_catalog_page(self):
         self._selection()
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-    def test_first_catalog_page_postgres(self):
-        self._selection(postgres=True)

@@ -7,6 +7,7 @@ from studio import agent_arrival as wire, agent_email_invite as proof
 from studio import cloud_email_invites as smtp, org_arrivals, org_email_invites as email, org_formation
 from studio.agent import Agent
 from tests import test_peer_placement as teams
+from tests.native_pg_metrics import measure_reads,index_exists
 from tests.test_agent_arrival import PROFILE
 from tests.test_cloud_email_invites import ADDRESS, ENV
 
@@ -18,7 +19,7 @@ _PG_URL = os.getenv("STUDIO_TEST_PG_URL")
 
 class Recruitment(TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, ENV, clear=True))
+        self.enterContext(patch.dict(os.environ, dict(ENV,STUDIO_TEST_PG_URL=_PG_URL), clear=True))
         self.enterContext(patch.object(smtp.smtplib, "SMTP_SSL", side_effect=AssertionError("Offline only")))
         self.t = t = teams.Placement()
         self.addCleanup(t.doCleanups)
@@ -102,24 +103,12 @@ class Recruitment(TestCase):
         self.assertEqual(self.join(result["invitation"])["state"], "submitted")
 
     def test_recruitment_issuer_checks_only_the_current_lineage(self):
-        self._bounded_issuer(postgres=False)
+        self._bounded_issuer()
 
-    @skipUnless(_PG_URL, "Use isolated loopback PostgreSQL.")
-    def test_recruitment_issuer_checks_only_the_current_lineage_postgres(self):
-        self._bounded_issuer(postgres=True)
 
-    def _bounded_issuer(self, *, postgres):
+    def _bounded_issuer(self):
         from studio import org_peer_access, org_recruitment, org_store
         t=self.t
-        if postgres:
-            from studio import pg_workspace
-            # Recruitment deliberately clears ambient provider configuration.
-            # Reuse the test fixture's own previously validated loopback URL.
-            self.enterContext(patch.dict(os.environ,STUDIO_TEST_PG_URL=_PG_URL))
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=t.path.read_bytes()):
-                t.path=t.service.swarm.db_path=pg_workspace.Workspace(pool,None)
         token=self.recruit(self.private)["invitation"]
         reference=wire._destination(token)[1]
         expected=wire.welcome(self.agent,token,t.exchange)
@@ -128,29 +117,25 @@ class Recruitment(TestCase):
 
         def measure():
             with org_store.database(t.path) as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 row=db.execute("SELECT * FROM org_arrivals WHERE member='coordinator'").fetchone()
                 broad=org_peer_access.Scope(db,t.now,row["member"])
-                ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
+                with measure_reads() as work:
                     self.assertEqual(org_recruitment._authority(db,t.now,row,self.grant),len(broad._members))
                     self.assertTrue(org_recruitment.current(db,t.now,reference))
-                finally:
-                    db.set_progress_handler(None,0)
                 self.assertEqual(broad.grant,self.grant)
-                return len(ticks)
+                return work.blocks
         baseline=measure()
         n=12000
         with t.db() as db:
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
                     personality,interests,active,created_at,retired_at)
-                VALUES(?,'coordinator','studio','staff',?,'Former role','Global','','',0,1,2)""",
+                VALUES(%s,'coordinator','studio','staff',%s,'Former role','Global','','',0,1,2)""",
                 ((f"archive-{i}",f"Former member {i}") for i in range(n)))
             db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
-                VALUES(?,'left',?,?,?,1)""",((t.batch,f"archive-{i}",f"prior-{i}","old") for i in range(n)))
-            db.executemany("INSERT INTO org_peer_positions VALUES(?,1)",((f"archive-{i}",) for i in range(n)))
-            db.executemany("INSERT INTO org_reading(member_id) VALUES(?)",((f"archive-{i}",) for i in range(n)))
+                VALUES(%s,'left',%s,%s,%s,1)""",((t.batch,f"archive-{i}",f"prior-{i}","old") for i in range(n)))
+            db.executemany("INSERT INTO org_peer_positions VALUES(%s,1)",((f"archive-{i}",) for i in range(n)))
+            db.executemany("INSERT INTO org_reading(member_id) VALUES(%s)",((f"archive-{i}",) for i in range(n)))
         self.assertLessEqual(measure(),baseline+20)
         self.assertEqual(wire.welcome(self.agent,token,t.exchange),expected)
         self.assertEqual(self.recruit(self.options),before)
@@ -159,7 +144,7 @@ class Recruitment(TestCase):
         self.assertEqual(wire.welcome(self.agent,token,t.exchange),expected)
         self.assertEqual(self.recruit(self.options),before)
         with org_store.database(t.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_active_role'").fetchone())
+            self.assertFalse(index_exists(db,"org_active_role"))
         t.share(False)
         self.assertEqual(wire.welcome(self.agent,token,t.exchange)["state"],"expired")
         self.assertRaises(ValueError,self.join,token)
@@ -402,7 +387,7 @@ class RemoteHiring(TestCase):
         job = self.job()
         self.assertEqual(self.ask("eligible", job), {"current": True})
         with self.t.f.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_recruitment'").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM org_recruitment").fetchone()[0],0)
         with self.assertRaises(ValueError):
             self.ask("eligible", job, actor=self.t.f.agent)
         first = self.fulfill(job)["invitation"]

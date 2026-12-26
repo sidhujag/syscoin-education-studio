@@ -1,16 +1,13 @@
 """Disposable completed-poll fixture: exact ordinary viewer vote lifecycle."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from studio import org_app_results, org_store as store
 from studio.agent_store import digest, encode
 from tests import test_studio_apps as fixture
 
-class Local(TestCase):
-    postgres=False
+class Native(TestCase):
     def setUp(self):
         f=self.f=fixture.Apps()
         self.addCleanup(f.doCleanups);f.setUp()
-        if self.postgres:f.p._large_chart_backend()
         self.f.transport.side_effect=AssertionError("No provider invocation")
         self.f.discovery.side_effect=AssertionError("No provider enumeration")
         self.target=self.enable("owner")
@@ -20,14 +17,13 @@ class Local(TestCase):
         # local result. No provider call, tool discovery or real message occurs.
         request=self.source="synthetic_poll_result_01"
         with f.p.db() as db:
-            org_app_results._install(db)
             hub=f.service.apps.read()
             owner=hub.access(db,f.p.now,"owner","resources")
-            db.execute("""INSERT INTO org_app_results(actor,request,checksum,app,revision,binding,tool,version,state,summary,data,updated)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            db.execute("""INSERT INTO org_app_results(actor,request,checksum,app,revision,binding,tool,version,state,summary,data,updated,summary_key,tool_key)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 ("owner",request,digest(["synthetic completed poll"]),owner.install.profile["id"],
                  owner.install.profile["revision"],owner.binding,fixture.TOOL["name"],fixture.TOOL["version"],
-                 "succeeded","Choose a local review sample.",encode({"options":["First sample","Second sample"]}),f.p.now))
+                 "succeeded","Choose a local review sample.",encode({"options":["First sample","Second sample"]}),f.p.now,"choose a local review sample.",fixture.TOOL["name"]))
         fields=dict(app=self.target["id"],revision=self.target["revision"],source=request,destination=f.dest)
         preview=f.api(dict(action="preview",**fields))
         self.card=f.api(dict(action="share",mode="live",stamp=preview["stamp"],request_id=preview["post_id"],**fields))["item"]
@@ -60,7 +56,7 @@ class Local(TestCase):
         with store.database(self.f.p.path) as db:
             return (db.execute("SELECT count(*) FROM org_app_posts").fetchone()[0],
                     db.execute("SELECT count(*) FROM org_app_votes").fetchone()[0],
-                    tuple(db.execute("SELECT seq,updated FROM org_app_cards WHERE event=?",(self.card["event"],)).fetchone()))
+                    tuple(db.execute("SELECT seq,updated FROM org_app_cards WHERE event=%s",(self.card["event"],)).fetchone()))
 
     def test_current_vote_receipt_retraction_other_voter_and_rollback(self):
         a=self.read("guest");b=self.read("signed")
@@ -210,7 +206,3 @@ class Local(TestCase):
         self.assertEqual(self.counts(),before)
         self.f.transport.assert_not_called()
         self.f.discovery.assert_not_called()
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class Postgres(Local):
-    postgres=True

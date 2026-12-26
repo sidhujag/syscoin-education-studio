@@ -187,7 +187,7 @@ class Views(TestCase):
         card = self.target(self.card())
         def remove():
             with self.t.p.db() as db:
-                db.execute("UPDATE org_chat_log SET thread='removed' WHERE event_id=?", (card["event"],))
+                db.execute("UPDATE org_chat_log SET thread='removed' WHERE event_id=%s", (card["event"],))
         self.after = remove
         self.assertRaises(_DENIED, self.api, dict(action="view", **card), "guest")
         self.assertEqual(self.reads, 1)

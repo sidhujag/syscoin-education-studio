@@ -1,7 +1,7 @@
 """Application-driven placement against an isolated workspace and local signed exchanges."""
-from contextlib import closing
+from contextlib import ExitStack,closing
 from pathlib import Path
-import sqlite3
+from psycopg import IntegrityError
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -35,9 +35,9 @@ class Formation(TestCase):
         for target in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
         self.tmp = Path(self.enterContext(TemporaryDirectory()))
-        self.path = self.tmp/"workspace"
-        seeded_roster.init(self.path, NOW)
-        self.db = self.enterContext(store.database(self.path, write=True))
+        self.path = seeded_roster.init(self, NOW)
+        self.dbstack = self.enterContext(ExitStack())
+        self.db = self.dbstack.enter_context(store.database(self.path, write=True))
         self.clients = []
 
     def submit(self, name, sponsor="", *, batch="launch", role="Product manager"):
@@ -57,11 +57,10 @@ class Formation(TestCase):
 
     def bulk(self, count):
         # The boundary cases need a full cohort, independent of transport signing.
-        org_arrivals.install(self.db)
         self.db.executemany("""INSERT INTO org_arrivals(batch,identity,public_key,name,role,region,
              qualifications,introduction,state,reference,invite_hash,expires)
-             VALUES('launch',?,?,?,'Researcher','Global','Field studies','I run tests.',
-                    'submitted',?,'',?)""",
+             VALUES('launch',%s,%s,%s,'Researcher','Global','Field studies','I run tests.',
+                    'submitted',%s,'',%s)""",
              ((f"{i:032x}", f"{i:064x}", f"Person {i}", str(i), NOW+86400) for i in range(count)))
 
     def applications(self, batch="launch"):
@@ -112,7 +111,7 @@ class Formation(TestCase):
         self.assertEqual((member["role"], member["sector"], member["parent_id"]),
                          ("Demo writer", "developers", "auxpow"))
         self.assertEqual(store.member(self.db, "auxpow")["rank"], "manager")
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_arrivals WHERE placed=?", (NOW,)).fetchone()[0], 4)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM org_arrivals WHERE placed=%s", (NOW,)).fetchone()[0], 4)
         self.assertFalse(self.rows("org_milestones"))
         for hidden in ("Private old focus", *[c.identity for c in self.clients],
                        *[agent_arrival.public_key(c) for c in self.clients]):
@@ -120,10 +119,12 @@ class Formation(TestCase):
         self.assertNotIn("auxpow", store.compact([packet, spec]))
         with self.assertRaises(ValueError):
             formation.apply(self.db, "launch", NOW, plan)
-        self.db.commit()
-        seeded_roster.init(self.path, NOW+100)
-        self.assertEqual(store.member(self.db, "engineering")["parent_id"], "auxpow")
-        self.assertFalse(self.db.execute("PRAGMA foreign_key_check").fetchall())
+        self.dbstack.close()
+        from tests.native_pg_fixture import reopen_workspace
+        self.cold=reopen_workspace(self,self.path)
+        with store.database(self.cold) as db:
+            self.assertEqual(store.member(db,"engineering")["parent_id"],"auxpow")
+            self.assertFalse(db.execute("SELECT 1 FROM org_members m LEFT JOIN org_members p ON p.id=m.parent_id WHERE m.parent_id IS NOT NULL AND p.id IS NULL").fetchone())
 
     def test_founder_only_and_later_entrants_keep_existing_hierarchy(self):
         self.submit("Aster Venn", "coordinator")
@@ -198,9 +199,11 @@ class Formation(TestCase):
         role = place(next(iter(self.applications().values())))
         tables = ("org_members","org_minds","org_arrivals","org_reserved_names","org_control")
         base = [self.rows(t) for t in tables]
-        self.db.execute("""CREATE TEMP TRIGGER delayed BEFORE UPDATE OF state ON org_arrivals WHEN NEW.sponsor=''
-            BEGIN SELECT RAISE(ABORT,'test interruption'); END""")
-        with self.assertRaises(sqlite3.IntegrityError):
+        self.db.execute("""CREATE FUNCTION test_interruption() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'test interruption' USING ERRCODE='23514'; END $$""")
+        self.db.execute("""CREATE TRIGGER delayed BEFORE UPDATE OF state ON org_arrivals
+            FOR EACH ROW WHEN (NEW.sponsor='') EXECUTE FUNCTION test_interruption()""")
+        with self.assertRaises(IntegrityError):
             formation.apply(self.db, "launch", NOW, dict(placements=[role]))
         self.assertTrue(self.db.in_transaction)
         self.assertEqual(base, [self.rows(t) for t in tables])
@@ -350,8 +353,9 @@ class Formation(TestCase):
             packet = formation.packet(self.db, "", NOW+5, reorganize=True)
             self.assertNotIn(quality.EVIDENCE[0]["quote"], store.compact(packet))
             return next(r["evidence"]["verified"] for r in packet["applications"] if r["name"]=="Keiko Tann")
-        self.db.execute("PRAGMA query_only=ON")
-        self.assertEqual(verified(), {"research":1})
-        self.db.execute("PRAGMA query_only=OFF")
+        from tests.native_pg_metrics import trace_statements
+        with trace_statements() as queries:
+            self.assertEqual(verified(), {"research":1})
+        self.assertFalse(any(q.lstrip().upper().startswith(("INSERT ","UPDATE ","DELETE ","CREATE ")) for q in queries))
         org_knowledge.withdraw(self.db, source, now=NOW+5)
         self.assertEqual(verified(), {})

@@ -5,7 +5,7 @@ from unittest.mock import patch
 from studio import agent_apps, agent_arrival, agent_models, cloud_people, org_replies
 from studio.agent import Agent
 from tests import test_studio_apps as fixture
-from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace, reopen_workspace
 
 
 _NAME = fixture.TOOL["name"]
@@ -59,7 +59,7 @@ class Forms(TestCase):
         with f.p.db() as db:
             self.assertFalse(org_replies.pending(db, f.p.now))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-            self.assertFalse(db.execute("PRAGMA table_info(org_app_results)").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_results").fetchone()[0],0)
         f.api(fixture.reviewed_preference(f.api,self.app,"guest",enabled=True,from_event=card["event"]), "guest")
         current, = f.api(dict(action="shared", destination=f.dest), "guest")["items"]
         self.assertTrue(current["can_fill"])
@@ -247,12 +247,12 @@ class Forms(TestCase):
     def test_refresh_witness_keeps_older_current_form_amid_obsolete_revisions(self):
         from studio import org_app_chat as chat
         from studio.agent_store import digest
-        from tests.test_event_replay_scale import instruction_count
+        from tests.app_pg_observe import measured_read
         f = self.f
         card = f.api(self.publish())["item"]
         actors = ("owner", f.room.actor)
         with f.p.db() as db:
-            sample = db.execute("SELECT * FROM org_app_cards WHERE event=?", (card["event"],)).fetchone()
+            sample = db.execute("SELECT * FROM org_app_cards WHERE event=%s", (card["event"],)).fetchone()
             def stamps():
                 hub = f.service.apps.read()
                 return (chat.stamp(db, f.p.now, hub, "owner", None),
@@ -261,19 +261,19 @@ class Forms(TestCase):
             def expect(seq, witnesses):
                 return tuple(digest([f.service.apps.read().policy(db, f.p.now, actor), seq] + witnesses)
                              for actor in actors)
-            expected, small = instruction_count(db, stamps)
+            expected, small = measured_read(db, stamps)
             self.assertEqual(expected, expect(sample["seq"], [[[sample["actor"], sample["app"]]]]))
             base = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
             count = 12000
             db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
-                VALUES(?,'owner','group','Chat',?,?)""", ((base+i+1, chat._FORM_BODY, f.p.now) for i in range(count)))
-            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                VALUES(%s,'owner','group','Chat',%s,%s)""", ((base+i+1, chat._FORM_BODY, f.p.now) for i in range(count)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",
                 ((base+i+1,sample["thread"]) for i in range(count)))
-            db.executemany("INSERT INTO org_app_cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.executemany("INSERT INTO org_app_cards VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 ((base+i+1,sample["actor"],sample["thread"],sample["root"],sample["parent"],sample["app"],
                   "obsolete",sample["source"],sample["checksum"],sample["mode"],sample["updated"],sample["seq"]+i+1)
                  for i in range(count)))
-            actual, large = instruction_count(db, stamps)
+            actual, large = measured_read(db, stamps)
             self.assertEqual(actual, expected)
             self.assertLess(large, small+6000) # Never project obsolete form witnesses.
             f.entry["revision"] = "replacement"
@@ -390,18 +390,15 @@ class Forms(TestCase):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
-        folder = self.enterContext(TemporaryDirectory())
-        path = Path(folder) / "human.db"
-        seeded_roster.init(path, founder_only=True)
+        path = self.enterContext(native_workspace("founder"))
         with org_store.database(path) as db:
-            self.assertFalse(org_peer_access.installed(db, "org_arrival_signer"))
+            self.assertTrue(org_peer_access.installed(db, "org_arrival_signer"))
             entry = self.f.service.apps.read().items[self.app["app"]]
             access = SimpleNamespace(install=entry, authority=("owner", 1), permits=lambda _: True)
             tool = dict(fixture.TOOL, version=_VERSION, title="Book a desk", present=True)
             org_app_forms.offer(access, org_app_forms.signer(db, access), tool)
-        seeded_roster.init(path, founder_only=True)
+        path = reopen_workspace(self,path)
         with org_store.database(path, write=True) as db:
-            org_arrivals.install(db)
             again = dict(tool)
             original = again.pop("form_source")
             org_app_forms.offer(access, org_app_forms.signer(db, access), again)

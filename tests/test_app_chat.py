@@ -10,7 +10,8 @@ from studio import org_arrival_media, org_channel_media
 from studio import org_people, org_replies, org_spoken, org_store as store, org_updates
 from studio.client_dialogue import MAIL_PAGE
 from tests import test_org_people_chat as setup
-from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_signed_checks import unvalidated_fks
 
 
 _SOURCE = "private_result_001"
@@ -92,9 +93,10 @@ class AppChat(TestCase):
         share = self.prepare("owner", self.main)
         self.assertEqual(self.shared(self.agent, self.main), [])
         self.assertFalse(self.room.poll())
-        self.assertNotIn("org_app_cards", self.tables())
+        with store.database(self.p.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards").fetchone()[0],0)
         card = self.call("owner", "share", **share)["item"]
-        seeded_roster.init(self.p.path, now=self.p.now)
+        self.p.path = self.p.service.swarm.db_path = reopen_workspace(self,self.p.path)
         self.assertEqual(self.call("owner", "share", **share)["item"], card)
         self.assertRaises(store.Conflict, self.call, "owner", "share", **dict(share, mode="snapshot"))
         first = self.hint(self.guest)
@@ -107,13 +109,9 @@ class AppChat(TestCase):
         with self.p.db() as db:
             self.assertFalse(org_replies.pending(db, self.p.now))
             self.assertFalse(list(db.execute("SELECT * FROM org_turns")))
-            rows = list(db.execute("SELECT body,unread FROM org_events WHERE id>=?", (card["event"],)))
+            rows = list(db.execute("SELECT body,unread FROM org_events WHERE id>=%s", (card["event"],)))
             self.assertEqual([tuple(r) for r in rows], [(chat._BODY, 0)] * 2)
-            self.assertFalse(list(db.execute("PRAGMA foreign_key_check")))
-
-    def tables(self):
-        with store.database(self.p.path) as db:
-            return [r[0] for r in db.execute("SELECT name FROM sqlite_master")]
+            self.assertFalse(unvalidated_fks(db))
 
     def test_human_listeners_refresh_without_automatic_worker_wakes(self):
         for actor, dest, listeners in [("owner", self.main, {self.guest: "chat"}),
@@ -188,7 +186,7 @@ class AppChat(TestCase):
         self.assertNotIn(chat._BODY,str(self.p.sent[before:]))
         with self.p.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=?",(ticket,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=%s",(ticket,)).fetchone()[0],1)
 
     def test_live_vote_replay_retraction_and_filtered_updates(self):
         a = self.post("owner", self.main)
@@ -229,7 +227,7 @@ class AppChat(TestCase):
             chat.decorate(db, self.p.now, self.hub, self.guest, items)
             self.assertNotIn("app_card", items[0])
             self.assertEqual(items[1]["app_card"], card)
-            db.execute("INSERT INTO org_held_events VALUES(?,?)", (root, self.p.now+90))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (root, self.p.now+90))
             chat.decorate(db, self.p.now, self.hub, self.guest, items)
             self.assertNotIn("app_card", items[1])
         self.hub.follow["owner"] = 0
@@ -261,10 +259,10 @@ class AppChat(TestCase):
         root = self.room.post()["event_id"]
         dest = dict(self.main, root=root)
         with self.p.db() as db:
-            db.execute("UPDATE org_discussion_rooms SET dirty=1 WHERE thread=?", (self.room.thread,))
+            db.execute("UPDATE org_discussion_rooms SET dirty=1 WHERE thread=%s", (self.room.thread,))
         card = self.post("owner", dest)
         self.assertEqual(self.shared(self.guest, dest)[0]["event"], card["event"])
-        seeded_roster.init(self.p.path, now=self.p.now)
+        self.p.path = self.p.service.swarm.db_path = reopen_workspace(self,self.p.path)
         self.assertEqual(self.shared(self.agent, dest)[0]["event"], card["event"])
 
     def test_rejoin_never_revives_post_or_vote(self):
@@ -371,7 +369,7 @@ class AppChat(TestCase):
         choice = dict(self.dm, reply_to=a)
         share = self.prepare(self.agent, choice)
         result = self.call(self.agent, "share", **share)
-        seeded_roster.init(self.p.path, now=self.p.now)
+        self.p.path = self.p.service.swarm.db_path = reopen_workspace(self,self.p.path)
         self.assertEqual(self.call(self.agent, "share", **share), result)
         self.assertEqual([m["id"] for m in self.room.poll()], [b])
         self.assertEqual(self.room.t.history()[-1]["answers"], [a])
@@ -432,7 +430,8 @@ class AppChat(TestCase):
             self.assertRaises(store.Conflict, chat.dispatch, db, self.p.now, self.hub, self.agent,
                               dict(action="share", **share))
             self.assertEqual(org_updates.collect(db, watch), ("", {}))
-        self.assertNotIn("org_app_cards", self.tables())
+        with store.database(self.p.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards").fetchone()[0],0)
         self.assertEqual([m["id"] for m in self.room.poll()], [question])
         self.assertEqual(len(self.room.t.history(self.room.thread)), 1)
 
@@ -486,17 +485,17 @@ class AppChat(TestCase):
         self.assertEqual(self.shared(self.guest, self.main, events=[]), [])
 
     def test_updates_seek_each_follow_floor_without_scanning_old_cards(self):
-        from tests.test_event_replay_scale import instruction_count
+        from tests.app_pg_observe import measured_read
         first=self.post("owner",self.main)
         with self.p.db() as db:
-            sample=db.execute("SELECT * FROM org_app_cards WHERE event=?",(first["event"],)).fetchone()
+            sample=db.execute("SELECT * FROM org_app_cards WHERE event=%s",(first["event"],)).fetchone()
             base=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
             count=10000
             db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
-                VALUES(?,'owner','group','Chat',?,?)""",((base+i+1,chat._BODY,self.p.now) for i in range(count+1)))
-            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                VALUES(%s,'owner','group','Chat',%s,%s)""",((base+i+1,chat._BODY,self.p.now) for i in range(count+1)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",
                 ((base+i+1,self.main["thread"]) for i in range(count+1)))
-            db.executemany("INSERT INTO org_app_cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.executemany("INSERT INTO org_app_cards VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 ((base+i+1,sample["actor"],sample["thread"],sample["root"],sample["parent"],
                   "desk" if i==count else "recently-followed",sample["revision"],sample["source"],
                   sample["checksum"],sample["mode"],sample["updated"],i+2) for i in range(count+1)))
@@ -504,28 +503,28 @@ class AppChat(TestCase):
                 return chat._page(chat._View(db,self.p.now,self.hub,self.guest),dict(action="updates"))
             apps={"desk":1,"recently-followed":count+1,**{f"idle-{i}":0 for i in range(98)}}
             with patch.object(self.hub,"subscriptions",return_value=apps):
-                page,ticks=instruction_count(db,read)
+                page,ticks=measured_read(db,read)
             self.assertEqual([c["event"] for c in page["items"]],[base+count+1])
             self.assertEqual(page["after"],count+2)
             self.assertFalse(page["more"])
             self.assertLess(ticks,300) # Independent of the 10k old card joins.
             with patch.object(self.hub,"subscriptions",return_value={k:0 for k in apps if k!="desk" and k!="recently-followed"}):
-                empty,quiet=instruction_count(db,read)
+                empty,quiet=measured_read(db,read)
             self.assertEqual(empty,dict(items=[],after=0,more=False))
             self.assertLess(quiet,60) # Many empty subscriptions, one indexed precheck.
 
     def test_updates_equal_floors_share_one_ordered_range(self):
-        from tests.test_event_replay_scale import instruction_count
+        from tests.app_pg_observe import measured_read
         first = self.post("owner", self.main)
         with self.p.db() as db:
-            sample = db.execute("SELECT * FROM org_app_cards WHERE event=?", (first["event"],)).fetchone()
+            sample = db.execute("SELECT * FROM org_app_cards WHERE event=%s", (first["event"],)).fetchone()
             base = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
             count = 100
             db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
-                VALUES(?,'owner','group','Chat',?,?)""", ((base+i+1,chat._BODY,self.p.now) for i in range(count)))
-            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                VALUES(%s,'owner','group','Chat',%s,%s)""", ((base+i+1,chat._BODY,self.p.now) for i in range(count)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",
                 ((base+i+1,self.main["thread"]) for i in range(count)))
-            db.executemany("INSERT INTO org_app_cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.executemany("INSERT INTO org_app_cards VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 ((base+i+1,sample["actor"],sample["thread"],sample["root"],sample["parent"],
                   f"app-{i}",sample["revision"],sample["source"],sample["checksum"],sample["mode"],
                   sample["updated"],i+2) for i in range(count)))
@@ -536,7 +535,7 @@ class AppChat(TestCase):
                 return chat._page(chat._View(db,self.p.now,self.hub,self.guest),dict(action="updates",after=after))
             apps = {f"app-{i}":i%2 for i in range(count)} # Same effective floor at after=1.
             with patch.object(self.hub,"subscriptions",return_value=apps), patch.object(self.hub,"card_source",side_effect=card_source):
-                page,ticks = instruction_count(db,read)
+                page,ticks = measured_read(db,read)
                 self.assertEqual([c["event"] for c in page["items"]], list(range(base+1,base+13)))
                 self.assertEqual(page["after"],13)
                 self.assertTrue(page["more"])
@@ -552,19 +551,19 @@ class AppChat(TestCase):
             # Many repeated but distinct floors must not each scan the same
             # unrelated sequence backlog, even with planner statistics.
             archive = 12000
-            db.execute("UPDATE org_app_cards SET seq=seq+? WHERE app LIKE 'app-%'",(archive,))
+            db.execute("UPDATE org_app_cards SET seq=seq+%s WHERE app LIKE 'app-%%'",(archive,))
             db.executemany("""INSERT INTO org_events(id,member_id,kind,title,body,created_at)
-                VALUES(?,'owner','group','Chat',?,?)""", ((base+count+i+1,chat._BODY,self.p.now) for i in range(archive)))
-            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",
+                VALUES(%s,'owner','group','Chat',%s,%s)""", ((base+count+i+1,chat._BODY,self.p.now) for i in range(archive)))
+            db.executemany("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",
                 ((base+count+i+1,self.main["thread"]) for i in range(archive)))
-            db.executemany("INSERT INTO org_app_cards VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.executemany("INSERT INTO org_app_cards VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 ((base+count+i+1,sample["actor"],sample["thread"],sample["root"],sample["parent"],
                   "unrelated",sample["revision"],sample["source"],sample["checksum"],sample["mode"],
                   sample["updated"],i+2) for i in range(archive)))
             db.execute("ANALYZE")
             apps = {key:1+i//2 for i,key in enumerate(apps)}
             with patch.object(self.hub,"subscriptions",return_value=apps), patch.object(self.hub,"card_source",side_effect=card_source):
-                mixed,ticks = instruction_count(db,read)
+                mixed,ticks = measured_read(db,read)
                 self.assertEqual([c["event"] for c in mixed["items"]],[c["event"] for c in page["items"]])
                 self.assertEqual(mixed["after"],page["after"]+archive)
                 self.assertTrue(mixed["more"])
@@ -615,7 +614,7 @@ class AppChat(TestCase):
         self.assertEqual(self.shared(self.guest, self.main), [])
         self.hub.summary = _SUMMARY
         with self.p.db() as db:
-            db.execute("UPDATE org_chat_log SET thread='trash:'||thread WHERE event_id=?", (card["event"],))
+            db.execute("UPDATE org_chat_log SET thread='trash:'||thread WHERE event_id=%s", (card["event"],))
         self.assertEqual(self.shared(self.guest, self.main), [])
         self.assertRaises(store.Conflict, self.call, "owner", "share", **share)
 
@@ -643,7 +642,7 @@ class AppChat(TestCase):
                 self.assertEqual(first["post_id"], preview()["post_id"])
                 post = self.post(actor, self.main, request=first["post_id"])
                 self.vote(actor, post, 0)
-                seeded_roster.init(self.p.path, now=self.p.now)
+                self.p.path = self.p.service.swarm.db_path = reopen_workspace(self,self.p.path)
                 second = preview()
                 self.assertEqual(second["previous"], dict(mode="live", request_id=first["post_id"]))
                 self.assertNotEqual(second["post_id"], first["post_id"])

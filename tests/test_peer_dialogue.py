@@ -19,7 +19,7 @@ class Workspace(TestCase):
         f = self.f = fixture.History()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        f.update("UPDATE org_minds SET next_at=?,review_at=0",f.now+86400)
+        f.update("UPDATE org_minds SET next_at=%s,review_at=0",f.now+86400)
         f.update("UPDATE org_minds SET next_at=0 WHERE id='coordinator'")
         with store.database(f.path,write=True) as db:
             self.msg = store.event(db,f.now,"rpc","handoff","Release notes",PRIVATE,peer="engineering")
@@ -31,7 +31,7 @@ class Workspace(TestCase):
 
     def read(self, actor="coordinator", **data):
         with store.database(self.f.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             return dialogue.read(db,actor,self.f.now,dict(action="conversations",**data))
 
     def trash(self):
@@ -62,7 +62,7 @@ class CoordinatorRead(Workspace):
         self.assertEqual(self.read(query="release planning")["items"],direct[1:])
         self.assertEqual(self.read(query="package review")["items"],page["items"][:1])
         self.assertEqual(self.read(query="%")["items"],[])
-        self.assertEqual(f.one("SELECT unread FROM org_events WHERE id=?",reply)[0],1)
+        self.assertEqual(f.one("SELECT unread FROM org_events WHERE id=%s",reply)[0],1)
         self.assertFalse(f.rows("SELECT * FROM org_chat_seen"))
         self.assertFalse(f.rows("SELECT * FROM org_chat_members WHERE member_id='coordinator'"))
         self.assertEqual(seen,f.rows("SELECT * FROM org_chat_members ORDER BY member_id"))
@@ -105,12 +105,12 @@ class CoordinatorRead(Workspace):
             mail("Please ask editor@example.test.")
             store.event(db,f.now+1,"rpc","coach","Future","Not sent yet.",peer="engineering")
             guessed = mail("Historic match.")
-            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=?",(guessed,))
-            db.execute("INSERT INTO org_simulated_events VALUES(?)",(mail("Practice."),))
+            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(guessed,))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(mail("Practice."),))
             org_personal.isolate(db,mail("Private label."),{})
             from studio import org_coordination
             self.assertTrue(org_coordination.integrated(db))
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(mail("Expired study."),f.now+1))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(mail("Expired study."),f.now+1))
         self.assertEqual([i["id"] for i in self.read(thread=PAIR)["items"]],[self.msg])
         self.assertNotIn("PRIVATE OWNER DM",str(self.read()))
         self.trash()

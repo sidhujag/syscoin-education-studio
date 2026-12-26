@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from http.client import HTTPException
 import re
-import sqlite3
+import psycopg
 import time
 
 from . import operations as ops
@@ -103,7 +103,7 @@ def engineering(db_path, now, *, include_operator=True, db=None):
     """Read the monitor only. Regenerate with include_operator=False before sharing."""
     try:
         snapshot = ops.state(db_path, now=now, db=db, include_operator=include_operator)
-    except (sqlite3.Error, OSError):
+    except (psycopg.Error, OSError):
         return _result("Network readings unavailable", "Check the local monitor and wait for a complete reading.",
                        [_STATUS], True)
     if not snapshot["enabled"]:

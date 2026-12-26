@@ -8,6 +8,7 @@ from studio import cloud_email_invites as smtp, org_arrivals, org_email_invites 
 from studio.agent import Agent
 from tests import test_peer_placement as teams
 from tests.native_pg_metrics import measure_reads,index_exists
+from tests.native_signed_checks import stored_text
 from tests.test_agent_arrival import PROFILE
 from tests.test_cloud_email_invites import ADDRESS, ENV
 
@@ -73,8 +74,10 @@ class Recruitment(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0], 2)
             self.assertFalse(db.execute("SELECT 1 FROM org_arrival_receipts WHERE action='recruit'").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            retained=stored_text(db)
             for value in (first, fresh, self.private["operation"]):
-                self.assertNotIn(value.encode(), db.serialize())
+                self.assertNotIn(value,retained)
+                self.assertNotIn(value.encode().hex(),retained)
 
     def test_issuer_signature_and_exact_fields_before_disclosure_or_writes(self):
         actor = self.t.submit("Independent Peer")
@@ -291,8 +294,10 @@ class Recruitment(TestCase):
         with self.t.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_email_deliveries").fetchone()[0], 2)
             self.assertFalse(db.execute("SELECT 1 FROM org_arrival_receipts").fetchone())
+            retained=stored_text(db)
             for value in (NOTE, ADDRESS, first.token, second.token, self.mail["operation"]):
-                self.assertNotIn(value.encode(), db.serialize())
+                self.assertNotIn(value,retained)
+                self.assertNotIn(value.encode().hex(),retained)
 
     def test_email_uses_existing_validation_and_sender_requirement(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -407,7 +412,9 @@ class RemoteHiring(TestCase):
         self.assertEqual(joined["state"], "submitted")
         with self.t.f.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0], 3)
-            self.assertNotIn(fresh.encode(), db.serialize())
+            retained=stored_text(db)
+            self.assertNotIn(fresh,retained)
+            self.assertNotIn(fresh.encode().hex(),retained)
 
     def test_email_fulfillment_uses_only_approved_profile_and_existing_inbox_proof(self):
         job = self.job()
@@ -430,8 +437,10 @@ class RemoteHiring(TestCase):
         self.assertIn(self.person["introduction"], orientation["note"])
         self.assertEqual(f.relay.data.call_count, 2)
         with f.db() as db:
+            retained=stored_text(db)
             for value in (ADDRESS, first, token):
-                self.assertNotIn(value.encode(), db.serialize())
+                self.assertNotIn(value,retained)
+                self.assertNotIn(value.encode().hex(),retained)
 
     def test_host_has_no_independent_staffing_power_and_cannot_substitute_job(self):
         guest = self.job(requester=self.t.reader)

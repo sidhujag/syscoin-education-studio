@@ -17,8 +17,8 @@ def _scope(db, call, request=None):
     if cloud_voice.departed(db, call):
         raise _NoScreen
     row = db.execute("""SELECT request,result FROM org_voice_tools
-        WHERE call=? AND json_extract(result,'$.visual')='presentation'
-        ORDER BY json_extract(result,'$.visual_order') DESC LIMIT 1""", (call["id"],)).fetchone()
+        WHERE call=%s AND result::jsonb->>'visual'='presentation'
+        ORDER BY (result::jsonb->>'visual_order')::bigint DESC NULLS LAST LIMIT 1""", (call["id"],)).fetchone()
     if not row or request is not None and row[0] != request:
         raise _NoScreen
     record = json.loads(row[1])
@@ -40,7 +40,7 @@ def _active(service, link):
         cloud_worker_stream._seat(db, link)
         if not org_spoken.installed(db):
             raise _NoScreen
-        row = db.execute("SELECT ticket FROM org_calls WHERE actor=? AND status='live'",
+        row = db.execute("SELECT ticket FROM org_calls WHERE actor=%s AND status='live'",
                          (link["member"],)).fetchone()
         if not row:
             raise _NoScreen

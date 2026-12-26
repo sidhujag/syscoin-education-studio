@@ -580,14 +580,3 @@ class Review(TestCase):
             event.update(purpose="Compare two source documents.")
             self.assertEqual(self.restrict(choice),{"state":"stale"})
             restrict.assert_not_called()
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use an isolated PostgreSQL workspace.")
-class PostgresReview(Review):
-    def setUp(self):
-        super().setUp()
-        from studio import pg_workspace
-        from tests.pg_fixture import pg_pool
-        pool = self.enterContext(pg_pool())
-        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
-            self.p.path = self.p.service.swarm.db_path = pg_workspace.Workspace(pool,None)

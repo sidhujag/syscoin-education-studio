@@ -51,7 +51,7 @@ def install(db,now=None):
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_assessments'").fetchone()
+    return db.table_exists("org_assessments")
 
 
 def defer(db,actor,now,retry):

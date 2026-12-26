@@ -269,3 +269,46 @@ class StandingPermissions(TestCase):
             self.assertIsNone(reserve(db, when=at+1, evidence="version-a", grant_id=new))
             self.assertTrue(reserve(db, "new-request", when=at+1, evidence="version-a", grant_id=new))
             self.assertEqual({g["id"]: g["status"] for g in grants.view(db, at+1)}, {old:"expired", new:"active"})
+
+    def test_parallel_approvals_cannot_stack_current_overlapping_scopes(self):
+        start=Barrier(2)
+        def approve(team):
+            start.wait(timeout=10)
+            try:
+                with self.write() as db:
+                    return issue(db,actor="engineering" if team else "rpc",team=team)
+            except store.Conflict:
+                return None
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results=list(workers.map(approve,(False,True)))
+        self.assertEqual(sum(key is not None for key in results),1)
+        with store.database(self.path) as db:
+            row,=grants.view(db,NOW)
+            self.assertEqual(grants.find(db,NOW,"rpc","draft_pr",REPO)["id"],row["id"])
+
+    def test_parallel_revoke_and_reservation_cannot_leave_current_authority(self):
+        with self.write() as db:
+            key=issue(db)
+        start=Barrier(2)
+        def revoke():
+            start.wait(timeout=10)
+            with self.write() as db:
+                return grants.manage(db,NOW,dict(action="revoke",id=key,revision=1),[])
+        def reserve_once():
+            start.wait(timeout=10)
+            with self.write() as db:
+                return reserve(db,key="racing",max_micros=60)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            revocation=workers.submit(revoke)
+            attempt=workers.submit(reserve_once)
+            self.assertEqual(revocation.result(),dict(id=key,revision=2))
+            claimed=attempt.result()
+        with self.write() as db:
+            self.assertIsNone(reserve(db,key="after-revoke"))
+            if claimed is not None:
+                # A reservation ordered before revocation is legitimate, but
+                # it is not authority for a later dispatch.
+                self.assertFalse(grants.current(db,NOW,claimed))
+                self.assertTrue(grants.finish(db,NOW,claimed,"failed",spent_micros=0))
+            row,=grants.view(db,NOW)
+            self.assertEqual((row["status"],row["spent_micros"],row["held_micros"]),("revoked",0,0))

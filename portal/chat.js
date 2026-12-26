@@ -1,6 +1,7 @@
 import { paintPortrait } from "./portraits.js";
 import { $, node, text, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
+import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
 // This belongs to the appointment, including independent workers whose
 // private voice and memory settings are controlled by their own operator.
@@ -470,7 +471,7 @@ export function messageAction(article,item,icon,first=false){
   if(first)menu.prepend(item);else menu.append(item);
 }
 
-export function chatPanel({api,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps}){
+export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
   // Independent prompts can clear themselves without clearing a delivery
@@ -636,9 +637,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       const clear=node("button","icon","×");
       clear.ariaLabel="Cancel reply";clear.type="button";
       clear.onclick=()=>reply(null);
-      const preview=item.correction?quote(item,()=>"Correcting your message"):quote(item);
-      if(item.correction)preview.append(node("small","","The original stays visible."));
-      strip.append(preview,clear);
+      strip.append(quote(item),clear);
     }
     if(focus)input.focus();
   }
@@ -714,6 +713,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     sending=null;unsent.clear();cited.clear();
     offered=used=0;question.textContent="";question.hidden=true;
     members=[];people.clear();humanPortraits.clear();dismiss();
+    edits.reset();
     active=speaking=target=null;signature="";draftVisit=undefined;
     viewer.reset();media.reset();emojis(false);
     $("quote").hidden=true;$("quote").replaceChildren();
@@ -790,6 +790,12 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     const direction=item.direction||list.directions?.[item.id];
     const mine=item.member_id==="owner",article=node("article",mine?"mine":"");
     if(item.id)article.dataset.message=item.id;
+    const edit=revision(item);
+    if(edit){
+      article.dataset.current=edit.current;
+      article.dataset.original=edit.original;
+      article.dataset.versions=item.versions.join(" ");
+    }
     const head=node("div","message-head");
     const time=new Date(item.created_at*1000);
     const stamp=node("time",direction?"routed":"",time.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+deliveryLabel(direction));
@@ -806,18 +812,22 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     article.append(head);
     if(item.id&&!item.held&&allowReply){
       const choose=node("button","reply-action","Quote in chat");
-      choose.onclick=()=>reply(item);
+      choose.onclick=()=>reply(edit?{...item,id:edit.current}:item);
       messageAction(article,choose,"M10 11H5v6h5v-6M5 11Q5 5 10 5m9 6h-5v6h5v-6m-5 0q0-6 5-6");
-      if(mine&&!item.inferred&&!item.simulated&&!item.superseded_by&&!item.superseded&&!item.app_card&&(!item.kind||["message","group"].includes(item.kind))){
-        const correct=node("button","correction-action","Send correction…");
-        correct.title="The original message stays visible";
-        correct.onclick=()=>reply({...item,correction:true});
-        messageAction(article,correct,"m4 16-1 5 5-1L21 7l-4-4zM14 6l4 4");
-      }
+    }
+    if(active?.owner&&editable(item)&&(allowReply||list.root&&!list.root.held)&&!list.group?.status?.restore_required){
+      const change=node("button","edit-action","Edit message");
+      change.onclick=()=>edits.open(item,container);
+      messageAction(article,change,"m4 16-1 5 5-1L21 7l-4-4zM14 6l4 4");
     }
     const amended=item.superseded_by||item.superseded;
     const correction=amended?item.superseded_by:item.supersedes;
-    if(correction||amended){
+    if(edit){
+      const history=node("button","correction-reference edit-history","Edited");
+      history.type="button";history.title="View edit history";history.ariaLabel="Edited · View edit history";
+      history.onclick=()=>edits.inspect(item,container);
+      byline.append(history);
+    }else if(correction||amended){
       const label=amended?"Amended":"Correction",mark=node("small","");
       if(container===box&&active?.owner&&!item.held&&Number.isSafeInteger(correction)){
         const jump=node("button","correction-reference",label);
@@ -834,7 +844,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       back.append(quote(item.reply,display));back.title="View quoted message";
       back.onclick=()=>{
         if(container===box)return openQuote(item.reply.id,article);
-        const origin=container.querySelector('[data-message="'+Number(item.reply.id)+'"]');
+        const origin=messageAt(container,item.reply.id);
         if(!origin&&list.root)return openDiscussion(list.root.id,item.reply.id,list.root.discussion);
         if(!origin){hint("This message is on another page. Use Earlier messages or Back to latest.");return;}
         origin.scrollIntoView({block:"center"});
@@ -895,7 +905,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
       }
       const when=date.toDateString()===new Date().toDateString()?
         date.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}):date.toLocaleDateString([],{month:"short",day:"numeric"});
-      const stamp=node("time","","· Last reply "+when);
+      const stamp=node("time","",(info.edited?"· Updated ":"· Last reply ")+when);
       stamp.title=date.toLocaleString();stamp.dateTime=date.toISOString();
       link.className="thread-summary";
       link.replaceChildren(faces,node("strong","",info.count+(info.count===1?" reply":" replies")),stamp);
@@ -903,6 +913,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     if(!link.parentNode)article.append(link);
   }
   function draw(list,decorate){
+    edits.observe(list,box);
     const current=list.group?.people||[];
     fitDraft();
     people=new Map([...Object.entries(list.names||{}),...current.map(p=>[p.id,p.name])]);
@@ -927,20 +938,26 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell]);
     if(key===signature)return repaintFaces();
     const restore=rememberPosition(box);
+    const action=document.activeElement;
+    const origin=box.contains(action)&&action.matches(".message-more,.edit-history")&&action.closest("article");
+    const returnTo=origin&&Number(origin.dataset.original||origin.dataset.message);
+    const reveal=returnTo&&elementPlacement(action)?.full;
     // Fold only replies the server has associated with a real group root.
     // Keep the first row for an off-page root, so it stays easy to reach.
     const group=active?.group&&list.group&&openDiscussion,shown=new Set();
-    const rows=group?list.items.filter(item=>{
-      const root=item.discussion?.root||item.id;
+    const posts=displayPosts(list.items);
+    const rows=group?posts.filter(item=>{
+      const root=item.discussion?.root||revision(item)?.original||item.id;
       if(!root)return true;
       if(shown.has(root))return false;
       shown.add(root);return true;
-    }):list.items;
+    }):posts;
     // A changing reply count should never interrupt playback on the root.
     const previous=new Map(Array.from(box.children,n=>[n.key,n]));
     const lines=rows.map((item,i)=>{
       const {discussion,app_card,...content}=item;
-      if(group&&discussion&&discussion.root!==item.id){
+      const original=revision(item)?.original||item.id;
+      if(group&&discussion&&discussion.root!==original){
         const excerpt=node("article","thread-origin"),head=node("div","message-head");
         excerpt.dataset.threadRoot=discussion.root;
         sender(excerpt,discussion.member_id,author(discussion.member_id));
@@ -950,12 +967,12 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
         return excerpt;
       }
       const id=JSON.stringify([item.id||i,content,shell?!!app_card:app_card?.summary,list.directions?.[item.id],author(item.member_id),
-        item.reply&&author(item.reply.member_id),allowReply]);
+        item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required]);
       const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply);
       if(app_card&&previous.has(id))shell?.updateCard(article,app_card);
       article.key=id;
       if(group&&item.id&&!item.held&&!item.inferred&&!item.simulated&&(!item.kind||item.kind==="group"))
-        threadLink(article,item.id,discussion);
+        threadLink(article,original,discussion);
       return article;
     });
     // A marker is ordered after the last post visible when membership changed.
@@ -995,8 +1012,17 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     // Task chips affect row height. Finish the row before restoring the
     // anchor or the latest lines can be pushed below the composer.
     repaintFaces();
-    decorate(box,list.items);
+    decorate(box,posts);
     restore();
+    // A confirmed edit can redraw after the modal has already restored its
+    // launcher. Keep a keyboard visit on the same message, never a neighbour.
+    if(returnTo&&!action.isConnected&&document.activeElement===document.body){
+      const row=messageAt(box,returnTo)||box.querySelector('article[data-original="'+returnTo+'"]');
+      const next=row?.querySelector(action.matches(".edit-history")?".edit-history":".message-more")||box;
+      if(next===box)box.tabIndex=-1;
+      next.focus({preventScroll:true});
+      if(reveal&&next!==box)next.scrollIntoView({block:"nearest"});
+    }
     signature=key;
     // A hold also withdraws the quote from a draft waiting for its
     // receipt or parked for later restoration.
@@ -1004,8 +1030,11 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     for(const draft of [sending,...unsent.values()])if(held(draft?.quote))draft.quote=null;
     if(held(target)){
       reply(null);hint("The quoted message is on hold. Your draft is still here.");
-    }else if(target?.correction&&list.items.some(i=>i.id===target.id&&(i.superseded_by||i.superseded))){
-      reply(null);hint("This message has already been amended. Your draft is still here.");
+    }else if(target&&list.items.some(i=>i.id===target.id&&(i.superseded||i.superseded_by))){
+      // A quote pins its exact event, including across a lost send receipt.
+      // Rebinding it to a newer edit would silently create a second delivery.
+      const byline=$("quote").querySelector("strong");
+      if(byline)byline.textContent=author(target.member_id)+" · Earlier version";
     }
   }
   function capture(){
@@ -1039,7 +1068,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     }
     return {
       visit:files.length?null:visit,
-      fields:{body,...(selectedMentions.length?{mentions:selectedMentions}:{}),...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(target?.correction?{supersedes:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
+      fields:{body,...(selectedMentions.length?{mentions:selectedMentions}:{}),...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
               ...(active?.channel&&files.length?{share_previews:true}:{}),
 },
       restart:()=>files.forEach(f=>{f.next=0;}),

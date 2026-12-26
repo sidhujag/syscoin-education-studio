@@ -32,13 +32,14 @@ git rev-parse HEAD 'HEAD^{tree}'
 board='Team Work ·|Team visibility ·|Team return ·|Team masthead ·|Team activity ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
 links='Linked channel retry ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Thread continuity ·|Archived thread ·|Linked archive ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·'
 media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·|Shared Media pager · native resize ownership'
-chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·'
+chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Live chat · Edit message|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·'
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
 node --test --test-name-pattern='^(Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast)' \
   tests/sidebar_close_static.cjs tests/apps_forms.cjs tests/plot_forced_colors_static.cjs
 python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_index tests.test_team_board_scale
+python -m unittest -v tests.test_cloud_discussions tests.test_cloud_portal_stream tests.test_chat_corrections
 STUDIO_TEST_TEAM_BOARD=1 STUDIO_TEAM_BOARD_EVIDENCE="$evidence/flow" \
   python -m unittest -v tests.test_team_board_live
 ```
@@ -51,11 +52,11 @@ The browser fixtures run offline. The signed workflow uses Studio’s in-process
 
 Check a stage with at least 16 tasks. Choose **Show more** and **Next**. Each turn reads the overview and all open pages together. Fail that request and the following automatic refresh. The previous page should stay readable. One **Retry** should reach the requested page and focus its first new task. Repeat with a delayed response and tab away and back to the same pager. The pager should retain focus. Preserve older two-request traces separately. Simulate a lost connection, hide the tab, then return and check that the current view wins. Scroll away and back while a card has focus. A background change should leave the reader in place.
 
-Check a phone chat with a draft. The second row names where the chat exits. **Close tasks** returns to the same conversation with the draft intact. Earlier checks expected an icon alone at 320 and 390 pixels. Keep those results, then check the visible destination for Team, Work and Settings. At 472 pixels check that Knowledge fits on one line in both a private chat and a channel.
+Check a phone chat with a draft. The second row names where the chat exits. The **×** in the task panel returns to the same conversation with the draft intact. Earlier checks expected an icon alone at 320 and 390 pixels. Keep those results, then check the visible destination for Team, Work and Settings. At 472 pixels check that Knowledge fits on one line in both a private chat and a channel.
 
 Follow a task to a reply near the end of a long thread. Let the first read fail. Try both automatic recovery and **Reload thread** after another failure. Check for the selected reply inside the visible thread. Tab to **Earlier replies** or **Back to latest**, allow a refresh, then press Enter. The action should still work. Wait for the network response when testing an unchanged control. A repeated failure can keep the same button. Also test a changed channel audience while the earlier reply is still loading.
 
-At 320 px, highlight the last of eight mention matches in both the channel and a thread. Reduce the window height while editing. Enter and Tab may accept only a visible choice. Check each touch target, then return from a linked reply using **Close thread** and **Back to task**. Repeat with enlarged text and a long assignment title in Profile.
+At 320 px, highlight the last of eight mention matches in both the channel and a thread. Reduce the window height while editing. Enter and Tab may accept only a visible choice. Check each touch target, then return from a linked reply using the thread’s **×** and **Back to task**. Repeat with enlarged text and a long assignment title in Profile.
 
 Switch between **Work** and **People** in both directions and orientations. Tap half a pixel inside all four edges and one pixel below the top at 820 × 360 with normal and doubled type. Verify the selected view after each real tap. A tap on the goal itself should still reach Settings. Check for 44 contiguous pixels of hit area at fractional positions, including when enlarged type wraps the tabs. Check the account, initials or portrait, owners and both timestamps for clipping and overlap. Keep first-view checks at normal size as well.
 
@@ -63,12 +64,16 @@ During **Next**, let member activity change or switch between a narrow and a wid
 
 Leave a browser tab while reading a linked reply. Verify that private rows disappear until the conversation is checked again. Return with unchanged access, then repeat with a different audience. Only the unchanged audience should restore the selected reply. Link a task to the focused reply during a refresh. Check that the action stays usable and that a different task cannot inherit its keyboard focus.
 
-Archive a member-created channel with an open thread. Draft a reply, try Enter and check that neither composer sends. Choose **Restore to reply**. A refused restoration should keep the draft and offer a way to try again. A successful restoration should keep the draft for a separate **Reply**. Reopen the conversation and verify a single reply to the intended message. Change membership and check that the owner must review the new audience first.
+Archive a member-created channel with an open thread. Draft a reply, try Enter and check that neither composer sends. Choose **Restore to reply**. A refused restoration should keep the draft and offer a way to try again. A successful restoration should keep the draft for a separate press of the send arrow. Reopen the conversation and verify a single reply to the intended message. Change membership and check that the owner must review the new audience first.
 
 Repeat at 320 pixels from **Team → Work** using an older linked reply with newer replies in the same thread. Try **Back to latest** in the thread and leave the main channel in history. Use **Check latest channel messages** without closing the thread. Simulate a failed check, retry and verify the draft and selection survive. Repeated Enter or a double tap on the check must never reopen the channel. Restore explicitly, send once, and verify the reply and its parent in a fresh session.
 
 In **Media, files and links**, delay a page turn and resize while the pager has focus. Check the bottom boundary at both normal and enlarged text sizes. A layout adjustment alone should keep the pager visible. Scroll away and return before the response arrives. The response should respect that movement even when the browser rounds the last pixel.
 
-In Chats, tab to **Close** in Profile and Shared. Check the complete focus outline, the label and each visible icon separately at up to three times normal text size and in forced colors. Preserve the older 32-pixel icon-only measurements separately. For an agent card containing an ordered series, check that the chart fills the reading column, the exact values remain readable and displaying the card makes no provider call.
+Tab to the **×** in Profile, Shared and a thread. Verify the accessible name identifies the panel, the icon is centered in a 44-pixel target and the focus outline remains visible at three times normal text size and in forced colors. Keep older measurements for the smaller icon and the text-labelled button separate.
+
+Use **••• → Edit message** on an ordinary private message and a channel post. Park a selected draft in the composer first. Check the prefilled text, audience, Cancel, Escape, Save, keyboard focus and **Edited** history. The signed test drops the private save response after commit. Verify one update on readback, with the draft and selection intact. Repeat in a thread and change membership while editing. Preserve older **Correct** and **Send correction** diagnostics separately.
+
+For an agent card containing an ordered series, check that the chart fills the reading column, the exact values remain readable and displaying the card makes no provider call.
 
 Run `python -m scripts.bench_team_board` separately for timings and concurrent updates. Use `python -m scripts.bench_team_board --dense --samples 6` for shared tasks with many participants. Compare the overview and next page against the full task reader. Check that every participant remains reachable in the reader.

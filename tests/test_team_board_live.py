@@ -111,7 +111,8 @@ class TeamBoardLive(TestCase):
                          room=self.room, name=self.name, asset=self.asset, event=event, message=message,
                          key=item, title=task["title"], ready=ready, blocker=blocker, update=update, action=action,
                          decision=decision, question=question, answer="Keep it internal for now.",
-                         post="The captions are ready for review.")
+                         post="The captions are ready for review.", edited_post="The captions are ready for the final review.",
+                         direct="Review the caption timing.", edited_direct="Review the opening caption timing.")
 
         # A signed member-created channel requires explicit restoration. Owner-created
         # channels can reopen on a new message and cannot exercise that restriction.
@@ -188,13 +189,23 @@ class TeamBoardLive(TestCase):
         # and parent separately, including the dropped response on the Work link.
         cold = web.cold(web.client)
 
-        def bodies(thread):
-            page = web.ok(cold.get(self.api + "conversation&member=" + thread))
-            return [row["body"] for row in page["items"]]
+        def bodies(thread, edited=None):
+            rows = web.ok(cold.get(self.api + "conversation&member=" + thread))["items"]
+            if edited:
+                # The owner sees one bubble, but both records survive a restart.
+                original, current = rows[-2:]
+                self.assertEqual(current["reply"]["id"], original["id"])
+                for row in (original, current):
+                    edit = row["edit"]
+                    self.assertEqual((edit["original"], edit["previous"], edit["current"], edit["body"]),
+                                     (original["id"], original["id"], current["id"], edited))
+            return [row["body"] for row in rows]
 
-        self.assertEqual(bodies(f"group:{self.room}"), [self.data["message"], self.data["post"]])
+        self.assertEqual(bodies(f"group:{self.room}", self.data["edited_post"]),
+                         [self.data["message"], self.data["post"], self.data["edited_post"]])
         self.assertEqual(bodies(f"group:{web.room}"), [])
-        self.assertEqual(bodies("dm:" + self.member), [self.data["question"], self.data["answer"]])
+        self.assertEqual(bodies("dm:" + self.member, self.data["edited_direct"]),
+                         [self.data["question"], self.data["answer"], self.data["direct"], self.data["edited_direct"]])
         self.assertEqual(bodies("dm:" + web.marketing), [])
         self.assertEqual(cold.get(self.api + f"briefing&item=decision:{self.data['decision']}").status_code, 409)
         native, root = self.data["native"], self.data["root"]

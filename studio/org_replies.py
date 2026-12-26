@@ -207,7 +207,7 @@ def visible_parent(db, now, room, parent, joined_after, *, read=None):
 
 
 def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False,
-               explicit_only=False, directory_text=None, mentions=None):
+               explicit_only=False, directory_text=None, mentions=None, owner_edit=False):
     """Only tag current members. An open question has one designated responder."""
     people=list(db.execute("""SELECT m.id,m.name,m.rank,c.joined_after,r.member_id IS NOT NULL AS reader
         FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
@@ -241,6 +241,15 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
     else:
         targets=_mentions(db,body,people)
     eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
+    if owner_edit and not targets:
+        # An edit points at the owner's previous wording, so choosing a reply
+        # author again could hand the request to an unrelated channel member.
+        # Carry only still-open assignments. Explicit mentions above keep their
+        # normal meaning, and an answered message stays answered.
+        targets={r[0] for r in db.execute("""SELECT member FROM org_chat_routes
+            WHERE event=%s AND room=%s AND answer IS NULL""",(reply,group["id"]))} & eligible
+        if not targets:
+            return []
     tagged = bool(targets)
     # An owner sharing a channel preview may be addressing only the people
     # in the room. Never assign that upload to an agent by implication.

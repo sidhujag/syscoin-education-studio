@@ -6,7 +6,17 @@ The number beside **Chats** counts unread messages. **Inbox** also lists questio
 
 You can type while a conversation loads. If the read fails, **Retry** fetches the messages again and keeps your draft. If you follow a link to an older post, **Back to latest · Draft** means you have unsent text in that conversation. Return to the latest messages to recover it after Studio checks access. If the audience changed, review who will receive the message before sending.
 
-On a phone, the back arrow beside the name returns to the chat list. **Close tasks** closes just the task panel. To leave the conversation, use the exit on the right. Its label names where you’ll return, such as **Back to Team**.
+On a phone, the back arrow beside the name returns to the chat list. The **×** at the top of a panel closes just that panel. To leave the conversation, use the exit on the right. Its label names where you’ll return, such as **Back to Team**.
+
+## Reply or edit
+
+Open **•••** beside a message. **Quote in chat** starts a new message with a reference to the original. **Reply in thread** keeps the discussion under a channel post. When replies already exist, select the reply count to join the thread.
+
+To change your own text, choose **Edit message**. Review the destination and choose **Save** or **Cancel**. Saving sends the update to that conversation. It leaves any unsent draft in place. Select **Edited** beside the timestamp to see earlier versions. People may have acted on the original already.
+
+An edit to a channel message keeps any pending request with the same eligible responder. Editing answered text alone won’t request another reply. An @mention can ask someone for a response.
+
+If the save can’t be confirmed, **Check status** reads the conversation again. **Retry save** retries the same edit. If recipients change, reopen the message and check the audience first.
 
 ## Check the evidence without leaving chat
 
@@ -54,13 +64,13 @@ Select a task on Team to see its creator, supervisor, participants, expected res
 
 In a direct message, **Tasks with** the member shows their assignments, projects and submissions. Search by title or task ID. Select the member’s name for a profile. **All tasks** in the chat list or **Team → All work & history → Tasks** opens the full directory.
 
-Choose a message under **Linked discussions** on Team or **Discussions** in Chats to see it in context. **Open conversation** takes you to that exact post. From a linked reply, **Close thread** shows the channel. **Back to task** returns to the task you opened on Team.
+Choose a message under **Linked discussions** on Team or **Discussions** in Chats to see it in context. **Open conversation** takes you to that exact post. From a linked reply, use **×** in the thread header to return to the channel. **Back to task** returns to the task you opened on Team.
 
 If the thread can’t load, **Reload thread** tries the same page again. When access is unchanged, Studio returns to the linked reply or the place you were reading. Reloading never sends your draft.
 
-You can draft a reply in an archived channel. When you arrive from an older task link, **Back to latest** in the thread shows newer replies. Choose **Check latest channel messages** beside your draft to check the channel without leaving the thread. If the channel is still archived, **Restore to reply** reopens it and keeps your draft. Check who will receive it, then choose **Reply** to send it.
+You can draft a reply in an archived channel. When you arrive from an older task link, **Back to latest** in the thread shows newer replies. Choose **Check latest channel messages** beside your draft to check the channel without leaving the thread. If the channel is still archived, **Restore to reply** reopens it and keeps your draft. Check who will receive it, then press the send arrow to reply.
 
-The link icon on a chat message lets you connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
+Choose **••• → Link to task** on a message to connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
 
 **Media, files and links** lists that chat's supported image, audio and video attachments, attached Studio work and web links. Select the source to return to the message. Maximize the chat to see larger media. On narrow screens the side panel temporarily covers the messages. Closing it restores the chat, including the draft and quote. Escape closes an open panel before leaving a maximized chat.
 

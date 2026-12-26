@@ -30,6 +30,7 @@
 !/portal/participants.js
 !/portal/participants.css
 !/portal/chat.js
+!/portal/message-edits.js
 !/portal/chat-nav.js
 !/portal/chat-size.js
 !/portal/knowledge.js

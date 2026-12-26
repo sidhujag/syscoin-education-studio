@@ -84,10 +84,14 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(event.target!==replacing)focusVisit++;
     reading=carried=null;
   });
-  window.addEventListener("scroll",()=>{
+  function rememberLayout(){
     // The browser can scroll the new layout before dispatching resize.
     if(reading?.width===innerWidth&&reading.height===innerHeight)remember();
-  },{passive:true});
+  }
+  window.addEventListener("scroll",rememberLayout,{passive:true});
+  // Native Tab can reveal the target after focusin but defer the scroll
+  // event until the next layout. Record the result while it is still current.
+  root.addEventListener("keyup",event=>{if(event.key==="Tab")rememberLayout();});
   function reflow(){
     // A wheel can move the page before the old layout reports scrolling.
     const before=motion.focused()||carried?null:reading;

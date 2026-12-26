@@ -651,6 +651,23 @@
 <button type="button" id="people-copy" hidden>Copy Studio link</button>
 </form>
 </dialog>
+<dialog id="message-edit" class="message-dialog" aria-labelledby="edit-title">
+<form id="edit-form" autocomplete="off">
+<h2 id="edit-title">Edit message</h2>
+<textarea id="edit-body" rows="4" aria-label="Message" aria-describedby="edit-note edit-status" autofocus></textarea>
+<small id="edit-note"></small>
+<p id="edit-status" role="status"></p>
+<div class="edit-actions"><button id="edit-cancel" type="button" class="quiet">Cancel</button>
+<button id="edit-save" type="submit" class="primary" disabled>Save</button></div>
+</form>
+</dialog>
+<dialog id="message-history" class="message-dialog" aria-labelledby="versions-title">
+<div class="row"><h2 id="versions-title">Edit history</h2>
+<button id="versions-close" type="button" class="icon" aria-label="Close edit history" title="Close" autofocus>×</button></div>
+<div id="edit-versions"></div>
+<p id="versions-status" role="status"></p>
+<button id="versions-more" type="button" hidden>Earlier version</button>
+</dialog>
 <dialog id="photo-view" aria-label="Attached image">
 <button id="photo-close" class="icon" aria-label="Close image">×</button>
 <img id="photo-full" alt="Attached image">

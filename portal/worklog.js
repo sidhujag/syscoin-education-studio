@@ -1,6 +1,7 @@
 import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { messageSize, mentionPicker, messageAction } from "./chat.js";
+import { displayPosts, messageAt, revision } from "./message-edits.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
 import { repairLabel, repairScope, reviewRepair } from "./oversight.js";
@@ -124,7 +125,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       for(const child of [...root.children])if(child!==searchBar)child.remove();
       root.append(...children);
     }else root.replaceChildren(...children);
-    if(team)showTaskList(!!root.querySelector(".task-context"));
+    if(team)showTaskList(!!page?.item&&!page.message&&!!root.querySelector(".task-context"));
   }
   const outputKeys=new WeakMap();
   const offset=el=>el.getBoundingClientRect().top-(embedded?0:root.getBoundingClientRect().top);
@@ -799,7 +800,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
 
 // Keep the channel's draft, inline quote, reading position and delivery
 // receipt independent from those in the open thread.
-function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,focusMessage,seen,validate,decorate,removed,apps,restoreChannel}){
+function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,edits,focusMessage,seen,validate,decorate,removed,apps,restoreChannel}){
   const log=node("div","discussion-list"),form=node("form","discussion-compose composer-bar"),input=node("textarea");
   const submit=node("button","primary send-arrow"),status=node("p","discussion-status");
   const reply=node("span","sr","Reply");submit.append(reply);
@@ -1004,6 +1005,8 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     return divider;
   }
   function draw(next,end){
+    const edited=edits.handoff(next,log);
+    edits.observe(next,log);
     const restore=page?rememberReader():restorePage;
     const previous=new Map([...log.children].map(n=>[n.key,n]));
     const retrying=reload&&document.activeElement===reload;
@@ -1013,9 +1016,10 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     requestedReply=restorePage=reload=null;
     const divider=dividerFor(next);
     const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
-    const rows=[next.root,...next.items],entries=rows.map(item=>{
+    const rows=displayPosts([next.root,...next.items]),entries=rows.map(item=>{
       const {discussion,app_card,...post}=item;
-      const key=JSON.stringify([post,apps()?!!app_card:app_card?.summary,author(item.member_id),item.reply&&author(item.reply.member_id)]);
+      const key=JSON.stringify([post,apps()?!!app_card:app_card?.summary,author(item.member_id),item.reply&&author(item.reply.member_id),
+        !!next.root.held,!!next.group?.status?.restore_required]);
       if(previous.has(key)){
         const saved=previous.get(key);
         if(app_card)apps()?.updateCard(saved,app_card);
@@ -1035,12 +1039,13 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     entries.forEach((entry,i)=>{if(entry!==log.children[i])log.insertBefore(entry,log.children[i]||null);});
     decorate(log,rows);page=next;readAt=Date.now();controls();
     if(focus){
-      const target=log.querySelector('article[data-message="'+focus+'"]');
+      const target=messageAt(log,focus);
       if(target)focusMessage(target,follow);
       else status.textContent="This reply is no longer available.";
     }else if(end)log.scrollTop=log.scrollHeight;
     else if(restore)restore();
     else log.scrollTop=0;
+    edited?.();
     seen();
   }
   function unavailable(transient){
@@ -1074,6 +1079,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       draw(next,end);
     }catch(error){
       if(request!==read||!current())return;
+      edits.unavailable(error);
       unavailable(!error.status||error.status>=500||[408,429].includes(error.status));
     }finally{
       if(request===read){
@@ -1251,7 +1257,7 @@ function standingReport(data,name,assigned,openTask,openRepair,before,page){
 }
 
 export function conversationTools({api,name,recipientLabels,rememberAudience,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
-  version,busy,ready,renderPost,focusMessage,seen,validate,assignment,apps,workContact,restoreChannel}){
+  version,busy,ready,renderPost,edits,focusMessage,seen,validate,assignment,apps,workContact,restoreChannel}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
   const targets={profile:$("person-more"),work:$("side-work"),shared:$("side-shared"),discussion:$("side-discussion"),knowledge:$("side-knowledge")};
@@ -1350,7 +1356,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const all=taskBrowser({...service,contact:workContact,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
   const board=taskBrowser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
-  const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,apps,
+  const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,edits,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),restoreChannel});
   const {syncSize,restoreDock}=sizeChat({resize});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may
@@ -1452,7 +1458,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     for(const article of container.querySelectorAll("article[data-message]")){
       const row=rows.get(article.dataset.message);
       if(!row||row.held||row.simulated||article.querySelector(".link-to-task"))continue;
-      const b=button("Link to task…",()=>setPanel("work","",{thread:identity,id:row.id}),"link-to-task");
+      const b=button("Link to task…",()=>setPanel("work","",{thread:identity,id:revision(row)?.current||row.id}),"link-to-task");
       messageAction(article,b,"m9 15 6-6m-5-1 3-3a4.24 4.24 0 0 1 6 6l-3 3m-2 2-3 3a4.24 4.24 0 1 1-6-6l3-3");
       article.querySelector(".message-more").dataset.workTrigger=String(row.id);
       for(const ref of row.tasks||[]){

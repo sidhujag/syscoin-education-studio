@@ -541,6 +541,30 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .message-actions svg{color:var(--muted)}
 .message-actions button:is(:hover,:focus-visible){color:var(--fg);background:#263f35;outline-offset:-2px}
 .correction-reference{background:none;border:0;color:var(--mint);padding:4px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
+.edit-history{color:var(--muted);text-decoration:none}
+.edit-history:is(:hover,:focus-visible){color:var(--mint);text-decoration:underline}
+dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);
+ padding:clamp(15px,4vw,22px);border:1px solid #3c554c;background:var(--surface);border-radius:16px;overscroll-behavior:contain}
+.message-dialog h2{font:560 20px/1.25 "Helvetica Neue",system-ui,sans-serif;letter-spacing:-.025em;margin:0}
+.message-dialog button{min-height:44px;min-width:44px}
+#edit-form{display:grid;gap:12px}
+#edit-body{resize:vertical;min-height:64px;max-height:45dvh;line-height:1.45;padding:12px;scroll-margin:8px}
+#edit-note{overflow-wrap:anywhere}
+.edit-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.edit-actions button{min-width:76px}
+#edit-status,#versions-status{font-size:14px;color:var(--mint)}
+#edit-status:empty,#versions-status:empty{display:none}
+#edit-versions article{padding:13px 0;border-top:1px solid var(--hair);overflow-wrap:anywhere}
+#edit-versions p{color:var(--fg);font-size:16px;white-space:pre-wrap;margin-top:4px}
+#edit-versions small{display:flex;flex-wrap:wrap;justify-content:space-between;gap:3px 12px}
+#edit-versions strong{color:var(--mint)}
+#message-history>.row{margin-bottom:10px;flex-wrap:nowrap}
+#versions-close{flex:none;font-size:24px}
+@media(max-height:390px){
+ dialog.message-dialog{padding:12px 16px}
+ #edit-form{gap:7px}
+ #edit-body{height:26dvh}
+}
 .bubble{font-size:16px;line-height:1.52;overflow-wrap:anywhere}
 .mine .bubble{background:#244539;border-radius:20px 20px 5px 20px;padding:10px 15px}
 .bubble > .answer,.thread-excerpt{unicode-bidi:plaintext}

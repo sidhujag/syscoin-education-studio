@@ -2,7 +2,8 @@ import { $, node, text, pathIcon, showProgress, departmentName, memberRole, memb
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
-import { chatPanel, roleGuidance } from "./chat.js";
+import { chatPanel, roleGuidance, messageSize } from "./chat.js";
+import { messageEdits, messageAt } from "./message-edits.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
@@ -84,6 +85,13 @@ function workReceipt(kind,restored=""){
   delivery={label:document.createTextNode(""),kind,restored};
   $("receipt").replaceChildren(delivery.label);
   refreshReceipt();
+  if($("draft").value)clearSaved();
+}
+// A plain confirmation belongs to the sent post, never to the next draft.
+// Keep delivery problems and the paused-work warning until resolved.
+function clearSaved(){
+  if(!delivery||delivery.restored||delivery.kind==="shared"&&sharedPaused())return;
+  delivery.label.remove();delivery=null;
 }
 function refreshReceipt(){
   if(!delivery)return;
@@ -187,7 +195,17 @@ const memberContact={
 const peers=peerPanel({api,contact:memberContact,library:()=>hasRail()?rail.reference:null,owner:()=>!retired&&owner()&&view==="activity"&&
   Date.now()<session.expires_at*1000?session:null});
 const portraits=workspacePortraits({api,refresh,owner,state:()=>state,member:id=>roster.get(id)});
-const chat=chatPanel({api,name:memberName,apps:()=>apps,busy:()=>busy,refresh,
+const edits=messageEdits({api,refresh,sameAudience,size:messageSize,validate:(value,report)=>chat.validTags(value,report),
+  scope(){
+    if(!owner()||retired||!selected||!$("detail").open||Date.now()>=session.expires_at*1000)return null;
+    if(thread?!audience||thread!=="group:"+audience.id:!roster.has(selected))return null;
+    return {key:conversation(),group:thread?audience:null,version:state.version,
+      destination:thread?(audience.title?"#"+audience.title:"the channel"):memberName(selected),
+      writable:!document.hidden&&!busy&&!waitingRoster&&!tools.busy()&&!$("send").hidden&&$("audience").hidden&&
+        (!thread||!audience.status?.restore_required&&!checkingDelivery(audience)&&!!(audience.members.length||audience.people?.length))};
+  }
+});
+const chat=chatPanel({api,edits,name:memberName,apps:()=>apps,busy:()=>busy,refresh,
   portrait:id=>id==="owner"?state?.owner_portrait:roster.get(id)?.portrait,
   references:body=>{if(hasRail())linkReferences(body,rail.reference);},
   sharedVoice:()=>memberDetails?.sharedVoice,sharedMeet:meetAllowed,
@@ -234,6 +252,7 @@ function keepNewDraft(){
   if(messageCursor)text("latest","Back to latest");
 }
 $("draft").addEventListener("input",keepNewDraft);
+$("draft").addEventListener("input",clearSaved);
 const switchingBusy="Finish the current operation before switching chats.";
 const conversation=()=>selected&&(thread||"dm:"+selected);
 const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabels,rememberAudience,thread:conversation,apps:()=>apps,
@@ -242,7 +261,7 @@ const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabel
   posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
   version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
   restoreChannel,
-  renderPost:chat.renderPost,seen:()=>inbox.seen(),validate:chat.validTags,
+  renderPost:chat.renderPost,edits,seen:()=>inbox.seen(),validate:chat.validTags,
   // Center inside the thread log only. On a short screen the surrounding
   // panel scrolls independently to reach the composer and its warnings.
   focusMessage:(post,follow)=>follow?focusMessage(post,Math.max(0,(post.parentNode.clientHeight-post.offsetHeight)/2),
@@ -646,6 +665,7 @@ function portalStream(){
 }
 const stream=portalStream();
 function clean(){
+  edits.reset();
   channelRestores.clear();
   closeTeamTask(false);
   plainDrafts.clear();window.removeEventListener("beforeunload",draftWarning);
@@ -2527,7 +2547,7 @@ $("meet-video-confirm").onclick=$("call-renew").onclick=e=>{
 function openQuote(id,reply){
   const box=$("messages");
   if(!owner()||retired||!box.contains(reply)||!Number.isSafeInteger(id+1)||id<=0)return;
-  const post=box.querySelector('article[data-message="'+id+'"]');
+  const post=messageAt(box,id);
   if(post)return focusMessage(post);
   // Remember positions and IDs only. Both pages are read with current access.
   const top=box.getBoundingClientRect().top,posts=[...box.querySelectorAll("article[data-message]")];
@@ -2673,6 +2693,7 @@ function stoppedReceipt(ids){
 }
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
+  const edited=edits.handoff(list,$("messages"));
   const pager=historyPager;historyPager=null;
   const retiring=retiringHistoryFocus(pager);
   if(pager?.current())pager.reader?.beforeApply();else pager?.reader?.close();
@@ -2736,7 +2757,7 @@ function drawMessages(list,auth=session){
       openPage((inboxTarget.pageEnd||id)+1);return;
     }
     chat.draw(list,tools.decoratePosts);
-    const post=$("messages").querySelector('article[data-message="'+id+'"]');
+    const post=messageAt($("messages"),id);
     if(inboxTarget.quote&&!list.items.some(i=>i.id===id&&!i.held))text("receipt","This message is no longer available.");
     else if(post)focusMessage(post,inboxTarget.offset,!inboxTarget.keepFocus);
     else if(inboxTarget.keepFocus&&list.group&&list.items.some(i=>i.id===id&&i.discussion))
@@ -2758,6 +2779,7 @@ function drawMessages(list,auth=session){
     const next=$("messages");next.tabIndex=-1;retireHistoryFocus(pager,retiring,next);
   }
   pager?.reader?.close();
+  edited?.();
   $("group-status").querySelector("[data-restore]")?.sync();
   tools.updateSide(list);
   apps?.check();
@@ -2811,6 +2833,7 @@ async function readChat(user,signal){
     // transport failure must not mark the newly displayed chat offline.
     if(seq<shownSequence&&(!error.status||error.status>=500))return;
     if(current()){
+      edits.unavailable(error);
       if(error.status===403||error.status===404||error.status===409){
         inboxTarget=null;
         forgetPlain(conversation());if(thread?.startsWith("group:"))chat.channelIdentity("");
@@ -3302,6 +3325,7 @@ document.addEventListener("visibilitychange",()=>{
   // retry in place. Visibility refresh belongs to the initialized workspace.
   if(!session||!currentUser)return;
   if(!document.hidden&&session&&!currentSession(session))return;
+  edits.visibility();
   meetRead=null;chat.showDelivery();
   inbox.visibility();
   if(document.hidden){

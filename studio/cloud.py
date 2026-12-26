@@ -338,10 +338,8 @@ class Service:
                     cloud_voice.media_for(self,member,meeting=True)
                 except ValueError:
                     meet_voice=False
-            keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
-                    "work","work_unavailable","meet_delivery","tasks","subject","app_card")
-            return response({"member":member, **attendance, "items":[{k:item[k] for k in keys if k in item}
-                                                       for item in items],
+            return response({"member":member, **attendance,
+                             "items":[cloud_briefing.owner_post(item,direct=True) for item in items],
                              "before":history["before"], "reports":reports,**history["owner"],
                              "voice":available, "meet_voice":meet_voice,
                              **({"voice_transport":"worker_relay"} if available else {}),

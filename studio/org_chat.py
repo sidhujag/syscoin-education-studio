@@ -355,7 +355,7 @@ def _quotes(db, now, thread, targets):
 _HELD_BODY = "This message is awaiting source review."
 
 
-def history(db, now, thread, before=None, *, owner=False, root=None):
+def history(db, now, thread, before=None, *, owner=False, root=None, owner_display=None):
     parts = thread.split(":")
     meta = {}
     paused = None
@@ -444,6 +444,8 @@ def history(db, now, thread, before=None, *, owner=False, root=None):
     if owner:
         from . import org_chat_sources
         org_chat_sources.annotate(db,now,"owner",displayed)
+        if owner_display:
+            owner_display(db,now,thread,displayed,discussions)
     page={"thread":thread,"group":meta,"items":items[::-1],"before":items[-1]["id"] if more else None}
     if head:
         page["root"]=head
@@ -603,6 +605,7 @@ def post(db, now, data, *, actor="owner", question=None, opening=False, answer=F
         recipients=org_replies.group_post(db,now,group,actor,key,body,reply,question=question,opening=opening,
                                          directory_text=directory_text,
                                          explicit_only=actor=="owner" and data.get("share_previews") is True,
+                                         owner_edit=actor=="owner" and reply is not None and data.get("supersedes")==reply,
                                          mentions=data.get("mentions"))
         if recipients:
             return {"event_id":key,"responders":recipients}

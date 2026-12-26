@@ -143,7 +143,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
@@ -20059,7 +20059,8 @@ test("Chat controls · phone targets leave room for enlarged names, timestamps a
   const {p,state,handlers,enter,posts}=await channelFixture(t,320);
   const name="Cristina Alexandra Fernández de la Vega 佐藤 雅子",original=handlers.conversation;
   handlers.conversation=(...args)=>({...original(...args),names:{eng:name}});
-  state.roots[1].supersedes=3;
+  Object.assign(state.roots[1],{supersedes:3,edit:{original:3,current:5,previous:3,
+    body:state.roots[1].body,created_at:state.roots[1].created_at}});
   await enter();
   const sender=p.locator("#messages [data-message='4'] .message-head strong");
   assert.equal(await sender.innerText(),name);
@@ -20092,7 +20093,7 @@ test("Chat controls · phone targets leave room for enlarged names, timestamps a
       // Reach each with the keyboard and check its actual open target.
       const more=own.locator(".message-more");
       await more.press("Enter");
-      const labels=["Reply in thread","Quote in chat","Send correction…","Link to task…"];
+      const labels=["Reply in thread","Quote in chat","Edit message","Link to task…"];
       for(const label of labels){
         if(label!==labels[0])await p.keyboard.press("ArrowDown");
         const item=await focusedMessageAction(own,label);
@@ -26479,77 +26480,335 @@ test("Retired central mailbox · no new provider configuration and only exact sa
   assert.deepEqual(posts,[{op:"resource",body:{action:"remove",slot:"agentmail:eng",revision:4}}]);
 });
 
-test("Live chat · Correct explicitly amends own message while Reply remains a quote",async t=>{
-  const {p,handlers,open,ready,requests,until}=await streamPortal(t);
-  const items=[{id:9,member_id:"owner",body:"Prior statement",created_at:now},
-    {id:10,member_id:"eng",body:"A colleague's reply",created_at:now+1}];
-  handlers.messages=member=>({member,items});
-  handlers.message=()=>({event_id:11});
-  await open();await ready();await p.click("#branches button");
-  await p.waitForSelector("#messages [data-message='9']:has(.correction-action) .message-more");
-  assert.equal(await p.locator("#messages [data-message='10'] .correction-action").count(),0);
+// Mirror the owner's presentation fields without rewriting the source text.
+function amendOwnerPost(items,next,body){
+  const prior=items.find(r=>r.id===body.supersedes);
+  assert.equal(prior.member_id,"owner");assert.equal(body.reply_to,prior.id);
+  assert.equal(prior.superseded_by,undefined);
+  const current={id:next,member_id:"owner",body:body.body,created_at:now+next,supersedes:prior.id,
+    reply:{id:prior.id,member_id:"owner",body:prior.body}};
+  const edit={original:prior.edit?.original||prior.id,current:next,previous:prior.id,body:current.body,created_at:current.created_at};
+  prior.superseded_by=next;
+  items.push(current);
+  for(const row of items)if(row===current||row.id===edit.original||row.edit?.original===edit.original)row.edit=edit;
+  return {event_id:next};
+}
+
+async function editDesk(t,width){
+  const setup=await streamPortal(t,{width});
+  const {p,handlers,open,ready}=setup;
+  const items=[{id:9,member_id:"owner",body:"Review the Friday schedule.",created_at:now},
+    {id:10,member_id:"eng",body:"I have the draft.",created_at:now+1}];
+  handlers.messages=(member,before)=>({member,items:items.filter(r=>!before||r.id<Number(before))});
+  handlers.message=body=>amendOwnerPost(items,items.at(-1).id+1,body);
+  await open();const link=await ready();await p.click("#branches button");
+  const row=p.locator("#messages article[data-message='9']");
+  await row.locator(".message-more").waitFor();
+  return {...setup,items,link,row};
+}
+
+test("Live chat · Edit message amends only the chosen post while Quote remains a reply",async t=>{
+  const {p,handlers,items,requests,until}=await editDesk(t,390);
+  handlers.message=body=>body.supersedes?amendOwnerPost(items,12,body):{event_id:11};
   await chooseMessageAction(p,9,"Quote in chat");
   await p.fill("#draft","A normal followup");await p.click("#post");
   await until(()=>requests("message").length===1);
   assert.equal(requests("message")[0].body.reply_to,9);
   assert.equal(requests("message")[0].body.supersedes,undefined);
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
-  await chooseMessageAction(p,9,"Send correction…");
-  await p.waitForSelector("#quote:has-text('Correcting your message')");
-  await p.fill("#draft","New statement");await p.click("#post");
-  await until(()=>requests("message").length===2);
-  assert.equal(requests("message")[1].body.supersedes,9);
-  assert.equal(requests("message")[1].body.reply_to,9);
+  await chooseMessageAction(p,10,"Quote in chat");
+  await p.fill("#draft","Unrelated reply");
+  await p.locator("#draft").evaluate(el=>el.setSelectionRange(3,7));
+  await chooseMessageAction(p,9,"Edit message");
+  await p.fill("#edit-body","A new statement.");await p.click("#edit-save");
+  await p.waitForSelector("#messages [data-current='12']");
+  const body=requests("message")[1].body;
+  assert.deepEqual(Object.keys(body).sort(),["body","member_id","reply_to","request_id","supersedes","version"]);
+  assert.equal(body.supersedes,9);assert.equal(body.reply_to,9);assert.equal(body.body,"A new statement.");
+  assert.equal(requests("message").length,2);
+  assert.deepEqual(await p.locator("#draft").evaluate(el=>[el.value,el.selectionStart,el.selectionEnd]),["Unrelated reply",3,7]);
+  assert.match(await p.locator("#quote").innerText(),/I have the draft/);
 });
 
-for(const width of [320,390,1180])test("Correction qualification · visible text, keyboard and immutable audit at "+width,async t=>{
-  const {p,handlers,open,ready,requests,until}=await streamPortal(t,{width});
-  const items=[{id:9,member_id:"owner",body:"Prior statement",created_at:now},
-    {id:10,member_id:"eng",body:"A colleague's reply",created_at:now+1}];
-  handlers.messages=member=>({member,items});
-  handlers.message=body=>{
-    if(body.supersedes===9){
-      items[0].superseded_by=11;
-      items.push({id:11,member_id:"owner",body:body.body,created_at:now+2,
-        supersedes:9,reply:{id:9,member_id:"owner",body:"Prior statement"}});
-    }
-    return {event_id:11};
-  };
-  await open();const link=await ready();await p.click("#branches button");
-  const row=p.locator("#messages article[data-message='9']");
+for(const width of [320,390,1180])test("Edit message · keyboard, Cancel, saved text and edit history at "+width,async t=>{
+  const {p,requests,row,items}=await editDesk(t,width);
+  await p.fill("#draft","Keep this draft.");
   await row.locator(".message-more").press("Enter");
   await focusedMessageAction(row,"Quote in chat");
   await p.keyboard.press("ArrowDown");
-  const correct=await focusedMessageAction(row,"Send correction…");
-  assert.equal(await correct.innerText(),"Send correction…");
-  const fits=await correct.evaluate(el=>{
-    // Measure just the label. The adjacent SVG has its own box.
+  const edit=await focusedMessageAction(row,"Edit message");
+  assert.equal(await edit.innerText(),"Edit message");
+  assert.ok(await edit.evaluate(el=>{
     const text=document.createRange();text.selectNodeContents(el.lastChild);
     const b=el.getBoundingClientRect(),r=text.getBoundingClientRect();
-    return {fits:r.width>0&&r.left>=b.left-1&&r.right<=b.right+1,b:b.width,r:r.width,lines:text.getClientRects().length};
-  });
-  assert.ok(fits.fits,JSON.stringify(fits));
-  assert.equal(fits.lines,1,"Send correction… must not split across lines");
-  assert.equal(await p.locator("#messages [data-message='10'] .correction-action").count(),0);
+    return r.width>0&&r.left>=b.left-1&&r.right<=b.right+1&&text.getClientRects().length===1;
+  }));
+  assert.equal(await p.locator("#messages [data-message='10'] .edit-action").count(),0);
   await p.keyboard.press("Enter");
-  await p.waitForSelector("#quote:has-text('Correcting your message')");
-  assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
-  await p.fill("#draft","New statement");
-  await p.click("#post");
-  await until(()=>requests("message").length===1);
-  assert.equal(requests("message")[0].body.supersedes,9);
-  link.changed();
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"edit-body");
+  assert.equal(await p.inputValue("#edit-body"),items[0].body);
+  assert.ok(await p.isDisabled("#edit-save"));
+  await p.fill("#edit-body","Change to discard");await p.keyboard.press("Escape");
+  assert.ok(!await p.isVisible("#message-edit"));
+  assert.ok(await row.locator(".message-more:focus").isVisible());
+  await chooseMessageAction(p,9,"Edit message");
+  assert.equal(await p.inputValue("#edit-body"),items[0].body);
+  await p.fill("#edit-body","   ");assert.ok(await p.isDisabled("#edit-save"));
+  await p.fill("#edit-body","🌱".repeat(1201));assert.ok(await p.isDisabled("#edit-save"));
+  await p.fill("#edit-body","🌱".repeat(1200));assert.ok(await p.isEnabled("#edit-save"));
+  await p.click("#edit-cancel");assert.deepEqual(requests("message"),[]);
+  for(const [index,day] of ["Saturday","Sunday"].entries()){
+    const prior=items.at(-1).id===10?9:11;
+    await chooseMessageAction(p,9,"Edit message");
+    assert.equal(await p.inputValue("#edit-body"),items.find(i=>i.id===prior).body);
+    await p.fill("#edit-body","Review the "+day+" schedule.");
+    await p.locator("#edit-save").press("Enter");
+    await p.waitForSelector("#messages [data-current='"+(11+index)+"']");
+    assert.equal(await row.locator(".bubble").innerText(),"Review the "+day+" schedule.");
+    assert.equal(await p.locator("#messages article.mine").count(),1);
+    assert.equal(requests("message").length,index+1);
+    assert.equal(requests("message")[index].body.supersedes,prior);
+    assert.equal(await row.locator(".edit-history").innerText(),"Edited");
+    assert.ok(await p.locator("#messages").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  }
+  await row.locator(".edit-history").press("Enter");
+  await p.waitForSelector("#edit-versions article:nth-child(2)");
+  await p.click("#versions-more");
+  await p.waitForSelector("#edit-versions article:nth-child(3)");
+  assert.deepEqual(await p.locator("#edit-versions p").allInnerTexts(),
+    ["Review the Sunday schedule.","Review the Saturday schedule.","Review the Friday schedule."]);
+  assert.ok(await p.isHidden("#versions-more"));
+  await p.keyboard.press("Escape");assert.ok(await row.locator(".edit-history:focus").isVisible());
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.equal(items[0].body,"Review the Friday schedule.");
+});
+
+
+for(const mode of ["acknowledgement lost","check interrupted","write interrupted","refused","newer version","withdrawn"])
+test("Edit message · "+mode,async t=>{
+  const {p,row,handlers,requests,items}=await editDesk(t,320);
+  let attempts=0,checks=0;
+  const read=handlers.messages;
+  handlers.messages=(member,before)=>{
+    if(before&&++checks===1&&mode==="check interrupted")return {status:503,error:"Check unavailable."};
+    if(before&&mode==="withdrawn")return {status:403,error:"Unavailable."};
+    return read(member,before);
+  };
+  handlers.message=body=>{
+    attempts++;
+    if(attempts===1){
+      if(mode==="refused")return {status:400,error:"Review the wording."};
+      if(mode!=="write interrupted")amendOwnerPost(items,11,mode==="newer version"?{...body,body:"A different change."}:body);
+      return {status:503,error:"No response."};
+    }
+    return amendOwnerPost(items,12,body);
+  };
+  await p.fill("#draft","Unsent draft.");
+  await chooseMessageAction(p,9,"Edit message");
+  await p.fill("#edit-body","Please confirm the date.");
+  await p.locator("#edit-save").press("Enter");
+  if(mode==="refused"){
+    await p.waitForSelector("#edit-status:has-text('Review the wording')");
+    assert.ok(await p.isEditable("#edit-body"));
+    await p.fill("#edit-body","Confirm Saturday.");await p.click("#edit-save");
+    await p.waitForSelector("#messages [data-current='12']");
+    assert.notEqual(requests("message")[0].body.request_id,requests("message")[1].body.request_id);
+  }else if(mode==="write interrupted"||mode==="check interrupted"){
+    const action=mode==="write interrupted"?"Retry save":"Check status";
+    await p.getByRole("button",{name:action,exact:true}).waitFor();
+    assert.equal(requests("message").length,1);
+    assert.equal(await p.inputValue("#edit-body"),"Please confirm the date.");
+    assert.ok(!await p.isEditable("#edit-body"));
+    await p.click("#edit-save");
+    await p.waitForSelector("#messages [data-current]");
+    if(mode==="write interrupted")assert.deepEqual(requests("message")[1].body,requests("message")[0].body);
+  }else if(mode==="withdrawn"||mode==="newer version"){
+    await p.waitForSelector("#message-edit",{state:"hidden"});
+    assert.equal(await p.inputValue("#edit-body"),"");
+    if(mode==="newer version")await row.getByText("A different change.").waitFor();
+  }else await p.waitForSelector("#messages [data-current='11']");
+  assert.equal(await p.inputValue("#draft"),"Unsent draft.");
+  assert.equal(await p.locator("#messages article.mine").count(),1);
+  assert.equal(requests("message").length,["refused","write interrupted"].includes(mode)?2:1);
+});
+
+for(const changed of [false,true])test("Edit message · thread keeps separate drafts through "+(changed?"audience change":"save"),async t=>{
+  const {p,state,handlers,posts,enter}=await channelFixture(t,390);
+  const reply={id:13,member_id:"owner",body:"Review the introduction.",reply_to:4,created_at:now};
+  state.replies.push(reply);
+  const read=handlers.conversation;
+  handlers.conversation=(...args)=>{
+    const page=read(...args);
+    // The fixture shares one discussion object across a root and its replies.
+    const info=page.items.find(item=>item.discussion?.root===4)?.discussion;
+    if(info&&state.replies.at(-1).edit)info.count--;
+    return page;
+  };
+  handlers["group-message"]=body=>{
+    const receipt=amendOwnerPost(state.replies,14,body);
+    state.replies.at(-1).reply_to=4;
+    return receipt;
+  };
+  await enter();await p.fill("#draft","Keep the channel draft.");
+  const summary=p.locator("#messages .thread-summary");
+  await summary.click();
+  const thread=p.locator(".discussion-list"),row=thread.locator("[data-message='13']");
+  await row.waitFor();await p.fill("#discussion-draft","Keep the reply.");
+  await row.locator(".message-more").click();
+  await row.getByRole("menuitem",{name:"Edit message"}).click();
+  assert.match(await p.locator("#edit-note").innerText(),/#Launch/);
+  assert.equal(await p.inputValue("#edit-body"),reply.body);
+  await p.fill("#edit-body","Review the introduction and summary.");
+  if(changed){
+    state.group.revision++;state.group.members=["eng"];
+    await p.clock.fastForward(13000);
+    await p.waitForSelector("#message-edit",{state:"hidden"});
+    assert.equal(await p.inputValue("#edit-body"),"");
+    assert.equal(posts.filter(r=>r.op==="group-message").length,0);
+  }else{
+    await p.click("#edit-save");await thread.locator("[data-current='14']").waitFor();
+    const writes=posts.filter(r=>r.op==="group-message").map(r=>r.body);
+    assert.equal(writes.length,1);
+    assert.deepEqual([writes[0].group_id,writes[0].revision,writes[0].reply_to,writes[0].supersedes],[4,2,13,13]);
+    assert.equal(writes[0].body,"Review the introduction and summary.");
+    assert.equal(await thread.locator("article.mine").count(),1);
+    assert.equal(await p.inputValue("#discussion-draft"),"Keep the reply.");
+    assert.match(await summary.textContent(),/4 replies/);
+    await row.locator(".edit-history").click();await p.waitForSelector("#edit-versions article:nth-child(2)");
+    assert.deepEqual(await p.locator("#edit-versions p").allInnerTexts(),[writes[0].body,reply.body]);
+    await p.keyboard.press("Escape");
+  }
+  assert.equal(await p.inputValue("#draft"),"Keep the channel draft.");
+});
+
+for(const retired of [false,true])test("Edit message · recheck after hiding the window with retired source "+retired,async t=>{
+  const {p,handlers,posts,open}=await portal(t,{width:390});
+  const source={id:9,member_id:"owner",body:"Original private note.",created_at:now};
+  handlers.messages=member=>({member,items:[source]});
+  await open();await p.click("#branches button");await chooseMessageAction(p,9,"Edit message");
+  await p.fill("#edit-body","Unsent revision.");
+  await p.locator("#edit-body").evaluate(el=>el.setSelectionRange(2,5,"backward"));
+  const hide=value=>p.evaluate(value=>{
+    Object.defineProperty(document,"hidden",{value,configurable:true});document.dispatchEvent(new Event("visibilitychange"));
+  },value);
+  await hide(true);
+  assert.equal(await p.inputValue("#edit-body"),"");
+  if(retired)Object.assign(source,{body:"On hold",held:true});
+  await hide(false);
+  if(retired){
+    await p.waitForSelector("#message-edit",{state:"hidden"});
+    assert.equal(await p.inputValue("#edit-body"),"");
+  }else{
+    await p.waitForSelector("#edit-body");
+    assert.deepEqual(await p.locator("#edit-body").evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+      ["Unsent revision.",2,5,"backward"]);
+    await p.click("#edit-cancel");
+  }
+  assert.deepEqual(posts,[]);
+});
+
+
+async function editFullPage(t){
+  const desk=await portal(t,{width:390});
+  const {p,open,handlers}=desk;
+  const items=Array.from({length:40},(_,i)=>({id:i+1,member_id:i?"eng":"owner",
+    body:i?"Message "+i:"First message",created_at:now+i}));
+  handlers.messages=(member,before)=>{
+    const rows=items.filter(row=>!before||row.id<Number(before));
+    return {member,items:rows.slice(-40),before:rows.length>40?rows.at(-40).id:null};
+  };
+  handlers.message=body=>amendOwnerPost(items,items.at(-1).id+1,body);
+  await open();await p.click("#branches button");
+  await p.fill("#draft","Unrelated draft");
+  await chooseMessageAction(p,1,"Edit message");
+  await p.fill("#edit-body","Please update the deadline.");
+  return {...desk,items};
+}
+
+for(const incoming of [false,true])test("Edit message · original rolls off a full page before Save "+incoming,async t=>{
+  const {p,items,posts}=await editFullPage(t);
+  if(incoming){
+    items.push({id:41,member_id:"eng",body:"Incoming",created_at:now+41});
+    await p.clock.fastForward(4500);
+    await p.waitForSelector("#messages [data-message='41']");
+    assert.equal(await p.inputValue("#edit-body"),"Please update the deadline.");
+    assert.ok(await p.isVisible("#edit-body:focus"));
+  }
+  await p.click("#edit-save");
+  const current=incoming?42:41;
+  const edited=p.locator('#messages article[data-current="'+current+'"]');
+  await edited.waitFor();
+  assert.equal(await edited.locator(".bubble").innerText(),"Please update the deadline.");
+  assert.equal(await p.locator("#messages article.mine").count(),1);
+  assert.equal(posts.filter(p=>p.op==="message").length,1);
+  assert.ok(await edited.locator(".message-more").evaluate(async el=>
+    el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full));
+  await p.click("#older");await p.waitForSelector("#messages [data-message='1']");
+  assert.equal(await edited.locator(".bubble").innerText(),"Please update the deadline.");
+  await edited.locator(".edit-history").click();await p.waitForSelector("#edit-versions article:nth-child(2)");
+  assert.equal(await p.locator("#edit-versions article:last-child p").innerText(),"First message");
+  assert.equal(await p.inputValue("#draft"),"Unrelated draft");
+});
+
+test("Edit message · refusal after tab return restores the pending text",async t=>{
+  const {p,handlers,posts}=await editFullPage(t);
+  const pending=Promise.withResolvers();
+  handlers.message=()=>pending.promise;
+  await p.click("#edit-save");await p.waitForSelector("#edit-status:has-text('Saving')");
+  await p.evaluate(()=>{
+    for(const value of [true,false]){
+      Object.defineProperty(document,"hidden",{value,configurable:true});
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+  });
+  pending.resolve({status:400,error:"Review the wording."});
+  await p.waitForSelector("#edit-status:has-text('Review the wording')");
+  assert.ok(await p.isVisible("#edit-body"));assert.ok(await p.isEditable("#edit-body"));
+  assert.equal(await p.inputValue("#edit-body"),"Please update the deadline.");
+  assert.ok(await p.isEnabled("#edit-save"));
+  assert.equal(posts.filter(r=>r.op==="message").length,1);
+});
+
+test("Edit message · a conflict after an interrupted save needs explicit review",async t=>{
+  const {p,items,handlers,config,posts}=await editFullPage(t);
+  handlers.message=body=>{
+    config.version=8;
+    return body.version===7?{status:posts.length===1?503:409,error:"Workspace changed."}:amendOwnerPost(items,41,body);
+  };
+  await p.click("#edit-save");await p.waitForSelector("#edit-save:has-text('Retry save'):enabled");
+  await p.clock.fastForward(5000);await p.click("#edit-save");
+  await p.waitForSelector("#edit-status:has-text('Workspace changed.')");
+  assert.ok(await p.isEditable("#edit-body"));
+  assert.equal(await p.inputValue("#edit-body"),"Please update the deadline.");
+  assert.deepEqual(posts.map(r=>r.body.version),[7,7]);assert.deepEqual(posts[0].body,posts[1].body);
+  await p.getByRole("button",{name:"Save",exact:true}).click();
+  await p.waitForSelector("#messages [data-current='41']");
+  assert.deepEqual(posts.map(r=>r.body.version),[7,7,8]);
+  assert.notEqual(posts[2].body.request_id,posts[1].body.request_id);
+});
+
+
+test("Edit message · retry still references original quote",async t=>{
+  const {p,handlers,requests,items}=await editDesk(t,390);
+  const accepted=new Map();
+  handlers.message=body=>{
+    if(body.supersedes)return amendOwnerPost(items,items.at(-1).id+1,body);
+    if(accepted.has(body.request_id))return accepted.get(body.request_id);
+    const id=items.at(-1).id+1;
+    const source=items.find(i=>i.id===body.reply_to);
+    items.push({id,body:body.body,member_id:"owner",created_at:now+id,reply:{id:source.id,member_id:"owner",body:source.body}});
+    accepted.set(body.request_id,{event_id:id});
+    return accepted.size===1?{status:503,error:"No response."}:{event_id:id};
+  };
+  await chooseMessageAction(p,9,"Quote in chat");await p.fill("#draft","I will confirm.");
+  await p.click("#post");await p.waitForSelector("#receipt:has-text('No response')");
   await p.waitForSelector("#messages [data-message='11']");
-  assert.match(await p.locator("#messages [data-message='9']").innerText(),/Amended/);
-  assert.match(await p.locator("#messages [data-message='9']").innerText(),/Prior statement/);
-  assert.match(await p.locator("#messages [data-message='11']").innerText(),/Correction/);
-  assert.equal(await p.locator("#messages [data-message='9'] .correction-action").count(),0);
-  assert.equal(await p.locator("#messages [data-message='11'] .correction-action").count(),1);
-  assert.ok(await p.locator("#messages").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
-  await p.locator("#messages [data-message='9']").getByRole("button",{name:"Open correction"}).press("Enter");
-  await p.waitForSelector("#messages [data-message='11'].target-message:focus");
-  await p.locator("#messages [data-message='11']").getByRole("button",{name:"Open original message"}).press("Enter");
-  await p.waitForSelector("#messages [data-message='9'].target-message:focus");
+  await chooseMessageAction(p,9,"Edit message");await p.fill("#edit-body","Updated schedule.");await p.click("#edit-save");
+  await p.waitForSelector("#messages [data-current='12']");
+  await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal(accepted.size,1);assert.deepEqual(requests("message")[0].body,requests("message")[2].body);
+  assert.equal(requests("message")[2].body.reply_to,9);
+  assert.equal(await p.getByText("I will confirm.",{exact:true}).count(),1);
 });
 
 for(const withdrawn of [false,true])test("Correction qualification · exact off-page marker and withdrawn source "+withdrawn,async t=>{
@@ -26590,7 +26849,7 @@ for(const width of [320,1180])test("Correction ACL · hidden forward amendment n
   await p.waitForSelector("#messages [data-message='10'].target-message:focus");
   assert.match(await intermediate.innerText(),/Intermediate statement/);
   assert.match(await intermediate.innerText(),/Amended/);
-  assert.equal(await intermediate.locator(".correction-reference,.correction-action").count(),0);
+  assert.equal(await intermediate.locator(".correction-reference,.edit-action").count(),0);
   assert.equal(await p.locator("#messages .correction-reference").count(),1);
   assert.ok(await p.locator("#messages").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   assert.deepEqual(requests("message"),[]);
@@ -34763,6 +35022,29 @@ test("Team reader · resize keeps a visible target in view without reclaiming fo
   assert.ok(away.bottom<0);
   const after=await resize(other);
   assert.ok(after.bottom<=0&&after.visible.some(([key])=>away.visible.some(v=>v[0]===key)),JSON.stringify({away,after}));
+});
+
+test("Team reader · resize just after Tab before a deferred scroll event",async t=>{
+  const {p,board,screen}=await teamReaderDesk(t,1180,340);
+  const target=board.locator('[data-task-key="peer:32"]');
+  await board.locator('[data-task-key="peer:34"]').focus();
+  // WebKit can dispatch focusin before the native Tab scroll and defer its
+  // scroll notification until the window has already changed width.
+  assert.ok(await target.evaluate(el=>{
+    window.addEventListener("scroll",e=>{
+      if(innerWidth===1180)e.stopImmediatePropagation();
+    },true);
+    scrollBy({top:el.getBoundingClientRect().top+44,behavior:"instant"});
+    return el.getBoundingClientRect().top<-40;
+  }));
+  await p.keyboard.press("Tab");
+  await target.evaluate(el=>el.scrollIntoView({block:"end",behavior:"instant"}));
+  const before=await screen();
+  assert.ok(before.focus==="peer:32"&&before.top>=-.5&&before.bottom<=340.5,JSON.stringify(before));
+  await p.setViewportSize({width:320,height:340});
+  await p.waitForSelector('#board-lanes .team-lane:first-child[data-lane="attention"]');
+  const after=await screen();
+  assert.ok(after.focus==="peer:32"&&after.top>=-.5&&after.bottom<=340.5,JSON.stringify(after));
 });
 
 test("Team reader · a delayed page does not take focus back from the previous page control",async t=>{

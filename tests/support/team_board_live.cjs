@@ -29,7 +29,7 @@ async function run(){
   async function capture(label){
     if(evidence)await p.screenshot({path:path.join(evidence,label+".png")});
   }
-  let loseBoard=true,lostRestore=false;
+  let loseBoard=true,lostRestore=false,lostEdit=false;
   const releaseRead=Promise.withResolvers();
   p.on("pageerror",e=>errors.push(e.message));
   p.on("console",m=>{if(m.text().includes("Content Security Policy"))errors.push(m.text());});
@@ -64,6 +64,10 @@ async function run(){
         return await route.abort("failed");
       }
       // Drop the acknowledgement only after the real service commits.
+      if(!lostEdit&&op==="message"&&req.postDataJSON().supersedes){
+        lostEdit=true;
+        return await route.abort("failed");
+      }
       // Hold the confirming read while the owner tries Restore a second time.
       if(op==="group"&&req.postDataJSON().action==="restore_group"&&req.postDataJSON().group_id===data.release){
         lostRestore=true;
@@ -299,6 +303,66 @@ async function run(){
     assert.deepEqual(reads.filter(r=>r.op==="messages"&&r.member!==data.member),[]);
     assert.deepEqual(posts.filter(r=>r.op!=="seen").map(r=>r.op),["decision","group-message"]);
     assert.ok(posts.filter(r=>r.op==="seen").every(r=>[thread,dm].includes(r.body.thread)));
+
+    // An edit must not borrow the composer or turn the retained original into a second bubble.
+    const mine=p.locator("#messages article.mine"), history=p.locator("#message-history");
+    async function edit(source,updated,op,shot){
+      const before=posts.length, read=reads.length, note="Keep this unsent note.";
+      const id=Number(await mine.filter({hasText:source}).getAttribute("data-message"));
+      const row=p.locator('#messages article[data-message="'+id+'"]');
+      await draft.fill(note);
+      await draft.evaluate(el=>el.setSelectionRange(2,11,"backward"));
+      await row.locator(".message-more").tap();
+      await row.getByRole("menuitem",{name:"Edit message",exact:true}).tap();
+      const field=p.locator("#edit-body");
+      await p.locator("#message-edit").waitFor();
+      assert.equal(await field.inputValue(),source);
+      assert.ok(await p.locator("#edit-save").isDisabled());
+      await field.fill(updated);
+      await capture(shot+"-edit");
+      await p.locator("#edit-save").tap();
+      await p.locator("#message-edit").waitFor({state:"hidden"});
+      await visible(row,updated);
+      assert.ok(await row.locator(".message-more:focus").isVisible());
+      assert.ok(Number(await row.getAttribute("data-current"))>id);
+      assert.equal(await mine.filter({hasText:updated}).count(),1);
+      assert.equal(await mine.filter({hasText:source}).count(),0);
+      assert.ok(reads.slice(read).some(r=>r.before===String(id+1)&&
+        (op==="message"?r.op==="messages"&&r.member===data.member:r.op==="conversation"&&r.member===thread)));
+      assert.equal(await row.locator(".thread-summary").count(),0);
+      await capture(shot+"-saved");
+      await row.locator(".edit-history").tap();
+      await visible(history,source);
+      assert.deepEqual(await history.locator("article p").allTextContents(),[updated,source]);
+      await capture(shot+"-history");
+      await p.keyboard.press("Escape");
+      await history.waitFor({state:"hidden"});
+      assert.ok(await row.locator(".edit-history:focus").isVisible());
+      assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+        [note,2,11,"backward"]);
+      await draft.fill("");
+      const writes=posts.slice(before).filter(r=>r.op!=="seen");
+      assert.deepEqual(writes.map(r=>r.op),[op]);
+      const {body}=writes[0];
+      assert.deepEqual([body.supersedes,body.reply_to,body.body],[id,id,updated]);
+      assert.ok(body.request_id);
+      if(op==="message")assert.equal(body.member_id,data.member);
+      else assert.deepEqual([body.group_id,body.revision],[data.room,1]);
+    }
+    await p.locator("#show-chats").click();
+    await p.locator('#rail-dms [data-thread="'+dm+'"]').click();
+    await visible(p.locator("#messages"),data.answer);
+    await p.setViewportSize({width:320,height:640});
+    await draft.fill(data.direct);
+    await p.locator("#post").tap();
+    await visible(mine,data.direct);
+    await edit(data.direct,data.edited_direct,"message","10a-direct-320");
+    assert.ok(lostEdit);
+    await p.setViewportSize({width:1180,height:800});
+    await room.click();
+    await edit(data.post,data.edited_post,"group-message","10b-channel");
+    await p.locator("#close").click();
+    await card.waitFor();
 
     const native="group:"+data.native, start=posts.length, previous=reads.length;
     const actions=()=>posts.slice(start).filter(r=>r.op!=="seen");

@@ -32937,6 +32937,12 @@ for(const [width,height,scale] of [[320,340,2],[568,300,2],[1180,760,1]])test(`W
   assert.equal(await scope.getByText("No progress reported",{exact:true}).count(),1);
   assert.equal(await first.locator(".task-report-text").first().getAttribute("dir"),"auto");
   assert.ok(await reports.evaluateAll(nodes=>nodes.every(el=>[el,...el.querySelectorAll("dt,dd,span")].every(n=>n.scrollWidth<=n.clientWidth+1))),"Current reported facts must wrap inside the pane");
+  const glyphOverflow=await reports.evaluateAll(nodes=>nodes.flatMap(el=>[...el.querySelectorAll("dt,dd")].flatMap(n=>{
+    const box=n.getBoundingClientRect(),range=new Range();range.selectNodeContents(n);
+    return [...range.getClientRects()].filter(r=>r.width&&r.height&&(r.left<box.left-.5||r.right>box.right+.5))
+      .map(r=>({text:n.textContent,box:[box.left,box.right],glyph:[r.left,r.right]}));
+  })));
+  assert.deepEqual(glyphOverflow,[],"Authored and labelled text fragments must fit their own cells");
   assert.equal(await reports.locator("button,a,input").count(),0);assert.doesNotMatch(await scope.innerText(),/Unshared body must not appear/);
   const before=reads.filter(op=>op==="worklog").length;withdrawn=true;
   const refresh=scope.getByRole("button",{name:"Refresh",exact:true});await refresh.focus();await refresh.press("Enter");

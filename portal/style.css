@@ -892,11 +892,10 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-caption,.task-empty,.task-warning{margin:12px 0;font-size:13px}
 .task-warning{color:#ffd4a5}
 @media(any-pointer:coarse){.task-error-actions>button,#side-work :is(.task-unlink,.task-refresh){min-height:44px;min-width:44px}}
-.task-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px;container:task-facts / inline-size}
-.task-facts dt{color:var(--muted)}
-.task-facts dd{margin:0}
+.task-facts{display:grid;grid-template-columns:fit-content(45%) minmax(0,1fr);gap:4px 16px;margin:16px 0;font-size:13px;container:task-facts / inline-size}
+.task-facts dt{color:var(--muted);min-width:0;overflow-wrap:anywhere}
+.task-facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
 .task-progress{margin:8px 0 14px}
-.task-progress dd{min-width:0;overflow-wrap:anywhere}
 .task-report-text{display:block;white-space:pre-wrap;unicode-bidi:plaintext;text-align:start}
 .task-facts dt:has(+dd .task-contact){align-self:center}
 .task-facts .task-contact{display:inline;vertical-align:middle;min-height:24px;max-width:100%;padding:0;color:var(--mint);

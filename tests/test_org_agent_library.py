@@ -651,7 +651,7 @@ class Library(TestCase):
     def test_category_reference_scope(self):
         self._category_scope()
 
-    def _category_scope(self, *, postgres=True):
+    def _category_scope(self):
         from contextlib import contextmanager
         from studio import org_library_view as view, org_peer_methods
         p,t=self.p,self.t
@@ -769,7 +769,7 @@ class Credit(TestCase):
     def test_separate_operator_evidence_counts_until_validation_withdrawal(self):
         f = peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=True)
+        f.start()
         with f.w.db(write=True) as db:
             org_shared_work.change(db, f.w.now, f.w.goal, True)
         a, b = f.a.sync(), f.b.sync()
@@ -794,13 +794,13 @@ class Credit(TestCase):
 
 class LiteralNames(TestCase):
     def test_query_preserves_literal_project_name(self):
-        self._check(postgres=True)
+        self._check()
 
-    def _check(self, *, postgres):
+    def _check(self):
         from studio.agent_resources import Client
         f = peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w = f.w
         actor, private_actor = w.members
         with w.db(write=True) as db:
@@ -826,13 +826,13 @@ class LiteralNames(TestCase):
 
 class LiteralIndex(TestCase):
     def test_current_index_uses_original_literal_words(self):
-        self._check(postgres=True)
+        self._check()
 
-    def _check(self, *, postgres):
+    def _check(self):
         from studio.agent_resources import Client
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         caller=Client(f.a.agent,w.transport)
         resource=caller.catalog()["resources"]["knowledge"]
@@ -880,13 +880,13 @@ class LiteralIndex(TestCase):
 
 class QueryCoverage(TestCase):
     def test_scoped_query_keeps_distinctive_visible_match(self):
-        self._check(postgres=True)
+        self._check()
 
-    def _check(self, *, postgres):
+    def _check(self):
         from studio.agent_resources import Client
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         with w.db(write=True) as db:
             def note(title, body, **fields):
@@ -920,13 +920,13 @@ class QueryCoverage(TestCase):
 
 class QueryPaging(TestCase):
     def test_signed_discovery_keeps_one_distinctive_hit_across_bounded_pages(self):
-        self._check(postgres=True)
+        self._check()
 
-    def _check(self, *, postgres):
+    def _check(self):
         from studio import agent_apps, app_native, org_apps
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
             app_native.App("studio.fixture","Fixture","Test",lambda ctx:iter(())),))
@@ -965,13 +965,13 @@ class QueryPaging(TestCase):
 
 class MarkerTitleCoverage(TestCase):
     def test_rendered_title_cannot_protect_redundant_query_hit(self):
-        self._check(postgres=True)
+        self._check()
 
-    def _check(self, *, postgres):
+    def _check(self):
         from studio import agent_apps, app_native, org_apps
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
             app_native.App("studio.fixture","Fixture","Test",lambda ctx:iter(())),))
@@ -1021,16 +1021,15 @@ class MarkerTitleCoverage(TestCase):
 
 class HybridCoverage(TestCase):
     def test_weighted_hybrid_candidate_survives_lexical_shortlist(self):
-        self._check(postgres=True)
+        self._check()
 
-    def _check(self, *, postgres):
+    def _check(self):
         from studio.agent_resources import Client
         from tests.test_pg_vectors import Encoder
-        if postgres:
-            self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
+        self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         query="atlas delta"
         with w.db(write=True) as db:
@@ -1051,8 +1050,7 @@ class HybridCoverage(TestCase):
         client=Client(f.a.agent,w.transport)
         args=dict(grant=client.catalog()["resources"]["knowledge"],purpose="Find relevant findings.")
         with w.db() as db:
-            if postgres:
-                self.assertIsNotNone(db.vectors)
+            self.assertIsNotNone(db.vectors)
             # Exact same authorized input, actual current vector index.
             self.assertEqual(set(org_semantic.notes(db,"n.shared=1",(),vector,10)),{meaning})
             text=knowledge.search(db,query,only_scope="shared",limit=3)
@@ -1067,16 +1065,15 @@ class HybridCoverage(TestCase):
 
 
     def test_hybrid_missing_word_representative_uses_weighted_order(self):
-        self._representative(postgres=True)
+        self._representative()
 
-    def _representative(self, *, postgres):
+    def _representative(self):
         from studio.agent_resources import Client
         from tests.test_pg_vectors import Encoder
-        if postgres:
-            self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
+        self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         query="atlas delta"
         with w.db(write=True) as db:
@@ -1095,8 +1092,7 @@ class HybridCoverage(TestCase):
         client=Client(f.a.agent,w.transport)
         args=dict(grant=client.catalog()["resources"]["knowledge"],purpose="Compare authorized findings.")
         with w.db() as db:
-            if postgres:
-                self.assertIsNotNone(db.vectors)
+            self.assertIsNotNone(db.vectors)
             text=knowledge.search(db,query,only_scope="shared",limit=10)
             self.assertEqual(text[0]["id"],low)
             owner=knowledge.search(db,query,only_scope="shared",limit=10,vector=vector)
@@ -1116,16 +1112,15 @@ class HybridCoverage(TestCase):
         self.assertEqual([r["id"] for r in signed_text],[r["id"] for r in text])
 
     def test_semantic_extra_retains_its_lexical_weight(self):
-        self._semantic_extra(postgres=True)
+        self._semantic_extra()
 
-    def _semantic_extra(self, *, postgres):
+    def _semantic_extra(self):
         from studio.agent_resources import Client
         from tests.test_pg_vectors import Encoder
-        if postgres:
-            self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
+        self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
         f=peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         query="atlas delta"
         with w.db(write=True) as db:
@@ -1145,8 +1140,7 @@ class HybridCoverage(TestCase):
         client=Client(f.a.agent,w.transport)
         args=dict(grant=client.catalog()["resources"]["knowledge"],purpose="Find relevant findings.")
         with w.db() as db:
-            if postgres:
-                self.assertIsNotNone(db.vectors)
+            self.assertIsNotNone(db.vectors)
             self.assertEqual(set(org_semantic.notes(db,"n.shared=1",(),vector,10)),{release,meaning})
             text=knowledge.search(db,query,only_scope="shared",limit=10)
             self.assertNotIn(release,{r["id"] for r in text})
@@ -1162,9 +1156,9 @@ class HybridCoverage(TestCase):
 
 class GenericGuides(TestCase):
     def test_ordinary_member_topics(self):
-        self._check(postgres=True)
+        self._check()
 
-    def _check(self, *, postgres):
+    def _check(self):
         from studio import org_guides
         from tests.independent_fixtures import CARD
         fixture=context.Context()

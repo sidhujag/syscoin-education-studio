@@ -138,9 +138,35 @@ class Client(arrival.Connection):
         saved = self._send(request, channel="placement")
         return saved["result"] if saved["committed"] else None
 
+    def _complete_commitments(self, task, target, grant):
+        more=task.pop("commitments_more",None)
+        if more is None:
+            return
+        if (not isinstance(more,dict) or set(more)!={"version","count"}
+                or not isinstance(more["version"],str) or type(more["count"]) is not int
+                or not isinstance(task["commitments"],list) or more["count"]<=len(task["commitments"])):
+            raise ValueError("Invalid task commitment page.")
+        version,count=more["version"],more["count"]
+        items=task["commitments"]
+        while len(items)<count:
+            start=len(items)
+            part=self._send(dict(action="task_history",grant=grant,target=target,
+                                 commitments=dict(version=version,start=start)))
+            if (not isinstance(part,dict) or set(part)!={"target","version","start","commitments"}
+                    or part["target"]!=target or part["version"]!=version or type(part["start"]) is not int
+                    or part["start"]!=start or not isinstance(part["commitments"],list) or not 0<len(part["commitments"])<=count-start):
+                raise ValueError("Invalid task commitment page.")
+            items.extend(part["commitments"])
+        if digest(task)!=version:
+            raise ValueError("The current task changed. Refresh its commitments.")
+
     def sync(self, *, before: int = 0) -> Board:
         """One page, newest first. A grant belongs to the returned goal and assignment."""
-        return self._send(dict(action="sync",before=before))
+        page=self._send(dict(action="sync",before=before))
+        for row in page["records"]:
+            if "task" in row:
+                self._complete_commitments(row["task"],row["id"],page["grant"])
+        return page
 
     def pages(self, *, grant=None):
         """Read beyond the first page. Do not combine grants across a role change."""
@@ -174,7 +200,9 @@ class Client(arrival.Connection):
                                target=card["id"], stamp=digest(card["review"]), decision=decision, **fields))
 
     def task_history(self, target, *, grant, before=0):
-        return self._send(dict(action="task_history",target=target,grant=grant,before=before))
+        page=self._send(dict(action="task_history",target=target,grant=grant,before=before))
+        self._complete_commitments(page["task"],target,grant)
+        return page
 
     def _key(self, operation):
         return self.workspace,self.reference,identifier(operation)

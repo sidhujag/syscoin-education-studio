@@ -8,7 +8,7 @@ from collections import defaultdict
 import json
 
 from . import org_peer_access as access, org_store as store, peer_participation as participation
-from .agent_store import digest
+from .agent_store import digest, encode
 
 
 _ASSIGNMENT_STEPS = ("accept", "decline", "submit", "update")
@@ -410,6 +410,34 @@ def _project(board,entry,*,actions=True):
 
 def summary(board,key):
     return board.get(key,kind="opportunity",states=None,oversight=True)["task"]
+
+
+def _fit_commitments(packet, part, limit, *, minimum):
+    while len(encode(packet).encode())>limit:
+        items=part["commitments"]
+        if len(items)<=minimum:
+            raise store.Conflict("The task page exceeds the signed response budget.")
+        part["commitments"]=items[:max(minimum,len(items)//2)]
+    return packet
+
+
+def bound_task(packet, task, limit):
+    """Preserve the complete current task identity when its detail needs pages."""
+    if len(encode(packet).encode())<=limit:
+        return packet
+    items=task["commitments"]
+    task["commitments_more"]=dict(version=digest(task),count=len(items))
+    return _fit_commitments(packet,task,limit,minimum=0)
+
+
+def commitment_page(board,key,version,start,limit):
+    task=summary(board,key)
+    if digest(task)!=version:
+        raise store.Conflict("The current task changed. Refresh its commitments.")
+    items=task["commitments"]
+    start=store.integer(start,0,len(items)-1,"commitment page")
+    page=dict(target=key,version=version,start=start,commitments=items[start:])
+    return _fit_commitments(page,page,limit,minimum=1)
 
 
 def history(board,key,before=0):

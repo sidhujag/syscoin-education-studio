@@ -1,6 +1,6 @@
 // One current projection. The owner task reader and decision prompt retain
 // authority over exact evidence, conversations and any subsequent action.
-import {$,button,departmentName,elementPlacement,line,localTimestamp,node,pathIcon,showProgress,taskLabel} from "./ui.js";
+import {$,button,departmentName,elementPlacement,line,localTimestamp,node,pathIcon,showProgress,taskLabel,watchReaderScroll} from "./ui.js";
 
 const lanes={
   ready:["Ready","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z"],
@@ -9,6 +9,8 @@ const lanes={
   review:["In review","M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"],
   done:["Done today","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6"],
 };
+const groups=[...Object.keys(lanes),"decisions"];
+const groupFor=(overview,key)=>key==="decisions"?overview.decisions:overview.lanes.find(g=>g.id===key);
 const unassigned="M15 8a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM5 20a7 7 0 0 1 14 0";
 const localDay=now=>{
   // Advance the civil date. A DST change makes adding 24 hours incorrect.
@@ -58,17 +60,23 @@ function reason(item,name){
 export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,decision}){
   const root=$("team-board"),status=$("board-status"),questions=$("board-questions"),columns=$("board-lanes");
   let latest,day,flight,again=false,showQuestions=false,questionPage=0;
+  // Keep the requested pages for retry. The controls follow the last
+  // successfully displayed snapshot until the new one arrives.
   const pages=new Map();
+  const focused=()=>root.contains(document.activeElement)?document.activeElement:null;
+  const motion=watchReaderScroll({events:document,scrollEvents:window,focused,
+    position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   // Keep keyboard and screen-reader order in step with the visual order
   // when a window narrows, including while a task is open.
   const stacked=matchMedia("(max-width:819px)");
-  let vertical=stacked.matches,reading;
+  let vertical=stacked.matches,reading,carried;
   function remember(){
     const el=document.activeElement;
-    reading=root.contains(el)?{id:marker(el),width:innerWidth,height:innerHeight,full:elementPlacement(el)?.full}:null;
+    reading=root.contains(el)?{id:marker(el),width:innerWidth,height:innerHeight,
+      full:el!==carried&&!motion.focused()&&elementPlacement(el)?.full}:null;
   }
   root.addEventListener("focusin",remember);
-  root.addEventListener("focusout",()=>{reading=null;});
+  root.addEventListener("focusout",()=>{reading=carried=null;});
   window.addEventListener("scroll",()=>{
     // The browser can scroll the new layout before dispatching resize.
     if(reading?.width===innerWidth&&reading.height===innerHeight)remember();
@@ -89,10 +97,24 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   }
   function clear(){
     cancel();pages.clear();latest=day=null;showQuestions=false;
+    motion.reset();reading=carried=null;
     for(const target of [columns,questions,status])target.replaceChildren();
     status.hidden=true;
     root.removeAttribute("aria-busy");
     $("board-times").hidden=true;
+  }
+  function action(label,run,style){
+    // A pointer activation needn't focus the button. Give the user's turn
+    // a real focus origin and ignore a repeated click during its own read.
+    let pending;
+    const b=button(label,()=>{
+      if(!root.contains(b)||!visible()||document.hidden||flight&&flight===pending)return;
+      b.focus({preventScroll:true});
+      const prior=flight;
+      run();
+      if(flight!==prior)pending=flight;
+    },style);
+    return b;
   }
   function card(item,names){
     const who=id=>person(id)?contact(person(id),true):Object.hasOwn(names,id)?names[id]:"Former member";
@@ -103,7 +125,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const sectors=[...new Set(place.map(p=>departmentName(p.sector)).filter(Boolean))];
     const departments=total>owners.length?item.department_count:sectors.length;
     const location=departments>1?departments+" departments":departments===1?sectors[0]||"":"";
-    const b=button("",()=>task(item.key,b),"team-card");
+    const b=action("",()=>task(item.key,b),"team-card");
     b.dataset.taskKey=item.key;b.setAttribute("aria-haspopup","dialog");
     const title=copy("strong","team-objective",item.title);
     const note=copy("span","team-progress",reason(item,who));
@@ -136,7 +158,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   function question(item,names){
     const lead=person(item.lead_id);
     const label=lead?contact(lead,true):Object.hasOwn(names,item.lead_id)?names[item.lead_id]:"Former member";
-    const b=button("",()=>decision(item,()=>{
+    const b=action("",()=>decision(item,()=>{
       if(!visible()||document.activeElement!==document.body)return;
       const same=[...questions.querySelectorAll(".board-decision")].find(el=>
         el.dataset.decisionId===String(item.id)&&el.dataset.revision===String(item.revision));
@@ -167,7 +189,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const name=key==="decisions"?"questions":lanes[key][0].toLowerCase()+" tasks";
     const buttons=node("div","lane-pages");
     function add(kind,label,run){
-      const b=button(label,run,"quiet");
+      const b=action(label,run,"quiet");
       b.ariaLabel=label+" · "+name;
       b.dataset.boardAction=key+"-"+kind;
       buttons.append(b);
@@ -187,14 +209,14 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       if(!showQuestions)return buttons;
     }
     if(latest.pendingDay)return buttons;
-    const trail=pages.get(key)||[];
-    if(trail.length)add("previous",trail.length===1?"Show less":"Previous",()=>turn(key,trail.slice(0,-1)));
-    if(more?.before)add("next","Next",()=>turn(key,[...trail,more.before]));
-    else if(!trail.length&&group.before)add("next","Show more",()=>turn(key,[group.before]));
+    const trail=latest.extra.get(key)?.trail||[];
+    if(trail.length)add("previous",trail.length===1?"Show less":"Previous",()=>turn(key,false));
+    if(more?.before)add("next","Next",()=>turn(key,true));
+    else if(!trail.length&&group.before)add("next","Show more",()=>turn(key,true));
     return buttons;
   }
   function section(key,overview,extra){
-    const group=key==="decisions"?overview.decisions:overview.lanes.find(l=>l.id===key);
+    const group=groupFor(overview,key);
     const more=extra?.page;
     const el=node("section","team-lane");
     el.dataset.lane=key;
@@ -211,7 +233,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       bar.append(h);el.append(bar);
       const queue=overview.lanes.find(g=>g.id==="ready");
       if(key==="attention"&&stacked.matches&&queue.count){
-        const jump=button(queue.count+" ready",()=>{
+        const jump=action(queue.count+" ready",()=>{
           const first=columns.querySelector('[data-lane="ready"] .team-card');
           if(!first)return;
           first.focus({preventScroll:true});
@@ -234,7 +256,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       // is no longer adjacent, using the position in the current snapshot.
       if(more.offset>visible.length)entries.append(node("p","lane-range",
         (more.offset+1)+"–"+(more.offset+more.items.length)+" of "+more.count));
-      append(more.items,extra.names);
+      append(more.items,overview.names);
     }
     if(!group.count&&!questions)entries.append(node("p","empty-lane",pending?"Not updated yet":
       ({working:"No progress reported",attention:"Nothing blocked",ready:"Nothing queued",review:"Nothing to review",done:"Nothing completed yet"})[key]));
@@ -245,15 +267,19 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   // Match native controls by their stable identities, never their old index.
   // Restore an intentionally clipped keyboard position as well as a visible one.
   function maintain(draw,move){
-    const prior=root.contains(document.activeElement)?document.activeElement:null;
+    const prior=focused();
     const focus=marker(prior),place=elementPlacement(prior);
     const lane=prior?.closest("[data-lane]")?.dataset.lane;
-    // A wheel or touch reader can leave keyboard focus behind. Keep the
-    // visible rows in place even if that offscreen control changes lanes.
+    // A reader may scroll away and back without changing keyboard focus.
+    // Keep a neighboring visible row in place when their task changes lanes.
+    const moved=prior&&(motion.snapshot()===prior||carried===prior);
+    const follow=place?.visible&&!moved;
+    const position=scrollY;
     const anchors=[];
-    if(!place?.visible&&scrollY>0){
+    if(!follow&&position>0){
       const vp=window.visualViewport,top=vp?.offsetTop||0,bottom=top+(vp?.height||innerHeight);
       for(const el of root.querySelectorAll(".team-card,.board-decision")){
+        if(el===prior)continue;
         const r=el.getBoundingClientRect();
         if(r.bottom>top&&r.top<bottom)anchors.push({id:marker(el),lane:el.closest("[data-lane]").dataset.lane,top:r.top});
       }
@@ -266,19 +292,24 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       if(Math.abs(delta)>.5)scrollBy({top:delta,behavior:"instant"});
     };
     if(prior){
-      const target=(place?.visible&&move&&move())||controls.find(b=>focus&&marker(b)===focus)||
+      const target=(follow&&move&&move())||controls.find(b=>focus&&marker(b)===focus)||
         root.querySelector(".board-retry")||controls.find(b=>b.dataset.boardAction===lane+"-next")||$("team-work");
       if(document.activeElement!==target)target.focus({preventScroll:true});
       if(document.activeElement!==target)return;
-      if(place?.visible){
+      if(follow||place?.full&&marker(target)!==focus){
         if(!move&&marker(target)===focus)align(target,place.rect.top);
         if((move||place.full)&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
+        return;
       }
+      // A render may replace the button, but retain genuine motion until
+      // focus actually changes or the reader requests a new page.
+      if(moved&&marker(target)===focus){carried=target;remember();}
     }
     for(const anchor of anchors){
       const next=controls.find(b=>marker(b)===anchor.id);
-      if(next?.closest("[data-lane]")?.dataset.lane===anchor.lane){align(next,anchor.top);break;}
+      if(next?.closest("[data-lane]")?.dataset.lane===anchor.lane){align(next,anchor.top);return;}
     }
+    if(moved&&scrollY!==position)scrollTo({top:position,behavior:"instant"});
   }
   function draw(move){
     if(!visible()||!latest)return;
@@ -309,22 +340,27 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       }
     },move);
   }
-  function notify(message){
+  function notify(message,change){
     const note=node("p","",message);
     note.setAttribute("role","status");
-    const retry=button("Retry",()=>refresh(null,true),"quiet board-retry");
+    const retry=action("Retry",()=>{cancel();refresh(change,true);},"quiet board-retry");
     retry.dataset.boardAction="retry";
     status.hidden=false;
     status.replaceChildren(note,retry);
   }
-  function turn(key,trail){
+  function turn(key,forward){
     if(!visible())return;
     // A direct user request takes precedence over a passive read.
     cancel();
+    // An unchanged button can outlive its cursor after a workspace change.
+    const {page,trail:shown=[]}=latest.extra.get(key)||{};
+    const trail=forward?[...shown,(page||groupFor(latest.overview,key)).before]:shown.slice(0,-1);
+    if(trail.length)pages.set(key,trail);else pages.delete(key);
     refresh({key,trail,action:document.activeElement.dataset.boardAction});
   }
   async function refresh(change=null,retry=false){
     if(!visible()||document.hidden)return;
+    if(change||retry){motion.reset();carried=null;}
     const bounds=localDay(now());
     if(day&&day!==bounds){
       // Yesterday's completions and every continuation cursor expire
@@ -341,23 +377,23 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     day=bounds;
     const controller=flight=new AbortController();
     const read=(query="")=>api("team-board",null,bounds+query,false,controller.signal);
-    const current=()=>controller===flight&&visible();
+    const current=()=>controller===flight&&!document.hidden&&visible();
     root.setAttribute("aria-busy","true");
     if(!latest&&status.hidden){
       status.hidden=false;
       showProgress(status,"Loading work…","Still loading work…");
     }
     const active=new Map(pages),requestedPage=questionPage;
-    if(change){
-      if(change.trail.length)active.set(change.key,change.trail);else active.delete(change.key);
-    }
-    // A quiet refresh projects every visible slice in the same snapshot.
-    // Only an explicit request for a new page needs a separate lane read.
-    const direct=change?.key||[...active.keys()].find(key=>!latest?.extra.has(key));
+    // A turn and a passive refresh both read the overview and every
+    // requested slice from one snapshot, including the newly selected page.
     const expanded=new URLSearchParams();
-    for(const [key,trail] of active)if(key!==direct)expanded.set(key,trail.at(-1));
+    for(const key of groups)if(active.has(key))expanded.set(key,active.get(key).at(-1));
     const extra=new Map();
-    let error="";
+    const ownsTurn=()=>{
+      const origin=document.activeElement;
+      return change&&(retry?origin.classList.contains("board-retry"):
+        origin.dataset.boardAction===change.action&&change.action?.startsWith(change.key+"-"));
+    };
     try{
       let overview;
       try{
@@ -365,64 +401,60 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       }catch(e){
         if(!current()||!expanded.size||![400,409].includes(e.status))throw e;
         // The workspace or authority changed since those cursors were issued.
-        active.clear();overview=await read();
+        active.clear();pages.clear();change=null;overview=await read();
       }
       if(!current())return;
-      const group=(body,key)=>key==="decisions"?body.decisions:body.lanes.find(g=>g.id===key);
-      const valid=g=>g&&Number.isSafeInteger(g.count)&&Array.isArray(g.items)&&g.count>=g.items.length;
-      if(![...Object.keys(lanes),"decisions"].every(key=>valid(group(overview,key))))throw Error();
-      const identities=new Set([...overview.lanes,overview.decisions].flatMap(g=>g.items.map(item=>item.key||item.id)));
+      // Commit the complete snapshot only after checking its visible slices.
+      if(!overview.names||typeof overview.names!=="object")throw Error();
+      const identities=new Set();
+      function check(key,page){
+        if(!Number.isSafeInteger(page?.count)||!Array.isArray(page.items)||
+           page.count<page.items.length||typeof page.before!=="string")throw Error();
+        for(const item of page.items){
+          const id=key==="decisions"?item.id:item.key;
+          if(!id||identities.has(id)||key!=="decisions"&&!Array.isArray(item.assignees))throw Error();
+          identities.add(id);
+        }
+      }
+      for(const key of groups)check(key,groupFor(overview,key));
       for(const [key,trail] of active){
-        const base=group(overview,key);
+        const base=groupFor(overview,key);
         if(key==="decisions"&&requestedPage!==questionPage)continue;
         if(!base.before||base.before!==trail[0]){active.delete(key);continue;}
-        let page=overview.expanded?.[key],names=overview.names;
-        if(key===direct){
-          try{
-            const body=await read("&lane="+key+"&before="+encodeURIComponent(trail.at(-1)));
-            if(!current())return;
-            page=group(body,key);names=body.names;
-          }catch(e){
-            if(e.status===403||e.status===401)throw e;
-            if(e.status===400||e.status===409)active.delete(key);
-            else if(key!=="decisions"||requestedPage===questionPage)error="Couldn’t load additional tasks or questions.";
-            continue;
-          }
-        }
-        if(!valid(page)||page.count!==base.count||!page.items.length||
-           page.items.some(item=>identities.has(item.key||item.id))){
-          active.delete(key);continue;
-        }
-        extra.set(key,{page,names});
-        for(const item of page.items)identities.add(item.key||item.id);
+        const page=overview.expanded?.[key];
+        check(key,page);
+        const end=page.offset+page.items.length;
+        if(page.count!==base.count||!Number.isSafeInteger(page.offset)||page.offset<base.items.length||
+           end>page.count||!!page.before!==(end<page.count)||trail.includes(page.before))throw Error();
+        if(!page.items.length){active.delete(key);continue;}
+        extra.set(key,{page,trail});
       }
-      if(!current())return;
       if(requestedPage!==questionPage){
         active.delete("decisions");extra.delete("decisions");
       }
       pages.clear();for(const [key,trail] of active)pages.set(key,trail);
       latest={overview,extra};
       const origin=document.activeElement;
-      const clicked=change&&origin.dataset.boardAction===change.action&&change.action?.startsWith(change.key+"-");
-      draw(clicked?()=>{
+      draw(ownsTurn()?()=>{
         const section=root.querySelector('[data-lane="'+change.key+'"]');
         const rows=section?.querySelectorAll(".lane-items button");
-        return rows?.[change.trail.length?group(overview,change.key).items.length:0]||rows?.[0];
+        return rows?.[change.trail.length?groupFor(overview,change.key).items.length:0]||rows?.[0];
       }:retry&&origin.classList.contains("board-retry")?()=>root.querySelector(".board-decision,.team-card"):null);
-      maintain(()=>{
-        if(error)notify(error);
-        else{status.hidden=true;status.replaceChildren();}
-      });
+      maintain(()=>{status.hidden=true;status.replaceChildren();});
     }catch(e){
       if(!current())return;
       maintain(()=>{
         // A refused or expired scope must never leave private cards behind.
         if(e.status===403||e.status===401){
-          latest=null;pages.clear();questions.replaceChildren();columns.replaceChildren();
+          latest=null;pages.clear();change=null;questions.replaceChildren();columns.replaceChildren();
         }
         $("board-times").hidden=!latest;
-        notify(latest?"Work may be out of date. Couldn’t refresh.":"Couldn’t load work. Try again.");
-      });
+        notify(latest?"Work may be out of date. Couldn’t refresh.":"Couldn’t load work. Try again.",change);
+      },ownsTurn()?()=>{
+        // The failed page's control can be several screens below Retry.
+        status.scrollIntoView({block:"nearest",behavior:"instant"});
+        return status.querySelector(".board-retry");
+      }:null);
     }finally{
       if(controller===flight){
         root.removeAttribute("aria-busy");flight=null;

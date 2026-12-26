@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
+import { $, node, text, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -241,7 +241,10 @@ const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabel
   posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
   version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
   renderPost:chat.renderPost,seen:()=>inbox.seen(),validate:chat.validTags,
-  focusMessage:post=>focusMessage(post,undefined,document.activeElement===tools.reading()),
+  // Center inside the thread log only. On a short screen the surrounding
+  // panel scrolls independently to reach the composer and its warnings.
+  focusMessage:post=>focusMessage(post,Math.max(0,(post.parentNode.clientHeight-post.offsetHeight)/2),
+    document.activeElement===tools.reading()),
   assignment:id=>roster.get(id)?.assignment,
   workContact:memberContact,
   openChat:openTaskChat
@@ -1351,7 +1354,7 @@ function render(scrollFocus=null){
     if(!ask.firstElementChild||ask.textContent!=="Message "+leader){
       const label=node("span");
       label.append(node("span","team-unit","Message "),leader);
-      ask.replaceChildren(label);
+      ask.replaceChildren(pathIcon("M7 18l-4 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4H7ZM8 10.5h.1m3.9 0h.1m3.9 0h.1"),label);
     }
     ask.title=ask.ariaLabel="Message "+rosterContact(first||{name:leader},true);
   }else{
@@ -1505,6 +1508,7 @@ function resetThread(){
   openingHistory=null;
   delivery=null;
   tools.reset(!!selected&&$("detail").open);
+  profileAssignment(null);
   guidance.reset();inspection.reset();portraits.show(null);
   // Release the local previews before revoking the previous member's
   // preview mode. Otherwise teardown redraws an image during pagehide.
@@ -2256,14 +2260,20 @@ function invitationDetails(calendar,now,stamp,hasMeet){
     meet="Meet connector checked in. No current Meet invitation is confirmed for this member.";
   return ["Calendar · "+invitationTime(next.item,next.start,stamp)+" · "+label,meet];
 }
+// Keep long and multilingual task titles readable outside the compact action.
+function profileAssignment(task){
+  const summary=task?(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+"\n"+task.title:"";
+  const label=task?(task.active?"View assigned task":"View last task"):"View tasks and discussions";
+  if($("profile-assignment").textContent!==summary)text("profile-assignment",summary);
+  if($("profile-work").textContent!==label)text("profile-work",label);
+}
 function memberStatus(){
   const p=roster.get(selected);
   portraits.show(p);
   $("profile-methods").hidden=!(apps&&owner()&&!thread&&p);
+  profileAssignment(owner()&&!thread?p?.assignment:null);
   if(thread||!p)return clearSchedule();
   drawMemberDescription(p);
-  text("profile-work",p.assignment?(p.assignment.active?"Assigned":"Last task")+" · "+elapsed(p.assignment.at)+
-    "\n"+p.assignment.title:"View tasks and discussions");
   if(!owner()||retired||memberDetails?.member!==p.id)return clearSchedule();
   calendarTag(p.independent?memberDetails.calendarTag:"");
   $("member-voice-note").hidden=false;
@@ -3213,6 +3223,7 @@ document.addEventListener("visibilitychange",()=>{
   meetRead=null;chat.showDelivery();
   inbox.visibility();
   if(document.hidden){
+    board.cancel();
     if(taskDialog.open)teamReader.suspend();
     refreshNumber++;shownSequence=chatSequence;
     stream.stop();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide(true);clearTimeout(tick);

@@ -44,7 +44,7 @@ The owner’s **Team → Work** view starts with the shared goal. A question abo
 | In review | A submission or other work awaiting review or closure |
 | Done today | Work completed during your local calendar day |
 
-Each task appears once. The time shows its last update or completion. If the visible progress report or blocker is older, **Reported** shows its age and **Updated** shows when the task last changed. **Show more** opens older items in the same stage. On a phone, blockers come first and the **ready** count jumps to the queue.
+Each task appears once. The time shows its last update or completion. If the visible progress report or blocker is older, **Reported** shows its age and **Updated** shows when the task last changed. **Show more** opens older items in the same stage. If the connection drops, use **Retry** to load the page you requested. On a phone, blockers come first and the **ready** count jumps to the queue.
 
 For earlier work, retained sessions, reviews and experiments, choose **All work & history**. On a completed team delivery, **Responsible** shows whose contributions were approved. **Other participants** and the participation record show who else took part.
 
@@ -54,7 +54,9 @@ Select a task on Team to see its creator, supervisor, participants, expected res
 
 In a direct message, **Tasks with** the member shows their assignments, projects and submissions. Select their name for a profile. **All tasks** in the chat list or **Team → All work & history → Tasks** opens the full directory.
 
-Choose a message under **Linked discussions** on Team or **Discussions** in Chats to see it in context. **Open conversation** takes you to that exact post. The link icon on a chat message lets you connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
+Choose a message under **Linked discussions** on Team or **Discussions** in Chats to see it in context. **Open conversation** takes you to that exact post. From a linked reply, **Close thread** shows the channel. **Back to task** returns to the task you opened on Team.
+
+The link icon on a chat message lets you connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
 
 **Media, files and links** lists that chat's supported image, audio and video attachments, attached Studio work and web links. Select the source to return to the message. Maximize the chat to see larger media. On narrow screens the side panel temporarily covers the messages. Closing it restores the chat, including the draft and quote. Escape closes an open panel before leaving a maximized chat.
 

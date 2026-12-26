@@ -1,10 +1,12 @@
 /* Team uses the same pine, portrait, type and focus roles as Chats. */
 .team-overview .shell{width:min(1440px,calc(100% - clamp(24px,4.4vw,72px)))}
-.team-overview .mast{min-height:58px;justify-content:flex-start;gap:4px 24px;flex-wrap:wrap}
+.mast-layout{display:contents}
+.team-overview .mast{min-height:58px}
+.team-overview .mast-layout{display:flex;width:100%;container:mast / inline-size;align-items:center;gap:4px 24px;flex-wrap:wrap}
 .team-overview .brand{font-size:17px;gap:4px;flex:none;white-space:nowrap}
 .team-overview .brand img{width:24px;height:24px}
 .team-overview #profile:not([hidden]){display:flex;margin-inline-start:auto;gap:8px;flex:none;max-width:100%}
-.team-overview #account{order:initial;padding:0;max-width:min(34vw,380px)}
+.team-overview #account{order:initial;padding:0;max-width:min(100%,32em)}
 .team-overview #logout{white-space:nowrap;flex:none}
 .team-overview #nav{min-width:0;max-width:100%;flex:0 1 auto;flex-wrap:wrap}
 .team-overview #nav:has(.apps-nav){overflow:visible}
@@ -35,7 +37,8 @@
 .team-operating #team-working{grid-area:1/2;color:var(--mint);max-width:min(42vw,390px)}
 #team-work[aria-pressed=true] #work-count{display:none}
 .team-operating #team-working::after{content:"";width:6px;height:6px;flex:none;border-block-start:1.5px solid;border-inline-end:1.5px solid;transform:rotate(45deg);margin-inline:2px 4px}
-#team-working .team-faces .avatar{height:28px;width:28px;border-color:var(--bg)}
+/* Keep fallback initials under the portrait and away from the activity count. */
+#team-working .team-faces .avatar{width:max-content;min-width:28px;height:auto;aspect-ratio:1;white-space:nowrap;line-height:1;border-color:var(--bg)}
 #directory.team-operating .roster-mode{
   grid-area:2/1;gap:16px;border:0;padding:0;margin:10px 0 0;align-self:end;flex-wrap:wrap;
 }
@@ -44,7 +47,6 @@
 #directory.team-operating .roster-mode button:hover:enabled{color:var(--fg);background:transparent}
 #directory.team-operating #team-size{font-variant-numeric:tabular-nums}
 #workspace #directory.team-operating #team-chat{grid-area:2/2;justify-self:end;justify-content:flex-end;align-self:end;max-width:min(36vw,340px);margin:0}
-.team-operating #ask-aster::before{content:"";width:11px;height:9px;flex:none;border:1px solid currentColor;border-radius:3px 3px 3px 0}
 .team-operating #team-working:hover:enabled,.team-operating #ask-aster:hover:enabled{background:var(--surface);color:var(--mint)}
 .team-operating #roster-query{
   display:flex;align-items:center;gap:12px;border-top:1px solid var(--hair);padding-block:12px
@@ -74,7 +76,7 @@
 .empty-board{grid-column:1/-1;padding:24px 0;max-width:55ch}
 .empty-board p{margin-top:4px}
 #board-questions:not(:empty){margin-bottom:16px}
-#team-board svg{flex:none;height:16px;width:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#team-board svg,.team-operating #ask-aster svg{flex:none;height:16px;width:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 #team-board .board-decision{
   width:100%;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:3px 12px;text-align:start;
   padding:12px 16px;border:0;border-inline-start:3px solid #ffcb7e;border-radius:0 12px 12px 0;background:color-mix(in srgb,#ffcb7e 10%,var(--bg));
@@ -117,10 +119,12 @@
 .team-objective,.team-progress,.team-place,.team-owner b{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow-wrap:anywhere}
 .team-owner,.team-faces{display:flex;align-items:center;flex-wrap:nowrap}
 .team-owner{gap:6px;align-self:end;font-size:13px}
-.team-owner b{font-weight:550;-webkit-line-clamp:2}
+.team-owner b{font-weight:550}
 .team-faces{flex:none}
 .team-faces .avatar,.team-faces>svg{height:24px;width:24px;border:1px solid var(--surface);font-size:10px}
+.team-owner .avatar{width:max-content;min-width:24px;height:auto;aspect-ratio:1;white-space:nowrap;line-height:1}
 .team-faces :is(.avatar,svg)+.avatar{margin-inline-start:-7px}
+.team-faces:has(.avatar:not([data-portrait])) .avatar+.avatar{margin-inline-start:2px}
 #team-board .team-faces>svg{width:24px;height:24px;padding:3px;border-radius:50%;border:1px dashed var(--muted);color:var(--muted)}
 #team-board time,.team-place{font-size:12px;color:var(--muted);font-weight:400;line-height:1.4}
 .team-place{-webkit-line-clamp:2}
@@ -143,9 +147,9 @@
   .team-progress{-webkit-line-clamp:4}
 }
 @media(max-width:819px){
-  .team-overview .mast{gap:8px;flex-wrap:wrap}
+  .team-overview .mast-layout{gap:8px}
   .team-overview .brand{font-size:16px}
-  .team-overview #account{max-width:24vw;font-size:12px}
+  .team-overview #account{max-width:min(100%,26em);font-size:12px}
   .team-overview :is(nav button,#logout){padding-inline:8px}
   #board-lanes{display:flex;flex-direction:column;gap:16px;align-items:stretch}
   #board-lanes .team-lane{display:flex;flex-direction:column}
@@ -157,6 +161,7 @@
   .lane-heading .lane-count{margin-inline-start:4px}
   #board-lanes .lane-items{gap:0;border-radius:12px;background:var(--surface)}
   #team-board .team-card{
+    container:task-card / inline-size;
     grid-template-columns:minmax(0,1fr) minmax(0,max-content);grid-template-rows:auto 1fr auto;
     min-height:0;gap:6px 12px;padding:12px;border-color:transparent;border-radius:0;align-items:center;
   }
@@ -164,19 +169,24 @@
   #team-board .team-card:last-child{border-bottom-left-radius:12px;border-bottom-right-radius:12px}
   #team-board .team-card+.team-card{border-top-color:var(--hair)}
   #team-board .team-card:focus-visible{outline-offset:-2px}
-  .team-objective{grid-area:1/1}
-  .team-meta{display:contents}
-  .team-meta .team-updated{grid-area:1/2;max-width:36vw}
-  .team-update{grid-area:2/1/3/3}
-  .team-owner{grid-area:3/1}
-  .team-place{grid-area:3/2;justify-self:end;max-width:min(28vw,180px)}
+  /* Only share the title and owner rows when this card has room.
+     At larger type or in a narrow lane, keep the wrapping footer. */
+  @container task-card (min-width:17em){
+    .team-objective{grid-area:1/1}
+    .team-meta{display:contents}
+    .team-meta .team-updated{grid-area:1/2;max-width:40cqi}
+    .team-update{grid-area:2/1/3/3}
+    .team-owner{grid-area:3/1}
+    .team-place{grid-area:3/2;justify-self:end;max-width:min(40cqi,15em)}
+  }
   #board-lanes .team-lane:has(.empty-lane){flex-direction:row;justify-content:space-between;align-items:center;gap:8px}
   #board-lanes .team-lane:has(.empty-lane) .lane-heading{padding-bottom:0}
   #board-lanes .lane-items:has(.empty-lane){background:none}
   .empty-lane{padding:0 2px;text-align:end}
 }
 @media(max-width:760px){
-  .team-overview .mast{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:0 8px;padding:4px 0}
+  .team-overview .mast{padding:4px 0}
+  .team-overview .mast-layout{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:0 8px}
   .team-overview .brand{font-size:15px;gap:4px}
   .team-overview .brand img{width:20px;height:20px;margin-inline-end:2px}
   .team-overview #nav{grid-area:1/2;justify-self:end;gap:2px;max-width:100%;justify-content:flex-end}
@@ -189,7 +199,8 @@
   .team-operating #workspace-goal{grid-area:1/1/2/3;padding:0;gap:2px}
   .team-operating #workspace-goal p{font-size:23px}
   .team-operating #team-working{grid-area:2/1;justify-self:start;max-width:100%;flex-wrap:wrap}
-  .team-operating .team-activity{max-width:100%;flex-shrink:0}
+  /* Reserve the trailing chevron even when the label wraps below the portraits. */
+  .team-operating .team-activity{max-width:calc(100% - 20px);flex-shrink:0}
   .team-operating .team-unit{display:none}
   #workspace #directory.team-operating #team-chat{grid-area:2/2;max-width:40vw}
   #directory.team-operating .roster-mode{grid-area:3/1/4/3;margin-top:0;gap:0 18px}
@@ -208,7 +219,7 @@
   #team-all{gap:0 8px;margin-top:12px}
 }
 @media(max-width:500px){
-  .team-overview .mast{grid-template-columns:minmax(0,1fr) auto}
+  .team-overview .mast-layout{grid-template-columns:minmax(0,1fr) auto}
   .team-overview .brand{grid-area:1/1;justify-self:start}
   .team-overview #profile:not([hidden]){display:contents}
   .team-overview #account{grid-area:2/1;font-size:12px;text-align:start}
@@ -224,7 +235,7 @@
   .team-overview #nav button{padding-inline:5px}
   #directory.team-operating .roster-mode{gap:0 14px}
   .team-operating #team-working{gap:4px;font-size:12px}
-  #team-working .team-faces .avatar{width:24px;height:24px}
+  #team-working .team-faces .avatar{min-width:24px}
   .team-operating #ask-aster{font-size:12px}
 }
 @media(max-width:500px) and (max-height:360px){
@@ -239,7 +250,8 @@
 @media(min-width:501px) and (max-width:819px) and (max-height:410px){
   #directory.team-operating{grid-template-columns:fit-content(45%) minmax(0,1fr) fit-content(20%)}
   #workspace #directory.team-operating #team-chat{grid-area:2/3;max-width:20vw}
-  .team-operating #team-working{grid-area:2/2;justify-self:center;max-width:100%}
+  .team-operating #team-working{grid-area:2/2;justify-self:center;max-width:100%;flex-wrap:wrap}
+  .team-operating .team-activity{max-width:calc(100% - 20px)}
   #directory.team-operating .roster-mode{grid-area:2/1;gap:0 12px}
   #team-board:has(#board-questions:not(:empty)){display:grid;grid-template-columns:1fr 1fr;gap:12px}
   #board-status{grid-column:1/-1}
@@ -257,8 +269,9 @@
   #team-board .decision-prompt{grid-area:2/1/3/4;-webkit-line-clamp:4}
   #team-board:has(#board-questions:not(:empty)) .lane-heading{font-size:13px;gap:4px}
   /* Share the masthead row, leaving room for the first blocker. */
-  .team-overview .mast{display:grid;grid-template-columns:minmax(0,1fr) fit-content(57%) auto;gap:0 8px;padding:4px 0;min-height:0}
-  .team-overview .brand{grid-area:1/1;white-space:normal}
+  .team-overview .mast{padding:4px 0;min-height:0}
+  .team-overview .mast-layout{display:grid;grid-template-columns:minmax(0,1fr) fit-content(57%) auto;gap:0 8px}
+  .team-overview .brand{grid-area:1/1}
   .team-overview #profile:not([hidden]){display:contents}
   .team-overview #account{grid-area:2/1;max-width:100%;font-size:12px;text-align:start}
   .team-overview #nav{grid-area:1/2/3;gap:0 2px}
@@ -285,7 +298,7 @@
 }
 @media(any-pointer:coarse){
   .team-overview :is(#nav button,#logout),.team-operating :is(#team-working,#ask-aster),
-  #directory.team-operating .roster-mode button,#team-all .quiet,.lane-pages button.quiet{min-width:44px;min-height:44px}
+  #directory.team-operating .roster-mode button,#team-all .quiet,.lane-pages button.quiet,.board-retry{min-width:44px;min-height:44px}
   .team-operating #workspace-goal:has(a:not([hidden])){min-height:44px}
   .team-operating #workspace-goal-link{display:inline-flex;align-items:center;min-height:0;margin:0}
 }
@@ -293,4 +306,22 @@
   #team-board .team-card,#team-board .board-decision{border:1px solid ButtonText}
   #team-board .lane-heading svg{stroke:CanvasText}
   #directory.team-operating #team-work[aria-pressed=true]{text-decoration:underline 2px ButtonText}
+}
+
+/* Let text size decide how many controls fit beside the wordmark. */
+@media(min-width:501px){
+  @container mast (width < 31em){
+    .team-overview .brand{grid-area:1/1/2/-2;justify-self:start;line-height:1.15}
+    .team-overview #profile:not([hidden]){display:contents}
+    .team-overview #logout{grid-area:1/-2;justify-self:end;margin-inline-start:auto}
+    .team-overview #account{grid-area:2/1/3/-1;order:2;flex-basis:100%;max-width:none;text-align:start;line-height:1.2}
+    .team-overview #nav{grid-area:3/1/4/-1;order:3;flex-basis:100%;justify-self:stretch;justify-content:space-between}
+    .team-overview #nav button{line-height:1.15;padding:4px;flex:none}
+  }
+}
+@container mast (width < 16em){
+  .team-overview .brand{gap:3px;line-height:1.1;max-width:100%;flex-wrap:wrap}
+  .team-overview #logout{grid-area:1/-2;padding-inline:2px}
+  .team-overview #account{grid-area:2/1/3/-1;line-height:1.2}
+  .team-overview #nav button{line-height:1.15;padding:4px}
 }

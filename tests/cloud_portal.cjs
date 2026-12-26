@@ -34060,12 +34060,14 @@ test("Team Work · extra pages stay bounded, retry and return by exact lane",asy
   const original=handlers["team-board"],queries=[];
   let fail=false;
   handlers["team-board"]=(a,c,b,q)=>{
-    if(!c)return original(a,c,b,q);
-    assert.equal(q.get("lane"),"ready");
-    queries.push(c);
+    assert.equal(c,null);
+    const overview=original(a,c,b,q),cursor=q.get("ready");
+    if(!cursor)return overview;
+    queries.push(cursor);
     if(fail)return {status:503,error:"Unavailable"};
-    const start=Number(c.split(":")[1]),end=start+12;
-    return {names:data.names,lanes:[{...lane,offset:start,items:entries.slice(start,end),before:end>=entries.length?"":"page:"+end}]};
+    const start=Number(cursor.split(":")[1]),end=start+12;
+    return {...overview,expanded:{ready:{count:entries.length,offset:start,items:entries.slice(start,end),
+      before:end>=entries.length?"":"page:"+end}}};
   };
   await ready();const zone=board.locator('[data-lane="ready"]');
   await board.locator(".ready-jump").click();await zone.locator(".team-card:focus").waitFor();
@@ -34505,10 +34507,12 @@ async function teamReaderDesk(t,width,height,paged=false){
   handlers["team-board"]=(_a,c,_b,q)=>{
     const start=+q.get("start"),end=+q.get("end");
     assert.ok(start<=epoch&&epoch<end);
-    if(!c)return {...data,day_start:start,day_end:end};
-    pages.push(c);
-    const offset=+c.split(":")[1],items=Array.from({length:12},(_,i)=>({...cards[4],key:"peer:"+(120+offset+i)}));
-    return {names:data.names,lanes:[{...lane("ready"),items,offset,before:"day:"+(offset+12)}]};
+    assert.equal(c,null);
+    const overview={...data,day_start:start,day_end:end},cursor=q.get("ready");
+    if(!cursor)return overview;
+    pages.push(cursor);
+    const offset=+cursor.split(":")[1],items=Array.from({length:12},(_,i)=>({...cards[4],key:"peer:"+(120+offset+i)}));
+    return {...overview,expanded:{ready:{count:29,items,offset,before:"day:"+(offset+12)}}};
   };
   const hold=async action=>{
     const held=Promise.withResolvers(),original=handlers["team-board"];
@@ -34784,13 +34788,15 @@ for(const width of [320,1180])test("Team Work · collapse retires loaded and del
   const items=Array.from({length:4},(_,i)=>({...question,id:13+i,revision:18+i,question:"Release draft "+(i+1)+"?"}));
   Object.assign(data.decisions,{items:items.slice(0,3),count:4,before:"page:3"});
   const first=handlers["team-board"],pending=Promise.withResolvers(),read=Promise.withResolvers();
-  const extra={names:data.names,lanes:[],decisions:{items:items.slice(3),count:4,offset:3,before:""}};
+  const expanded={decisions:{items:items.slice(3),count:4,offset:3,before:""}};
   let reads=0;
-  handlers["team-board"]=(a,c,j,q)=>{
-    if(!c)return first(a,c,j,q);
-    assert.equal(q.get("lane"),"decisions");assert.equal(c,"page:3");
-    if(++reads===2){read.resolve();return pending.promise;}
-    return extra;
+  handlers["team-board"]=async(a,c,j,q)=>{
+    assert.equal(c,null);
+    const overview=first(a,c,j,q);
+    if(!q.has("decisions"))return overview;
+    assert.equal(q.get("decisions"),"page:3");
+    if(++reads===2){read.resolve();await pending.promise;}
+    return {...overview,expanded};
   };
   await ready();
   const ids=()=>board.locator(".board-decision").evaluateAll(rows=>rows.map(b=>b.dataset.decisionId));
@@ -34804,7 +34810,7 @@ for(const width of [320,1180])test("Team Work · collapse retires loaded and del
   assert.equal(await expand.innerText(),"3 more questions");assert.ok(await expand.evaluate(el=>el===document.activeElement));
   await expand.press("Enter");await more.press("Enter");await read.promise;
   await expand.press("Enter");assert.deepEqual(await ids(),["13"]);
-  await expand.press("Enter");pending.resolve(extra);
+  await expand.press("Enter");pending.resolve();
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
   assert.deepEqual(await ids(),["13","14","15"]);assert.ok(await more.isVisible());
   await p.clock.fastForward(5200);await p.waitForSelector('#team-board:not([aria-busy="true"])');
@@ -34891,12 +34897,21 @@ test("Linked channel retry · "+variant+" at "+width,async t=>{
   await p.locator(scope+" .task-open").press("Enter");
   const retry=p.locator("#messages .read-retry button");
   await retry.waitFor();
+  // A zero-opacity failure still passes a normal wait and accepts clicks.
+  const visible=()=>retry.evaluate(async el=>{
+    const r=el.getBoundingClientRect();
+    if(!el.checkVisibility({checkOpacity:true})||!el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return false;
+    if(matchMedia("(any-pointer:coarse)").matches&&(r.width<44||r.height<44))return false;
+    return (await import("/ui.js")).elementPlacement(el.parentElement)?.full;
+  });
+  assert.ok(await visible(),"The error and Retry must be visible as soon as the read fails");
   if(variant!==mode){
     await p.locator("#open-shared").focus();
     if(width<500)await retry.tap();else await retry.click();
   }else{
     for(let i=0;i<30&&!await retry.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
     assert.ok(await retry.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+    assert.ok(await visible(),"Retry must remain visible with keyboard focus");
     await p.keyboard.press("Enter");
   }
   if(mode==="close"){
@@ -34951,8 +34966,7 @@ test("Team Work · refreshes two open lanes together and retires invalid cursors
   let failure;
   handlers["team-board"]=(a,c,j,q)=>{
     const keys=groups.filter(key=>q.has(key));
-    requests.push(c?[q.get("lane"),c]:keys);
-    if(c)return {names:data.names,lanes:[{id:q.get("lane"),...rows[q.get("lane")]}]};
+    assert.equal(c,null);requests.push(keys);
     if(failure){const status=failure;failure=null;return {status,error:"Request unavailable"};}
     const expanded={};
     for(const key of keys){assert.equal(q.get(key),key+":3");expanded[key]=rows[key];}
@@ -34963,6 +34977,7 @@ test("Team Work · refreshes two open lanes together and retires invalid cursors
     await board.locator('[data-board-action="'+key+'-next"]').press("Enter");
     await board.getByText("Last "+key,{exact:true}).waitFor();
   }
+  assert.deepEqual(requests,[[],["ready"],groups]);
   const selected=board.locator('[data-task-key="peer:202"]');
   assert.ok(await selected.evaluate(el=>el===document.activeElement));
   const poll=async()=>{
@@ -35014,4 +35029,856 @@ for(const height of [240,340])test("Meet video keyboard · short Profile with ea
   assert.equal(await p.evaluate(()=>document.activeElement.id),"meet-video-status");
   assert.deepEqual(posts.map(row=>row.body.revision),[undefined,0]);
   await p.tap("#side-close");assert.equal(await p.inputValue("#draft"),"Retain this DM.");
+});
+
+test("Team Work · one snapshot per page turn supersedes an older poll",async t=>{
+  const {p,ready,board,data,cards,handlers,posts}=await boardDesk(t,320);
+  await pauseBeforeOpen(p,2);
+  const lane=data.lanes.find(g=>g.id==="ready");
+  lane.items.push({...cards[4],key:"peer:103"});
+  Object.assign(lane,{count:4,before:"ready:3"});
+  const tail={items:[{...cards[4],key:"peer:104",title:"Read the current note"}],count:4,offset:3,before:""};
+  const original=handlers["team-board"],requests=[],slow=Promise.withResolvers();
+  let pause=false;
+  handlers["team-board"]=(a,c,j,q)=>{
+    requests.push([q.get("ready"),c]);
+    if(pause){pause=false;return slow.promise;}
+    if(c)return {names:data.names,lanes:[{id:"ready",...tail}]};
+    const overview=original(a,c,j,q);
+    return q.has("ready")?{...overview,expanded:{ready:tail}}:overview;
+  };
+  await ready();requests.length=0;
+  const next=board.locator('[data-board-action="ready-next"]');
+  pause=true;await p.clock.fastForward(5200);
+  await p.waitForSelector('#team-board[aria-busy="true"]');
+  await next.press("Enter");
+  const selected=board.locator('[data-task-key="peer:104"]');
+  await selected.waitFor();
+  slow.resolve(emptyTeamBoard(now));
+  await p.waitForSelector('#team-board:not([aria-busy="true"])');
+  assert.deepEqual(requests,[[null,null],["ready:3",null]]);
+  assert.ok(await selected.evaluate(el=>el===document.activeElement));
+  await p.clock.fastForward(5200);
+  await p.waitForSelector('#team-board:not([aria-busy="true"])');
+  assert.equal(requests.length,3);assert.ok(await selected.isVisible());
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+async function turningBoard(t,width,{signedOut=false}={}){
+  const f=await boardDesk(t,width),{p,board,data,handlers,ready,cards}=f;
+  await pauseBeforeOpen(p,2);
+  const zone=board.locator('[data-lane="ready"]');
+  const next=zone.locator('[data-board-action="ready-next"]'),previous=zone.locator('[data-board-action="ready-previous"]');
+  const retry=board.locator(".board-retry"),requests=[],failures=[];
+  const original=handlers["team-board"];
+  const entries=Array.from({length:29},(_,i)=>({...cards[4],key:"peer:"+(i+1),title:"Check step "+(i+1)}));
+  let scope="";
+  handlers["team-board"]=(a,c,j,q)=>{
+    const cursor=q.get("ready")||c;
+    requests.push(cursor);
+    const failure=failures.shift();
+    if(failure===400||failure===409)scope="new:";
+    if(failure)return {status:failure,error:"Temporarily unavailable"};
+    const body=structuredClone(original(a,c,j,q)),lane=body.lanes[0];
+    Object.assign(lane,{count:entries.length,items:entries.slice(0,3),before:scope+entries[2].key});
+    if(cursor){
+      const offset=entries.findIndex(item=>scope+item.key===cursor)+1;
+      const items=entries.slice(offset,offset+12);
+      const page={items,count:entries.length,offset,before:offset+items.length<entries.length?scope+items.at(-1).key:""};
+      if(c)return {names:data.names,lanes:[{id:"ready",...page}]};
+      body.expanded={ready:page};
+    }
+    return body;
+  };
+  await ready();requests.length=0;
+  const visible=()=>zone.locator(".team-card").evaluateAll(els=>els.map(el=>el.dataset.taskKey));
+  const settle=()=>p.waitForSelector('#team-board:not([aria-busy])');
+  const press=async button=>{await button.press("Enter");await settle();};
+  t.after(()=>{
+    assert.deepEqual(f.posts.map(post=>post.op).filter(op=>op!=="apps"),signedOut?["nonce"]:[]);
+    assert.ok(!f.reads.includes("messages"));
+  });
+  return {...f,zone,next,previous,retry,press,requests,failures,entries,visible,settle};
+}
+
+for(const width of [320,1180])test("Team Work · Retry keeps the exact earlier or later page at "+width,async t=>{
+  const {board,next,previous,retry,press,requests,failures,entries,visible,zone}=await turningBoard(t,width);
+  const keys=offset=>[...entries.slice(0,3),...entries.slice(offset,offset+12)].map(item=>item.key);
+  for(const [button,offset] of [[next,3],[next,15],[next,27],[previous,15],[previous,3]]){
+    requests.length=0;failures.push(503,503);
+    const prior=await visible();
+    await press(button);await retry.waitFor();
+    assert.deepEqual(await visible(),prior);
+    await press(retry);await retry.waitFor();
+    assert.deepEqual(await visible(),prior);
+    await press(retry);await retry.waitFor({state:"detached"});
+    assert.deepEqual(requests,Array(3).fill(entries[offset-1].key));
+    assert.deepEqual(await visible(),keys(offset));
+    assert.equal(await zone.locator(".team-card:focus").getAttribute("data-task-key"),entries[offset].key);
+  }
+  assert.equal(await board.locator(".board-retry").count(),0);
+});
+
+test("Team Work · same-count reorder during Next never mixes snapshots",async t=>{
+  const {p,handlers,next,press,entries,requests,visible,settle}=await turningBoard(t,1180);
+  await press(next);requests.length=0;
+  const original=handlers["team-board"],held=Promise.withResolvers(),arrived=Promise.withResolvers();
+  handlers["team-board"]=async(...args)=>{
+    const result=original(...args);
+    arrived.resolve();await held.promise;
+    return result;
+  };
+  const keys=rows=>rows.map(item=>item.key);
+  const prior=keys([...entries.slice(0,3),...entries.slice(15,27)]);
+  await next.press("Enter");await arrived.promise;
+  // The task after the boundary moves to the very front. A second read
+  // under the old boundary would lose it without changing the count.
+  entries.unshift(...entries.splice(15,1));
+  held.resolve();await settle();
+  assert.deepEqual(await visible(),prior);
+  assert.deepEqual(requests,["peer:15"]);
+  await p.clock.fastForward(5200);
+  await p.waitForSelector('[data-task-key="peer:16"]');await settle();
+  assert.deepEqual(await visible(),keys(entries.slice(0,3)));
+  await press(next);
+  assert.deepEqual(await visible(),keys(entries.slice(0,15)));
+  assert.deepEqual(requests,["peer:15","peer:15","peer:2"]);
+});
+
+test("Team Work · partial or invalid page responses cannot replace a good snapshot",async t=>{
+  const {next,handlers,retry,press,requests,visible}=await turningBoard(t,390);
+  await press(next);requests.length=0;
+  const prior=await visible(),original=handlers["team-board"];
+  for(const corrupt of [body=>delete body.expanded,body=>body.expanded.ready.count++,
+       body=>body.expanded.ready.items[0]=body.lanes[0].items[0],body=>delete body.expanded.ready.offset]){
+    handlers["team-board"]=(...args)=>{const body=original(...args);corrupt(body);return body;};
+    await press(next);await retry.waitFor();
+    assert.deepEqual(await visible(),prior);
+  }
+  handlers["team-board"]=original;
+  await press(retry);await retry.waitFor({state:"detached"});
+  assert.equal((await visible())[3],"peer:16");
+  assert.deepEqual(requests,Array(5).fill("peer:15"));
+});
+
+for(const code of [400,409,403,401])test("Team Work · explicit turn retires a rejected cursor after "+code,async t=>{
+  const {p,next,retry,board,press,requests,failures,visible,settle}=await turningBoard(t,320,{signedOut:code===401});
+  const changed=code===400||code===409;
+  if(!changed)await press(next);
+  requests.length=0;failures.push(code);
+  await next.press("Enter");
+  if(code===401){
+    await p.waitForURL("**/signin.html");await p.waitForSelector("#google button");
+    assert.deepEqual(requests,["peer:15"]);return;
+  }
+  await settle();
+  if(code===403){
+    await retry.waitFor();assert.equal(await board.locator(".team-card,.board-decision").count(),0);
+    await press(retry);
+  }
+  await board.locator('[data-board-action="ready-previous"]').waitFor({state:"detached"});
+  assert.deepEqual(requests,[changed?"peer:3":"peer:15",null]);
+  assert.equal((await visible()).length,3);
+  await press(next);assert.equal(requests.at(-1),changed?"new:peer:3":"peer:3");
+  assert.equal((await visible()).length,15);
+});
+
+for(const [width,height] of [[320,340],[501,300],[568,300],[761,410],[820,360]])
+test("Team masthead · enlarged identity, navigation and activity at "+width+"×"+height,async t=>{
+  const {p,user,members,ready}=await boardDesk(t,width);
+  user.email="testing-a-very-long-name-to-cover-the-account-layout@example.invalid";
+  members[2].name="李明";members[2].portrait="";
+  await p.setViewportSize({width,height});
+  await p.emulateMedia({reducedMotion:"reduce",forcedColors:width===568?"active":"none"});
+  await ready();
+  await p.evaluate(()=>{
+    const sizes=[...document.querySelectorAll(".mast *,#team-summary *,#team-chat *,#directory .roster-mode *")]
+      .map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)el.style.fontSize=2*size+"px";
+  });
+  assert.equal(await p.textContent("#account"),user.email+" · "+user.role);
+  const m=await p.evaluate(()=>{
+    const one=s=>document.querySelector(s),box=e=>e.getBoundingClientRect();
+    const lines=e=>{const r=new Range();r.selectNodeContents(e);return [...r.getClientRects()];};
+    const inside=(a,b)=>a.left>=b.left-1&&a.right<=b.right+1&&a.top>=b.top-1&&a.bottom<=b.bottom+1;
+    const words=[...one(".brand").childNodes].filter(n=>n.textContent.trim());
+    const account=one("#account"),activity=box(one("#team-working .team-activity"));
+    return {overflow:document.documentElement.scrollWidth-innerWidth,wordLines:words.map(n=>lines(n).length),
+      full:lines(account).every(r=>inside(r,box(account))),context:box(one("#workspace-goal")).top<innerHeight,
+      portraits:[...document.querySelectorAll("#team-working .avatar")].every(e=>{
+        const rects=lines(e);
+        return rects.length===1&&inside(rects[0],box(e))&&(rects[0].right<=activity.left||rects[0].bottom<=activity.top);
+      })};
+  });
+  assert.deepEqual(m,{overflow:0,wordLines:[1,1],full:true,context:true,portraits:true});
+  await p.locator(".mast .brand").focus();
+  for(const button of await p.locator(".mast button:visible").all()){
+    await p.keyboard.press("Tab");
+    assert.ok(await button.evaluate(e=>{
+      const b=e.getBoundingClientRect();
+      return e===document.activeElement&&e.matches(":focus-visible")&&b.left>=0&&b.right<=innerWidth&&
+        b.top>=0&&b.bottom<=innerHeight&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+    }));
+  }
+  await p.press("#team-working","Enter");assert.equal(await p.locator("#people [data-member]").count(),3);
+});
+
+for(const [input,width] of [["keyboard",320],["touch",320],["mouse",1180]])
+test("Team Work · a failed page brings Retry into reach for "+input,async t=>{
+  const {p,board,failures,next,retry,settle}=await turningBoard(t,width);
+  await p.setViewportSize({width,height:360});
+  failures.push(503);
+  await next.focus();await next.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  const activate=button=>input==="keyboard"?p.keyboard.press("Enter"):input==="touch"?button.tap():button.click();
+  if(input!=="keyboard")await next.evaluate(el=>el.blur());
+  await activate(next);await retry.waitFor();await settle();
+  await captureTeam(p,"turn-failed-"+input);
+  assert.ok(await retry.evaluate(el=>{
+    const r=el.getBoundingClientRect(),status=el.parentElement.getBoundingClientRect();
+    return document.activeElement===el&&status.top>=-.5&&status.bottom<=innerHeight+.5&&
+      el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  }));
+  await activate(retry);
+  await board.locator('[data-task-key="peer:4"]:focus').waitFor();
+  await captureTeam(p,"turn-recovered-"+input);
+});
+
+for(const mode of ["wheel","wheel return","refocus"])test("Team Work · delayed page failure respects "+mode,async t=>{
+  const {p,board,failures,next,retry,handlers,settle}=await turningBoard(t,320);
+  await p.setViewportSize({width:320,height:360});
+  const release=Promise.withResolvers(),original=handlers["team-board"];
+  handlers["team-board"]=async(...args)=>{await release.promise;return original(...args);};
+  failures.push(503);
+  await next.focus();await next.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  await p.keyboard.press("Enter");await p.waitForSelector('#team-board[aria-busy="true"]');
+  if(mode.startsWith("wheel")){
+    await p.mouse.move(166,180);await p.mouse.wheel(0,-560);
+    await p.waitForFunction(()=>document.activeElement.getBoundingClientRect().top>innerHeight,null,{polling:20});
+    if(mode==="wheel return"){
+      await p.mouse.wheel(0,560);
+      await p.waitForFunction(()=>document.activeElement.getBoundingClientRect().bottom<innerHeight,null,{polling:20});
+    }
+  }else await p.keyboard.press("Shift+Tab");
+  const view=()=>board.evaluate(el=>{
+    const active=document.activeElement;
+    const card=[...el.querySelectorAll(".team-card")].find(b=>b.getBoundingClientRect().bottom>0);
+    return {focus:active.dataset.taskKey||active.dataset.boardAction,key:card.dataset.taskKey,top:card.getBoundingClientRect().top};
+  });
+  const prior=await view();release.resolve();await retry.waitFor();await settle();
+  const after=await view();
+  assert.equal(prior.focus,mode.startsWith("wheel")?"ready-next":"peer:3");
+  assert.equal(after.focus,prior.focus);assert.equal(after.key,prior.key);
+  assert.ok(Math.abs(after.top-prior.top)<1,JSON.stringify({prior,after}));
+});
+
+for(const [width,height] of [[320,568],[390,620],[501,300],[568,320],[819,410],[820,360]])
+test("Team Work · adjacent clocks keep title, contributors and department count readable at "+width+"×"+height,async t=>{
+  const {p,board,members,data,cards,ready}=await boardDesk(t,width);
+  members[3].name="Alex Chen";members[5].name="Jamie Reed";
+  const lane=data.lanes.find(g=>g.id==="attention"),issue=cards[1];
+  Object.assign(issue,{title:"Check build evidence",assignees:["dev-2","com1"],assignee_count:2,
+    updated:now-3,reported_at:now-7200});
+  lane.items.push({...issue,key:"peer:99",reported_at:null});lane.count++;
+  await p.setViewportSize({width,height});await ready();
+  const tasks=board.locator('[data-lane="attention"] .team-card');
+  assert.deepEqual(await tasks.locator(".team-place").allTextContents(),["2 departments","2 departments"]);
+  assert.deepEqual(await tasks.locator(".team-owner b").allTextContents(),["Alex Chen & Jamie Reed","Alex Chen & Jamie Reed"]);
+  assert.deepEqual(await tasks.locator("time").allTextContents(),["Reported 2h ago","Updated just now","Just now"]);
+  for(const scale of [1,2]){
+    if(scale===2)await board.evaluate(root=>{
+      const sizes=[...root.querySelectorAll("*")].map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+      for(const [el,size] of sizes)el.style.fontSize=2*size+"px";
+    });
+    for(const dir of ["ltr","rtl"]){
+      await board.evaluate((root,value)=>root.dir=value,dir);
+      const clipped=await tasks.evaluateAll(cards=>cards.flatMap(card=>
+        [...card.querySelectorAll(".team-objective,.team-owner b,.team-place,time,.avatar")]
+          .filter(el=>!el.clientWidth||!el.clientHeight||el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1)
+          .map(el=>el.textContent)));
+      assert.deepEqual(clipped,[],JSON.stringify({scale,dir,clipped}));
+    }
+  }
+});
+
+for(const width of [320,1180])for(const mode of ["keyboard","pointer","unfocused pointer","newer focus","root","cursor","replaced","pending","hidden","expired","denied",...(width===1180?["editing"]:[])])
+test("Channel thread reload · "+mode+" at "+width,async t=>{
+  const {p,handlers,user,state,open,posts}=await channelFixture(t,width);
+  user.conversations=true;
+  const card={key:"peer:31",title:"Verify the image",updated:now-44,state:"working",closed:false,
+    creator:"coordinator",assignees:["eng"],stamp:"stable",audience:"studio"};
+  handlers.snapshot().members.find(m=>m.id==="eng").assignment={key:card.key,title:card.title,at:card.updated,active:true};
+  const post={...state.replies[1],title:"Launch",thread:"group:4"};
+  handlers.worklog=()=>({card,names:{coordinator:"Aster",eng:"Sam"},now,links:{items:[post]},events:[],commitments:[]});
+  const read=handlers.conversation,threads=[],release=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.conversation=async(...args)=>{
+    const root=args[3].get("root");
+    if(root){
+      threads.push([args[0],root,args[1]]);
+      if(threads.length===1||mode==="replaced"&&threads.length===2)return {status:503,error:"Unavailable"};
+      if(threads.length===2&&mode==="denied")return {status:403,error:"Access withdrawn"};
+      if(threads.length===2&&["newer focus","editing","pending"].includes(mode)){started.resolve();await release.promise;}
+      if(mode==="keyboard"||mode==="cursor")state.limit=1;
+    }
+    return read(...args);
+  };
+  await open();await p.locator("#branches .task-jump").press("Enter");
+  await p.locator("#team-task .task-conversation").press("Enter");
+  await p.locator("#team-task .task-open").press("Enter");
+  const side=p.locator("#side-discussion"),reload=side.getByRole("button",{name:"Reload thread"});
+  await reload.waitFor();
+  const old=await reload.elementHandle(),retired=[old];
+  const usable=el=>{
+    const r=el.getBoundingClientRect();
+    return r.width>=44&&r.height>=44&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  };
+  const touch=await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches);
+  if(mode==="keyboard"&&touch)assert.ok(await reload.evaluate(usable));
+  if(mode==="expired"){
+    await p.clock.setSystemTime(new Date((now+3601)*1000));
+  }else if(mode==="hidden"){
+    await p.evaluate(()=>{Object.defineProperty(document,"hidden",{value:true});document.dispatchEvent(new Event("visibilitychange"));});
+  }else if(mode==="root"){
+    await p.locator("#side-close").press("Enter");
+    await p.locator('#messages [data-root="5"]').press("Enter");
+    await side.locator('[data-message="5"]').waitFor();
+    await p.fill("#discussion-draft","Only for the next thread");
+  }else if(mode.includes("pointer")){
+    await p.locator("#side-close").focus();
+    // Some browsers leave focus elsewhere on pointer activation.
+    if(mode==="unfocused pointer")await reload.evaluate(el=>el.addEventListener("mousedown",e=>e.preventDefault(),{once:true}));
+    await reload[width===320?"tap":"click"]();
+  }else{
+    await p.keyboard.press("Tab");
+    assert.ok(await reload.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+    await p.keyboard.press("Enter");
+  }
+  if(["newer focus","editing","pending"].includes(mode)){
+    await started.promise;
+    if(mode==="editing"){
+      await p.fill("#draft","Keep this draft");
+      await p.locator("#draft").evaluate(el=>el.setSelectionRange(2,7,"backward"));
+    }else if(mode==="newer focus")await p.locator("#side-close").focus();
+    if(mode==="pending")await old.evaluate(el=>el.click());
+    release.resolve();
+  }
+  if(mode==="denied"||mode==="replaced"){
+    await p.waitForFunction(el=>!el.isConnected,old);
+    await reload.waitFor();assert.equal(await side.locator("article").count(),0);
+    assert.ok(await p.isDisabled("#discussion-send"));
+  }else if(!["hidden","expired","root"].includes(mode)){
+    const target=side.locator('[data-message="9"]');
+    await target.waitFor();
+    if(mode==="newer focus")assert.equal(await p.evaluate(()=>document.activeElement.id),"side-close");
+    else if(mode==="editing")assert.deepEqual(await p.locator("#draft").evaluate(el=>
+      [el===document.activeElement,el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),[true,"Keep this draft",2,7,"backward"]);
+    else assert.ok(await target.evaluate(el=>el===document.activeElement),"Return to the selected reply");
+    if(mode==="keyboard"&&touch)for(const label of ["Earlier replies","Back to latest"])
+      assert.ok(await side.getByRole("button",{name:label}).evaluate(usable));
+    if(mode==="cursor"){
+      retired.push(...await side.locator(".discussion-earlier").elementHandles());
+      await side.getByRole("button",{name:"Back to latest"}).press("Enter");
+      await side.locator('[data-message="12"]').waitFor();
+    }
+  }
+  if(["root","cursor","replaced","denied","hidden","expired"].includes(mode)){
+    const prior=threads.length;
+    for(const control of retired){
+      if(mode!=="expired")assert.ok(await control.evaluate(el=>!el.isConnected));
+      await control.evaluate(el=>el.click());
+    }
+    await p.waitForTimeout(100);
+    assert.equal(threads.length,prior,"A removed Reload thread cannot read the current conversation");
+    if(mode==="root")assert.ok(await p.locator("#discussion-draft").evaluate(el=>el===document.activeElement&&el.value==="Only for the next thread"));
+  }
+  const expected=[["group:4","4","10"]];
+  if(mode==="root")expected.push(["group:4","5",null]);
+  else if(!["hidden","expired"].includes(mode))expected.push(["group:4","4","10"]);
+  if(mode==="cursor")expected.push(["group:4","4",null]);
+  assert.deepEqual(threads,expected);
+  assert.deepEqual(posts,[]);
+});
+
+async function compactMention(t,surface){
+ const {p,enter,state,posts,reads}=await channelFixture(t,320);
+ state.group.people=["North Ada","Northeast Aisha","Northeast Alec","Northeast Alessia","Northeast Amara","Northeast Ari","Northeast Arthur","Northeast Avani"]
+  .map((name,i)=>({name,id:"human-"+String(i+1).repeat(32)}));
+ await p.setViewportSize({width:320,height:680});await enter();
+ if(surface==="discussion"){await p.click("#messages .thread-summary");await p.waitForSelector('.discussion-list [data-message="12"]');}
+ const input=p.locator(surface==="channel"?"#draft":"#discussion-draft"),menu=p.locator(surface==="channel"?"#mentions":"#discussion-mentions");
+ await input.fill("@North");await menu.waitFor();await pauseAfterSetup(p);
+ return {p,posts,reads,input,menu};
+}
+
+for(const surface of ["channel","discussion"]){
+ for(const [height,key] of [[340,"Enter"],[240,"Tab"]])test("Compact mention · last choice remains visible after shrink "+surface+" "+height,async t=>{
+  const {p,posts,reads,input,menu}=await compactMention(t,surface),initial=reads.length;
+  await input.press("ArrowUp");const last=menu.getByRole("option").last(),id=await last.getAttribute("id");
+  const visible=()=>last.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(el);
+   return full&&r.height>=44&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+  assert.ok(await visible());await p.setViewportSize({width:320,height});
+  // A virtual clock pause does not flush the browser's native resize observer.
+  await p.waitForFunction(id=>{
+   const el=document.getElementById(id);
+   return el&&el.getBoundingClientRect().bottom<=el.parentElement.getBoundingClientRect().bottom;
+  },id);
+  assert.ok(await visible());assert.equal(await input.getAttribute("aria-activedescendant"),id);
+  assert.equal(await input.inputValue(),"@North");await p.keyboard.press(key);
+  assert.equal(await input.inputValue(),"@Northeast Avani ");assert.ok(await input.evaluate(el=>el===document.activeElement));
+  assert.equal(reads.length,initial);assert.deepEqual(posts,[]);
+ });
+
+ test("Compact mention · coarse adjacent targets and direct tap "+surface,async t=>{
+  const {posts,input,menu}=await compactMention(t,surface),options=menu.getByRole("option");
+  const hits=await options.evaluateAll(rows=>rows.slice(0,3).map(el=>{
+   const r=el.getBoundingClientRect();let count=0;
+   for(let y=Math.floor(r.top);y<Math.ceil(r.bottom);y++)if(el.contains(document.elementFromPoint(r.x+r.width/2,y)))count++;
+   return matchMedia("(any-pointer: coarse)").matches&&r.height>=44&&count>=44;
+  }));
+  assert.deepEqual(hits,[true,true,true]);
+  await options.nth(1).tap();assert.equal(await input.inputValue(),"@Northeast Aisha ");assert.deepEqual(posts,[]);
+ });
+
+ for(const mode of ["wheel","touch","partial","hidden"])test("Compact mention · unavailable selection stays unsent "+surface+" "+mode,async t=>{
+  const {p,posts,reads,input,menu}=await compactMention(t,surface),initial=reads.length,key=mode==="partial"?"Tab":"Enter";
+  await input.press("ArrowUp");await input.evaluate(el=>el.form.addEventListener("submit",()=>el.dataset.submitted="yes",true));
+  if(mode==="wheel"||mode==="touch"){
+   const b=await menu.boundingBox(),x=b.x+b.width/2;
+   if(mode==="touch"){
+    const session=await p.context().newCDPSession(p);
+    try{
+     const send=(type,y)=>session.send("Input.dispatchTouchEvent",{type,touchPoints:y?[{x,y}]:[]});
+     await send("touchStart",b.y+18);
+     for(let i=1;i<=7;i++)await send("touchMove",b.y+18+20*i);
+     await send("touchEnd");
+    }finally{await session.detach();}
+   }else{await p.mouse.move(x,b.y+b.height/2);await p.mouse.wheel(0,-600);}
+   await p.waitForFunction(id=>{
+    const selected=document.getElementById(id).querySelector('[aria-selected=true]');
+    return selected&&selected.getBoundingClientRect().top>=selected.parentElement.getBoundingClientRect().bottom;
+   },await menu.getAttribute("id"));
+  }else await menu.evaluate((el,mode)=>{
+   // The trusted selection key arrives before the next placement callback.
+   document.addEventListener("keydown",event=>{
+    if(mode==="hidden")el.style.maxHeight="68px";else el.scrollTop-=26;
+    const r=el.querySelector('[aria-selected=true]').getBoundingClientRect(),port=el.getBoundingClientRect();
+    el.dataset.race=String(event.isTrusted&&(mode==="hidden"?r.top>port.bottom:r.top<port.bottom&&r.bottom>port.bottom));
+   },{capture:true,once:true});
+  },mode);
+  await p.keyboard.press(key);
+  if(mode!=="wheel"&&mode!=="touch")assert.equal(await menu.getAttribute("data-race"),"true");
+  assert.ok(await menu.isHidden());assert.equal(await input.getAttribute("aria-activedescendant"),null);
+  assert.equal(await input.getAttribute("aria-controls"),null);
+  await p.keyboard.press("Enter");await p.keyboard.press("Enter");
+  assert.equal(await input.getAttribute("data-submitted"),null);
+  assert.ok(await input.evaluate(el=>el===document.activeElement&&el.value==="@North"&&el.selectionStart===6&&el.selectionEnd===6));
+  await p.keyboard.press("Escape");await input.press("Backspace");await p.keyboard.type("h");await menu.waitFor();
+  await input.press("Enter");assert.equal(await input.inputValue(),"@North Ada ");
+  assert.equal(reads.length,initial);assert.deepEqual(posts,[]);
+ });
+}
+
+test("Team Work · Retry meets the phone hit target after a failed page",async t=>{
+  const {p,next,retry,failures,settle}=await turningBoard(t,320);
+  await p.setViewportSize({width:320,height:360});
+  failures.push(503);
+  await next.tap();await retry.waitFor();await settle();
+  const hit=await retry.evaluate(button=>{
+    const {x,y,width,height}=button.getBoundingClientRect();
+    const hits=Array.from({length:44},(_,i)=>button.contains(document.elementFromPoint(x+width/2,y+i+.5)));
+    return {width,height,hits:hits.filter(Boolean).length};
+  });
+  assert.ok(hit.height>=44&&hit.width>=44&&hit.hits===44,JSON.stringify(hit));
+});
+
+const setTeamHidden=(p,value)=>p.evaluate(value=>{
+  Object.defineProperty(document,"hidden",{value,configurable:true});
+  document.dispatchEvent(new Event("visibilitychange"));
+},value);
+
+test("Team visibility · an in-flight page stops at hide and recovers with the same control",async t=>{
+  const {p,handlers,board,cards,task,reads}=await teamReaderDesk(t,320,360,true);
+  const read=handlers["team-board"],started=Promise.withResolvers(),held=Promise.withResolvers();
+  const calls=()=>reads.filter(op=>op==="team-board").length,base=calls();
+  let old;
+  handlers["team-board"]=async(...args)=>{
+    const result=structuredClone(read(...args));
+    if(!old){
+      old=result;old.lanes.find(l=>l.id==="attention").items[0].title="Obsolete page";
+      started.resolve();await held.promise;
+    }
+    return result;
+  };
+  const next=board.locator('[data-board-action="ready-next"]');
+  const start=p.waitForRequest(r=>r.url().includes("op=team-board"));
+  await next.press("Enter");await started.promise;
+  const request=await start;
+  const settled=new Promise(resolve=>{
+    for(const event of ["requestfinished","requestfailed"])p.on(event,r=>{if(r===request)resolve(event);});
+  });
+  await setTeamHidden(p,true);const busy=await board.getAttribute("aria-busy");
+  held.resolve();const event=await settled;
+  await p.waitForSelector("#team-board:not([aria-busy])");
+  const hidden={event,busy,reads:calls()-base,title:await task.locator("strong").textContent(),
+    focused:await next.evaluate(el=>el===document.activeElement)};
+  cards[1].title="Fresh on return";handlers["team-board"]=read;
+  await setTeamHidden(p,false);
+  await task.getByText("Fresh on return").waitFor();
+  assert.deepEqual(hidden,{event:"requestfailed",busy:null,reads:1,title:"Check recovery steps",focused:true});
+  assert.ok(await next.evaluate(el=>el===document.activeElement));
+  assert.equal(calls()-base,2);
+});
+
+test("Team visibility · an uncancellable read cannot replace fresh work or an owner draft",async t=>{
+  const {p,handlers,board,cards,task}=await teamReaderDesk(t,568,300);
+  await board.locator(".board-decision").press("Enter");
+  const draft=p.getByRole("dialog",{name:"Owner decision"}).getByRole("textbox");
+  await draft.fill("Keep this draft");await draft.evaluate(el=>el.setSelectionRange(3,9));
+  // Exercise the transport fallback when signals cannot be combined.
+  await p.evaluate(()=>Object.defineProperty(AbortSignal,"any",{configurable:true,value:undefined}));
+  const read=handlers["team-board"],started=Promise.withResolvers(),held=Promise.withResolvers();
+  handlers["team-board"]=async(...args)=>{
+    const old=structuredClone(read(...args));
+    old.lanes.find(l=>l.id==="attention").items[0].title="Late hidden response";
+    started.resolve();await held.promise;return old;
+  };
+  const start=p.waitForRequest(r=>r.url().includes("op=team-board"));
+  await p.clock.fastForward(5200);await started.promise;
+  const request=await start;
+  await setTeamHidden(p,true);
+  cards[1].title="Restored while pending";handlers["team-board"]=read;
+  await setTeamHidden(p,false);
+  try{
+    await task.getByText("Restored while pending").waitFor({state:"attached"});
+  }finally{
+    const finished=p.waitForEvent("requestfinished",r=>r===request);
+    held.resolve();await finished;
+  }
+  await p.clock.runFor(50);
+  assert.equal(await task.locator("strong").textContent(),"Restored while pending");
+  assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el===document.activeElement]),
+    ["Keep this draft",3,9,true]);
+});
+
+for(const [width,height] of [[320,360],[568,300],[1180,340]])for(const where of ["visible","clipped","refocused"])
+test("Team return · wheel away and back with "+where+" task at "+width,async t=>{
+  const {p,board,screen,wheel,hold,move,task}=await teamReaderDesk(t,width,height);
+  const start=await screen(),release=await hold(()=>p.clock.fastForward(5200));
+  const away=await wheel(width<820?700:400);
+  assert.ok(away.bottom<0);
+  await wheel(where==="clipped"?away.top+28:start.at-away.at);
+  if(where==="refocused"){await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");}
+  const chosen=await screen();
+  assert.equal(chosen.focus,"peer:32");
+  assert.ok(where==="clipped"?chosen.top<0&&chosen.bottom>0:chosen.top>=-.5&&chosen.bottom<=height+.5,JSON.stringify(chosen));
+  const anchor=()=>board.evaluate(root=>{
+    const rows=[...root.querySelectorAll(".team-card,.board-decision")].filter(el=>el!==document.activeElement);
+    return rows.flatMap(el=>{
+      const r=el.getBoundingClientRect();
+      return r.bottom>0&&r.top<innerHeight?[[el.dataset.taskKey||el.dataset.decisionId,r.top]]:[];
+    });
+  });
+  const rows=await anchor();
+  move();await release();await task.getByText("Received the device.").waitFor();
+  const after=await screen(),fresh=await anchor();
+  assert.equal(after.focus,"peer:32");
+  if(where==="refocused"){
+    const max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);
+    const expected=Math.min(max,after.at+after.top-chosen.top);
+    assert.ok(after.top>=-.5&&after.bottom<=height+.5&&Math.abs(after.at-expected)<1,JSON.stringify({chosen,after,max}));
+  }else if(rows.length)assert.ok(Math.abs(rows[0][1]-fresh.find(row=>row[0]===rows[0][0])?.[1])<1,JSON.stringify({rows,fresh}));
+  else assert.equal(after.at,chosen.at);
+});
+
+test("Team visibility · returning without access clears the board and ignores a late response",async t=>{
+  const {p,board,user,handlers,reads}=await teamReaderDesk(t,1180,340);
+  await p.evaluate(()=>Object.defineProperty(AbortSignal,"any",{configurable:true,value:undefined}));
+  const read=handlers["team-board"],held=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers["team-board"]=async(...args)=>{started.resolve();await held.promise;return read(...args);};
+  const start=p.waitForRequest(r=>r.url().includes("op=team-board"));
+  await p.clock.fastForward(5200);await started.promise;const request=await start;
+  const count=reads.filter(op=>op==="team-board").length;
+  await setTeamHidden(p,true);delete user.team_board;await setTeamHidden(p,false);
+  await p.waitForSelector("#team-work",{state:"hidden"});
+  const finished=p.waitForEvent("requestfinished",r=>r===request);
+  held.resolve();await finished;await p.clock.runFor(50);
+  assert.equal((await board.textContent()).trim(),"");
+  assert.equal(reads.filter(op=>op==="team-board").length,count);
+});
+
+for(const [width,height] of [[320,340],[320,541],[568,300]])for(const scale of [1,2])
+test("Profile task shortcut · keyboard, history and draft at "+width+"×"+height+" text="+scale,async t=>{
+  const {p,handlers,posts}=await meetProfile(t,{width:320});
+  const messages=handlers.messages;
+  handlers.messages=member=>({...messages(member),before:25,items:[{id:25,member_id:member,body:"Please review by Friday.",created_at:now}]});
+  await p.clock.fastForward(4100);await p.waitForSelector("#messages [data-message='25']");
+  await p.setViewportSize({width,height});
+  if(scale===2)await p.locator("#detail").evaluate(dialog=>{
+    const nodes=[dialog,...dialog.querySelectorAll("*")],sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>el.style.setProperty("font-size",2*sizes[i]+"px","important"));
+  });
+  const shortcut=p.getByRole("button",{name:"View tasks and discussions",exact:true});
+  await p.fill("#draft","My DM");await p.focus("#side-close");
+  for(let i=0;i<12&&!await p.locator("#profile-work:focus").count();i++)await p.keyboard.press("Tab");
+  const state=await shortcut.evaluate(el=>{
+    const r=el.getBoundingClientRect(),pane=el.closest("#person-more"),b=pane.getBoundingClientRect(),style=getComputedStyle(el);
+    const top=b.top+pane.clientTop,bottom=top+pane.clientHeight;
+    const ring=Math.max(0,parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset));
+    const label=new Range();label.selectNodeContents(el);
+    const clipped=["#side-close","#profile-work","#older","#draft","#post"].filter(selector=>{
+      const button=document.querySelector(selector),rect=button.getBoundingClientRect(),x=rect.left+rect.width/2;
+      return (selector!=="#draft"&&(rect.height<44||rect.width<44))||
+        ![rect.top+2,rect.bottom-2].every(y=>button.contains(document.elementFromPoint(x,y)));
+    });
+    return {focused:el===document.activeElement&&el.matches(":focus-visible")&&style.outlineStyle==="solid",
+      fits:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5&&pane.scrollWidth<=pane.clientWidth,
+      label:[...label.getClientRects()].every(line=>line.top>=top-.5&&line.bottom<=bottom+.5),
+      clipped,pane:pane.clientHeight,button:r.height,ring};
+  });
+  assert.ok(state.focused&&state.fits&&state.label&&!state.clipped.length,JSON.stringify(state));
+  await p.keyboard.press("Enter");await p.waitForSelector('#detail[data-side="work"] #side-work');
+  await p.tap("#side-close");
+  assert.equal(await p.inputValue("#draft"),"My DM");assert.deepEqual(posts,[]);
+});
+
+test("Team return · a refreshed task button retains reader intent through a resize",async t=>{
+  const {p,cards,task,refresh,wheel,screen}=await teamReaderDesk(t,568,300);
+  const before=await screen(),away=await wheel(700);
+  await wheel(before.at-away.at);
+  const prior=await task.elementHandle();
+  cards[1].title="Check recovery files";await refresh();
+  assert.ok(!await prior.evaluate(el=>el.isConnected));
+  const parked=await screen();
+  await p.setViewportSize({width:1180,height:210});
+  await p.waitForSelector('#board-lanes .team-lane:first-child[data-lane="ready"]');
+  const current=await screen();
+  assert.equal(current.focus,"peer:32");
+  assert.equal(current.at,parked.at);
+});
+
+for(const [width,height] of [[320,640],[320,340],[320,240],[406,362],[568,300],[980,634],[1180,760]])
+test("Team tasks · distinguish the thread exit from Back to task at "+width+"×"+height,async t=>{
+  const {p,open,handlers,user,state,posts}=await channelFixture(t,width);
+  user.conversations=true;
+  const card={key:"peer:31",title:"Verify the image",updated:now-44,state:"working",closed:false,
+    creator:"coordinator",assignees:["eng"],stamp:"stable",audience:"studio"};
+  handlers.snapshot().members.find(m=>m.id==="eng").assignment={key:card.key,title:card.title,at:card.updated,active:true};
+  const post={...state.replies[1],title:"Launch",thread:"group:4"};
+  handlers.worklog=()=>({card,names:{coordinator:"Aster",eng:"Sam"},now,links:{items:[post]},events:[],commitments:[]});
+  await p.setViewportSize({width,height});await open();
+  await p.locator("#branches .task-jump").press("Enter");
+  const source=p.locator("#team-task .task-conversation");
+  await source.press("Enter");await p.locator("#team-task .task-target").getByText(post.body).waitFor();
+  await p.locator("#team-task .task-open").press("Enter");
+  const reply=p.locator('.discussion-list [data-message="'+post.id+'"]:focus');
+  await reply.waitFor();
+  const close=p.locator("#side-close"),back=p.locator("#close");
+  assert.equal(await close.getAttribute("aria-label"),"Close thread");
+  assert.equal(await back.getAttribute("aria-label"),"Back to task");
+  for(const scale of [1,2]){
+    if(scale===2)await p.evaluate(()=>{
+      const nodes=[...document.querySelectorAll(".chat-head,.chat-head *,.side-head,.side-head *")];
+      const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+      nodes.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
+    });
+    const fits=await p.evaluate(()=>{
+      const check=id=>{
+        const el=document.getElementById(id),r=el.getBoundingClientRect();
+        return el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1&&
+          [r.y+3,r.y+r.height/2,r.bottom-3].every(y=>el.contains(document.elementFromPoint(r.x+r.width/2,y)))&&
+          (!matchMedia("(any-pointer:coarse)").matches||r.width>=44&&r.height>=44);
+      };
+      const head=document.querySelector(".chat-head");
+      return head.scrollWidth<=head.clientWidth+1&&["close","side-close","top-knowledge"].every(check);
+    });
+    assert.ok(fits,"Both exits must remain visible at "+scale+"×");
+    assert.equal((await back.innerText()).trim(),"Back to task");
+    assert.equal((await close.innerText()).trim(),"Close thread");
+    if(scale===1)assert.ok(await reply.locator(".bubble").evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return [r.top+2,r.bottom-2].every(y=>el.contains(document.elementFromPoint(r.x+r.width/2,y)));
+    }),"Show the linked reply, even if the composer needs a scroll");
+    await captureTeam(p,"chat-return-"+width+"-"+height+"-"+scale);
+  }
+  if(height<=340){
+    for(let j=0;j<6&&!await p.locator("#discussion-draft:focus").count();j++)await p.keyboard.press("Tab");
+    // WebKit can dispatch focus before it scrolls the outer panel.
+    await p.waitForFunction(()=>{
+      const el=document.querySelector("#discussion-draft:focus");
+      if(!el)return false;
+      const r=el.getBoundingClientRect();
+      return [r.top+2,r.y+r.height/2,r.bottom-2].every(y=>el===document.elementFromPoint(r.x+r.width/2,y));
+    },null,{timeout:1500});
+  }
+  if(width<500)await close.tap();else await close.press("Enter");
+  await p.waitForSelector("#side-discussion",{state:"hidden"});
+  assert.ok(await p.isVisible("#messages .thread-summary"));assert.ok(await p.isHidden("#team-task"));
+  if(width<500)await back.tap();else await back.press("Enter");
+  await p.waitForSelector("#team-task .task-conversation:focus");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team Work · pointer activation owns the page only while its control is current at "+width,async t=>{
+  const {p,next,retry,failures,requests,settle,zone,handlers}=await turningBoard(t,width);
+  failures.push(503);
+  // A button click needn't focus the target on every platform.
+  const activate=async b=>{
+    await b.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    await b.evaluate(el=>{el.blur();el.click();});
+  };
+  const retired=await next.elementHandle();
+  await activate(next);await retry.waitFor();await settle();
+  assert.ok(await retry.evaluate(el=>document.activeElement===el));
+  const previousRetry=await retry.elementHandle();
+  const held=Promise.withResolvers(),arrived=Promise.withResolvers(),original=handlers["team-board"];
+  handlers["team-board"]=async(...args)=>{const value=original(...args);arrived.resolve();await held.promise;return value;};
+  await activate(retry);await arrived.promise;
+  await retry.evaluate(el=>el.click());
+  held.resolve();await settle();
+  assert.ok(await zone.locator('[data-task-key="peer:4"]').evaluate(el=>document.activeElement===el));
+  assert.deepEqual(requests,["peer:3","peer:3"]);
+  for(const control of [retired,previousRetry]){
+    assert.equal(await control.evaluate(el=>el.isConnected),false);
+    await control.evaluate(el=>el.click());
+  }
+  await settle();
+  assert.deepEqual(requests,["peer:3","peer:3"]);
+  assert.ok(await zone.locator('[data-task-key="peer:4"]').evaluate(el=>document.activeElement===el));
+});
+
+for(const [width,height] of [[320,340],[568,300],[1180,760]])
+test("Profile assignment · long labels, task target and private drafts across members at "+width+"×"+height,async t=>{
+  const {p,start,handlers,posts,rail,aster,channel}=await chatDesk(t,width<600?320:width);
+  const member=id=>handlers.snapshot().members.find(m=>m.id===id);
+  const sam=member("eng"),alex=member("dev-1"),calls=[],original=handlers.worklog;
+  sam.assignment.title="Review the translated captions · 日本語 · العربية · "+"example".repeat(20);
+  alex.assignment={key:"peer:42",title:"Prepare the earlier handbook review",at:now-120,active:false};
+  handlers.worklog=(id,before,job,q)=>{
+    const key=q.get("item"),data=original(id,before,job,q);
+    calls.push(key||id);
+    if(!key)return data;
+    const person=[sam,alex].find(m=>m.assignment.key===key);
+    return {...data,names:{...data.names,[person.id]:person.name},
+      card:{...data.card,key,title:person.assignment.title,assignees:[person.id]}};
+  };
+  await start();
+  const open=async id=>{
+    await p.click('#rail-dms [data-thread="dm:'+id+'"]');
+    await p.waitForSelector("#messages:has-text('Hello from "+id+"')");
+  };
+  const summary=p.locator("#profile-assignment"),action=p.locator("#profile-work");
+  const verify=async(person,draft)=>{
+    const task=person.assignment;
+    await p.click("#profile-toggle");await action.waitFor();
+    assert.equal(await action.getAttribute("aria-describedby"),"profile-assignment");
+    assert.equal(await action.innerText(),task.active?"View assigned task":"View last task");
+    assert.ok((await summary.textContent()).endsWith("\n"+task.title));
+    await p.focus("#side-close");
+    for(let i=0;i<12&&!await p.locator("#profile-work:focus").count();i++)await p.keyboard.press("Tab");
+    assert.ok(await action.evaluate(el=>{
+      const pane=el.closest("#person-more"),b=pane.getBoundingClientRect(),r=el.getBoundingClientRect();
+      const style=getComputedStyle(el),ring=Math.max(0,parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset));
+      const x=r.x+r.width/2;
+      return document.activeElement===el&&el.matches(":focus-visible")&&pane.scrollWidth<=pane.clientWidth&&
+        r.top-ring>=b.top-.5&&r.bottom+ring<=b.bottom+.5&&[r.top+2,r.bottom-2].every(y=>el.contains(document.elementFromPoint(x,y)));
+    }));
+    await p.keyboard.press("Enter");await p.locator("#side-work .task-title").filter({hasText:task.title}).waitFor();
+    assert.equal(calls.at(-1),task.key);
+    await p.click("#side-close");assert.equal(await p.inputValue("#draft"),draft);
+  };
+  await open(sam.id);await p.setViewportSize({width,height});
+  await p.locator("#detail").evaluate(dialog=>{
+    const nodes=[dialog,...dialog.querySelectorAll("*")],sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>el.style.setProperty("font-size",2*sizes[i]+"px","important"));
+  });
+  await p.fill("#draft","Sam only");await verify(sam,"Sam only");
+  await rail();await open(alex.id);assert.equal(await p.inputValue("#draft"),"");
+  await p.fill("#draft","Alex only");await verify(alex,"Alex only");
+  await rail();await p.click(channel);await p.waitForSelector("#messages [data-message='44']");
+  assert.equal(await summary.textContent(),"");assert.ok(await action.isHidden());
+  await rail();await p.click(aster);await p.waitForSelector("#messages:has-text('Hello from coordinator')");
+  await p.click("#profile-toggle");assert.equal(await summary.textContent(),"");
+  assert.equal(await action.innerText(),"View tasks and discussions");
+  await action.press("Enter");await p.locator("#side-work .task-card").waitFor();
+  assert.equal(calls.at(-1),"coordinator");await p.click("#side-close");
+  for(const [person,draft] of [[sam,"Sam only"],[alex,"Alex only"]]){
+    await rail();await open(person.id);
+    await p.waitForFunction(value=>document.querySelector("#draft").value===value,draft);
+    await verify(person,draft);
+  }
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const colorScheme of ["light","dark"])
+test("Chat Send · visible arrow in forced colors "+colorScheme+" at "+width,async t=>{
+  const {p,posts}=await meetProfile(t,{width});
+  await p.setViewportSize({width,height:340});await p.emulateMedia({forcedColors:"active",colorScheme});
+  await p.fill("#draft","My DM");
+  const send=p.getByRole("button",{name:"Send",exact:true});
+  const raw=await send.screenshot({animations:"disabled",scale:"css"});
+  // Ignore the button outline. The center of the native control must contain ink.
+  const ink=await p.evaluate(async bytes=>{
+    const image=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));
+    const {width:w,height:h}=image,ctx=new OffscreenCanvas(w,h).getContext("2d");
+    ctx.drawImage(image,0,0);image.close();
+    const pixels=ctx.getImageData(0,0,w,h).data,base=4*(Math.floor(h/2)*w+6);
+    let count=0;
+    for(let y=Math.floor(h/2)-9;y<Math.floor(h/2)+9;y++)for(let x=Math.floor(w/2)-9;x<Math.floor(w/2)+9;x++){
+      const i=4*(y*w+x);
+      if([0,1,2].some(k=>Math.abs(pixels[base+k]-pixels[i+k])>64))count++;
+    }
+    return count;
+  },[...raw]);
+  assert.ok(ink>24,"Arrow pixels: "+ink);assert.equal(await p.inputValue("#draft"),"My DM");
+  assert.deepEqual(posts,[]);
+});
+
+test("Team activity · enlarged fallback initials clear their neighbors and the count",async t=>{
+  const {p,members,ready}=await boardDesk(t,820);
+  Object.assign(members[2],{name:"李明",portrait:""});
+  await ready();
+  await p.evaluate(()=>{
+    const sizes=[...document.querySelectorAll("#team-working,#team-working *,#team-chat *,#directory .roster-mode *")]
+      .map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)el.style.fontSize=2*size+"px";
+  });
+  for(const [width,height] of [[820,360],[761,410],[568,300],[320,340]]){
+    await p.setViewportSize({width,height});
+    const result=await p.locator("#team-working").evaluate(button=>{
+      const rect=e=>e.getBoundingClientRect(),row=rect(button.querySelector(".team-faces"));
+      const label=rect(button.querySelector(".team-activity"));
+      const faces=[...button.querySelectorAll(".avatar")].map(rect);
+      return {count:faces.length,fallback:button.querySelector(".avatar:not([data-portrait])").textContent,
+        clear:faces.every((r,i)=>r.left>=row.left-1&&r.right<=row.right+1&&(!i||faces[i-1].right<=r.left)&&
+          (r.right<=label.left||r.bottom<=label.top))};
+    });
+    assert.deepEqual(result,{count:3,fallback:"李明",clear:true},JSON.stringify({width,result}));
+  }
+});
+
+for(const width of [320,820])test("Team Work · enlarged initials leave room for adjacent owner names at "+width,async t=>{
+  const {board,cards,members,ready}=await boardDesk(t,width);
+  Object.assign(members[3],{name:"王明",portrait:""});
+  Object.assign(members[5],{name:"李华",portrait:""});
+  Object.assign(cards[1],{assignees:["dev-2","com1"],assignee_count:2});
+  await ready();
+  const row=board.locator('[data-lane="attention"] .team-owner');
+  assert.deepEqual(await row.locator(".avatar").allTextContents(),["王明","李华"]);
+  await board.evaluate(root=>{
+    const sizes=[...root.querySelectorAll("*")].map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)el.style.fontSize=2*size+"px";
+  });
+  for(const dir of ["ltr","rtl"]){
+    const overlap=await row.evaluate((row,dir)=>{
+      row.dir=dir;
+      const name=row.querySelector("b").getBoundingClientRect();
+      return [...row.querySelectorAll(".avatar")].some(el=>{
+        const r=el.getBoundingClientRect();
+        return Math.min(r.right,name.right)>Math.max(r.left,name.left);
+      });
+    },dir);
+    assert.equal(overlap,false,dir);
+  }
 });

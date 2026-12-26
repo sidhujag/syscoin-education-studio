@@ -779,6 +779,11 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   const menu=node("div","mention-menu");menu.id="discussion-mentions";menu.hidden=true;
   menu.setAttribute("role","listbox");menu.ariaLabel="Mention a channel member";
   form.append(input,submit,menu);pane.append(log,form,status);
+  // With a short window, native focus can leave part of Reply below the
+  // outer thread pane. Keep the focused control and its ring in reach.
+  form.addEventListener("focusin",({target})=>{
+    if(target===input||target===submit)target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  });
   // Keep the same reviewed revision pin with its known recipient labels.
   let group,root,page,cursor,request,reviewed,pending,readAt,progress,sending=false,notice="";
   const hasRecipients=()=>!!(group?.members?.length||group?.people?.length);
@@ -830,12 +835,24 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(sending)return false;
     return !hasDraft()||confirm(pending?"Delivery is unconfirmed. Leave without checking this reply?":"Discard the unsent thread reply?");
   }
+  function pageButton(label,before,focus){
+    const channel=thread(),parent=root,at=cursor;
+    const action=button(label,()=>{
+      if(!current()||!action.isConnected||!log.contains(action)||thread()!==channel||root!==parent||cursor!==at)return;
+      // Pointer activation can leave focus elsewhere. Give the log this read
+      // only while the reader stays there, and retire the action immediately.
+      log.focus({preventScroll:true});
+      action.remove();
+      load(before,focus);
+    },"discussion-earlier");
+    return action;
+  }
   function draw(next,focus,end){
     const restore=page&&rememberPosition(log),previous=new Map([...log.children].map(n=>[n.key,n]));
     const count=next.root.discussion?.count||0;
     const divider=node("div","discussion-divider",count?count+(count===1?" reply":" replies"):"No replies yet");
-    if(next.before)divider.append(button("Earlier replies",()=>load(next.before),"discussion-earlier"));
-    if(cursor)divider.append(button("Back to latest",()=>load(null),"discussion-earlier"));
+    if(next.before)divider.append(pageButton("Earlier replies",next.before));
+    if(cursor)divider.append(pageButton("Back to latest",null));
     const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
     const rows=[next.root,...next.items],entries=rows.map(item=>{
       const {discussion,app_card,...post}=item;
@@ -879,11 +896,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     }catch{
       if(request!==read||!current())return;
       suspend();
-      const retry=button("Reload thread",()=>{
-        if(focus&&document.activeElement===retry)log.focus({preventScroll:true});
-        load(cursor,focus);
-      },"discussion-earlier");
-      log.append(retry);
+      log.append(pageButton("Reload thread",before,focus));
       notice="Couldn’t load the thread.";controls();
     }finally{
       if(request===read){
@@ -1188,6 +1201,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       }
       text("side-title",({profile:identity.startsWith("group:")?"Channel details":identity.startsWith("pair:")?"Participants":"Profile",
         work:"Tasks",shared:"Shared",discussion:"Thread",knowledge:"Knowledge"})[panel]||"");
+      $("side-close").title=$("side-close").ariaLabel=panel==="discussion"?"Close thread":"Close side panel";
     });
     if(panel==="profile")loadStanding(person);
     if(panel==="work")work.show(member,item,message,back);

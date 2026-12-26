@@ -125,10 +125,13 @@ async function run(){
     await board.locator(".ready-jump").tap();
     assert.equal(await ready.count(),3);
     assert.ok(await ready.first().evaluate(el=>el===document.activeElement));
+    const startPage=reads.length;
     await board.locator('[data-board-action="ready-next"]').press("Enter");
     await ready.nth(3).waitFor();
     assert.deepEqual(await ready.evaluateAll(items=>items.map(el=>el.dataset.taskKey).sort()),data.ready.slice().sort());
-    assert.ok(reads.some(r=>r.op==="team-board"&&r.lane==="ready"&&r.before));
+    const pageReads=reads.slice(startPage).filter(r=>r.op==="team-board");
+    assert.equal(pageReads.length,1);
+    assert.ok(pageReads[0].ready&&!pageReads[0].lane&&!pageReads[0].before);
     assert.ok(await ready.nth(3).evaluate(el=>el===document.activeElement));
     await capture("03-expanded-320");
     await board.locator('[data-board-action="ready-previous"]').press("Enter");

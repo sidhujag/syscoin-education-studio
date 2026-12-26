@@ -259,6 +259,25 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
       {value:input.value,start:input.selectionStart,end:input.selectionEnd}:null;
     dismiss();lost=pending;return false;
   }
+  function placeOption(option,reveal){
+    const placed=elementPlacement(option);
+    if(!placed)return false;
+    const {rect:row,clip:port}=placed,height=port.bottom-port.top;
+    const label=new Range();label.selectNodeContents(option);
+    const text=label.getBoundingClientRect();
+    // Show the whole label when possible. Oversized labels can be read a
+    // line at a time with native scrolling and Page Up/Down.
+    const lines=(text.height<=height+.5?[text]:[...label.getClientRects()]).filter(r=>
+      r.height>0&&r.width>0&&r.height<=height+.5&&r.left>=port.left-.5&&r.right<=port.right+.5);
+    if(!lines.length)return false;
+    const visible=r=>r.top>=port.top-.5&&r.bottom<=port.bottom+.5;
+    // A resize or scroll may beat the observer. Never reveal an unseen
+    // recipient and accept it on the same key or pointer action.
+    if(!reveal)return lines.some(r=>visible(r)&&option.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    const target=row.height<=height+.5?row:lines.find(visible)||lines.find(r=>r.bottom>port.top)||lines.at(-1);
+    if(!visible(target))menu.scrollTop+=target.top<port.top?target.top-port.top:target.bottom-port.bottom;
+    return true;
+  }
   function fit(){
     if(menu.hidden)return false;
     if(!menu.isConnected||!elementPlacement(input)?.visible)return unplaced();
@@ -272,14 +291,7 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
     if(nextShift!==shift){shift=nextShift;menu.style.marginBottom=shift?shift+"px":"";}
     const cap=available+"px";
     if(menu.style.getPropertyValue("--mention-clip")!==cap)menu.style.setProperty("--mention-clip",cap);
-    // A positive outer cap can still leave less than one rendered text line.
-    const box=menu.getBoundingClientRect(),top=box.top+menu.clientTop;
-    const interior=Math.min(top+menu.clientHeight,clip.bottom)-Math.max(top,clip.top);
-    const option=menu.querySelector('[aria-selected="true"]')||menu.firstElementChild;
-    if(!option)return unplaced();
-    const line=new Range();line.selectNodeContents(option);
-    if(![...line.getClientRects()].some(r=>r.width>0&&r.height>0&&r.height<=interior+.5))return unplaced();
-    return true;
+    return placeOption(menu.children[choice],true)||unplaced();
   }
   function outerScroll(e){if(e.target!==menu)fit();}
   function watchPlacement(){
@@ -300,7 +312,7 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
     [...menu.children].forEach((b,index)=>b.setAttribute("aria-selected",String(index===choice)));
     const button=menu.children[choice];
     input.setAttribute("aria-activedescendant",button.id);
-    button.scrollIntoView({block:"nearest"});
+    return fit();
   }
   function suggest(){
     dismiss();const slots=draft.snapshot();
@@ -319,7 +331,8 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
       button.setAttribute("role","option");
       button.onmousedown=e=>e.preventDefault();
       button.onclick=()=>{
-        if(!fit())return;
+        if(menu.hidden||button.parentElement!==menu)return;
+        if(!elementPlacement(input)?.visible||!placeOption(button,false))return unplaced();
         if(!ready()||!members().includes(id)||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
         const rest=input.value.slice(end);
         const length=label.length-match[1].length;
@@ -333,8 +346,8 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
       menu.append(button);
     }
     if(!menu.children.length)return;
-    beforeShow();menu.hidden=false;if(!fit())return;
-    input.setAttribute("aria-controls",menu.id);highlight(0);watchPlacement();
+    beforeShow();menu.hidden=false;
+    input.setAttribute("aria-controls",menu.id);if(highlight(0))watchPlacement();
   }
   function key(e){
     if(!menu.hidden&&input.selectionStart!==input.selectionEnd)dismiss();
@@ -661,7 +674,9 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     }
   });
   $("detail").addEventListener("click",e=>{
-    if(!e.target.closest("#mentions,#draft"))dismiss();
+    // An unavailable choice removes its own button before this click bubbles.
+    // Keep its Enter guard until the owner deliberately leaves the picker.
+    if(e.target!==input&&!e.composedPath().includes(menu))dismiss();
     if(!e.target.closest("#emoji,#emoji-tray"))emojis(false);
   });
   function page(){

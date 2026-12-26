@@ -375,6 +375,12 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 @container workspace-stats (max-width:14em){
  #workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:grid;flex:1 1 0;align-self:stretch;align-items:start;grid-template-rows:1fr auto;gap:4px}
 }
+/* Preserve reading styles for static notes without loading private reflections in Chats. */
+.learning{margin:.6rem 0 1rem}
+.learning summary{font-weight:600;cursor:pointer}
+.viewpoint{padding:.8rem 0;overflow-wrap:anywhere;border-bottom:1px solid var(--hair)}
+.viewpoint p{white-space:pre-wrap;margin:.35rem 0}
+.viewpoint small{display:block;margin-top:.4rem;line-height:1.45}
 #call-bar{justify-content:flex-start;flex-wrap:wrap;gap:.6rem;margin-block:1rem}
 #call-bar:not(.live):has(#call-status:empty):has(#hangup[hidden]){display:none}
 #call-status{flex:1 1 125px}
@@ -499,8 +505,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #messages{flex:1;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
  scrollbar-color:#385c4d transparent;padding:6px 5px 10px;min-height:0}
 #messages>.empty,#messages>.chat-loading{display:grid;place-items:center;height:100%;padding-inline:12%;font-size:14px;text-align:center}
-/* Leave fast reads alone. Slow reads have a stable, informative placeholder. */
-#messages>.chat-loading{animation:chatLoading .15s step-end}
+/* Delay only the passive loading hint. Errors and keyboard focus appear immediately. */
+#messages>.chat-loading>[role=status]:not([tabindex]){animation:chatLoading .15s step-end}
 @keyframes chatLoading{from{opacity:0}}
 .still-loading{color:var(--mint)}
 .still-loading::before{
@@ -514,7 +520,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 }
 #messages .read-retry{display:grid;justify-items:center;gap:8px}
 #messages article{width:fit-content;max-width:min(90%,52ch);margin:9px 0 10px}
-@media(any-pointer:coarse){#messages .unsent button{min-width:44px;min-height:44px}}
+@media(any-pointer:coarse){#messages :is(.unsent,.read-retry) button{min-width:44px;min-height:44px}}
 .message-head{display:flex;align-items:center;flex-wrap:wrap;gap:4px 7px;font-size:12px;color:var(--muted);min-height:27px}
 .message-byline{display:flex;align-items:center;flex-wrap:wrap;gap:0 6px;max-width:100%}
 .message-byline>*{max-width:100%}
@@ -566,6 +572,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 :is(#mentions,.mention-menu){--mention-edge:5px;--mention-row-pad:9px;position:absolute;bottom:calc(100% + 6px);left:0;width:min(100%,320px);max-height:min(200px,28dvh,var(--mention-clip,100dvh));
  overflow:auto;padding:var(--mention-edge);background:#182e26;border:1px solid #436556;border-radius:16px;box-shadow:0 5px 22px #0813109c;z-index:3}
 :is(#mentions,.mention-menu) button{background:transparent;display:block;width:100%;padding:var(--mention-row-pad) 12px;text-align:left;border:none;border-radius:11px}
+@media(any-pointer:coarse){:is(#mentions,.mention-menu) button{min-height:44px}}
 :is(#mentions,.mention-menu) button:is(:hover,[aria-selected=true]){color:#a6f4d3;background:#304f43}
 .membership{color:var(--muted);font-size:12px;text-align:center;margin:10px auto;max-width:90%;line-height:1.45}
 .quote{display:flex;align-items:center;justify-content:space-between;gap:10px;border:none;
@@ -844,11 +851,19 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  border-bottom:1px solid var(--hair)}
 .side-head h3{font-size:16px}
 #detail #side-close{height:32px;width:32px}
+#side-close span{display:none}
+/* In a thread the two exits are adjacent on a phone. Label what closes. */
+#detail[data-side=discussion] #side-close{display:inline-flex;align-items:center;justify-content:center;gap:5px;
+ width:auto;min-height:32px;height:auto;max-width:65%;font-size:13px;line-height:1.2;border-radius:8px;padding:2px 5px}
+#detail[data-side=discussion] #side-close span{display:block}
+#detail[data-side=discussion] #side-title{flex:none}
 #chat-side :is(#person-more,#side-work,#side-shared){max-height:none;overflow:auto;min-height:0;
  flex:1 1 auto;padding:14px 18px 22px;scrollbar-width:thin;overscroll-behavior:contain;overflow-wrap:anywhere}
 #chat-side #person-more{border-bottom:0}
 #chat-side #side-shared{padding-top:0}
-#chat-side #profile-work{margin:13px 0 8px;padding:8px 12px;font-size:13px;color:var(--mint);width:100%}
+#profile-assignment{margin-top:8px;white-space:pre-line;unicode-bidi:plaintext;color:var(--fg)}
+#profile-assignment:empty{display:none}
+#chat-side #profile-work{line-height:1.25;scroll-margin-block:6px;margin:13px 0 8px;padding:8px 12px;font-size:13px;color:var(--mint);width:100%}
 #detail.view-only #chat-main,#detail.view-only .side-head{display:none}
 /* A wrapped public identity may consume much of a short viewport. Scroll
    the viewer dialog rather than squeezing its readable profile to nothing. */
@@ -1248,7 +1263,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail.channel-chat .chat-head #chat-avatar{display:none}
 #detail.channel-chat #person::before{content:"# "}
 #detail.channel-chat .chat-head .identity{margin-left:0}
-@container heading (min-width:530px){
+@container heading (min-width:530px) and (width >= 34em){
  #detail.channel-chat .chat-head #sector::after{content:" · Studio channel"}
 }
 /* Allow room for the identity when the owner enlarges text. Keep the same
@@ -1261,7 +1276,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail #manage-group svg{display:block;width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7}
  #detail #manage-group:has(svg) span{display:none}
 }
-@container heading (max-width:459px) or (width < 20em){
+@container heading (max-width:459px) or (width < 24em){
  #detail .chat-head #top-knowledge span{display:none}
  #detail .chat-head #top-knowledge{width:36px;padding:0}
 }
@@ -1275,7 +1290,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail[open] #manage-group{padding-inline:4px;font-size:12px}
 }
 @media(any-pointer:coarse){
- #detail:not(.view-only) .chat-head button,#detail #side-close,#pages button{min-width:44px;min-height:44px}
+ #detail:not(.view-only) .chat-head button,#detail #side-close,#detail #profile-work,#pages button{min-width:44px;min-height:44px}
+ #detail .chat-head #top-knowledge,#detail[data-side=discussion] #side-close{min-width:44px;min-height:44px}
  /* Enlarge the name's hit area into the non-interactive status line. */
  #detail:not(.view-only) .chat-head .identity{min-height:44px}
  #detail:not(.view-only) .chat-head #profile-toggle{min-height:44px;padding-bottom:16px}
@@ -1290,10 +1306,31 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail[open] .chat-head #close{grid-column:-2}
  #chat-member-key{grid-column:1/-1;justify-self:stretch}
 }
+/* A conversation opened from a task returns to its reader. */
+#detail[open][data-team-task] .chat-head:has(#rail-toggle) #close{display:flex;align-items:center;
+ justify-content:center;width:auto;height:auto;min-height:44px;max-width:100%;padding:2px;
+ white-space:normal;font-size:13px;line-height:1.15;color:var(--mint);font-weight:550}
+#detail[data-team-task] #close span{display:block}
+#detail[data-team-task] #close svg{display:none}
+@container chat (max-width:450px){
+ #detail[open][data-team-task] .chat-head:has(#rail-toggle){display:grid;justify-items:center;gap:0;
+  grid-template-columns:repeat(4,minmax(44px,1fr)) auto minmax(0,2fr)}
+ #detail[open][data-team-task] .chat-head .identity{grid-column:2/-1;justify-self:stretch}
+ #detail[open][data-team-task] .chat-head #expand-chat{grid-column:5}
+ #detail[open][data-team-task] .chat-head #close{grid-column:-2}
+ #detail[data-team-task] #chat-member-key{grid-column:1/-1;justify-self:stretch}
+}
+@container chat (width > 450px){
+ #detail[open][data-team-task] .chat-head:has(#rail-toggle) #close{max-width:19cqw}
+}
 @container chat (max-width:450px) and (max-height:360px){
  #detail[open] .chat-head:has(#rail-toggle){padding-inline:4px;gap:0}
  #detail[open] .chat-head:has(#rail-toggle) .identity{flex:1 1 0}
  #detail[open] .chat-head:has(#rail-toggle) #sector{white-space:nowrap}
+ #detail[data-team-task] .chat-head .identity{display:flex;align-items:center;gap:8px}
+ #detail[data-team-task] .chat-head h2{min-width:0;flex-shrink:0;max-width:72%}
+ #detail[data-team-task] .chat-head #profile-toggle{padding:0}
+ #detail[data-team-task] .chat-head #sector{margin:0}
 }
 #detail #chat{container:conversation / inline-size}
 #detail #messages{padding:14px 6px 6px;scrollbar-color:#395047 transparent;overflow-anchor:none}
@@ -1323,6 +1360,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail #send:focus-within{border-color:#6cc6a3}
 #detail #post{border-radius:13px;width:40px;height:40px}
 #detail #post::before{width:17px;height:17px}
+@media(forced-colors:active){
+ /* Preserve the clipped arrow's fill using the user's button text color. */
+ #post::before{forced-color-adjust:none;color:ButtonText}
+ #post:disabled::before{color:GrayText}
+}
 #detail #send:has(#attachments[hidden]) #draft:placeholder-shown~#post{background-color:#467965}
 #detail #attach{color:var(--muted)}
 #detail #draft{border-radius:0;background:none;padding-block:9px;min-height:calc(1lh + 18px)}
@@ -1346,7 +1388,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  @container conversation (max-width:410px){
   .message-post:has(>.thread-open) .message-head:has(.correction-action) .message-byline{flex-basis:100%}
  }
- :is(#messages,.discussion-list) :is(.message-head button,.thread-open,.thread-summary,.linked-task,.quote,.link-card){
+ :is(#messages,.discussion-list) :is(.message-head button,.thread-open,.thread-summary,.discussion-earlier,.linked-task,.quote,.link-card){
   min-width:44px;min-height:44px}
  #messages .message-post :is(.reply-action,.correction-action,.link-to-task,.thread-open){
   display:inline-flex;align-items:center;justify-content:center;width:auto;padding:0;color:var(--muted);line-height:1}
@@ -1392,7 +1434,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail #pages button{padding-block:4px}
  #detail #chat-side .side-head{padding-block:2px}
  #detail #person-more{padding-block:4px;font-size:13px}
- #detail #chat-side #profile-work{padding-block:4px;margin:5px 0 0}
+ #detail #chat-side #profile-work{padding:4px 6px;margin:5px 0}
  #detail #draft{align-self:center;padding-block:0;min-height:1lh;max-height:44px}
  #detail #quote{padding-block:2px}
  #detail #quote .quoted{display:flex;gap:5px}
@@ -1412,9 +1454,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
     warning. The outer scrollport keeps mention suggestions above the form. */
  #detail[data-side=discussion] #chat-side{overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
  #detail[data-side=discussion] #side-discussion{grid-template-rows:minmax(min(100%,2em),1fr) auto auto}
+ #detail[data-team-task][data-side=discussion] #side-discussion{grid-template-rows:minmax(min(100%,max(95px,4em)),1fr) auto auto}
  #detail[data-side=discussion] .discussion-list{overscroll-behavior-y:auto}
  #detail[data-side=discussion] #chat-side .side-size{left:0}
  #detail .discussion-compose{padding-top:6px}
+ #detail .discussion-compose :is(#discussion-draft,#discussion-send){scroll-margin-block:5px}
  #detail .discussion-status:empty{padding-block:0 max(6px,env(safe-area-inset-bottom))}
 }
 @container chat (max-height:280px){
@@ -1422,18 +1466,31 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail #draft{max-height:1lh}
 }
 @container chat (320px < height <= 540px) and (max-width:500px){
- /* Keep one full control and its focus ring below the Profile header, even with history open. */
  #detail:not(.view-only)[data-side=profile] #chat-side{flex:0 1 clamp(110px,28cqh,145px)}
  #detail[data-side=profile]:has(#pages:not([hidden])) #chat-side{flex-basis:max(110px,21cqh)}
+ #detail[data-side=profile]:has(#pages:not([hidden])) #chat-side:has(#profile-work:not([hidden])){flex-basis:max(90px,21cqh)}
 }
 @container chat (max-height:320px) and (max-width:500px){
  /* On a very short phone keep Close beside the profile content. */
  #detail:not(.view-only)[data-side=profile] #chat-side{flex-direction:row-reverse;flex:0 1 clamp(56px,24cqh,78px)}
+ #detail[data-side=profile] #chat-side:has(#profile-work:not([hidden])){flex-basis:clamp(56px,max(24cqh,2.5em),78px)}
+ #detail #chat-side #profile-work{padding-block:2px;outline-offset:-2px}
  #detail[data-side=profile] #person-more{flex:1;min-width:0}
  #detail[data-side=profile] #chat-side .side-head{padding:0 5px 0 0;border-bottom:0}
  #detail[data-side=profile] #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
  #detail[data-side=profile] #chat:has(#pages:not([hidden])) #messages{min-height:1lh}
  #detail[data-side=profile] #messages .message-post:last-child{padding-bottom:0;margin-bottom:0}
+}
+@container chat (320px < height <= 640px) and (max-width:500px){
+ /* Keep Close beside an expanded member profile so a two-line shortcut and its ring fit. */
+ #detail[data-side=profile] #chat-side:has(#profile-work:not([hidden])){flex-direction:row-reverse}
+ #detail[data-side=profile] #chat-side:has(#profile-work:not([hidden])) #person-more{flex:1;min-width:0}
+ #detail[data-side=profile] #chat-side:has(#profile-work:not([hidden])) .side-head{padding:0 5px 0 0;border-bottom:0}
+ #detail[data-side=profile] #chat-side:has(#profile-work:not([hidden])) #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;margin:-1px}
+}
+@container chat (max-height:540px) and (max-width:500px){
+ /* Let the transcript shrink before Earlier and Send have to scroll. */
+ #detail[data-side=profile]:has(#profile-work:not([hidden])) #chat:has(#pages:not([hidden])) #messages{min-height:min(1lh,36px)}
 }
 @container chat (max-height:540px) and (min-width:501px){
  #detail[data-side=profile] #chat-body{flex-direction:row}

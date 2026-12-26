@@ -557,9 +557,12 @@ class Service:
                 else:
                     from . import cloud_inspection
                     details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
-                if auth.validate(session)!=user:
-                    return error(401, "Sign in to Studio.")
-                return response(details)
+            # The portal's initial validation and projection share one
+            # read-only snapshot. Recheck the exact session after releasing
+            # it, so independently committed logout wins before disclosure.
+            if auth.validate(session)!=user:
+                return error(401, "Sign in to Studio.")
+            return response(details)
         if op in ("learning","learning_action"):
             from . import cloud_learning
             receipt={}

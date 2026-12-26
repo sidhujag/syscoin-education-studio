@@ -78,9 +78,13 @@ class ChannelMedia(TestCase):
                     self.login(client=client)
                     token=client.cookies[cloud.SESSION]
                     def revoke():
+                        def logout():
+                            self.service.identity.logout(token)
+                            # Check the committed revocation from a fresh transaction,
+                            # not the original portal's pre-logout read snapshot.
+                            self.assertIsNone(self.service.identity.validate(token))
                         with ThreadPoolExecutor(max_workers=1) as worker:
-                            worker.submit(self.service.identity.logout,token).result(timeout=5)
-                        self.assertIsNone(self.service.identity.validate(token))
+                            worker.submit(logout).result(timeout=5)
                     def delayed(*args,**kwargs):
                         if before:
                             revoke()

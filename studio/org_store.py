@@ -125,6 +125,7 @@ def install(db, now=None):
     from . import org_arrivals, org_peer_access, org_peers, org_shared_work, org_repairs
     from . import org_expenses, org_peer_methods, org_tool_review, org_worklog, org_field_reports
     from . import org_grants, org_requests, org_peer_services, org_people, org_spoken
+    from . import org_portable_tools, agent_connector, org_agent_relay, org_skills
     install_core(db)
     # Each native SCHEMA is executed as DDL in the same transaction (never
     # executescript, which previously committed a SQLite transaction).
@@ -144,7 +145,11 @@ def install(db, now=None):
     org_shared_work.install(db)
     org_worklog.install(db)
     org_peer_methods.install(db)
+    org_portable_tools.install(db)
+    agent_connector.install(db)
+    org_agent_relay.install(db)
     org_tool_review.install(db)
+    org_skills.install(db)
     org_grants.install(db)
     org_requests._install(db)
     org_peer_services.install(db)

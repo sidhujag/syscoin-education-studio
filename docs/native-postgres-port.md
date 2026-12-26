@@ -57,7 +57,7 @@ silently importing or starting another workspace.
 |---|---|---|
 | Foundation | pg_org, pg_workspace, pg_store, org_store, roster, founder, assembly | Native core 7/7 actual PG16.2, 2 initial rollback reds reproduced and fixed; full bootstrap incomplete. |
 | Signed/privacy | placement, replay, chat/people/groups, discussions, exact source, spoken, lineage | Three native source slices and targeted real PG minimal-domain probes; full fixture and shared schema integration pending. |
-| Coordination | tasks, board, shared work, service binding, worklog, shared expense/tool review | First native slice and targeted actual PG; trusted portable registry/skills/relay pending, do not retire existing supported connector. |
+| Coordination | tasks, board, shared work, service binding, worklog, shared expense/tool review | First native slice and targeted actual PG; trusted portable registry/skills/relay source staged, actual full native trusted connector gate pending; supported existing connector retained. |
 | Knowledge/fixtures | knowledge, lexical/semantic, guide and field catalog, readers, native fixture/benchmark | Native actual PG source smoke and vector source smoke; common fixture in progress; full constructor/learning pending. |
 | Updates | native typed transaction journal and exact recipient derivation | Actual native journal and old exact 13-capture parity; complete signed recipient gate pending. |
 | Ancillary resources | grants, request/receipt/charge linkage, service/compute/host, app contracts, enrollment/email, sessions/transport | Pending coordinated native source and end-to-end lifecycle tests. |

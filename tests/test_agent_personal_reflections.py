@@ -120,6 +120,12 @@ class Reflections(TestCase):
     def test_line_endings_do_not_make_a_report_new_evidence(self):
         self._assert_replayed_experience_ignored("Check.\r\nReport.", original="Check.\nReport.")
 
+    def test_internal_prose_spacing_does_not_make_a_report_new_evidence(self):
+        self._assert_replayed_experience_ignored("Inspect  the logs.")
+
+    def test_unicode_prose_spacing_does_not_make_a_report_new_evidence(self):
+        self._assert_replayed_experience_ignored("Inspect the\u00a0logs.")
+
     def _assert_replayed_experience_ignored(self, brief, title="Reed", original="Inspect the logs."):
         self.worker.memory(profile=PROFILE)
         for topic in (" ".join(title.split()), "Rush"):

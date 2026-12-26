@@ -12,7 +12,7 @@ import re
 import time
 
 from . import agent_history, agent_recall, client_dialogue, client_terms
-from .agent_store import digest, encode, identifier, placement, text, task_title
+from .agent_store import digest, encode, identifier, placement, text
 
 DAY = 86400
 CAPACITY = 128
@@ -733,10 +733,10 @@ def _origin(card):
         return "observations",next(iter(observations))
 
 
-def _experience(*items):
-    # Compare presentation-independent text only here. Keep original sources,
-    # signatures and request identities byte for byte.
-    return digest(["\n".join(x.splitlines()).strip() if isinstance(x, str) else x for x in items])
+def _prose(value):
+    # Conservative equivalence for untyped prose as identity evidence only.
+    # Keep original source bytes, signatures and typed values unchanged.
+    return " ".join(value.split()) if isinstance(value,str) else value
 
 
 def _observed(card, reports, contents, kind):
@@ -751,7 +751,7 @@ def _observed(card, reports, contents, kind):
 
 def _substance(value):
     """Presentation-only equivalence, not a semantic judgment."""
-    return digest(" ".join(value.split())) if isinstance(value,str) and value.strip() else ""
+    return digest(_prose(value)) if isinstance(value,str) and value.strip() else ""
 
 
 def _work_substance(objective, brief):
@@ -774,7 +774,8 @@ def _observation_witnesses(db, card):
             content=_substance(body.get("text"))
         elif item["source"]=="studio_callbacks" and body.get("direction")=="observed":
             values=body.get("coordination",{}).get("facts",{}).get("values",{})
-            content=_substance(encode(values)) if values else ""
+            # Actual typed form values can assign meaning to whitespace.
+            content=digest(encode(values)) if values else ""
         else:
             return None
         if not content:
@@ -1347,7 +1348,7 @@ def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_
     if keys:
         rows=list(db.execute("SELECT id,objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",
                              (encode(sorted(keys)),)))
-        reports={k:_experience(task_title(request),body) for k,request,body in rows}
+        reports={k:digest([_prose(request),_prose(body)]) for k,request,body in rows}
         contents={k:_work_substance(request,body) for k,request,body in rows}
         mixed={c["origins"]["work"][0] for c in cards
                if c["origins"].get("observations") and c["origins"].get("work")}
@@ -1536,8 +1537,8 @@ def opened(plan, items, check):
     sources = {}
     # Delivery IDs and quoted context change on a resend. Keep the original
     # substance private and use it only to distinguish independent experiences.
-    reports = {k:_experience(item.get("thread"), item.get("sender"), item.get("text"),
-                              item.get("media_check"), item.get("speech")) for k, item in live.items()}
+    reports = {k:digest([item.get("thread"),item.get("sender"),_prose(item.get("text")),
+                         item.get("media_check"),item.get("speech")]) for k,item in live.items()}
     contents={k:_substance(item.get("text")) for k,item in live.items()}
     for card in plan.cards:
         origins = card["origins"].get("events", {})

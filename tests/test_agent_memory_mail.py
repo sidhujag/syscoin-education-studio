@@ -133,6 +133,56 @@ class OwnerMemory(TestCase):
     def test_owner_identity_does_not_confuse_task_title_with_report(self):
         self._mixed_owner_reflection(title_match=True)
 
+    def _owner_report_independence(self, second, distinct):
+        from studio.agent import Agent
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db,self.c.actor.actor,route="llama:test",private=True,calls=20)
+        reports=("The west ramp is open.",second)
+        events=[]
+        lessons=[]
+        for description in reports:
+            events.append(self.ask(description))
+            lessons.append(f"Access report, observation {len(lessons)}.")
+            self.model.return_value=offer(topic="Access",lesson=lessons[-1],importance="high")
+            self.wake()
+        question=self.ask("What's your approach to access now?")
+        offered=[]
+        def proposal(route,prompt,**options):
+            cards=json.loads(prompt)["your_memory"]["reminders"]
+            numbers={r["thought"]:r["number"] for r in cards}
+            fields=options["schema"]["properties"]["reflection"]["properties"]
+            offered.append("identity" in fields["aspect"]["enum"])
+            draft=dict(topic="Access",insight="I should plan the route.",summary="",importance="high",
+                       aspect="identity" if offered[-1] else "lesson",feeling="",performance=None,
+                       replaces=0,used=[],parents=[numbers[x] for x in lessons])
+            return json.dumps(dict(action="answer",text="I can review access.",
+                                   reflection={k:draft[k] for k in fields})),(21,13)
+        self.model.side_effect=proposal
+        self.wake()
+        # The original signed source text is never normalized or rewritten.
+        history={i["id"]:i["body"] for i in self.f.history()}
+        self.assertEqual(tuple(history[e] for e in events),reports)
+        reopened=Agent(self.c.actor.path).reflections(limit=50)
+        identities=[r for r in reopened if r.get("aspect")=="identity"]
+        self.assertEqual((offered,bool(identities)),([distinct],distinct))
+        if distinct:
+            self.assertEqual(identities[0]["events"],events+[question])
+
+    def test_exact_signed_report_is_one_identity_experience(self):
+        self._owner_report_independence("The west ramp is open.",False)
+
+    def test_additional_prose_space_is_not_independent_identity_evidence(self):
+        self._owner_report_independence("The west  ramp is open.",False)
+
+    def test_prose_line_break_is_not_independent_identity_evidence(self):
+        self._owner_report_independence("The west\nramp is open.",False)
+
+    def test_unicode_prose_space_is_not_independent_identity_evidence(self):
+        self._owner_report_independence("The west\u00a0ramp is open.",False)
+
+    def test_distinct_signed_prose_remains_independent_identity_evidence(self):
+        self._owner_report_independence("The south ramp is open.",True)
+
     def test_reissued_reports_do_not_change_a_disposition_twice(self):
         reports = ["The west ramp is open.", "The north door still sticks."]
         first, replay = self.grow([reports, reports[::-1]])

@@ -12,8 +12,8 @@ from tests.test_org_agent_library import method
 from tests.test_peer_records import evidence, need, recipe, records
 
 class PrivateReviewUpdates(TestCase):
-    def exercise(self,postgres):
-        with peer_workspace(postgres=postgres) as w:
+    def exercise(self):
+        with peer_workspace() as w:
             a,b=(Client(agent,w.transport) for agent in w.agents)
             lead=w.leads["engineering"].work
             founder=w.founder.work
@@ -158,9 +158,9 @@ class PrivateReviewUpdates(TestCase):
                 observe("recipe",anyone)
                 with w.db(write=True) as db:
                     db.execute("SAVEPOINT watch_probe")
-                    db.execute("UPDATE org_peer_entries SET state='checked' WHERE id=?",(ordinary,))
+                    db.execute("UPDATE org_peer_entries SET state='checked' WHERE id=%s",(ordinary,))
                     changed=db.execute("SELECT count(*) FROM temp.studio_changes").fetchone()[0]
-                    db.execute("UPDATE org_peer_entries SET state='checked' WHERE id=?",(ordinary,))
+                    db.execute("UPDATE org_peer_entries SET state='checked' WHERE id=%s",(ordinary,))
                     self.assertEqual(db.execute("SELECT count(*) FROM temp.studio_changes").fetchone()[0],changed)
                     db.execute("ROLLBACK TO watch_probe")
                     db.execute("RELEASE watch_probe")
@@ -183,9 +183,5 @@ class PrivateReviewUpdates(TestCase):
                 self.assertEqual(private(last,None)["state"],"withdrawn")
                 observe("cancel-stale-draft",{actor})
             w.service.swarm.org_api_request.assert_not_called()
-    def test_sqlite(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_postgres(self):
-        self.exercise(True)
+    def test_native_signed_review_updates(self):
+        self.exercise()

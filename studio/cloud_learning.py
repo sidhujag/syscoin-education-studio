@@ -55,7 +55,7 @@ def _approval_scope(db,now,*,deployment=""):
     roster=[dict(r,simulated=bool(r["simulated"])) for r in db.execute("""
         SELECT id,name,role,rank,parent_id AS manager_id,
                EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id) AS simulated
-        FROM org_members m WHERE active ORDER BY id""")]
+        FROM org_members m WHERE active=1 ORDER BY id""")]
     offers=_targets(db,now)
     changes=(list(map(tuple,db.execute("SELECT id,revision FROM org_grants ORDER BY id")))
              if org_grants.installed(db) else [])
@@ -140,13 +140,7 @@ def _grant(db,now,data,*,deployment=""):
 
 def suspend(db,now,action,key,revision):
     """A missing integration must never prevent suspension of an old permission."""
-    receipt=org_grants.manage(db,now,dict(action=action,id=key,revision=revision),[])
-    from . import org_initiative, org_coding
-    if org_initiative.installed(db):
-        for job, in db.execute("SELECT job FROM org_patch_proposals WHERE grant_id=? AND job IS NOT NULL",
-                               (receipt["id"],)):
-            org_coding.expire(db,now,only=job)
-    return receipt
+    return org_grants.manage(db,now,dict(action=action,id=key,revision=revision),[])
 
 
 def _apply(db,now,data,*,deployment=""):
@@ -180,14 +174,14 @@ def decide(db,now,data,*,deployment=""):
             or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}",request)):
         raise ValueError("Use a stable request ID.")
     digest=_digest(["learning_action",data])
-    old=db.execute("SELECT * FROM org_receipts WHERE request_id=?",(request,)).fetchone()
+    old=db.execute("SELECT * FROM org_receipts WHERE request_id=%s",(request,)).fetchone()
     if old:
         if old["digest"]!=digest:
             raise store.Conflict("Use a new request ID for a different decision.")
         result=json.loads(old["response"])
     else:
         result=_apply(db,now,{k:v for k,v in data.items() if k!="request_id"},deployment=deployment)
-        db.execute("INSERT INTO org_receipts VALUES(?,?,?,?)",(request,digest,store.compact(result),now))
+        db.execute("INSERT INTO org_receipts VALUES(%s,%s,%s,%s)",(request,digest,store.compact(result),now))
     return dict(request_id=request,result=result)
 
 

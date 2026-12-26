@@ -17,7 +17,23 @@ class AwaitingHeartbeat(Exception):
 
 
 def _installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_chat'").fetchone()
+    return db.table_exists("org_meet_chat")
+
+
+def install(db):
+    """Install current exact typed Meet DM route, exposure and speech proofs."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_chat(
+        message BIGINT PRIMARY KEY REFERENCES org_events(id), call BIGINT REFERENCES org_calls(id),
+        reference TEXT NOT NULL, deadline BIGINT NOT NULL, sent BIGINT, received BIGINT)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_meet_chat_ready ON org_meet_chat(call,message)
+                  WHERE sent IS NULL AND call IS NOT NULL""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_context_sources(
+        report BIGINT NOT NULL REFERENCES org_meet_chat(message) ON DELETE CASCADE,
+        source BIGINT NOT NULL REFERENCES org_events(id), amended INTEGER NOT NULL,
+        PRIMARY KEY(report,source))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_speech_replies(
+        report BIGINT PRIMARY KEY REFERENCES org_meet_chat(message) ON DELETE CASCADE,
+        source BIGINT NOT NULL REFERENCES org_events(id), stamp TEXT NOT NULL)""")
 
 
 def _visit(db,actor,now,reference):
@@ -29,8 +45,8 @@ def _visit(db,actor,now,reference):
 def live_call(db,row,now):
     """Bind the current attendance row to a call in this same transaction."""
     if row["state"]=="active":
-        return db.execute("""SELECT * FROM org_calls WHERE ticket=? AND actor=? AND channel='Meet'
-            AND room=? AND room!='' AND status='live' AND expires>?
+        return db.execute("""SELECT * FROM org_calls WHERE ticket=%s AND actor=%s AND channel='Meet'
+            AND room=%s AND room!='' AND status='live' AND expires>%s
             AND remote NOT IN ('','pending')""",(row["ticket"],row["actor"],row["room"],now)).fetchone()
 
 
@@ -50,14 +66,16 @@ def _private_media(db,*messages):
         return False
     refs=""
     if org_peer_access.installed(db,"org_arrival_references"):
-        refs="UNION SELECT r.message FROM sources s JOIN org_arrival_references r ON r.report=s.id"
+        refs="UNION SELECT r.message FROM org_arrival_references r WHERE r.report=s.id"
     if org_peer_access.installed(db,"org_meet_context_sources"):
-        refs+=" UNION SELECT r.source FROM sources s JOIN org_meet_context_sources r ON r.report=s.id"
+        refs+=" UNION SELECT r.source FROM org_meet_context_sources r WHERE r.report=s.id"
     return bool(db.execute(f"""WITH RECURSIVE sources(id) AS (
-        SELECT value FROM json_each(?)
-        UNION SELECT e.reply_to FROM sources s JOIN org_events e ON e.id=s.id WHERE e.reply_to IS NOT NULL
-        UNION SELECT a.message FROM sources s JOIN org_chat_answers a ON a.report=s.id
-        {refs})
+        SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)
+        UNION SELECT edge.id FROM sources s CROSS JOIN LATERAL (
+            SELECT e.reply_to AS id FROM org_events e WHERE e.id=s.id AND e.reply_to IS NOT NULL
+            UNION SELECT a.message FROM org_chat_answers a WHERE a.report=s.id
+            {refs}
+        ) edge)
         SELECT 1 FROM sources s JOIN org_private_media m ON m.event=s.id LIMIT 1""",
         (store.compact(sorted(messages)),)).fetchone())
 
@@ -73,12 +91,7 @@ def queue(db,now,actor,message,reference):
     call=_connected(db,actor,now,reference,saving=True)
     if not org_attendance.installed(db):
         org_spoken.install(db)
-    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_chat(
-        message INTEGER PRIMARY KEY REFERENCES org_events(id), call INTEGER REFERENCES org_calls(id),
-        reference TEXT NOT NULL, deadline INTEGER NOT NULL, sent INTEGER, received INTEGER)""")
-    db.execute("""CREATE INDEX IF NOT EXISTS org_meet_chat_ready ON org_meet_chat(call,message)
-                  WHERE sent IS NULL AND call IS NOT NULL""")
-    db.execute("INSERT INTO org_meet_chat(message,call,reference,deadline) VALUES(?,?,?,?)",
+    db.execute("INSERT INTO org_meet_chat(message,call,reference,deadline) VALUES(%s,%s,%s,%s)",
                (message,call["id"] if call else None,reference,
                 min(now+LIFETIME,call["expires"]) if call else now))
 
@@ -91,9 +104,9 @@ def reply(db,actor,report):
     # A mixed answer must never carry an older, chat-only question into Meet.
     # Private text inference also expands an explicit quote. Treat its source
     # as another input even though the owner's newly typed text can go alone.
-    db.execute("DELETE FROM org_meet_chat WHERE message=? AND sent IS NULL",(report,))
-    db.execute("""INSERT OR IGNORE INTO org_meet_chat(message,call,reference,deadline)
-        SELECT e.id,c.call,c.reference,min(v.expires,e.created_at+?)
+    db.execute("DELETE FROM org_meet_chat WHERE message=%s AND sent IS NULL",(report,))
+    db.execute("""INSERT INTO org_meet_chat(message,call,reference,deadline)
+        SELECT e.id,min(c.call),min(c.reference),LEAST(min(v.expires),e.created_at+%s)
         FROM org_events e JOIN org_chat_answers a ON a.report=e.id
         JOIN org_events q ON q.id=a.message
         LEFT JOIN org_meet_chat c ON c.message=a.message AND (q.reply_to IS NULL OR EXISTS(
@@ -101,10 +114,11 @@ def reply(db,actor,report):
             WHERE src.message=q.reply_to AND src.call=c.call AND src.reference=c.reference
             """+org_chat.replay_filter(db)+"""))
         LEFT JOIN org_calls v ON v.id=c.call
-        WHERE e.id=? AND e.member_id=? AND e.body!=''
+        WHERE e.id=%s AND e.member_id=%s AND e.body!=''
         GROUP BY e.id HAVING count(*)=count(c.call) AND count(DISTINCT c.call)=1
-        AND count(DISTINCT c.reference)=1 AND v.actor=e.member_id
-        AND v.status='live' AND v.expires>e.created_at""",(LIFETIME,report,actor))
+        AND count(DISTINCT c.reference)=1
+        AND bool_and(v.actor=e.member_id AND v.status='live' AND v.expires>e.created_at)
+        ON CONFLICT(message) DO NOTHING""",(LIFETIME,report,actor))
 
 
 def context(db, actor, event):
@@ -113,7 +127,7 @@ def context(db, actor, event):
         return db.execute("""SELECT c.call,c.reference FROM org_meet_chat c
             JOIN org_events e ON e.id=c.message
             JOIN org_calls v ON v.id=c.call AND v.actor=e.peer_id
-            WHERE c.message=? AND e.member_id='owner' AND e.peer_id=?""",(event,actor)).fetchone()
+            WHERE c.message=%s AND e.member_id='owner' AND e.peer_id=%s""",(event,actor)).fetchone()
 
 
 def destination(db, actor, event, now):
@@ -134,7 +148,7 @@ def _exposure_current(db, call, reference, ids, now):
         return True
     visible={r[0] for r in db.execute("""SELECT c.message FROM org_meet_chat c
         JOIN org_events e ON e.id=c.message
-        WHERE c.call=? AND c.reference=? AND c.message IN (SELECT value FROM json_each(?))"""
+        WHERE c.call=%s AND c.reference=%s AND c.message IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"""
         +org_chat.replay_filter(db),(call,reference,store.compact(sorted(ids))))}
     return (visible==set(ids) and not org_chat._held(db,now,ids)
             and not _private_media(db,*ids))
@@ -145,19 +159,15 @@ def restrict_reply(db, report, ids):
     if not ids or not _installed(db):
         return
     row=db.execute("""SELECT c.call,c.reference,e.created_at FROM org_meet_chat c
-        JOIN org_events e ON e.id=c.message WHERE c.message=? AND c.sent IS NULL""",(report,)).fetchone()
+        JOIN org_events e ON e.id=c.message WHERE c.message=%s AND c.sent IS NULL""",(report,)).fetchone()
     if not row:
         return
     if not _exposure_current(db,row["call"],row["reference"],ids,row["created_at"]):
-        db.execute("DELETE FROM org_meet_chat WHERE message=? AND sent IS NULL",(report,))
+        db.execute("DELETE FROM org_meet_chat WHERE message=%s AND sent IS NULL",(report,))
         return
     from . import org_chat_sources
     amended=org_chat_sources.replaced(db,ids)
-    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_context_sources(
-        report INTEGER NOT NULL REFERENCES org_meet_chat(message) ON DELETE CASCADE,
-        source INTEGER NOT NULL REFERENCES org_events(id), amended INTEGER NOT NULL,
-        PRIMARY KEY(report,source)) WITHOUT ROWID""")
-    db.executemany("INSERT INTO org_meet_context_sources VALUES(?,?,?)",
+    db.executemany("INSERT INTO org_meet_context_sources VALUES(%s,%s,%s)",
                    ((report,source,int(source in amended)) for source in sorted(ids)))
 
 
@@ -168,7 +178,7 @@ def _exposure_unchanged(db,row,message,now):
     # bounded prompt window. Follow recorded exposure, not inferred facts.
     # UNION deduplicates each source/snapshot, including conflicting snapshots.
     sources={tuple(r) for r in db.execute("""WITH RECURSIVE exposure(source,amended) AS (
-        SELECT source,amended FROM org_meet_context_sources WHERE report=?
+        SELECT source,amended FROM org_meet_context_sources WHERE report=%s
         UNION SELECT r.source,r.amended FROM exposure e
               JOIN org_meet_context_sources r ON r.report=e.source)
         SELECT source,amended FROM exposure""",(message,))}
@@ -189,8 +199,8 @@ def offer(db,actor,now,sources,info):
     """Let the text answer know which messages the current voice session got."""
     if not sources or not _installed(db):
         return
-    rows=db.execute("""SELECT message FROM org_meet_chat WHERE reference=?
-        AND message IN (SELECT value FROM json_each(?)) ORDER BY message""",
+    rows=db.execute("""SELECT message FROM org_meet_chat WHERE reference=%s
+        AND message IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) ORDER BY message""",
         (info["reference"],store.compact(sources)))
     items=[dict(id=r[0],member_id="owner") for r in rows]
     if items:
@@ -210,18 +220,15 @@ def spoken_reply(db,report,anchor):
     if not _installed(db) or any(s["via"]!="Meet" for s in lines):
         return
     row=db.execute("""SELECT c.call,c.reference,e.member_id,e.body,e.created_at FROM org_meet_chat c
-        JOIN org_events e ON e.id=c.message WHERE c.message=? AND e.reply_to=?
+        JOIN org_events e ON e.id=c.message WHERE c.message=%s AND e.reply_to=%s
         """+org_chat.replay_filter(db),(report,anchor["id"])).fetchone()
     if not row:
         return
     refs=store.compact([s["ref"] for s in lines])
-    if db.execute("""SELECT count(*) FROM org_spoken WHERE call=? AND speaker!='draft'
-            AND 'meet:'||note IN (SELECT value FROM json_each(?))""",(row["call"],refs)).fetchone()[0]!=len(lines):
+    if db.execute("""SELECT count(*) FROM org_spoken WHERE call=%s AND speaker!='draft'
+            AND 'meet:'||note IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))""",(row["call"],refs)).fetchone()[0]!=len(lines):
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_speech_replies(
-        report INTEGER PRIMARY KEY REFERENCES org_meet_chat(message) ON DELETE CASCADE,
-        source INTEGER NOT NULL REFERENCES org_events(id), stamp TEXT NOT NULL)""")
-    db.execute("INSERT INTO org_meet_speech_replies VALUES(?,?,?)",
+    db.execute("INSERT INTO org_meet_speech_replies VALUES(%s,%s,%s)",
                (report,anchor["id"],_stamp(db,row,row["created_at"],anchor)))
 
 
@@ -229,7 +236,7 @@ def _spoken_current(db,row,message,now):
     """Recheck the exact participant evidence only while sending this isolated answer."""
     if not org_peer_access.installed(db,"org_meet_speech_replies"):
         return False
-    saved=db.execute("SELECT source,stamp FROM org_meet_speech_replies WHERE report=?",(message,)).fetchone()
+    saved=db.execute("SELECT source,stamp FROM org_meet_speech_replies WHERE report=%s",(message,)).fetchone()
     if not saved:
         return False
     from . import org_agent_history
@@ -252,11 +259,11 @@ def annotate(db,now,actor,items):
     if org_attendance.installed(db):
         visits={(v["id"],org_attendance._reference(v)) for v in db.execute(
             """SELECT c.id,a.ticket,a.revision FROM org_calls c JOIN org_attendance a ON c.ticket=a.ticket
-               WHERE c.actor=? AND a.state='active' AND c.status='live' AND c.expires>? AND a.expires>?""",
+               WHERE c.actor=%s AND a.state='active' AND c.status='live' AND c.expires>%s AND a.expires>%s""",
             (actor,now,now))}
     for row in db.execute("""SELECT c.* FROM org_meet_chat c JOIN org_events e ON e.id=c.message
-            WHERE e.peer_id=? AND e.member_id='owner' AND e.kind='message'
-            AND c.message IN (SELECT value FROM json_each(?))""",(actor,store.compact(list(selected)))):
+            WHERE e.peer_id=%s AND e.member_id='owner' AND e.kind='message'
+            AND c.message IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(actor,store.compact(list(selected)))):
         live=(row["call"],row["reference"]) in visits and now<row["deadline"]
         selected[row["message"]]["meet_delivery"]=(
             "received" if row["received"] is not None else
@@ -267,7 +274,7 @@ def annotate(db,now,actor,items):
 def pending(db,ticket,now):
     """Piggyback on the room's existing privacy poll. No idle write transaction."""
     return bool(_installed(db) and db.execute("""SELECT 1 FROM org_calls v JOIN org_meet_chat c ON c.call=v.id
-        WHERE v.ticket=? AND c.sent IS NULL AND c.deadline>? LIMIT 1""",(ticket,now)).fetchone())
+        WHERE v.ticket=%s AND c.sent IS NULL AND c.deadline>%s LIMIT 1""",(ticket,now)).fetchone())
 
 
 def claim(db,now,invite,bot,deployment,revision,*,config=None):
@@ -278,11 +285,11 @@ def claim(db,now,invite,bot,deployment,revision,*,config=None):
             JOIN org_events e ON e.id=c.message
             JOIN org_attendance a ON a.ticket=v.ticket
             JOIN org_members m ON m.id=v.actor
-            WHERE v.ticket=? AND v.deployment=? AND v.revision=? AND v.actor=? AND v.room=?
-            AND a.binding=? AND a.bot=? AND m.active AND m.sector=v.sector
+            WHERE v.ticket=%s AND v.deployment=%s AND v.revision=%s AND v.actor=%s AND v.room=%s
+            AND a.binding=%s AND a.bot=%s AND m.active=1 AND m.sector=v.sector
             AND ((e.member_id='owner' AND e.kind='message' AND e.peer_id=v.actor)
                 OR e.member_id=v.actor)
-            AND c.sent IS NULL AND c.deadline>? ORDER BY c.message LIMIT 1""",
+            AND c.sent IS NULL AND c.deadline>%s ORDER BY c.message LIMIT 1""",
             (invite.ticket,deployment,revision,invite.actor,invite.room,invite.binding,bot,now)).fetchone()
     if not row:
         return
@@ -291,7 +298,7 @@ def claim(db,now,invite,bot,deployment,revision,*,config=None):
         return
     from . import cloud_calendar
     cloud_calendar.verify(db,invite.actor,invite.address,config=config)
-    if not db.execute("UPDATE org_meet_chat SET sent=? WHERE message=? AND sent IS NULL",
+    if not db.execute("UPDATE org_meet_chat SET sent=%s WHERE message=%s AND sent IS NULL",
                       (now,row["message"])).rowcount:
         return
     return row["message"],row["deadline"]
@@ -299,13 +306,13 @@ def claim(db,now,invite,bot,deployment,revision,*,config=None):
 
 def current(db,invite,message,now):
     """Read the DM only after the committed claim and a fresh attendance check."""
-    row=db.execute("""SELECT c.call,c.reference,e.member_id,e.body,(1 """+org_chat.replay_filter(db)+""") AS visible
+    row=db.execute("""SELECT c.call,c.reference,e.member_id,e.body,(TRUE """+org_chat.replay_filter(db)+""") AS visible
         FROM org_meet_chat c
         JOIN org_calls v ON v.id=c.call JOIN org_events e ON e.id=c.message
-        JOIN org_chat_log l ON l.event_id=e.id AND l.thread=?
-        WHERE c.message=? AND v.ticket=? AND c.sent IS NOT NULL AND c.received IS NULL
-        AND c.deadline>? AND ((e.kind='message' AND e.member_id='owner' AND e.peer_id=?)
-          OR e.member_id=?)""",
+        JOIN org_chat_log l ON l.event_id=e.id AND l.thread=%s
+        WHERE c.message=%s AND v.ticket=%s AND c.sent IS NOT NULL AND c.received IS NULL
+        AND c.deadline>%s AND ((e.kind='message' AND e.member_id='owner' AND e.peer_id=%s)
+          OR e.member_id=%s)""",
         ("dm:"+invite.actor,message,invite.ticket,now,invite.actor,invite.actor)).fetchone()
     if (row and (call:=_visit(db,invite.actor,now,row["reference"]))
             and call["id"]==row["call"] and message not in org_chat._held(db,now,[message])):
@@ -319,9 +326,9 @@ def current(db,invite,message,now):
                 and not _spoken_current(db,row,message,now)):
             return
         if (row["member_id"]!="owner" and org_peer_access.installed(db,"org_arrival_references")
-                and db.execute("""SELECT 1 FROM org_arrival_references r WHERE r.report=?
+                and db.execute("""SELECT 1 FROM org_arrival_references r WHERE r.report=%s
                     AND NOT EXISTS (SELECT 1 FROM org_meet_chat src JOIN org_events e ON e.id=src.message
-                        WHERE src.message=r.message AND src.call=? AND src.reference=?
+                        WHERE src.message=r.message AND src.call=%s AND src.reference=%s
                         """+org_chat.replay_filter(db)+""") LIMIT 1""",
                     (message,row["call"],row["reference"])).fetchone()):
             return
@@ -332,17 +339,17 @@ def current(db,invite,message,now):
 
 def unsent(db,ticket,message,*,retry=False):
     """Only the claimant can prove it stopped before calling the socket."""
-    db.execute("""UPDATE org_meet_chat SET sent=NULL,deadline=CASE WHEN ? THEN deadline ELSE 0 END
-        WHERE message=? AND sent IS NOT NULL AND received IS NULL
-        AND call=(SELECT id FROM org_calls WHERE ticket=?)""",(retry,message,ticket))
+    db.execute("""UPDATE org_meet_chat SET sent=NULL,deadline=CASE WHEN %s THEN deadline ELSE 0 END
+        WHERE message=%s AND sent IS NOT NULL AND received IS NULL
+        AND call=(SELECT id FROM org_calls WHERE ticket=%s)""",(retry,message,ticket))
 
 
 def received(db,ticket,message,now):
-    saved=db.execute("""UPDATE org_meet_chat SET received=? WHERE message=? AND sent IS NOT NULL
-        AND received IS NULL AND call=(SELECT id FROM org_calls WHERE ticket=?)""",(now,message,ticket))
+    saved=db.execute("""UPDATE org_meet_chat SET received=%s WHERE message=%s AND sent IS NOT NULL
+        AND received IS NULL AND call=(SELECT id FROM org_calls WHERE ticket=%s)""",(now,message,ticket))
     # This exact visit acknowledged every frame. Subsequent transcript
     # segments can now distinguish speech and DMs in the same second.
     if saved.rowcount:
-        db.execute("""UPDATE org_calls SET dm_cursor=max(dm_cursor,?)
-            WHERE ticket=? AND channel='Meet' AND room!='' AND status='live' AND expires>?""",
+        db.execute("""UPDATE org_calls SET dm_cursor=GREATEST(dm_cursor,%s)
+            WHERE ticket=%s AND channel='Meet' AND room!='' AND status='live' AND expires>%s""",
             (message,ticket,now))

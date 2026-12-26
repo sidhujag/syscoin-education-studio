@@ -13,8 +13,8 @@ from tests.test_peer_records import need, records
 
 
 class ReviewDependencyUpdates(TestCase):
-    def exercise(self, postgres):
-        with peer_workspace(postgres=postgres) as w:
+    def exercise(self):
+        with peer_workspace() as w:
             a, b = (Client(worker, w.transport) for worker in w.agents)
             lead, founder = w.leads["engineering"].work, w.founder.work
             actor = a.sync()["actor"]
@@ -94,9 +94,5 @@ class ReviewDependencyUpdates(TestCase):
                 held_cancel(ref, founder, "cancel-after-predecessor-withdrawal")
             w.service.swarm.org_api_request.assert_not_called()
 
-    def test_sqlite(self):
-        self.exercise(False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Set a disposable loopback PostgreSQL URL")
-    def test_postgres(self):
-        self.exercise(True)
+    def test_native_signed_review_updates(self):
+        self.exercise()

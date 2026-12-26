@@ -133,7 +133,7 @@ def current(db):
             SELECT 1 FROM org_milestones r WHERE r.kind='repair'
               AND r.member_id=org_milestones.member_id AND r.work_id=org_milestones.work_id))
         WHEN org_milestones.kind='repair' THEN org_milestones.id IS NOT DISTINCT FROM (
-        SELECT m.id FROM org_work w CROSS JOIN org_milestones m ON w.id=m.work_id
+        SELECT m.id FROM org_work w JOIN org_milestones m ON w.id=m.work_id
         JOIN org_work f ON f.id=({_FIRST}) {vote}
         WHERE m.kind='repair' AND m.member_id=org_milestones.member_id
           AND w.root=(SELECT root FROM org_work WHERE id=org_milestones.work_id) AND w.version>1

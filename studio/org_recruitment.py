@@ -47,7 +47,10 @@ def current(db, now, reference, *, profile=None):
         return False
     row = db.execute("SELECT * FROM org_arrivals WHERE id=%s", (bound["issuer"],)).fetchone()
     try:
-        return bool(row and _authority(db, now, row, bound["grant"]) < org_formation._MAX_ACTIVE)
+        if not row:
+            return False
+        _authority(db, now, row, bound["grant"])
+        return True
     except store.Conflict:
         return False
 
@@ -91,7 +94,7 @@ def _capacity(db, now, batch, grant, active):
         pending += db.execute("""SELECT count(*) FROM org_email_invites i
             LEFT JOIN org_recruitment r USING(reference) WHERE i.batch=%s AND i.state='pending'
             AND i.expires>%s AND (r."grant" IS NULL OR r."grant"=%s)""", (batch, now, grant)).fetchone()[0]
-    return dict(active=active, pending=pending, available=max(0, org_formation._MAX_ACTIVE-active-pending))
+    return dict(active=active, pending=pending)
 
 
 def _private(db, now, batch, data, old):
@@ -223,7 +226,7 @@ def _host(db, now, row, data, get_key):
             return "job-" + digest([host, job, op, i])
 
         if checking:
-            active = _authority(db, now, issuer, grant)
+            _authority(db, now, issuer, grant)
             completed = data.get("completed", 0)
             mode = data.get("mode", "")
             recover = data.get("recover")
@@ -234,14 +237,12 @@ def _host(db, now, row, data, get_key):
             if mode not in ("", "email", "private") or mode == "email" and not _mail_key(get_key):
                 return dict(current=False)
             installed = org_peer_access.installed(db, "org_recruitment")
-            needed = 0
             for i in range(len(people)) if index is None else (index,):
                 old = installed and db.execute("""SELECT * FROM org_recruitment WHERE issuer=%s AND operation=%s""",
                     (issuer["id"], digest(operation(i)))).fetchone()
                 if not old:
                     if i < completed:
                         return dict(current=False)
-                    needed += 1
                 else:
                     receipt = _resume(db, now, old, grant, mode, people[i], completed=i < completed,
                                       recover=recover if i == completed else None)
@@ -253,11 +254,7 @@ def _host(db, now, row, data, get_key):
                     # exact position and checkpoint it before considering siblings.
                     if mode and index is None and i == completed and receipt:
                         return dict(current=True, **receipt)
-            if needed <= _capacity(db, now, issuer["batch"], grant, active)["available"]:
-                return dict(current=True)
-            if mode and index is None and needed == len(people) - completed:
-                return dict(current=False, unissued=True)
-            return dict(current=False)
+            return dict(current=True)
     except ValueError:
         if checking:
             return dict(current=False)
@@ -307,8 +304,6 @@ def exchange(db, now, row, data, get_key, *, profile=""):
         if (old["grant"] != data["grant"] or old["profile"] != profile
                 or not hmac.compare_digest(old["checksum"], checksum)):
             raise store.Conflict(_CHANGED)
-    elif action != "plan" and not _capacity(db, now, row["batch"], data["grant"], active)["available"]:
-        raise store.Conflict("Review the current roster and pending invitations before recruiting.")
     if action == "plan":
         if not old:
             if data["plan"] != _plan(db, data["grant"])["plan"]:

@@ -9,7 +9,7 @@ from . import model, org_arrivals, org_grants, org_roster as roster, org_store a
 from .client_roster import placement_schema as _schema
 
 
-_MAX_ACTIVE = 100
+PLACEMENT_BATCH = 40
 _PROFILE = ("name", "role", "region", "qualifications", "introduction")
 _RANK = re.compile(r"\b(?:(?:team )?(?:lead(?:er)?|manager)|director|coordinator|staff|supervisor|head)\b", re.I)
 
@@ -92,7 +92,7 @@ def _snapshot(db, batch, now, reorganize, *, bounded=False):
     founder = active.get(founder_id)
     if not founder or (founder["parent_id"], founder["sector"], founder["rank"]) != (None, "studio", "coordinator"):
         raise store.Conflict("The founder changed. Review the roster.")
-    paths = {key:[m["id"] for m in roster._lineage(db, key)] for key in active}
+    paths = {key:[m["id"] for m in roster._lineage(db, key, members=active)] for key in active}
     installed = db.table_exists("org_arrivals")
     rows = []
     if installed and (batch or not reorganize):
@@ -129,14 +129,6 @@ def _snapshot(db, batch, now, reorganize, *, bounded=False):
     if planned:
         basis.append(planned)
     stamp = sha256(store.compact(basis).encode()).digest()
-    remaining = 0
-    if bounded and not formation:
-        # A current chart counts toward the review size. Pending applications
-        # outside this chronological window stay submitted, never declined.
-        # At capacity the founder can still review a pending application.
-        limit = max(1, _MAX_ACTIVE - len(active))
-        remaining = max(0, len(rows) - limit)
-        rows = rows[:limit]
     def ref(kind, key):
         return kind + sha256(stamp + str(key).encode()).hexdigest()[:12]
 
@@ -181,10 +173,9 @@ def _snapshot(db, batch, now, reorganize, *, bounded=False):
     departments.update(d["name"] for d in planned)
     rules = dict(sectors=["studio", *sorted(departments, key=roster._name_key)],
                  max_reports=roster.MAX_REPORTS, max_depth=roster.MAX_DEPTH,
-                 max_active=_MAX_ACTIVE, available_places=_MAX_ACTIVE-(1 if formation else len(active)),
                  text_only=sorted(text_only))
     if bounded and not formation:
-        rules.update(partial=True, remaining_applications=remaining)
+        rules.update(partial=True, remaining_applications=0)
     if planned:
         rules["planned_departments"] = planned
     if any("method_use" in item for item in facts.values()):
@@ -217,9 +208,11 @@ def _validate(db, offer, now, plan):
     choices = {r["application"]:r for r in plan["placements"]}
     if len(plan["placements"]) != len(choices) or not choices.keys() <= expected:
         raise ValueError("Decide on each application at most once.")
+    if rules.get("partial") and len(choices)>PLACEMENT_BATCH:
+        raise ValueError("Choose a bounded set of placements.")
     if partial:
-        if offer.arrivals and not choices.keys() & offer.arrivals.keys():
-            raise ValueError("Decide at least one reviewed pending applicant.")
+        if offer.arrivals and not choices:
+            raise ValueError("Choose at least one reviewed placement.")
         # Omitted current members keep their exact original positions.
         # Feed those unchanged positions into the same full graph validator:
         # a move cannot strand existing reports or revive old permissions.
@@ -245,8 +238,6 @@ def _validate(db, offer, now, plan):
     # count existing reports, sector leads and depth before adding anyone.
     fixed = {k:v for k,v in offer.members.items() if k == "founder" or
              not (offer.packet["formation"] or offer.packet["reorganize"])}
-    if len(fixed) + len(assignments) > _MAX_ACTIVE:
-        raise ValueError("Defer applicants to keep the roster within its limit.")
     paths = {k:offer.paths[v] for k,v in fixed.items()}
     placed = {k:offer.active[v] for k,v in fixed.items()}
     reports = Counter(row["parent_id"] for row in placed.values())
@@ -360,13 +351,14 @@ def _write(db, offer, now, placements):
             raise store.Conflict("The submitted application changed.")
         if actor:
             joined.append(dict(application=key, member=actor))
-    final = {r["id"]:_position(r) for r in db.execute("""SELECT id,parent_id,sector,rank,role
+    current_members = {r["id"]:r for r in db.execute("""SELECT id,parent_id,sector,rank,role
         FROM org_members WHERE active=1""")}
+    final = {key:_position(row) for key,row in current_members.items()}
     original = {k:_position(v) for k,v in offer.active.items() if k not in retired}
     if final != original | targets:
         raise store.Conflict("The active roster changed.")
     changed = [k for k in original if final[k] != original[k] or
-               [r["id"] for r in roster._lineage(db, k)] != offer.paths[k]]
+               [r["id"] for r in roster._lineage(db, k, members=current_members)] != offer.paths[k]]
     db.execute("UPDATE org_control SET version=version+1 WHERE id=1")
     return dict(formation=offer.packet["formation"], placed=len(joined), declined=len(decided.intersection(offer.arrivals))-len(joined),
                 active=len(final), members=joined, retired=retired, changed=changed)

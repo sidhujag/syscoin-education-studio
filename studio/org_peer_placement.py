@@ -74,7 +74,7 @@ def _tasks(board, offer, standing, evidence):
                     work = work or " ".join((output or rows[event["submission"]])["body"].split())
                     # Every judgment behind the counts must be checked and settled,
                     # even if a repeat on a different task supplies the latest text.
-                    notices.append((review, digest([member, event["step"], [record["id"], work]])))
+                    notices.append((review, digest([member, event["step"], [record["id"], work]]),refs[member]))
                     if public:
                         observe(member, "review", event)
             if active and public and standing:
@@ -90,7 +90,7 @@ def _tasks(board, offer, standing, evidence):
             task[field] = event["body"]
             if field == "interest":
                 work = " ".join(event["body"].casefold().split())
-                notices.append((event["id"], digest([member, field, work])))
+                notices.append((event["id"], digest([member, field, work]),refs[member]))
             else:
                 evidence.append((field, event["id"]))
     return notices
@@ -249,6 +249,64 @@ def _brief(packet):
     raise store.Conflict("The current placement review is too large; review fewer applications.")
 
 
+
+def _chart(packet, pending=0, current=0):
+    """Two independent, exact bounded views of the same signed chart.
+
+    A pending window stays visible while another current/manager window is
+    inspected, or vice versa. Neither offset limits the organization or the
+    set of valid choices in a partial plan. The full graph remains server-side.
+    """
+    people=packet["applications"]
+    incoming=[p for p in people if not p["current"]]
+    existing=sorted((p for p in people if p["current"]),
+                    key=lambda p:(p["assignment"]["rank"]!="manager",p["application"]))
+    starts=[store.integer(pending,0,len(incoming),"pending position"),
+            store.integer(current,0,len(existing),"current position")]
+    if starts==[0,0] and len(people)<=org_formation.PLACEMENT_BATCH:
+        return _brief(packet),None
+    axes=(incoming,existing)
+    ends=starts.copy()
+    selected=[[],[]]
+    text_only=set(packet["rules"]["text_only"])
+    blocked=set()
+
+    def render():
+        names=("pending","current")
+        chart={name:dict(start=starts[i],count=len(axis),next=ends[i] if ends[i]<len(axis) else None)
+               for i,(name,axis) in enumerate(zip(names,axes))}
+        rows=selected[0]+selected[1]
+        refs={p["application"] for p in rows}|{p["manager"] for p in packet["leads"]}
+        rules=dict(packet["rules"],partial_required=True,remaining_applications=len(incoming)-len(selected[0]),
+                   text_only=sorted(refs&text_only),chart=chart)
+        return dict(packet,applications=rows,rules=rules),chart
+
+    # Alternate actual complete rows: keep a manager choice available while
+    # browsing applicants, without automatically choosing either. A page may
+    # contain fewer than 40 rows when original multilingual profiles are long.
+    while sum(map(len,selected))<org_formation.PLACEMENT_BATCH:
+        advanced=False
+        for i,axis in enumerate(axes):
+            if i in blocked or ends[i]>=len(axis) or sum(map(len,selected))>=org_formation.PLACEMENT_BATCH:
+                continue
+            selected[i].append(axis[ends[i]])
+            ends[i]+=1
+            candidate,_=render()
+            if len(encode(candidate).encode())>64000:
+                selected[i].pop()
+                ends[i]-=1
+                blocked.add(i)
+            else:
+                advanced=True
+        if not advanced:
+            break
+    if any(ends[i]==starts[i]<len(axis) for i,axis in enumerate(axes)):
+        raise store.Conflict("Choose a smaller placement review window.")
+    displayed,chart=render()
+    if len(encode(displayed).encode())>64000:
+        raise store.Conflict("Choose a smaller placement review window.")
+    return displayed,chart
+
 def _preview(db, now, row, standing):
     ctl = store.settings(db)
     sharing = org_shared_work.access(db, ctl)
@@ -268,8 +326,26 @@ def _preview(db, now, row, standing):
     stamp = digest(basis + [notices] if standing else basis)
     result = dict(goal=scope.goal, grant=scope.grant, stamp=stamp, packet=offer.packet)
     if standing:
-        result["notices"] = notices
+        result["notices"] = [(event,marker) for event,marker,_ in notices]
+        result["notice_refs"] = [ref for _,_,ref in notices]
     return result
+
+
+
+def _display(view,pending=0,current=0):
+    packet,chart=_chart(view["packet"],pending,current)
+    refs={p["application"] for p in packet["applications"]}
+    if "notices" in view:
+        original=view.pop("notice_refs")
+        if chart is not None or len(view["notices"])>_NOTICE_PAGE:
+            identities=sorted({marker for _,marker in view["notices"]})
+            view["notice_summary"]=dict(count=len(identities),revision=digest(identities))
+        if chart is not None:
+            view["notices"]=[notice for notice,ref in zip(view["notices"],original) if ref in refs]
+    view["packet"]=packet
+    if chart is not None:
+        view["chart"]=chart
+    return view
 
 
 def _page(view, start=0):
@@ -280,7 +356,6 @@ def _page(view, start=0):
         view["more"] = end
     return view
 
-
 def exchange(db, now, row, data, state):
     """Called only after verification of the signed arrival and its fresh serial."""
     _founder(db, row, state)
@@ -288,17 +363,25 @@ def exchange(db, now, row, data, state):
     standing = data.get("standing", False)
     if type(standing) is not bool:
         raise ValueError("Choose whether to include current role requests and reviews.")
-    if action == "preview":
-        org_peers._only(data, ("action",), ("standing",))
+    if action in ("preview","chart"):
+        if action=="preview":
+            org_peers._only(data,("action",),("standing",))
+        else:
+            org_peers._only(data,("action","stamp","pending","current"),("standing",))
         view=_preview(db,now,row,standing)
-        view["packet"] = _brief(view["packet"])
+        if action=="chart" and view["stamp"]!=data["stamp"]:
+            raise store.Conflict("The review changed. Read the current placements first.")
+        _display(view,data.get("pending",0),data.get("current",0))
         return _page(view) if standing else view
     if action == "notices":
-        org_peers._only(data, ("action", "stamp", "start"))
+        org_peers._only(data,("action","stamp","start"),("pending","current"))
+        if ("pending" in data)!=("current" in data):
+            raise ValueError("Choose the same chart window.")
         view = _preview(db, now, row, True)
         if view["stamp"] != data["stamp"]:
             raise store.Conflict("The review changed. Read the current placements first.")
-        start = store.integer(data["start"], 1, len(view["notices"])-1, "review position")
+        _display(view,data.get("pending",0),data.get("current",0))
+        start = store.integer(data["start"], 0, max(0,len(view["notices"])-1), "review position")
         return _page(dict(notices=view["notices"]), start)
     if action == "profile":
         org_peers._only(data, ("action","stamp","application"), ("standing",))
@@ -332,7 +415,7 @@ def exchange(db, now, row, data, state):
             raise store.Conflict("The review changed. Request fresh placements.")
         # A displayed role excerpt is not an exact assignment value. The
         # full signed profile remains available for an intentional edit.
-        displayed = _brief(current["packet"])
+        displayed,_ = _chart(current["packet"])
         role_excerpts = {p["application"]:p["role"] for p in displayed["applications"]
                          if p.get("role_excerpt")}
         plan=data["plan"]

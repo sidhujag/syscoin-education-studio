@@ -470,7 +470,7 @@ class Resources(TestCase):
         for person in people:
             self.assertIn(person["name"] + " — application #", self.answers()[0])
         with f.db() as db:
-            data = list(db.execute("SELECT * FROM org_members WHERE active AND id!='coordinator'"))
+            data = list(db.execute("SELECT * FROM org_members WHERE active=1 AND id!='coordinator'"))
             self.assertEqual(len(data),len(people))
             for row in data:
                 sector,role = teams[row["name"]]

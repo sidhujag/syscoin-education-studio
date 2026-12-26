@@ -190,7 +190,7 @@ class Speech(TestCase):
         self.say(("user","The orchid timetable moves to June."),meeting=True,label="Ipek")
         self.worker.ask("Can you check their remarks?")
         fields=agent_history.selector("orchid timetable",speakers=["Nia","Ipek"])
-        options={k:v for k,v in fields.items() if k!="action"}
+        options={k:fields[k] for k in ("query","speakers","limit")}
         self.model.side_effect=[mail.offer(options,action="history"),decision("answer","They described May and June.")]
         self.worker.wake("ready")
         schema=self.model.call_args.kwargs["schema"]

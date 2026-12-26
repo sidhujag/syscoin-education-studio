@@ -348,9 +348,8 @@ def _transfer_groups(db, target, custody, replacement, reports):
 
 def retirement_effects(db, now, key):
     """Fence the retired identity without transferring private records."""
-    from . import org_attendance, org_mailbox
+    from . import org_attendance
     org_attendance.retired(db,key,now)
-    org_mailbox.retired(db,key,now)
     # Leaving the active roster changes the audience even though the old
     # membership row remains available for conversation history.
     db.execute("""UPDATE org_chat_groups SET revision=revision+1 WHERE id IN

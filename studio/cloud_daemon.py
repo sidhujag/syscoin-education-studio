@@ -125,9 +125,9 @@ def _wait(stop, interval, workspace, revision):
 
 def _external(db,swarm,now):
     """Read queue hints for signed shared services and old receipt settlement."""
-    from . import cloud_operations, cloud_requests, org_requests, cloud_public, cloud_signup
+    from . import cloud_operations, cloud_requests, org_requests, cloud_public
     from . import cloud_correspondence, org_correspondence
-    for ledger,worker in ((None,cloud_operations),(None,cloud_public),(None,cloud_signup),(org_requests,cloud_requests),
+    for ledger,worker in ((None,cloud_operations),(None,cloud_public),(org_requests,cloud_requests),
                           (org_correspondence,cloud_correspondence)):
         try:
             if ledger is None:

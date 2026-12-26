@@ -127,13 +127,7 @@ def _report(service, db, cipher):
     with org_store.database(service.swarm.db_path) as org:
         from . import org_fleet
         now=int(time.time())
-        from . import org_enrollment_signup, org_public
-        result["registration"] = org_enrollment_signup.view(org,now,result["providers"])
-        for actor,card in result["registration"].items():
-            card["can_approve"]=False
-            slot="agentmail:"+actor
-            if card["status"] in org_enrollment_signup.RESERVED and slot in result["providers"]:
-                result["providers"][slot]["hint"]=""
+        from . import org_public
         result["public"] = org_public.view(org,now)
         result["compute"] = org_compute.overview(org,now)
         revisions={key:server["revision"] for key,server in result["servers"].items()}
@@ -221,11 +215,10 @@ def _authorize(authorize):
 
 def edit(service, data, *, authorize=None):
     """Recheck the exact fresh owner at the lock and dispatch boundaries."""
-    from . import cloud_signup
     slot, action, revision = (data.get(k) for k in ("slot", "action", "revision"))
     _authorize(authorize)
-    if action in cloud_signup.ACTIONS:
-        return cloud_signup.manage(service,data,authorize=authorize)
+    if action in ("approve_registration","revoke_registration","attach_registration","verify_registration"):
+        raise ValueError("Agents manage their own account registration.")
     if action=="prepare_cpu":
         return hosts.prepare(service,data,authorize=authorize)
     mail=org_inboxes.provider_name(slot)

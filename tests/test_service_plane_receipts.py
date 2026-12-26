@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_operations as worker, cloud_public, cloud_signup, org_grants, org_operations, org_public
+from studio import cloud_operations as worker, cloud_public, cloud_resources, org_grants, org_operations, org_public
 from studio import org_store as store
 from tests import seeded_roster
 
@@ -115,7 +115,7 @@ class RetiredReceipts(TestCase):
                     cloud_public.edit(self.service,dict(action=action))
             for action in ("approve_registration","attach_registration","verify_registration"):
                 with self.assertRaisesRegex(ValueError,"Agents manage"):
-                    cloud_signup.manage(self.service,dict(action=action))
+                    cloud_resources.edit(self.service,dict(action=action))
         vault.assert_not_called()
 
     def test_expired_public_claim_preserved_without_provider_reconciliation(self):

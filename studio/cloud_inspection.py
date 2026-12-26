@@ -6,7 +6,7 @@ must not create schemas, grant access, run a tool, wake a worker or dispatch a c
 import re
 
 from . import org_portable_tools as agent_tools, cloud_learning, org_decisions, org_dispatch, org_grants
-from . import org_enrollment_signup, org_expenses, org_outcome_costs, org_pods, org_reviews
+from . import org_expenses, org_outcome_costs, org_pods, org_reviews
 from . import org_peer_methods, org_store
 
 
@@ -189,12 +189,6 @@ def _attention(db, actor, now, view):
         yield "A permission needs a new approval. Review it in Learning."
     if any(p["status"] not in ("active","paused") for p in view["permissions"]):
         yield "A permission is limited. Check its target and remaining allowance in Learning."
-    if record := org_enrollment_signup.record(db, actor):
-        status = org_enrollment_signup._state(db, record, now)
-        if status in ("unknown", "held"):
-            yield "Inbox registration unconfirmed. Check the provider and Resources before retrying."
-        elif status == "pending":
-            yield "Inbox verification pending. Complete verification in Resources."
     if any(t["scope"] == "review" for t in view["tools"]):
         yield "A tool needs review. Check its implementation and test results before signing off."
     requests = sum(item["lead_id"] == actor for item in org_decisions.owner_requests(db, now))

@@ -26117,22 +26117,6 @@ test("Retired central mailbox · no new provider configuration and only exact sa
   assert.deepEqual(posts,[{op:"resource",body:{action:"remove",slot:"agentmail:eng",revision:4}}]);
 });
 
-test("Retired registration · old approval can be withdrawn without any provider",async t=>{
-  const {p,inventory,handlers,posts}=await resourcesPage(t,{width:320});
-  inventory.registration={"former":{actor:"former",name:"Former member",status:"allowed",revision:4,scope:"a".repeat(64)}};
-  handlers.resource=data=>{
-    assert.deepEqual(data,{action:"revoke_registration",actor:"former",revision:4,scope:"a".repeat(64),confirm:true});
-    inventory.registration.former.status="revoked";
-    return inventory;
-  };
-  await p.click("#resource-refresh");await p.waitForSelector("#retired-mail");
-  await p.click("#retired-mail summary");p.once("dialog",d=>d.accept());
-  await p.getByRole("button",{name:"Withdraw permission",exact:true}).click();
-  await p.waitForSelector("#resource-status:has-text('Retired permission removed.')");
-  assert.ok(await p.isHidden("#retired-mail"));
-  assert.equal(posts.length,1);
-});
-
 test("Live chat · Correct explicitly amends own message while Reply remains a quote",async t=>{
   const {p,handlers,open,ready,requests,until}=await streamPortal(t);
   const items=[{id:9,member_id:"owner",body:"Prior statement",created_at:now},

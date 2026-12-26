@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from tests.tool_signatures import sign_release
 from studio import agent_tools, cloud_inspection, cloud_learning, org_dispatch, org_grants
-from studio import org_decisions, org_enrollment_signup, org_store as store
+from studio import org_decisions, org_store as store
 from tests import test_agent_tools as tools, test_cloud_portal_requests as web
 from tests import test_org_grants as grants, test_org_learning as studies
 from tests import seeded_roster
@@ -177,24 +177,18 @@ class ReadOnlyProfile(TestCase):
         f=self.fixture(hosted.VercelHTTP)
         self._held_turn(f.service.swarm,f.engineering,f.marketing)
 
-    def test_unknown_registration_and_pending_decision_give_actions_without_private_text(self):
+    def test_pending_decision_gives_actions_without_private_text(self):
         s = self.fixture(web.PortalRequests).service.swarm
         with store.database(s.db_path, write=True) as db:
-            org_enrollment_signup.install(db)
-            db.execute("""INSERT INTO org_agent_signup(actor,revision,status,username,path,approved_at,
-                expires_at,epoch,deployment,receipt) VALUES('rpc',1,'unknown','private-alias','private-path',
-                1,2,1,'private-deploy','private-receipt')""")
             question = "Should we invite private-party to the next review?"
             key = store.event(db, grants.NOW, "rpc", "owner", "private-subject", question, attention=True)
             archived.direct(db,grants.NOW,key)
         view = self.read(s, "rpc")
-        self.assertIn("Resources", str(view["attention"]))
         self.assertIn("Open Work", str(view["attention"]))
         self.assertNotIn("private-", json.dumps(view))
         self.assertFalse(self.read(s, "auxpow")["attention"])
         with store.database(s.db_path, write=True) as db:
             db.execute("UPDATE org_events SET resolved_at=? WHERE id=?", (grants.NOW + 1, key))
-            db.execute("UPDATE org_agent_signup SET status='verified' WHERE actor='rpc'")
         self.assertFalse(self.read(s, "rpc", grants.NOW + 1)["attention"])
 
     def test_current_owner_projection_has_no_managed_budget_and_no_former_profiles(self):

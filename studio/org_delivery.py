@@ -8,7 +8,7 @@ from .client_dialogue import REFERENCE
 def _item(db, actor, key):
     row = db.execute("""SELECT w.id,w.member_id,w.title,w.kind,w.body,w.output,w.ok,w.version,
                         w.sources,w.story,w.source_code,w.input_data,w.reader,w.id IN (SELECT id FROM org_simulated_work) AS simulated
-                        FROM org_work w JOIN org_members m ON m.id=w.member_id WHERE w.id=?""", (key,)).fetchone()
+                        FROM org_work w JOIN org_members m ON m.id=w.member_id WHERE w.id=%s""", (key,)).fetchone()
     if not row:
         return None
     item = dict(row)
@@ -46,8 +46,8 @@ def _references(message):
 
 def acknowledge(db, actor, message, now):
     """A current signed inbox receipt acknowledges exactly its original event."""
-    db.execute("UPDATE org_events SET unread=0 WHERE id=? AND peer_id=?",(message["id"],actor))
-    db.execute("DELETE FROM org_delivery WHERE event_id=?",(message["id"],))
+    db.execute("UPDATE org_events SET unread=0 WHERE id=%s AND peer_id=%s",(message["id"],actor))
+    db.execute("DELETE FROM org_delivery WHERE event_id=%s",(message["id"],))
     if message["kind"]=="handoff" and message.get("reply_to") and message.get("body"):
         from . import org_replies
         org_replies.coaching_read(db,message["id"],at=now)

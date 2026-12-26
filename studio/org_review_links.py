@@ -7,7 +7,7 @@ from . import org_store as store
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_review_events'").fetchone()
+    return db.table_exists("org_review_events")
 
 
 class _Handoff(set):
@@ -21,25 +21,25 @@ def bind(db,event,jobs):
     if not jobs:
         return
     db.execute("""CREATE TABLE IF NOT EXISTS org_review_events(
-        event INTEGER REFERENCES org_events(id), job INTEGER REFERENCES org_sessions(id),
-        source INTEGER NOT NULL REFERENCES org_notes(id), PRIMARY KEY(event,job)) WITHOUT ROWID""")
-    db.execute("""INSERT OR IGNORE INTO org_review_events
-        SELECT ?,id,note FROM org_sessions WHERE state='completed' AND note IS NOT NULL
-        AND id IN (SELECT value FROM json_each(?))""",(event,store.compact(sorted(jobs))))
+        event BIGINT REFERENCES org_events(id), job BIGINT REFERENCES org_sessions(id),
+        source BIGINT NOT NULL REFERENCES org_notes(id), PRIMARY KEY(event,job))""")
+    db.execute("""INSERT INTO org_review_events
+        SELECT %s,id,note FROM org_sessions WHERE state='completed' AND note IS NOT NULL
+        AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) ON CONFLICT(event,job) DO NOTHING""",(event,store.compact(sorted(jobs))))
     if isinstance(jobs,_Handoff) and jobs.quotes:
         db.execute("""CREATE TABLE IF NOT EXISTS org_handoff_quotes(
-            event INTEGER,job INTEGER,size INTEGER,digest BLOB,
+            event BIGINT,job BIGINT,size BIGINT,digest BYTEA,
             PRIMARY KEY(event,job,size,digest), FOREIGN KEY(event,job) REFERENCES org_review_events(event,job)
-            ) WITHOUT ROWID""")
-        db.executemany("""INSERT OR IGNORE INTO org_handoff_quotes
-            SELECT event,job,?,? FROM org_review_events WHERE event=? AND job=?""",
+            )""")
+        db.executemany("""INSERT INTO org_handoff_quotes
+            SELECT event,job,%s,%s FROM org_review_events WHERE event=%s AND job=%s ON CONFLICT(event,job,size,digest) DO NOTHING""",
             ((len(phrase),sha256(phrase.encode()).digest(),event,job) for job,phrase in jobs.quotes))
 
 
 def links(db,events):
     if events and installed(db):
         yield from db.execute("""SELECT event,job,source FROM org_review_events
-            WHERE event IN (SELECT value FROM json_each(?))""",(store.compact(sorted(events)),))
+            WHERE event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(sorted(events)),))
 
 
 def work_events(db,keys):
@@ -47,7 +47,7 @@ def work_events(db,keys):
     if not keys or not installed(db):
         return {}
     return dict(db.execute("""SELECT id,work_id FROM org_events e WHERE kind='work'
-        AND work_id IN (SELECT value FROM json_each(?))
+        AND work_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
         AND EXISTS (SELECT 1 FROM org_review_events l WHERE l.event=e.id)""",
         (store.compact(sorted(keys)),)))
 
@@ -60,8 +60,7 @@ def bind_work(db,context,key,spec):
         body+=" "+store.compact(spec["story"])
     jobs=dependencies(db,context,dict(title=spec["title"],body=body),prior=True)
     if jobs:
-        db.execute("CREATE INDEX IF NOT EXISTS org_work_creation ON org_events(work_id) WHERE kind='work'")
-        event=db.execute("SELECT id FROM org_events WHERE kind='work' AND work_id=?",(key,)).fetchone()[0]
+        event=db.execute("SELECT id FROM org_events WHERE kind='work' AND work_id=%s",(key,)).fetchone()[0]
         bind(db,event,jobs)
 
 
@@ -127,9 +126,9 @@ def _message_sources(db,messages):
     if not linked:
         return
     quotes={}
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_handoff_quotes'").fetchone():
+    if db.table_exists("org_handoff_quotes"):
         for event,job,size,digest in db.execute("""SELECT event,job,size,digest FROM org_handoff_quotes
-                WHERE event IN (SELECT value FROM json_each(?))""",(store.compact(sorted(messages)),)):
+                WHERE event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(sorted(messages)),)):
             quotes.setdefault((event,job),{}).setdefault(size,set()).add(digest)
     for event,job,_ in linked:
         precise=quotes.get((event,job))
@@ -183,13 +182,13 @@ def note_sources(db,items):
     for item in items:
         if item.get("id"):
             notes.setdefault(item["id"],set()).update(_spans(item))
-    if not notes or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone():
+    if not notes or not db.table_exists("org_sessions"):
         return
     ancestry=""
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_note_inputs'").fetchone():
+    if db.table_exists("org_note_inputs"):
         ancestry="UNION SELECT o.shown,i.source FROM org_note_inputs i JOIN origins o ON i.result=o.id"
     for key,job,source in db.execute(f"""WITH RECURSIVE origins(shown,id) AS (
-            SELECT value,value FROM json_each(?) {ancestry})
+            SELECT value::bigint,value::bigint FROM jsonb_array_elements_text(%s::jsonb) AS seed(value) {ancestry})
             SELECT o.shown,s.id,s.note FROM origins o JOIN org_sessions s ON s.note=o.id
             WHERE s.state='completed'""",(store.compact(sorted(notes)),)):
         for part in notes[key]:
@@ -227,14 +226,14 @@ def excerpts(db,context,text):
             job=row.get("task_id") if name.startswith("quality") else row.get("id")
             if job in returned|offered and row.get("result"):
                 shown.setdefault(job,[]).append(org_evidence.key(row["result"]))
-    if not shown or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_task_tests'").fetchone():
+    if not shown or not db.table_exists("org_task_tests"):
         return
     # Match the exact approved span, even inside a longer sentence or
     # quotation. Never copy hidden portions of the source into a packet.
     for job,proof,answer in db.execute("""SELECT t.job,t.evidence,s.answer FROM org_task_tests t
             JOIN org_quality q ON q.job=t.job JOIN org_sessions s ON s.id=t.job
             WHERE q.status='met' AND s.state='completed'
-            AND t.job IN (SELECT value FROM json_each(?))""",(store.compact(list(shown)),)):
+            AND t.job IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(shown)),)):
         for item in json.loads(proof):
             if not isinstance(item,dict):
                 continue
@@ -270,7 +269,7 @@ def dependencies(db,context,mail,*,reply=None,prior=False,attachment=None):
         if prior and named-jobs and org_quality.installed(db):
             previous=db.execute(f"""SELECT job,cancel=0 AND state='completed' AND note IS NOT NULL
                 AND {org_sessions.visible_sql(db)} FROM org_quality JOIN org_sessions ON job=org_sessions.id
-                WHERE job IN (SELECT value FROM json_each(?)) AND reviewer=? AND status='met'""",
+                WHERE job IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) AND reviewer=%s AND status='met'""",
                 (store.compact(sorted(named-jobs)),context["you"]["id"]))
             for job,current in previous:
                 if not current:
@@ -291,7 +290,7 @@ def responses(db,context,report,group):
             continue
         parents=(context["group_request"]["posts"] if key==group else
                  [m["event"] for m in context.get("owner_followups",())])
-        title,body=db.execute("SELECT title,body FROM org_events WHERE id=?",(key,)).fetchone()
+        title,body=db.execute("SELECT title,body FROM org_events WHERE id=%s",(key,)).fetchone()
         # Group posts inherit the room title even on unrelated replies.
         bind(db,key,dependencies(db,context,dict(title="" if key==group else title,body=body,answering=parents)))
 
@@ -310,7 +309,7 @@ def source_missing(db):
 def unavailable(db,*,installed_here=False):
     """For event alias e. Check indexed receipts without ever replaying a trial."""
     if not installed_here and not installed(db):
-        return "0"
+        return "FALSE"
     return f"""EXISTS(SELECT 1 FROM org_review_events l WHERE l.event=e.id AND {source_missing(db)})"""
 
 
@@ -318,7 +317,7 @@ def hidden(db,ids,*,watch=None):
     if not ids or not installed(db):
         return set()
     rows=db.execute(f"""SELECT e.id,{unavailable(db,installed_here=True)} FROM org_events e
-        WHERE e.id IN (SELECT value FROM json_each(?))
+        WHERE e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
         AND EXISTS(SELECT 1 FROM org_review_events l WHERE l.event=e.id)""",(store.compact(sorted(ids)),))
     held=set()
     for key,stale in rows:
@@ -338,9 +337,9 @@ def retire(db):
     if not stale:
         return
     keys=(store.compact([key for key,_,_ in stale]),)
-    db.execute("UPDATE org_events SET unread=0 WHERE id IN (SELECT value FROM json_each(?))",keys)
-    db.execute("DELETE FROM org_delivery WHERE event_id IN (SELECT value FROM json_each(?))",keys)
+    db.execute("UPDATE org_events SET unread=0 WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))",keys)
+    db.execute("DELETE FROM org_delivery WHERE event_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))",keys)
     for _,peer,at in stale:
         db.execute("""UPDATE org_minds SET next_at=w.prior_due FROM org_brief_wakes w
-            WHERE id=? AND w.member_id=id AND w.advanced_at=? AND next_at=w.advanced_at
-            AND NOT EXISTS(SELECT 1 FROM org_events WHERE peer_id=? AND unread=1)""",(peer,at,peer))
+            WHERE id=%s AND w.member_id=id AND w.advanced_at=%s AND next_at=w.advanced_at
+            AND NOT EXISTS(SELECT 1 FROM org_events WHERE peer_id=%s AND unread=1)""",(peer,at,peer))

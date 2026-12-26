@@ -3,7 +3,7 @@ from . import org_review_links, org_sessions, org_store as store
 
 
 def _installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_project_sources'").fetchone()
+    return db.table_exists("org_project_sources")
 
 
 def _visible(db):
@@ -15,10 +15,10 @@ def _pin(db, entry, part, jobs):
     if not jobs:
         return
     db.execute("""CREATE TABLE IF NOT EXISTS org_project_sources(
-        entry INTEGER REFERENCES org_project_updates(id),part TEXT,job INTEGER REFERENCES org_sessions(id),
-        source INTEGER NOT NULL REFERENCES org_notes(id),PRIMARY KEY(entry,part,job)) WITHOUT ROWID""")
-    db.execute("""INSERT INTO org_project_sources SELECT ?,?,id,note FROM org_sessions
-        WHERE state='completed' AND note IS NOT NULL AND id IN (SELECT value FROM json_each(?))""",
+        entry BIGINT REFERENCES org_project_updates(id),part TEXT,job BIGINT REFERENCES org_sessions(id),
+        source BIGINT NOT NULL REFERENCES org_notes(id),PRIMARY KEY(entry,part,job))""")
+    db.execute("""INSERT INTO org_project_sources SELECT %s,%s,id,note FROM org_sessions
+        WHERE state='completed' AND note IS NOT NULL AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
         (entry,part,store.compact(sorted(jobs))))
 
 
@@ -26,7 +26,7 @@ def recorded(db, project, after, actor):
     """Capture the actual notice before any same-turn staffing changes. Ignore duplicate creations."""
     return db.execute("""SELECT u.*,p.assignment_id FROM org_project_updates u
         JOIN org_projects p ON p.id=u.project_id
-        WHERE u.project_id=? AND u.id>? AND u.member_id=? AND u.kind!='reassign'""",
+        WHERE u.project_id=%s AND u.id>%s AND u.member_id=%s AND u.kind!='reassign'""",
         (project,after,actor)).fetchone()
 
 
@@ -34,7 +34,7 @@ def bind(db, context, row):
     """Run after the quality decision, still inside the turn's write transaction."""
     project=row["project_id"]
     previous=db.execute("""SELECT title,lead_id FROM org_project_updates
-        WHERE project_id=? AND id<? ORDER BY id DESC LIMIT 1""",(project,row["id"])).fetchone()
+        WHERE project_id=%s AND id<%s ORDER BY id DESC LIMIT 1""",(project,row["id"])).fetchone()
     jobs=org_review_links.dependencies(db,context,dict(title="",body=row["body"]),prior=True)
     _pin(db,row["id"],"body",jobs)
     if not previous or row["title"]!=previous["title"]:
@@ -44,7 +44,7 @@ def bind(db, context, row):
         if titles:
             # A succession in this transaction can preserve the title while
             # replacing the assignment body with an independent roster notice.
-            current=db.execute("SELECT assignment_id FROM org_projects WHERE id=?",(project,)).fetchone()[0]
+            current=db.execute("SELECT assignment_id FROM org_projects WHERE id=%s",(project,)).fetchone()[0]
             if current and current!=row["assignment_id"]:
                 org_review_links.bind(db,current,titles)
     # A later milestone can change an unread notice's attachment, never its text.
@@ -61,7 +61,7 @@ def _links(db, ids):
     rows=db.execute(f"""WITH selected AS MATERIALIZED (
         SELECT id,title,blocker,last_update,(SELECT max(u.id) FROM org_project_updates u
             WHERE u.project_id=q.id AND u.kind!='reassign') AS member_entry
-        FROM org_projects q WHERE q.id IN (SELECT value FROM json_each(?)))
+        FROM org_projects q WHERE q.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)))
         SELECT u.project_id,r.entry,u.kind,r.part,r.job,r.source,
         {_visible(db)} AS usable,p.last_update,
         u.id=p.member_entry AS member_update,
@@ -90,7 +90,7 @@ def _links(db, ids):
 
 def notice(db, project, event, title):
     """Carry inherited title evidence when a new lead gets a new invitation."""
-    if _installed(db) and db.execute("SELECT 1 FROM org_projects WHERE id=? AND title=?",(project,title)).fetchone():
+    if _installed(db) and db.execute("SELECT 1 FROM org_projects WHERE id=%s AND title=%s",(project,title)).fetchone():
         org_review_links.bind(db,event,{r["job"] for r,field in _links(db,[project]) if field=="title"})
 
 
@@ -125,9 +125,9 @@ def visible(db, items, watch, *, summary=False):
 def current(db, watch):
     if not watch:
         return True
-    return not db.execute(f"""SELECT 1 FROM json_each(?) refs LEFT JOIN org_project_sources r
-        ON r.entry=json_extract(refs.value,'$[0]') AND r.part=json_extract(refs.value,'$[1]')
-        AND r.job=json_extract(refs.value,'$[2]') WHERE NOT {_visible(db)} LIMIT 1""",
+    return not db.execute(f"""SELECT 1 FROM jsonb_array_elements(%s::jsonb) AS refs(value) LEFT JOIN org_project_sources r
+        ON r.entry=(refs.value->>0)::bigint AND r.part=(refs.value->>1)
+        AND r.job=(refs.value->>2)::bigint WHERE NOT {_visible(db)} LIMIT 1""",
         (store.compact(sorted(watch)),)).fetchone()
 
 

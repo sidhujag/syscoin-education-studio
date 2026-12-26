@@ -7,12 +7,12 @@ from . import org_coordination, org_delivery, org_lineage, org_store as store
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_decision_policy(
- id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, revision INTEGER NOT NULL
+ id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, revision BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS org_decision_queue(
- event_id INTEGER PRIMARY KEY REFERENCES org_events(id),
- queued_at INTEGER NOT NULL, action TEXT, answer_id INTEGER UNIQUE REFERENCES org_events(id),
- attempt_id INTEGER REFERENCES org_turns(id), retry_at INTEGER NOT NULL DEFAULT 0
+ event_id BIGINT PRIMARY KEY REFERENCES org_events(id),
+ queued_at BIGINT NOT NULL, action TEXT, answer_id BIGINT UNIQUE REFERENCES org_events(id),
+ attempt_id BIGINT REFERENCES org_turns(id), retry_at BIGINT NOT NULL DEFAULT 0
 );
 """
 
@@ -33,8 +33,8 @@ def configure(db, now, data):
         raise ValueError("Choose whether the coordinator handles routine decisions.")
     if on == enabled(db):
         return {"enabled":on}
-    db.execute("""INSERT INTO org_decision_policy VALUES(1,?,1)
-                  ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, revision=revision+1""",(on,))
+    db.execute("""INSERT INTO org_decision_policy VALUES(1,%s,1)
+                  ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, revision=org_decision_policy.revision+1""",(int(on),))
     db.execute("UPDATE org_control SET version=version+1")
     if on:
         org_coordination.delegate_local(db,now)
@@ -49,10 +49,10 @@ def configure(db, now, data):
 def bind_review(db,event,job):
     """Pin a decision made alongside a recorded quality vote to its actual result."""
     db.execute("""CREATE TABLE IF NOT EXISTS org_decision_reviews(
-        event INTEGER PRIMARY KEY REFERENCES org_events(id),
-        job INTEGER NOT NULL REFERENCES org_sessions(id), source INTEGER NOT NULL REFERENCES org_notes(id))""")
+        event BIGINT PRIMARY KEY REFERENCES org_events(id),
+        job BIGINT NOT NULL REFERENCES org_sessions(id), source BIGINT NOT NULL REFERENCES org_notes(id))""")
     if not db.execute("""INSERT INTO org_decision_reviews
-            SELECT ?,id,note FROM org_sessions WHERE id=? AND state='completed' AND note IS NOT NULL""",
+            SELECT %s,id,note FROM org_sessions WHERE id=%s AND state='completed' AND note IS NOT NULL""",
             (event,job)).rowcount:
         raise store.Conflict("The task result changed. Review the latest evidence first.")
     from . import org_review_links
@@ -61,11 +61,11 @@ def bind_review(db,event,job):
 
 def _review_current(db,now,event,answer=None):
     """The question and the coordinator's answer can rely on different reviewed results."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_decision_reviews'").fetchone():
+    if not db.table_exists("org_decision_reviews"):
         return True
     from . import org_sessions
-    for bound in db.execute("SELECT job,source FROM org_decision_reviews WHERE event IN (?,?)",(event,answer)):
-        job=db.execute("SELECT * FROM org_sessions WHERE id=? AND note=? AND cancel=0",tuple(bound)).fetchone()
+    for bound in db.execute("SELECT job,source FROM org_decision_reviews WHERE event IN (%s,%s)",(event,answer)):
+        job=db.execute("SELECT * FROM org_sessions WHERE id=%s AND note=%s AND cancel=0",tuple(bound)).fetchone()
         inputs=org_lineage.Inputs()
         if (not job or not org_sessions.current(db,[(job["id"],"completed")])
                 or not org_sessions.sources_current(db,job,now,inputs)
@@ -78,9 +78,9 @@ def _available(db,now,row,*,answered=False):
     if not _review_current(db,now,row["id"],row["answer_id"]):
         return False
     work = row["work_id"]
-    if work and not db.execute("""SELECT 1 FROM org_work w WHERE id=? AND member_id=?
+    if work and not db.execute("""SELECT 1 FROM org_work w WHERE id=%s AND member_id=%s
             AND NOT EXISTS (SELECT 1 FROM org_simulated_work WHERE id=w.id)
-            AND (? OR NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version))""",
+            AND (%s OR NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version))""",
             (work,row["member_id"],answered)).fetchone():
         return False
     if not org_coordination.integrated(db):
@@ -96,7 +96,7 @@ def _eligible(db,now,row):
             and _available(db,now,row))
 
 
-_QUESTIONS = """SELECT e.*,m.active,(e.id IN (SELECT id FROM org_simulated_events)) AS simulated,
+_QUESTIONS = """SELECT e.*,m.active,(e.id IN (SELECT id FROM org_simulated_events))::int AS simulated,
            q.action,q.queued_at,q.retry_at,q.answer_id,a.body AS escalation,a.created_at AS escalated_at
     FROM org_events e LEFT JOIN org_members m ON m.id=e.member_id
     LEFT JOIN org_decision_queue q ON e.id=q.event_id
@@ -106,19 +106,19 @@ _OPEN = _QUESTIONS+" AND e.resolved_at IS NULL"
 
 
 def queue(db, now, ident):
-    row = db.execute(_OPEN+" AND e.id=?",(ident,)).fetchone()
+    row = db.execute(_OPEN+" AND e.id=%s",(ident,)).fetchone()
     if not enabled(db) or not row or not _eligible(db,now,row):
         raise store.Conflict("This decision has changed. Check the current question.")
-    db.execute("""INSERT INTO org_decision_queue(event_id,queued_at) VALUES(?,?)
+    db.execute("""INSERT INTO org_decision_queue(event_id,queued_at) VALUES(%s,%s)
                   ON CONFLICT(event_id) DO UPDATE SET queued_at=excluded.queued_at,action=NULL
-                  WHERE action='direct'""",(ident,now))
+                  WHERE org_decision_queue.action='direct'""",(ident,now))
     # The scheduler considers a pending question directly. Never move a reminder
     # forward for work that can disappear on dismissal, withdrawal or revocation.
     return {"event_id":ident}
 
 
 def _pending(db, now):
-    rows = db.execute(_OPEN+""" AND q.action IS NULL AND q.queued_at IS NOT NULL AND m.active
+    rows = db.execute(_OPEN+""" AND q.action IS NULL AND q.queued_at IS NOT NULL AND m.active=1
            ORDER BY q.queued_at,e.id""")
     for row in rows:
         if not row["simulated"] and _available(db,now,row):
@@ -131,10 +131,10 @@ def pending(db, now):
 
 def _routed(db,now,ident=None,*,history=False):
     """Each queue row is one owner clock. Coordinator processing time is not owner wait."""
-    where=(" AND (e.resolved_at IS NULL OR e.resolved_at>?)" if history else " AND e.resolved_at IS NULL")
+    where=(" AND (e.resolved_at IS NULL OR e.resolved_at>%s)" if history else " AND e.resolved_at IS NULL")
     params=(now-30*store.DAY,) if history else ()
     if ident is not None:
-        where+=" AND e.id=?"
+        where+=" AND e.id=%s"
         params+=ident,
     rows=db.execute(_QUESTIONS+""" AND e.kind IN ('delegate','owner')
         AND ((q.action='direct' AND e.kind='owner' AND q.answer_id IS NULL)
@@ -155,9 +155,9 @@ def _visible(db,now,rows,replies):
     events={key for r in rows for key in (r["id"],r["answer_id"],replies.get(r["id"])) if key}
     hidden=org_lineage.Inputs().filter(db,now,"event",events) if org_coordination.integrated(db) else set()
     reviewed=set()
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_decision_reviews'").fetchone():
+    if db.table_exists("org_decision_reviews"):
         reviewed={r[0] for r in db.execute("""SELECT event FROM org_decision_reviews
-            WHERE event IN (SELECT value FROM json_each(?))""",(store.compact(list(events)),))}
+            WHERE event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(events)),))}
     visible=set()
     for row in rows:
         key,answer=row["id"],row["answer_id"]
@@ -173,7 +173,7 @@ def _visible(db,now,rows,replies):
 
 def _card(db,row):
     work=row["work_id"]
-    version=db.execute("SELECT version FROM org_work WHERE id=?",(work,)).fetchone()[0] if work else 0
+    version=db.execute("SELECT version FROM org_work WHERE id=%s",(work,)).fetchone()[0] if work else 0
     direct=row["action"]=="direct"
     return dict(category="Decision",id=row["id"],revision=row["id"] if direct else row["answer_id"],
                 lead_id=row["member_id"],title=row["title"],question=row["body"],route=row["action"],
@@ -200,8 +200,8 @@ def owner_board(db,now,*,aggregate=False):
     replies={r[0]:r[1] for r in db.execute("""SELECT e.id,d.id FROM org_events d
         JOIN org_events e ON e.id=d.reply_to JOIN org_decision_queue q ON q.event_id=e.id
         WHERE d.member_id='owner' AND d.kind='decision' AND d.peer_id=e.member_id
-          AND d.created_at=e.resolved_at AND d.created_at>? AND d.id>coalesce(q.answer_id,e.id)
-          AND d.work_id IS e.work_id AND d.body!='' AND d.id NOT IN (SELECT id FROM org_simulated_events)""",
+          AND d.created_at=e.resolved_at AND d.created_at>%s AND d.id>coalesce(q.answer_id,e.id)
+          AND d.work_id IS NOT DISTINCT FROM e.work_id AND d.body!='' AND d.id NOT IN (SELECT id FROM org_simulated_events)""",
         (now-30*store.DAY,))}
     rows=list(_routed(db,now,history=True))
     visible=_visible(db,now,rows,replies)
@@ -257,16 +257,16 @@ def owner_answer(db, now, data):
         raise store.Conflict("This decision has changed. Check the current question.")
     body=store.clean(data.get("body"),1200,"decision")
     actor=item["lead_id"]
-    db.execute("UPDATE org_events SET resolved_at=? WHERE id=?",(now,ident))
+    db.execute("UPDATE org_events SET resolved_at=%s WHERE id=%s",(now,ident))
     # The owner can see the original question alongside the answer in the
     # requester's private chat. Reading this thread never closes a decision.
-    db.execute("INSERT OR IGNORE INTO org_chat_log(event_id,thread) VALUES(?,?)",(ident,"dm:"+actor))
+    db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s) ON CONFLICT(event_id) DO NOTHING",(ident,"dm:"+actor))
     answer=store.event(db,now,"owner","decision","Owner decision",body,peer=actor,notify=True,
                        work_id=work or None,reply_to=ident)
     org_lineage.inherit(db,"event",revision,answer)
     if work:
-        db.execute("""INSERT OR IGNORE INTO org_brief_links
-            SELECT 'event',?,project_id FROM org_brief_links WHERE family='work' AND ref=?""",(answer,work))
+        db.execute("""INSERT INTO org_brief_links
+            SELECT 'event',%s,project_id FROM org_brief_links WHERE family='work' AND ref=%s ON CONFLICT(family,ref,project_id) DO NOTHING""",(answer,work))
     return dict(event_id=answer,question_id=ident,member_id=actor)
 
 
@@ -274,7 +274,7 @@ def snapshot(db, items, now):
     on = enabled(db)
     waiting = {r["id"]:r["retry_at"] for r in _pending(db,now)} if on else {}
     for item in items:
-        row = db.execute(_OPEN+" AND e.id=?",(item["id"],)).fetchone()
+        row = db.execute(_OPEN+" AND e.id=%s",(item["id"],)).fetchone()
         item.update(with_coordinator=item["id"] in waiting,can_delegate=bool(on and row and _eligible(db,now,row)))
         if (row and row["escalation"] and not row["simulated"] and _available(db,now,row)
                 and not org_lineage.Inputs().filter(db,now,"event",[row["answer_id"]])):
@@ -319,7 +319,7 @@ decision and why. A completed local draft can stay private without an owner sign
     scope = set()
     if org_coordination.integrated(db):
         scope = {p[0] for p in db.execute("""SELECT project_id FROM org_brief_links
-                       WHERE family='event' AND ref=?""",(row["id"],))}
+                       WHERE family='event' AND ref=%s""",(row["id"],))}
     context["projects"] = [p for p in context["projects"] if p["id"] in scope]
     context["my_work"] = {"mine":[]}
     if row["work_id"]:
@@ -345,12 +345,12 @@ def current(db, context, now):
     revision = context.get("decision_authority")
     if not revision:
         return True
-    if not db.execute("SELECT 1 FROM org_decision_policy WHERE enabled=1 AND revision=?",(revision,)).fetchone():
+    if not db.execute("SELECT 1 FROM org_decision_policy WHERE enabled=1 AND revision=%s",(revision,)).fetchone():
         return False
     pending = context.get("decision_request")
     if not pending:
         return True
-    row = db.execute(_OPEN+" AND e.id=?",(pending["event_id"],)).fetchone()
+    row = db.execute(_OPEN+" AND e.id=%s",(pending["event_id"],)).fetchone()
     return bool(row and row["active"] and not row["simulated"] and row["queued_at"] is not None and row["action"] is None
                 and _available(db,now,row)
                 and _request(db,row,revision)==pending)
@@ -370,7 +370,7 @@ def answer(db, now, context, result, *, review_job=None):
     body = store.clean(answer["body"],1200,"team decision")
     peer = actor if action=="resolve" and actor!=org_roster.coordinator(db) else None
     if action=="resolve":
-        db.execute("UPDATE org_events SET resolved_at=? WHERE id=?",(now,ident))
+        db.execute("UPDATE org_events SET resolved_at=%s WHERE id=%s",(now,ident))
     prefix = "Internal direction" if action=="resolve" else "For the owner"
     reply = store.event(db,now,org_roster.coordinator(db),"handoff" if peer else "decision",
                         f"{prefix} · {request['title']}"[:125],body,
@@ -383,5 +383,5 @@ def answer(db, now, context, result, *, review_job=None):
     from . import org_review_links
     org_review_links.bind(db,reply,org_review_links.dependencies(
         db,context,dict(body=body),reply=ident))
-    db.execute("UPDATE org_decision_queue SET action=?,answer_id=? WHERE event_id=?",(action,reply,ident))
+    db.execute("UPDATE org_decision_queue SET action=%s,answer_id=%s WHERE event_id=%s",(action,reply,ident))
     return action

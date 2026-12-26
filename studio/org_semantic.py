@@ -289,6 +289,18 @@ def matches(db, family, select, args, vector, limit):
 
 
 def _notes_select(active, *, by_refs=False):
+    if by_refs:
+        # The caller already supplies a bounded exact set of authorized
+        # references. Retain the full outer source predicate, then seek all
+        # current windows of each canonical text link through its primary
+        # key. OFFSET 0 prevents flattening these dependent seeks into a
+        # nested loop which repeatedly scans the entire notes relation.
+        return f"""SELECT n.id,v.part,v.vector AS link FROM org_notes n
+            JOIN LATERAL (
+                SELECT part,vector FROM org_vectors
+                WHERE family='note' AND ref=n.id::text AND model=%s
+                OFFSET 0
+            ) v ON TRUE WHERE {active}"""
     return f"""SELECT n.id,v.part,v.vector AS link FROM org_notes n
             JOIN org_vectors v ON v.ref=n.id::text AND v.family='note' AND v.model=%s
             WHERE {active}"""

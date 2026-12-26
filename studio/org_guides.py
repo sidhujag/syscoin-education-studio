@@ -132,7 +132,12 @@ def _methods(db,now,*,adopters=False,key=None):
         args = (f"guide:{key}/v:%",key,key) if has_bases else (f"guide:{key}/v:%",key)
         heads += " AND id=%s"
         bases += " AND g.id=%s"
-    where += " AND (design::jsonb->>'artifact') IN ("+heads+(" UNION ALL "+bases if has_bases else "")+")"
+        # At most one current head and one retained approved base exist for
+        # this key. Exact expression-index seeks avoid scanning other trials;
+        # keep both witnesses in this one statement and the same snapshot.
+        where += " AND (design::jsonb->>'artifact') IN (("+heads+")"+(",("+bases+")" if has_bases else "")+")"
+    else:
+        where += " AND (design::jsonb->>'artifact') IN ("+heads+(" UNION ALL "+bases if has_bases else "")+")"
     for row in db.execute(f"""SELECT *,(design::jsonb->>'artifact') AS artifact FROM org_studies
             WHERE {where} ORDER BY "end" DESC,id DESC""",args):
         artifact=row["artifact"]

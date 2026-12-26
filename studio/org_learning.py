@@ -34,6 +34,11 @@ _SCHEMA = (
     """CREATE INDEX IF NOT EXISTS org_study_windows ON org_studies(scope,metric,status,start,"end")""",
     """CREATE INDEX IF NOT EXISTS org_guide_trials ON org_studies("end" DESC,id DESC)
        WHERE (design::jsonb->>'guide_author') IS NOT NULL""",
+    """CREATE INDEX IF NOT EXISTS org_guide_artifact_trials
+       ON org_studies((design::jsonb->>'artifact'),"end" DESC,id DESC)
+       WHERE (design::jsonb->>'guide_author') IS NOT NULL""",
+    """CREATE INDEX IF NOT EXISTS org_study_community ON org_studies(source)
+       WHERE source='community'""",
     """CREATE TABLE IF NOT EXISTS org_study_samples(
         study BIGINT NOT NULL REFERENCES org_studies(id), ref TEXT NOT NULL, dedup TEXT UNIQUE NOT NULL,
         numerator INTEGER NOT NULL, denominator INTEGER NOT NULL, missing INTEGER NOT NULL,

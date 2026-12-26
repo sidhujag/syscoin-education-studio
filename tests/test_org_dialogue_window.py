@@ -57,6 +57,34 @@ class DialogueWindow(TestCase):
         self.assertTrue(org_dialogue.amended(d.db,"auxpow",d.now,wrong,[key]))
         self.assertFalse(org_dialogue.amended(d.db,"protocol",d.now,wrong,[key]))
 
+    def test_answer_proof_requires_the_exact_owner_message_and_recipient(self):
+        d=self.d
+        report=store.event(d.db,d.now,"auxpow","progress","Answer","Ready answer.")
+        # A stored report-to-chat mapping alone is not an owner answer.
+        d.db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,'dm:auxpow')",(report,))
+        def visible():
+            return [r for r in org_dialogue.rows(d.db,"auxpow",d.now,direct=True) if r["id"]==report]
+        self.assertFalse(visible())
+        unrelated=(
+            d.send("owner","marketing","Another recipient.",kind="message"),
+            d.send("protocol","auxpow","Another sender.",kind="message"),
+            d.send("owner","auxpow","Another kind.",kind="owner_update"),
+            d.send("owner",None,"No recipient.",kind="message"),
+        )
+        # Synthetic malformed associations model retained data. Revalidation
+        # must reject every wrong source even with an exact report ID.
+        d.db.executemany("INSERT INTO org_chat_answers VALUES(%s,%s)",((report,key) for key in unrelated))
+        self.assertFalse(visible())
+        questions=(d.send("owner","auxpow","Which answer?",kind="message"),
+                   d.send("owner","auxpow","Is it confirmed?",kind="decision"))
+        org_chat.answer(d.db,"auxpow",report,[dict(id=key,body="Question") for key in questions])
+        row,=visible()
+        self.assertEqual((row["via"],row["sender"],row["text"]),("owner DM","you","Ready answer."))
+        d.db.execute("DELETE FROM org_chat_answers WHERE report=%s AND message=%s",(report,questions[0]))
+        self.assertEqual(visible(),[row])
+        d.db.execute("DELETE FROM org_chat_answers WHERE report=%s AND message=%s",(report,questions[1]))
+        self.assertFalse(visible())
+
     def test_read_only_window_does_not_sort_the_entire_private_history(self):
         d=self.d
         # The current native bounded history query cannot rescan every older row.

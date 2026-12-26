@@ -47,9 +47,10 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
                l.thread,%(group_id)s::bigint AS group_id,%(revision)s::bigint AS revision,
                m.name AS author_name,recipient.name AS recipient_name,
                e.id IN (SELECT id FROM org_simulated_events) AS simulated,
-               EXISTS(SELECT 1 FROM org_chat_answers a JOIN org_events q ON q.id=a.message
-                      WHERE a.report=e.id AND q.member_id='owner' AND q.peer_id=%(actor)s
-                      AND q.kind IN ('message','decision')) AS answered
+               EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.report=e.id AND (
+                      SELECT q.member_id='owner' AND q.peer_id=%(actor)s
+                        AND q.kind IN ('message','decision')
+                      FROM org_events q WHERE q.id=a.message)) AS answered
             FROM {source}
               LEFT JOIN org_members m ON m.id=e.member_id
               LEFT JOIN org_members recipient ON recipient.id=e.peer_id

@@ -72,13 +72,13 @@ class Briefing(TestCase):
         self.login()
         with org_store.database(self.service.swarm.db_path,write=True) as db:
             db.execute("""INSERT INTO org_projects(proposer_id,manager_id,lead_id,title,body,status,created_at,updated_at)
-                VALUES('coordinator','coordinator',?,'Guide','Plain language','blocked',1,2)""",(self.engineering,))
+                VALUES('coordinator','coordinator',%s,'Guide','Plain language','blocked',1,2)""",(self.engineering,))
             db.execute("""INSERT INTO org_project_updates(project_id,member_id,kind,title,body,status,manager_id,lead_id,created_at)
-                VALUES(1,?,'update','Guide','Missing example','blocked','coordinator',?,2)""",(self.engineering,self.engineering))
+                VALUES(1,%s,'update','Guide','Missing example','blocked','coordinator',%s,2)""",(self.engineering,self.engineering))
             db.execute("UPDATE org_projects SET last_update=1,blocker='Needs a writer'")
             db.execute("""INSERT INTO org_cases(id,revision,lead_id,title,criteria,next_action,due_at,
                 call_budget,remaining_calls,status,created_at,updated_at,draft) VALUES(
-                1,1,?,'Guide','Two examples','Confirm wording',20,5,5,'unanswered',1,1,'internal draft')""",(self.engineering,))
+                1,1,%s,'Guide','Two examples','Confirm wording',20,5,5,'unanswered',1,1,'internal draft')""",(self.engineering,))
         url=web.API+"briefing&item="
         result=self.client.get(url+"project:1").json()
         self.assertEqual((result["body"],result["latest"],result["blocker"]),
@@ -93,7 +93,7 @@ class Briefing(TestCase):
         with org_store.database(self.service.swarm.db_path,write=True) as db:
             from studio import org_coordination
             key=archived.brief(db,3,dict(track="engineering",title="Held brief",body="Owner-only instructions."))["project_id"]
-            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('update',1,?)",(key,))
+            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('update',1,%s)",(key,))
             org_coordination.owner_review(db,4,dict(project_id=key,
                 revision=org_coordination.brief(db,key)["revision"],decision="archive"))
         self.assertEqual(self.client.get(url+"project:1").status_code,409)
@@ -118,7 +118,7 @@ class Briefing(TestCase):
         after=self.cold(self.client).get(web.API+"conversation&member=group:"+str(room)).json()
         self.assertEqual(before,after)
         with org_store.database(self.service.swarm.db_path) as db:
-            self.assertEqual(db.execute("SELECT thread FROM org_chat_log WHERE event_id=?",(message,)).fetchone()[0],
+            self.assertEqual(db.execute("SELECT thread FROM org_chat_log WHERE event_id=%s",(message,)).fetchone()[0],
                              "group:"+str(room))
 
     def test_quiet_selection_replays_and_the_next_post_reopens_the_group(self):

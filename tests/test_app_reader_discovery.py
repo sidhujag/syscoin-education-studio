@@ -1,6 +1,7 @@
 """Explicit MCP discovery through signed Studio calls, including a real stdio child."""
 from importlib.util import find_spec
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -189,13 +190,24 @@ def _stdio():
     from email.message import Message
     from io import BytesIO
     from fastapi.testclient import TestClient
-    from studio import cloud, cloud_apps
-    workspace, now, log = sys.argv[1:4]
+    from psycopg.conninfo import conninfo_to_dict
+    from studio import cloud, cloud_apps, pg_workspace
+    from studio.pg_store import Pool
+    from tests.native_pg_fixture import SOURCES
+    from re import fullmatch
+    schema, now, log = sys.argv[1:4]
     del sys.argv[1:4]
-    service = SimpleNamespace(swarm=SimpleNamespace(db_path=Path(workspace),org_index=object()),
+    dsn = os.environ["STUDIO_READER_TEST_DSN"]
+    connection = conninfo_to_dict(dsn)
+    assert connection.get("hostaddr") in {"127.0.0.1", "::1"}
+    assert not connection.get("service") and fullmatch(r"test_[0-9a-f]{32}", schema)
+    pool = Pool(dsn,schema=schema)
+    workspace = pg_workspace.Workspace(pool,SOURCES)
+    service = SimpleNamespace(pool=pool,swarm=SimpleNamespace(db_path=workspace,org_index=object()),
                               config=SimpleNamespace(origin=_ORIGIN,alias="",deployment="test"),
                               apps=org_apps.Hub(native=(_APP,)))
-    with (TestClient(cloud.routes(service),base_url=_ORIGIN) as http,
+    from contextlib import closing
+    with (closing(pool), TestClient(cloud.routes(service),base_url=_ORIGIN) as http,
           patch("socket.socket.connect", side_effect=AssertionError("No socket")),
           patch("socket.getaddrinfo", side_effect=AssertionError("No DNS")),
           patch.object(cloud_apps, "time", SimpleNamespace(time=lambda:int(now))),
@@ -237,12 +249,16 @@ class Stdio(unittest.IsolatedAsyncioTestCase):
         log = p.root/"requests"
         command = ("import sys;sys.path.insert(0,sys.argv.pop(1));"
                    "from tests.test_app_reader_discovery import _stdio;_stdio()")
+        with p.path.pool.connection() as pg:
+            schema, = pg.execute("SELECT current_schema()").fetchone()
         for on in (False,True):
-            args = ["-IB","-c",command,str(Path(__file__).resolve().parents[1]),str(p.path),
+            args = ["-IB","-c",command,str(Path(__file__).resolve().parents[1]),schema,
                     str(p.now),str(log),"--store",str(agent.path),"--studio",_ORIGIN]
             if on:
                 args.append("--discover")
-            server = StdioServerParameters(command=sys.executable,args=args)
+            server = StdioServerParameters(command=sys.executable,args=args,env={
+                "STUDIO_READER_TEST_DSN": p.path.pool.fixture_dsn,
+                "STUDIO_TEST_PG_URL": p.path.pool.fixture_dsn})
             async with Client(server,cache=None,read_timeout_seconds=20) as client:
                 names = {t.name for t in (await client.list_tools()).tools}
                 self.assertEqual(names, {"studio_apps","studio_discover"} if on else {"studio_apps"})

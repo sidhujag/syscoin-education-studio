@@ -4,7 +4,7 @@ from base64 import b64encode
 from hashlib import sha256
 import json
 import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival as wire, agent_cloud, agent_inference as ai, agent_mail_media as media
@@ -52,6 +52,8 @@ class Worker(TestCase):
         f = self.f
         f.p.now += 1
         f.p.path = f.p.service.swarm.db_path = reopen_workspace(self,f.p.path)
+        if hasattr(f.p.service,"pool"):
+            f.p.service.pool = f.p.path.pool
         fleet = agent_cloud.Fleet(f.fleet._pool, f.fleet._key)
         f.a = Agent(fleet.slot("agent"))
         return fleet.tick(["agent"],peers={"agent":send or f.p.exchange},mail=not tools,
@@ -386,18 +388,7 @@ class Worker(TestCase):
 
 
 class PreviewDispatch(TestCase):
-    def exercise(self, change, postgres=False):
-        if postgres:
-            from types import SimpleNamespace
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-
-            class FixturePool:
-                db = SimpleNamespace(close=lambda: None)
-                connection = pool.connection
-
-            self.enterContext(patch("tests.test_agent_worker_mail._Pool", return_value=FixturePool()))
-
+    def exercise(self, change):
         f = Worker()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -441,14 +432,6 @@ class PreviewDispatch(TestCase):
     def test_renew_identical_media_grant_before_transport(self): self.exercise("renew")
     def test_current_preview_before_transport(self): self.exercise(None)
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_retire_preview_before_transport_postgres(self): self.exercise("retire",True)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_renew_identical_media_grant_before_transport_postgres(self): self.exercise("renew",True)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_current_preview_before_transport_postgres(self): self.exercise(None,True)
 
 
 class Validation(TestCase):

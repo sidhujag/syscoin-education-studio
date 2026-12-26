@@ -1,4 +1,5 @@
 """Cold, signed searches across departments with overlapping public titles."""
+import os
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -17,6 +18,7 @@ PURPOSE = "Check which compiler instructions apply."
 
 class ReferenceTitles(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, STUDIO_PGVECTOR="1"))
         f = self.f = placement.Tasks()
         self.addCleanup(f.doCleanups)
         f.setUp()

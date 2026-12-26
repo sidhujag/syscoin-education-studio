@@ -16,11 +16,11 @@ from math import ceil
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
-from threading import Barrier, Lock, local
+from threading import Barrier, Event, Lock, local
 import time
 from unittest.mock import patch
 
-from studio import agent_wasm, cloud, cloud_assembly, org_arrivals, org_founder, org_knowledge
+from studio import agent_arrival, agent_wasm, cloud, cloud_assembly, cloud_updates, org_arrivals, org_founder, org_knowledge
 from studio import org_shared_work, org_store, pg_workspace, sdk
 from studio.agent_store import digest
 from studio.pg_store import Pool
@@ -234,8 +234,7 @@ class Fleet:
         elif kind=="task":
             grant=c.work.sync()["grant"]
             current=c.work.task_history(peer.target,grant=grant)["task"]
-            own=next((row for row in current["commitments"] if row["member"]==a.member),None)
-            step="update" if own and own["state"] in ("working","changes") else "volunteer"
+            step=next(step for step in ("update","volunteer") if "" in current["offers"].get(step,()))
             c.work.task(peer.target,step,grant=grant,operation=op,stamp=current["stamp"],
                         body=f"Synthetic next step {a.serial}")
         elif kind=="method":
@@ -246,22 +245,12 @@ class Fleet:
             result=c.work.knowledge(grant=grant,query="release evidence",purpose="Compare public release notes")
             assert all("Private-only" not in str(row) for row in result["notes"])
         elif kind=="tool_discovery":
-            result=c.history("@tools:Release evidence copier")
+            result=c.history("Release evidence copier")
             assert self.tool_id in {row["id"] for row in result["studio"]["library"]["tools"]}
         elif kind=="events":
             page=c.events(limit=20)
             assert isinstance(page["events"],list)
-            # Simulate the SDK application's own durable handling. The
-            # acknowledgement follows the committed actor-local event digest.
-            with c.store(write=True) as local_db:
-                local_db.execute("CREATE TABLE IF NOT EXISTS bench_delivered(id INTEGER PRIMARY KEY,digest TEXT)")
-                for item in page["events"]:
-                    marker=digest(item)
-                    local_db.execute("INSERT INTO bench_delivered VALUES(?,?) ON CONFLICT(id) DO NOTHING",
-                                     (item["id"],marker))
-                    assert local_db.execute("SELECT digest FROM bench_delivered WHERE id=?",
-                                            (item["id"],)).fetchone()[0]==marker
-            c.acknowledge_events(page["cursor"])
+            handle_events(c,page)
         else:
             raise AssertionError(kind)
 
@@ -300,6 +289,127 @@ class Fleet:
         current_contact=b.client.chat.contacts(ids=[a.member])["items"][0]
         assert b.client.chat.preference(current_contact,"normal",operation=b.next())["preference"]=="normal"
         return outcome
+
+    def replay_order_race(self):
+        a,b,receiver=self.actors[:3]
+        drain_events(receiver.client)
+        lower,release,higher_seen=Event(),Event(),Event()
+        op_low,op_high=a.next(),b.next()
+        ids={}
+        original=pg_workspace.Workspace.org_database
+        marker=local()
+
+        @contextmanager
+        def gated(workspace,write=False):
+            with original(workspace,write=write) as db:
+                yield db
+                if write and getattr(marker,"low",False):
+                    marker.low=False
+                    row=db.execute("SELECT event FROM org_arrival_mail WHERE operation=%s",
+                                   ("post:"+op_low,)).fetchone()
+                    if row is not None:
+                        ids["low"]=row[0]
+                        lower.set()
+                        if not release.wait(15):
+                            raise TimeoutError("Delayed transaction test timed out")
+
+        def low_transport(packet):
+            marker.low=(packet["action"]=="post" and packet["data"]["operation"]==op_low)
+            try:
+                return self.send(packet)
+            finally:
+                marker.low=False
+
+        def high():
+            result=b.client.post(receiver.member,"Replay order higher.",operation=op_high)
+            higher_seen.set()
+            return result
+
+        with self.workspace.pool.listener() as listener, patch.object(pg_workspace.Workspace,"org_database",gated):
+            from psycopg import sql
+            listener.execute(sql.SQL("LISTEN {}").format(sql.Identifier(cloud_updates._topic(self.workspace.record_namespace))))
+            revision=self.workspace.revision()
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                first=executor.submit(sdk.Client(a.client.path,low_transport).post,receiver.member,
+                                      "Replay order lower.",operation=op_low)
+                try:
+                    assert lower.wait(10),"First actual native signed write not paused"
+                    second=executor.submit(high)
+                    # Single workspace lock should serialize the second
+                    # write. Finer concurrency may permit it, but a cursor
+                    # must not jump over the uncommitted lower event.
+                    early=higher_seen.wait(.75)
+                    before=executor.submit(drain_events,receiver.client)
+                    try:
+                        premature=before.result(timeout=.75)
+                    except TimeoutError:
+                        premature=[]
+                    release.set()
+                    first.result(timeout=10); second.result(timeout=10)
+                    seen=before.result(timeout=10)+drain_events(receiver.client)
+                finally:
+                    release.set()
+            with org_store.database(self.workspace) as db:
+                ids["high"]=db.execute("SELECT event FROM org_arrival_mail WHERE operation=%s",
+                                       ("post:"+op_high,)).fetchone()[0]
+            assert ids["low"]<ids["high"]
+            assert set(ids.values())<=set(seen),("Replay skipped committed event",ids,seen)
+            assert self.workspace.revision()>=revision+2
+            # LISTEN/NOTIFY is a refresh hint, not durable content. Normal
+            # uncontended delivery must signal the intended reader for both
+            # committed writes; the SDK may coalesce the hints afterwards.
+            targets={cloud_updates._target(self.workspace.record_namespace,receiver.member,area)
+                     for area in ("all","chat","work")}
+            hints=sum(n.payload in targets for n in listener.notifies(timeout=1))
+            assert hints>=2,("Missing recipient commit hints",hints)
+        return dict(high_committed_while_low_pending=early,recipient_hints=hints,
+                    lower=ids["low"],higher=ids["high"])
+
+    def same_serial_race(self):
+        a,b=self.actors[:2]
+        op=a.next()
+        body="Single signed serial control."
+        packet=agent_arrival._request(a.client,"post",dict(to=b.member,body=body,operation=op,
+                                      subject="",needs_reply=False),"")
+        barrier=Barrier(2)
+        def dispatch():
+            barrier.wait(10)
+            try:
+                self.send(packet)
+                return True
+            except agent_arrival.StaleSequence:
+                return False
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes=list(executor.map(lambda _:dispatch(),range(2)))
+        assert sum(outcomes)==1,outcomes
+        # A new signed serial may reconcile the committed operation, but
+        # the underlying application receipt is exactly one.
+        cold=sdk.Client(a.client.path,self.send)
+        cold.post(b.member,body,operation=op)
+        with org_store.database(self.workspace) as db:
+            assert db.execute("SELECT count(*) FROM org_arrival_mail WHERE operation=%s",
+                              ("post:"+op,)).fetchone()[0]==1
+        return dict(accepted=sum(outcomes),stale=outcomes.count(False))
+
+
+def handle_events(client,page):
+    # Commit an independent synthetic application event receipt before ACK.
+    with client.store(write=True) as local_db:
+        local_db.execute("CREATE TABLE IF NOT EXISTS bench_delivered(id INTEGER PRIMARY KEY,digest TEXT)")
+        for item in page["events"]:
+            marker=digest(item)
+            local_db.execute("INSERT INTO bench_delivered VALUES(?,?) ON CONFLICT(id) DO NOTHING",
+                             (item["id"],marker))
+    client.acknowledge_events(page["cursor"])
+    return [item["id"] for item in page["events"]]
+
+
+def drain_events(client):
+    ids=[]
+    for page in client.event_pages(limit=20):
+        ids.extend(handle_events(client,page))
+    assert len(ids)==len(set(ids))
+    return ids
 
 
 MIX=("message",)*35+("knowledge",)*20+("events",)*15+("task",)*10+("method",)*8+("tool_discovery",)*7+("retry_restart",)*5
@@ -363,13 +473,17 @@ def main():
             fleet=Fleet(workspace,Path(root),count)
             start=time.perf_counter();fleet.seed()
             print(json.dumps(dict(actors=count,seed_seconds=round(time.perf_counter()-start,2),
-                pool_max=workspace.pool._connections.max_size,acl_before=fleet.acl_race())),flush=True)
+                pool_max=workspace.pool._connections.max_size,acl_before=fleet.acl_race(),
+                replay_order=fleet.replay_order_race(),serial_replay=fleet.same_serial_race())),flush=True)
+            for index,kind in enumerate(sorted(set(MIX))):
+                fleet.actor_action(index%fleet.n,kind)
             for width in args.workers:
                 print(json.dumps(dict(actors=count,**phase(fleet,workers=width,rounds=args.rounds,
                       rate=args.rate,stress=False))),flush=True)
                 print(json.dumps(dict(actors=count,**phase(fleet,workers=width,
                       rounds=max(args.rounds,ceil(args.stress_min/count)),rate=args.rate,stress=True))),flush=True)
-            print(json.dumps(dict(actors=count,acl_after=fleet.acl_race())),flush=True)
+            print(json.dumps(dict(actors=count,acl_after=fleet.acl_race(),
+                replay_after=fleet.replay_order_race(),serial_after=fleet.same_serial_race())),flush=True)
 
 
 if __name__=="__main__":

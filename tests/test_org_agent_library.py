@@ -153,6 +153,68 @@ class Library(TestCase):
         self.assertFalse(self.page("opaqueMarker")["notes"])
         self.assertFalse(reader.knowledge(query="opaqueMarker", ids=[masked], **scope)["notes"])
 
+    def test_native_note_cursor_browse_closes_before_receipt_and_rank_consumes_all(self):
+        from contextlib import contextmanager
+        from studio import pg_org
+        with self.p.db() as db:
+            ids = [self.note(db, f"Read compiler package number {i}.", title=f"Compiler note {i}")
+                   for i in range(140)]
+            hidden = self.note(db, "Confidential package revision.")
+            private = self.note(db, "Actor only", member_id=self.actor, shared=False)
+        with store.database(self.p.path) as db:
+            where,args=library.public_notes(db,actor=self.actor)
+            full_count=db.execute(f"SELECT count(*) FROM org_notes n WHERE n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {where}",args).fetchone()[0]
+        expected=self.page("Compiler")["notes"]
+        original=pg_org.Database.stream
+        original_record=resources._record
+        consumed=[]
+
+        def open_notes(db):
+            return [r[0] for r in db.execute("SELECT name FROM pg_cursors WHERE statement LIKE %s", ("%FROM org_notes n WHERE%",))]
+
+        @contextmanager
+        def tracked(db,query,params=None):
+            selected="FROM org_notes n WHERE" in str(query)
+            seen=[]
+            try:
+                with original(db,query,params) as rows:
+                    if not selected:
+                        yield rows
+                        return
+                    names=open_notes(db)
+                    self.assertEqual(len(names),1)
+                    class Rows:
+                        def __iter__(self):return self
+                        def __next__(self):
+                            row=next(rows);seen.append(row["id"]);return row
+                        def fetchmany(self,size):
+                            batch=rows.fetchmany(size);seen.extend(row["id"] for row in batch);return batch
+                    yield Rows()
+            finally:
+                if selected:
+                    self.assertFalse(open_notes(db))
+                    consumed.append(seen)
+
+        def record(db,*args,**kw):
+            self.assertFalse(open_notes(db))
+            return original_record(db,*args,**kw)
+
+        reader=self.f.bob
+        grant=reader.catalog()["resources"]["knowledge"]
+        with patch.object(pg_org.Database,"stream",tracked),patch.object(resources,"_record",side_effect=record):
+            result=reader.knowledge(grant=grant,purpose="Read build references.",query="")
+            self.assertEqual([n["id"] for n in result["notes"]],list(reversed(ids[-10:])))
+            self.assertEqual(len(consumed),1)
+            self.assertEqual(consumed[-1],[hidden,*reversed(ids[-10:])])
+            self.assertNotIn(private,consumed[-1])
+            self.assertEqual(self.page("Compiler")["notes"],expected)
+            self.assertEqual(len(consumed),2)
+            self.assertEqual(len(consumed[-1]),full_count)
+            self.assertNotIn(private,consumed[-1])
+            self.assertEqual([n["id"] for n in self.page("",limit=2)["notes"]],list(reversed(ids[-2:])))
+            self.assertEqual(len(consumed),3)
+            self.assertEqual(consumed[-1],[hidden,*reversed(ids[-3:])])
+
     def test_public_projection_is_the_only_source_of_note_search_rank_and_terms(self):
         from struct import pack
         with self.p.db() as db:

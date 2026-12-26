@@ -41,7 +41,7 @@ class PostgresRetirement(TestCase):
             raise SkipTest("Requires isolated local PostgreSQL")
         from tests.pg_fixture import pg_pool
         from fastapi.testclient import TestClient
-        self.pool=self.enterContext(pg_pool())
+        self.pool=self.enterContext(pg_pool(shared=True))
         self.enterContext(patch.object(cloud_identity,"_verify",side_effect=self.verify))
         self.config=cloud.Config("https://studio.example.org","123-test.apps.googleusercontent.com","owner@example.org",(),
                                 token_urlsafe(32),"",deployment="fixture")

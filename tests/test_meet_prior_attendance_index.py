@@ -85,6 +85,28 @@ class Scenario:
         self.assertFalse(any(sql.startswith(('CREATE','ALTER','INSERT INTO org_attendance'))
                              for sql in statements),statements)
 
+    def test_roster_and_exact_view_ignore_same_actor_expired_occurrences(self):
+        p=self.team
+        self.register()
+        p.now+=1000
+        with p.db() as db:
+            org_attendance.sync(db,{},p.now)
+        self.register('near')
+        roster,roster_work=self.measured(lambda:self.page())
+        exact,exact_work=self.measured(lambda:self.page(member=self.actor))
+        self.assertEqual(roster['data']['items'],exact['data']['items'])
+        self.assertEqual(exact['data']['items'][0]['state'],'ready')
+        self.archive()
+        with p.db() as db:
+            db.execute('ANALYZE org_attendance')
+            self.assertEqual(db.execute('SELECT count(*) FROM org_attendance WHERE actor=%s',(self.actor,)).fetchone()[0],12002)
+        grown_roster,grown_roster_work=self.measured(lambda:self.page())
+        grown_exact,grown_exact_work=self.measured(lambda:self.page(member=self.actor))
+        self.assertEqual(grown_roster,roster)
+        self.assertEqual(grown_exact,exact)
+        self.assertLess(grown_roster_work,roster_work+100)
+        self.assertLess(grown_exact_work,exact_work+100)
+
     def test_current_prior_departure_uses_sparse_index_and_writer_only_upgrade(self):
         f,p=self.fixture,self.team
         self.register()

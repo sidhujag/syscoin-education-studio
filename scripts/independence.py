@@ -436,7 +436,7 @@ def _worker(directory, stage):
         params=conninfo_to_dict(dsn)
         _check(params.get("hostaddr") in ("127.0.0.1","::1") and not params.get("service")
                and re.fullmatch(r"test_[0-9a-f]{32}",schema), "Use an isolated local test workspace.")
-        with closing(Pool(dsn,schema=schema)) as pool:
+        with closing(Pool(dsn,schema=schema,shared=True)) as pool:
             with pool.connection() as pg:
                 _check(pg.execute("SELECT to_regclass('org_members')").fetchone()[0],
                        "The reviewed native workspace must already exist.")

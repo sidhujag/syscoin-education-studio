@@ -50,6 +50,7 @@ def install(db):
         stay_out INTEGER NOT NULL DEFAULT 0, leave_after BIGINT NOT NULL DEFAULT 0,
         PRIMARY KEY(actor,room))""")
     db.execute("CREATE INDEX IF NOT EXISTS org_attendance_expiry ON org_attendance(expires)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_attendance_actor_expiry ON org_attendance(actor,expires,checked)")
     db.execute(_PRIOR_BOT_INDEX)
     db.execute("""CREATE TABLE IF NOT EXISTS org_meet_hosts(
         ticket TEXT PRIMARY KEY, scheduled BIGINT NOT NULL, ceiling BIGINT NOT NULL,
@@ -336,9 +337,8 @@ def cleared(db,ticket,now):
 def _current(db,actor,now):
     if installed(db):
         rows=db.execute("""SELECT a.*,c.status,c.last_ping FROM
-                (SELECT * FROM org_attendance WHERE actor=%s OFFSET 0) a
-                LEFT JOIN org_calls c ON c.ticket=a.ticket
-                WHERE a.expires>%s AND a.checked>%s""",(actor,now,now-FRESH)).fetchall()
+                (SELECT * FROM org_attendance WHERE actor=%s AND expires>%s AND checked>%s OFFSET 0) a
+                LEFT JOIN org_calls c ON c.ticket=a.ticket""",(actor,now,now-FRESH)).fetchall()
         if len(rows)==1:
             return rows[0]
 

@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from studio import pg_workspace
 from tests.native_pg_fixture import SOURCES
+from tests.native_pg_metrics import is_pure_read
 
 
 def reopen(workspace):
@@ -57,8 +58,7 @@ def measured(db, *, work=None, sql=None, relation_work=None):
     def count(query, params=None):
         if sql is not None:
             sql.append(str(query))
-        statement = str(query).lstrip().upper()
-        if work is not None and statement.startswith(("SELECT","WITH")) and not re.search(r"\b(?:INSERT|UPDATE|DELETE|MERGE|SETVAL|NEXTVAL)\b",statement):
+        if work is not None and is_pure_read(query):
             plan = run("EXPLAIN (ANALYZE, FORMAT JSON) "+query,params).fetchone()[0][0]["Plan"]
             def visited(node):
                 scans = 0

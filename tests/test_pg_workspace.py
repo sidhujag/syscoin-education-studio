@@ -15,7 +15,7 @@ SOURCES = Path(__file__).resolve().parents[1] / "sources"
 class PostgresWorkspaceTest(TestCase):
     def setUp(self):
         from tests.pg_fixture import pg_pool
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
 
     def workspace(self, *, separate=False):
         pool = self.pool
@@ -23,7 +23,7 @@ class PostgresWorkspaceTest(TestCase):
             from studio.pg_store import Pool
             with pool.connection() as db:
                 schema = db.execute("SELECT current_schema()").fetchone()[0]
-            pool = Pool(pool.fixture_dsn, schema=schema)
+            pool = Pool(pool.fixture_dsn, schema=schema, shared=True)
             self.addCleanup(pool.close)
         return pg_workspace.Workspace(pool, SOURCES)
 

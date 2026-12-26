@@ -4,6 +4,7 @@ A catalog describes an operation. Its adapter still decides who may use it,
 which inputs are permitted, and what must be true immediately before dispatch.
 """
 import json
+from contextlib import closing
 from itertools import islice
 
 from . import agent_arrival as wire, org_arrivals, org_peer_access as seats
@@ -170,12 +171,12 @@ def _knowledge(db, scope, signed, data, *, vector=None):
     from . import org_agent_library
     key = org_agent_library.citation(query.removeprefix("@guides:").strip())
     if key:
-        results = [n for n in org_agent_library.cited_note(db,scope.actor,key) if not ids or n["id"] in ids]
+        notes = [n for n in org_agent_library.cited_note(db,scope.actor,key) if not ids or n["id"] in ids]
     else:
         # The legacy signed resource route must project the same public
         # text as a history search or exact citation, before taking its page.
-        results=org_agent_library._notes(db,scope.actor,query,None if ids else vector,10,ids=ids or None)
-    notes=list(islice(results,10))
+        with closing(org_agent_library._notes(db,scope.actor,query,None if ids else vector,10,ids=ids or None)) as results:
+            notes=list(islice(results,10))
     summary = ", ".join(f"#{n['id']}" for n in notes)
     event = _record(db,scope,"knowledge",signed,purpose,
                     "Read shared references "+summary if notes else "Shared search returned no matches.",notes)
@@ -332,13 +333,22 @@ def overview(db, actor, now, *, before=0, current=None, scope=None):
             args.append(candidates)
         where += " AND supervisors::jsonb->>%s::text=%s"
         args.extend((actor,view.seat(actor).key))
-    for row in db.execute(f"""SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors
-            FROM {source} WHERE """+where+" ORDER BY id DESC",args):
-        if _can_review(db,view,row,members=view._members):
-            if len(entries)==page_size:
-                return dict(events=entries,before=entries[-1]["id"])
-            entries.append(_summary(view,row,active))
-    return dict(events=entries,before=0)
+    # The raw candidate cursor is distinct from the public eligible cursor.
+    # Retain exact historic eligibility, seeking past raw rows that fail it.
+    columns = "id,actor,name,resource,purpose,summary,at,reference,binding,supervisors"
+    statement = f"SELECT {columns} FROM {source} WHERE " + where
+    seek = 0
+    while True:
+        extra, params = (" AND id<%s", [seek]) if seek else ("", [])
+        rows = db.execute(statement+extra+" ORDER BY id DESC LIMIT %s", (*args,*params,page_size+1)).fetchall()
+        for row in rows:
+            if _can_review(db,view,row,members=view._members):
+                if len(entries)==page_size:
+                    return dict(events=entries,before=entries[-1]["id"])
+                entries.append(_summary(view,row,active))
+        if len(rows)<=page_size:
+            return dict(events=entries,before=0)
+        seek=rows[-1]["id"]
 
 
 def inspect(db, now, actor, event, *, scope=None):

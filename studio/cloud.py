@@ -78,6 +78,8 @@ class Config:
 class Service:
     def __init__(self, config, pool, *, member_cipher=None):
         config.check()
+        if not pool.shared_coordination:
+            raise ValueError("Use a shared coordination PostgreSQL pool.")
         self.config, self.pool = config,pool
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
@@ -700,7 +702,7 @@ def configured_service():
         from . import cloud_worker
         cloud_worker.credentials()
     config = Config.env()
-    pool = Pool(pg_tls.settings(os.environ))
+    pool = Pool(pg_tls.settings(os.environ),shared=True)
     try:
         service = Service(config,pool)
         if remote:

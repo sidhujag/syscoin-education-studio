@@ -22,7 +22,7 @@ class PortalReads(TestCase):
             ["viewer@example.invalid"],pool=self.pool,clock=lambda:web.user.expires_at-900)
         with self.pool.connection() as pg:
             schema,=pg.execute("SELECT current_schema()").fetchone()
-        self.revocations=pg_store.Pool(self.pool.fixture_dsn,schema=schema)
+        self.revocations=pg_store.Pool(self.pool.fixture_dsn,schema=schema,shared=True)
         self.addCleanup(self.revocations.close)
         self.session(web.user)
         self.budget(0)

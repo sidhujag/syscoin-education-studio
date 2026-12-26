@@ -26,7 +26,7 @@ SLOTS = ("openai", "engineering", "marketing", "developers", "community")
 
 class SectorRoutes(TestCase):
     def setUp(self):
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
 
     def stored(self):
         with self.pool.connection() as db:

@@ -22,7 +22,7 @@ NOW = 1_796_420_000
 class CloudReadings(TestCase):
     def setUp(self):
         from tests.pg_fixture import pg_pool
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
         self.enterContext(patch.dict(os.environ, STUDIO_MONITOR="1"))
         self.enterContext(seeded_roster.workspace("demo"))
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("Offline fixture only")))

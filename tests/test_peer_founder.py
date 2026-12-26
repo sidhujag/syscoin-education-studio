@@ -15,7 +15,7 @@ class Founder(TestCase):
     def test_retired_roster_setting_cannot_change_fresh_or_saved_team(self):
         for mode in (None,""," \t","independent","demo","founder","unknown"):
             env={} if mode is None else {"STUDIO_INITIAL_ROSTER":mode}
-            pool=self.enterContext(pg_pool())
+            pool=self.enterContext(pg_pool(shared=True))
             with self.subTest(mode=mode),patch.dict(os.environ,env,clear=True):
                 work=pg_workspace.Workspace(pool,SOURCES)
             with store.database(work) as db:

@@ -88,7 +88,7 @@ def _attendance(ctx, args):
         # Seek bounded raw name-ordered roster candidates before applying
         # current visit eligibility. A whole page can be retired, stale or
         # ambiguous; advance the internal raw cursor, not the visible cursor.
-        # Keep the attendance seek actor-local before applying time filters.
+        # Seek the exact current window for each actor before counting.
         while len(rows) <= _PAGE:
             candidates = ctx.db.execute("""WITH candidates AS MATERIALIZED (
                 SELECT id,name,active FROM org_members
@@ -96,8 +96,8 @@ def _attendance(ctx, args):
                 ORDER BY lower(name COLLATE "C") LIMIT %s)
                 SELECT m.id,m.name,CASE WHEN m.active=1 THEN 1=(
                     SELECT count(*) FROM (
-                        SELECT expires,checked FROM org_attendance WHERE actor=m.id OFFSET 0) a
-                    WHERE a.expires>%s AND a.checked>%s) ELSE false END AS present
+                        SELECT 1 FROM org_attendance WHERE actor=m.id
+                        AND expires>%s AND checked>%s OFFSET 0) a) ELSE false END AS present
                 FROM candidates m ORDER BY lower(m.name COLLATE "C")""",
                 (cursor, _PAGE+1, ctx.now, ctx.now-org_attendance.FRESH)).fetchall()
             rows.extend((member,name) for member,name,present in candidates if present)

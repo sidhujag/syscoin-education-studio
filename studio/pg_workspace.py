@@ -34,6 +34,8 @@ def _lock(pg, write):
 
 class Workspace:
     def __init__(self, pool, sources):
+        if not pool.shared_coordination:
+            raise ValueError("Use a shared coordination PostgreSQL pool.")
         self.pool = pool
         self.pgvector = os.environ.get("STUDIO_PGVECTOR") == "1"
         with pool.connection() as pg:
@@ -121,7 +123,12 @@ class Workspace:
             scoped = bool(scoped and not borrowed)
             snapshot = not write and not current_media and (not borrowed or checkout is not None)
             with pg.transaction(force_rollback=not write):
-                if snapshot and checkout is None:
+                if current_media:
+                    # A waiting media/event fence must see the committed
+                    # retirement on its next statement, independent of the
+                    # database or role's default transaction isolation.
+                    pg.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY")
+                elif snapshot and checkout is None:
                     pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 elif not write:
                     pg.execute("SET LOCAL transaction_read_only=on")

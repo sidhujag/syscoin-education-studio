@@ -200,7 +200,7 @@ async def bounded_renewal(test,pool):
 class Handoff(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from tests.pg_fixture import pg_pool
-        self.pool = pool = NativeHints(self.enterContext(pg_pool()))
+        self.pool = pool = NativeHints(self.enterContext(pg_pool(shared=True)))
         self.enterContext(patch.object(cloud_updates,"listen",pool.listen))
         self.enterContext(patch.object(cloud_updates,"publish",pool.publish))
         self.enterContext(patch.object(ring,"_WAIT",.6))
@@ -561,10 +561,10 @@ class Postgres(IsolatedAsyncioTestCase):
     async def test_bounded_stream_renews_after_durable_receipt_and_actual_media(self):
         from tests.pg_fixture import pg_pool
         from studio.pg_store import Pool
-        with pg_pool() as one:
+        with pg_pool(shared=True) as one:
             with one.connection() as pg:
                 schema=pg.execute("SELECT current_schema()").fetchone()[0]
-            two=Pool(one.fixture_dsn,schema=schema)
+            two=Pool(one.fixture_dsn,schema=schema,shared=True)
             try:
                 setup(self,one,two)
                 await bounded_renewal(self,one)
@@ -574,10 +574,10 @@ class Postgres(IsolatedAsyncioTestCase):
     async def test_private_ring_cross_instance_one_claim_and_wipe(self):
         from tests.pg_fixture import pg_pool
         from studio.pg_store import Pool
-        with pg_pool() as one:
+        with pg_pool(shared=True) as one:
             with one.connection() as pg:
                 schema = pg.execute("SELECT current_schema()").fetchone()[0]
-            two = Pool(one.fixture_dsn,schema=schema)
+            two = Pool(one.fixture_dsn,schema=schema,shared=True)
             try:
                 setup(self,one,two)
                 serve = AsyncMock(return_value=result())

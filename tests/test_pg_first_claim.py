@@ -51,7 +51,7 @@ class FirstClaim(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ))
         os.environ.pop("STUDIO_INITIAL_ROSTER", None)
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
         with self.pool.connection() as db:
             self.schema, = db.execute("SELECT current_schema()").fetchone()
         self.cfg = cloud.Config(self.origin, CLIENT, OWNER, (VIEWER,),
@@ -59,7 +59,7 @@ class FirstClaim(TestCase):
                                 "", deployment="first-claim")
 
     def cold_pool(self):
-        pool = Pool(self.pool.fixture_dsn, schema=self.schema)
+        pool = Pool(self.pool.fixture_dsn, schema=self.schema, shared=True)
         self.addCleanup(pool.close)
         return pool
 

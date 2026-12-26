@@ -23,7 +23,7 @@ class Encoder:
 class Vectors(TestCase):
     def setUp(self):
         from tests.pg_fixture import pg_pool
-        self.pool = self.enterContext(pg_pool())
+        self.pool = self.enterContext(pg_pool(shared=True))
         with self.pool.connection() as pg:
             if not pg.execute("SELECT to_regtype('studio_extensions.vector') IS NOT NULL").fetchone()[0]:
                 self.skipTest("Requires studio_extensions.vector")

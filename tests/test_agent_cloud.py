@@ -183,7 +183,7 @@ with deployment() as fleet:
         from studio.pg_workspace import Workspace
         from tests.test_agent_cooperation import charter, advance
 
-        with pg_pool() as team:
+        with pg_pool(shared=True) as team:
             app = Workspace(team, ROOT / "sources")
             charter(None, workspace=app, slots=self.fleet, create=True)
             def reopen():
@@ -201,7 +201,7 @@ with deployment() as fleet:
         from studio.pg_workspace import Workspace
         from tests.test_agent_cooperation import charter, advance, OBJECTIVE, example
 
-        with pg_pool() as team:
+        with pg_pool(shared=True) as team:
             app = Workspace(team, ROOT / "sources")
             terms = dict(workspace=app, slots=self.fleet, include_update=False)
             charter(None, create=True, **terms)
@@ -266,7 +266,7 @@ with deployment() as fleet:
         # independent cold reopen, deliver to the exact original question.
         with self.assertRaises(PoolClosed):
             mail.deliver(b,sent,result["text"],unavailable,source=item["source"])
-        fresh=Pool(team.service.pool.fixture_dsn,schema=schema)
+        fresh=Pool(team.service.pool.fixture_dsn,schema=schema,shared=True)
         self.addCleanup(fresh.close)
         current=studio_cloud.Service(team.service.config,fresh)
         def transport(packet):

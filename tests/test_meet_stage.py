@@ -143,8 +143,20 @@ class Visit(IsolatedAsyncioTestCase):
             first = await self.feed.updates.get()
             self.assertEqual(set(first), {"name","portrait","motion","sequence","deck","expires","camera_order"})
             self.assertEqual(first["portrait"],"")
-            await self.demonstrate(q,"start_camera",{"camera":True})
+            self.assertEqual(first["camera_order"],0)
+            self.assertIs(first["motion"],False)
+            requested=await self.demonstrate(q,"start_camera",{"camera":True})
+            self.assertEqual((requested.get("visual"),requested.get("visual_order")),("camera",1),requested)
+            # An unchanged order-zero heartbeat can already be queued while
+            # the durable camera request commits. It must remain invisible;
+            # inspect the first packet for the accepted order, not a prior one.
             first=await self.feed.updates.get()
+            while first["camera_order"]==0:
+                self.assertEqual(first["portrait"],"")
+                self.assertIs(first["motion"],False)
+                self.assertIsNone(first["deck"])
+                first=await self.feed.updates.get()
+            self.assertEqual(first["camera_order"],1)
             self.assertEqual(first["portrait"],self.opts["portrait"])
             self.assertEqual(first["motion"],"portrait")
             self.assertLessEqual(first["expires"], int((time.time()+3)*1000))

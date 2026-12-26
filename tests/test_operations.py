@@ -55,6 +55,6 @@ class HistoricalOperations(TestCase):
 class PostgresHistoricalOperations(HistoricalOperations):
     def setUp(self):
         from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
+        pool=self.enterContext(pg_pool(shared=True))
         super().setUp()
         self.f.use_workspace(pool)

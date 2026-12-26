@@ -15,7 +15,7 @@ def native_workspace(mode="independent", *, now=None):
     drops it on exit. No fallback to actor-local SQLite for shared data.
     """
     from tests import seeded_roster
-    with pg_pool() as pool:
+    with pg_pool(shared=True) as pool:
         with seeded_roster.workspace(mode, now=now):
             workspace = pg_workspace.Workspace(pool, SOURCES)
         with pool.connection() as pg:
@@ -52,7 +52,7 @@ def reopen_workspace(testcase, workspace):
     from studio.pg_store import Pool
     with workspace.pool.connection() as pg:
         schema, = pg.execute("SELECT current_schema()").fetchone()
-    pool = Pool(workspace.pool.fixture_dsn, schema=schema)
+    pool = Pool(workspace.pool.fixture_dsn, schema=schema, shared=True)
     testcase.addCleanup(pool.close)
     pool.fixture_dsn = workspace.pool.fixture_dsn
     return pg_workspace.Workspace(pool, SOURCES)

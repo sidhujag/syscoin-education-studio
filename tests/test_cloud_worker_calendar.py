@@ -222,7 +222,7 @@ class WorkerCalendar(TestCase):
         from tests.pg_fixture import pg_pool
         self.watch()
         prior = self.poll()[self.actor]
-        with pg_pool() as other:
+        with pg_pool(shared=True) as other:
             other_api = cloud.Service(self.api.config, other)
             with TestClient(cloud.routes(other_api), base_url=self.api.config.origin) as other_client:
                 with patch.object(self, "client", other_client):

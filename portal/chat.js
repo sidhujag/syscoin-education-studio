@@ -955,7 +955,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // A changing reply count should never interrupt playback on the root.
     const previous=new Map(Array.from(box.children,n=>[n.key,n]));
     const lines=rows.map((item,i)=>{
-      const {discussion,app_card,...content}=item;
+      const {discussion,app_card,tasks,...content}=item;
       const original=revision(item)?.original||item.id;
       if(group&&discussion&&discussion.root!==original){
         const excerpt=node("article","thread-origin"),head=node("div","message-head");

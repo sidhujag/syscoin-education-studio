@@ -26507,6 +26507,27 @@ async function editDesk(t,width){
   return {...setup,items,link,row};
 }
 
+for(const width of [320,1180])test("Chat controls · task changes keep the open message menu at "+width,async t=>{
+  const {p,items,row,link,requests}=await editDesk(t,width);
+  await row.locator(".message-more").press("Enter");
+  await p.keyboard.press("End");await focusedMessageAction(row,"Link to task…");
+  items[0].tasks=[{key:"peer:79",title:"Review release"}];
+  link.changed();
+  const chip=row.locator(".linked-task");await chip.waitFor();
+  await focusedMessageAction(row,"Link to task…");
+  await p.keyboard.press("Escape");
+  assert.ok(await row.locator(".message-more:focus").isVisible());
+  await chip.focus();
+  items[0].tasks.unshift({key:"peer:80",title:"Second release"});
+  items[0].tasks[1].title="Updated release";
+  link.changed();await chip.nth(1).waitFor();
+  assert.deepEqual(await chip.allInnerTexts(),["Second release","Updated release"]);
+  assert.ok(await chip.nth(1).evaluate(el=>el===document.activeElement));
+  items[0].tasks.pop();link.changed();await chip.nth(1).waitFor({state:"detached"});
+  assert.ok(await p.locator("#messages:focus").isVisible());
+  assert.deepEqual(requests("message"),[]);
+});
+
 test("Live chat · Edit message amends only the chosen post while Quote remains a reply",async t=>{
   const {p,handlers,items,requests,until}=await editDesk(t,390);
   handlers.message=body=>body.supersedes?amendOwnerPost(items,12,body):{event_id:11};
@@ -36867,16 +36888,25 @@ test("Thread continuity · tab return "+mode+" at "+width,async t=>{
 });
 
 for(const width of [320,1180])test("Thread continuity · keyboard task links after a row changes at "+width,async t=>{
-  const {p,state,enter,posts}=await channelFixture(t,width);
+  const {p,state,enter,posts,handlers}=await channelFixture(t,width);
   await pauseBeforeOpen(p,2);await enter();await p.locator("#messages .thread-summary").press("Enter");
   const log=p.locator(".discussion-list"),row=log.locator('[data-message="9"]');
   const action=await tabToThreadAction(p,"More actions for message 9"),old=await action.elementHandle();
   state.replies[1].tasks=[{key:"peer:79",title:"Check release"}];
   await pollOpenThread(p);
   const chip=row.locator(".linked-task");await chip.waitFor();
-  assert.ok(!await old.evaluate(el=>el.isConnected));
+  assert.ok(await old.evaluate(el=>el.isConnected),"Adding a task should keep the message and its controls mounted");
+  assert.ok(await action.evaluate(el=>el.matches(":focus-visible")));
+  const read=handlers.conversation;
+  handlers.conversation=(...args)=>({...read(...args),names:{"dev-1":"Mobile lead"}});
+  await pollOpenThread(p);
+  assert.ok(!await old.evaluate(el=>el.isConnected),"An updated byline should replace the old message header");
   assert.ok(await action.evaluate(el=>el.matches(":focus-visible")));
   await p.keyboard.press("Enter");await focusedMessageAction(row,"Link to task…");
+  state.replies[1].tasks[0].title="Updated release";
+  await pollOpenThread(p);
+  await focusedMessageAction(row,"Link to task…");
+  assert.equal(await chip.innerText(),"Updated release");
   await p.keyboard.press("Escape");assert.ok(await action.evaluate(el=>el.matches(":focus-visible")));
   await p.keyboard.press("Tab");assert.ok(await chip.evaluate(el=>el.matches(":focus-visible")));
   state.replies[1].tasks[0].title="Review release";

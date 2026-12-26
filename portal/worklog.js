@@ -1017,7 +1017,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     const divider=dividerFor(next);
     const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
     const rows=displayPosts([next.root,...next.items]),entries=rows.map(item=>{
-      const {discussion,app_card,...post}=item;
+      const {discussion,app_card,tasks,...post}=item;
       const key=JSON.stringify([post,apps()?!!app_card:app_card?.summary,author(item.member_id),item.reply&&author(item.reply.member_id),
         !!next.root.held,!!next.group?.status?.restore_required]);
       if(previous.has(key)){
@@ -1457,16 +1457,36 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     const rows=new Map(items.map(m=>[String(m.id),m]));
     for(const article of container.querySelectorAll("article[data-message]")){
       const row=rows.get(article.dataset.message);
-      if(!row||row.held||row.simulated||article.querySelector(".link-to-task"))continue;
-      const b=button("Link to task…",()=>setPanel("work","",{thread:identity,id:revision(row)?.current||row.id}),"link-to-task");
-      messageAction(article,b,"m9 15 6-6m-5-1 3-3a4.24 4.24 0 0 1 6 6l-3 3m-2 2-3 3a4.24 4.24 0 1 1-6-6l3-3");
-      article.querySelector(".message-more").dataset.workTrigger=String(row.id);
-      for(const ref of row.tasks||[]){
-        const chip=button(ref.title,()=>setPanel("work",ref.key),"linked-task");
-        chip.dataset.workTrigger=row.id+":"+ref.key;
-        chip.title="Open task · "+ref.title;
-        article.append(chip);
+      if(!row||row.held||row.simulated)continue;
+      if(!article.querySelector(".link-to-task")){
+        const b=button("Link to task…",()=>setPanel("work","",{thread:identity,id:revision(row)?.current||row.id}),"link-to-task");
+        messageAction(article,b,"m9 15 6-6m-5-1 3-3a4.24 4.24 0 0 1 6 6l-3 3m-2 2-3 3a4.24 4.24 0 1 1-6-6l3-3");
+        article.querySelector(".message-more").dataset.workTrigger=String(row.id);
       }
+      // Links change independently of the source. Keep the open menu, media
+      // and any focused task in place while refreshing the links alone.
+      const links=new Map([...article.querySelectorAll(":scope > .linked-task")].map(chip=>[chip.dataset.workTrigger,chip]));
+      if(!links.size&&!row.tasks?.length)continue;
+      const active=document.activeElement;
+      let next=null;
+      for(const ref of (row.tasks||[]).slice().reverse()){
+        const key=row.id+":"+ref.key;
+        const chip=links.get(key)||button(ref.title,()=>setPanel("work",ref.key),"linked-task");
+        links.delete(key);
+        chip.dataset.workTrigger=key;
+        if(chip.textContent!==ref.title)chip.textContent=ref.title;
+        chip.title="Open task · "+ref.title;
+        if(!chip.parentNode||chip.nextSibling!==next)article.insertBefore(chip,next);
+        next=chip;
+      }
+      for(const chip of links.values()){
+        if(active===chip){
+          if(!container.hasAttribute("tabindex"))container.tabIndex=-1;
+          container.focus({preventScroll:true});
+        }
+        chip.remove();
+      }
+      if(document.activeElement===document.body&&article.contains(active))active.focus({preventScroll:true});
     }
   }
   function updateSide(list){

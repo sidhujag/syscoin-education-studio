@@ -7,7 +7,7 @@ import time
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_discovery, agent_inference, agent_models, agent_relay, agent_tools, agent_wasm, org_store
+from studio import agent_discovery, agent_inference, agent_models, agent_relay, agent_tools, agent_wasm, org_store, org_portable_tools
 from studio.agent import Agent
 from studio.agent_connector import Studio
 from studio.agent_mission import Mission
@@ -17,11 +17,13 @@ from tests.test_agent_cooperation import advance, charter
 @skipUnless(find_spec("wasmtime"), "Install the tools extra")
 class Delivery(TestCase):
     def setUp(self):
-        self.home = Path(self.enterContext(TemporaryDirectory()))
+        from tests import seeded_roster
+        self.home=Path(self.enterContext(TemporaryDirectory()))
+        self.workspace=seeded_roster.init(self)
         self.reopen(create=True)
 
     def reopen(self, **kwargs):
-        return charter(self.home, include_update=False, limit=2, caps=(1, 1), **kwargs)
+        return charter(self.home, workspace=self.workspace, include_update=False, limit=2, caps=(1, 1), **kwargs)
 
     def assert_recovered(self, held):
         operation = held["active"]["operation"]
@@ -49,7 +51,7 @@ class Delivery(TestCase):
             self.assertEqual((goal["state"], goal["result"]), ("completed", "trial"))
             with worker.store() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 1)
-        with org_store.database(self.home / "studio.db") as db:
+        with org_store.database(self.workspace) as db:
             self.assertEqual(list(db.execute("SELECT operation FROM org_portable_relay WHERE received IS NULL")), [])
             self.assertEqual(db.execute("SELECT count(*) FROM org_portable_relay").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_decisions WHERE decision='approve'")
@@ -154,8 +156,8 @@ class Delivery(TestCase):
 
     def test_withdrawal_cannot_trigger_an_alternative_after_reconnection(self):
         held, pin, _ = self.planning_outage(1)
-        with org_store.database(self.home / "studio.db", write=True) as db:
-            agent_tools.withdraw(db, "auxpow", pin["id"], pin["version"], now=int(time.time()), reason="Obsolete")
+        with org_store.database(self.workspace, write=True) as db:
+            org_portable_tools.withdraw(db, "auxpow", pin["id"], pin["version"], now=int(time.time()), reason="Obsolete")
         with patch.object(agent_models, "complete", side_effect=AssertionError("Replaced plan")), \
                 patch.object(Studio, "use_shared", side_effect=AssertionError("Withdrawn method")):
             for _ in range(3):
@@ -215,7 +217,7 @@ class Delivery(TestCase):
                 self.assertEqual(self.reopen().tick()["state"], "unknown")
         model.assert_called_once()
         self.assertEqual(self.reopen().board.inspect()["active"], held["active"])
-        with org_store.database(self.home / "studio.db") as db:
+        with org_store.database(self.workspace) as db:
             self.assertFalse(db.execute("SELECT 1 FROM agent_tool_runs WHERE phase='run'").fetchone())
 
     def shared_outage(self, accepted):
@@ -232,7 +234,7 @@ class Delivery(TestCase):
             held = advance(self.reopen, stop="held")
         self.assertEqual(len(attempts), 1)
         self.assertEqual(held["active"]["member"], "protocol")
-        with org_store.database(self.home / "studio.db") as db:
+        with org_store.database(self.workspace) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'")
                              .fetchone()[0], int(accepted))
         self.assert_recovered(held)
@@ -253,7 +255,7 @@ class Delivery(TestCase):
             held = advance(self.reopen, stop="held")
         self.assertEqual(len(attempts), 1)
         self.assertEqual(held["active"]["member"], "auxpow")
-        with org_store.database(self.home / "studio.db") as db:
+        with org_store.database(self.workspace) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_portable_relay WHERE operation=?",
                                         (attempts[0],)).fetchone()[0], int(accepted))
         self.assert_recovered(held)
@@ -289,7 +291,7 @@ class Delivery(TestCase):
         self.assertEqual(fresh.people["auxpow"].agent.outbox(), [before])
         self.assertEqual(fresh.people["protocol"].agent.inbox(), [])
         self.assertNotIn(draft, str(fresh.board.inspect()))
-        with org_store.database(self.home / "studio.db") as db:
+        with org_store.database(self.workspace) as db:
             rows = [tuple(r) for r in db.execute("SELECT operation,kind FROM org_portable_relay")]
             self.assertEqual(rows, [(request["operation"], "question")])
 
@@ -348,7 +350,7 @@ class Delivery(TestCase):
         for worker in (reader, current.people["auxpow"].agent):
             with worker.store() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 1)
-        with org_store.database(self.home / "studio.db") as db:
+        with org_store.database(self.workspace) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'")
                              .fetchone()[0], 1)
 

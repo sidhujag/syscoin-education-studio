@@ -730,9 +730,13 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None):
                   (actor, recipient)).fetchone()[0] >= 2:
         raise store.Conflict("Two messages are already waiting with this person.")
     indexed = bool(db.execute("SELECT to_regclass('org_handoff_recent')").fetchone()[0])
-    source = "org_events"
-    if db.execute(f"""SELECT 1 FROM {source} WHERE member_id=%s AND peer_id=%s AND kind='handoff'
-              AND body=%s AND reply_to IS NOT DISTINCT FROM %s AND created_at>%s""", (actor, recipient, body, reply, now-3600)).fetchone():
+    # The exact NULL or non-NULL parent is part of the duplicate identity.
+    # An explicit typed predicate also lets PostgreSQL seek the composite
+    # parent/time index instead of scanning the pair's retained history.
+    parent = "reply_to IS NULL" if reply is None else "reply_to=%s"
+    params = (actor, recipient, body, now-3600) if reply is None else (actor, recipient, body, reply, now-3600)
+    if db.execute(f"""SELECT 1 FROM org_events WHERE member_id=%s AND peer_id=%s AND kind='handoff'
+              AND body=%s AND {parent} AND created_at>%s""", params).fetchone():
         raise store.Conflict("This person already received that message.")
     from . import org_founder
     mode="normal"
@@ -741,16 +745,18 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None):
         mode=_mode(db,target["identity"],sender["identity"])
         if mode=="blocked":
             raise store.Conflict("This contact is unavailable for direct messages.")
+    if not indexed:
+        # Only an admitted new handoff repairs the optional exact seek. Take
+        # the current event fence before DDL and before the first event row
+        # queues native deferred triggers; a failed receipt rolls back both.
+        db.lock_scope("events")
+        db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
+            ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
     sent=store.event(db, now, actor, "handoff", subject, body, peer=recipient, notify=mode=="normal", reply_to=reply)
     if mode=="muted":
         # Delivery stays unread and manually replyable. The normal write
         # does not wake the recipient or schedule central inference.
         db.execute("UPDATE org_events SET unread=1 WHERE id=%s",(sent,))
-    if not indexed:
-        # Only an actual new handoff upgrades the retained duplicate history.
-        # A denied send, read or rolled-back receipt never creates the index.
-        db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
-            ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
     return sent
 
 

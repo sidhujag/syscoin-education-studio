@@ -55,13 +55,13 @@ silently importing or starting another workspace.
 
 | Lane | Disciplines | First milestone |
 |---|---|---|
-| Foundation | pg_org, pg_workspace, pg_store, org_store, roster, founder, assembly | Native core 7/7 actual PG16.2, 2 initial rollback reds reproduced and fixed; full bootstrap incomplete. |
+| Foundation | pg_org, pg_workspace, pg_store, org_store, roster, founder, assembly | Native core 7/7 actual PG16.2, 2 initial rollback reds reproduced and fixed; Actual fresh full native constructor against PG16.2 succeeds (b2f403e); owner control/founder pending and required watched tables initialized without mocks. API, signed domain and complete fixture gates still pending. |
 | Signed/privacy | placement, replay, chat/people/groups, discussions, exact source, spoken, lineage | Three native source slices and targeted real PG minimal-domain probes; full fixture and shared schema integration pending. |
 | Coordination | tasks, board, shared work, service binding, worklog, shared expense/tool review | First native slice and targeted actual PG; trusted portable registry/skills/relay source staged, actual full native trusted connector gate pending; supported existing connector retained. |
-| Knowledge/fixtures | knowledge, lexical/semantic, guide and field catalog, readers, native fixture/benchmark | Native actual PG source smoke and vector source smoke; common fixture in progress; full constructor/learning pending. |
+| Knowledge/fixtures | knowledge, lexical/semantic, guide and field catalog, readers, native fixture/benchmark | Native actual PG source smoke and vector source smoke; Common native fixture and learning source included; actual integrated qualification pending. |
 | Updates | native typed transaction journal and exact recipient derivation | Actual native journal and old exact 13-capture parity; complete signed recipient gate pending. |
-| Ancillary resources | grants, request/receipt/charge linkage, service/compute/host, app contracts, enrollment/email, sessions/transport | Pending coordinated native source and end-to-end lifecycle tests. |
-| Remaining central | projects, briefs, reviews, evidence/repairs, public/learning, owner views/media | Pending source inventory below, native SQL and exact current functionality gate. |
+| Ancillary resources | grants, request/receipt/charge linkage, service/compute/host, app contracts, enrollment/email, sessions/transport | Native resource/grant/receipt/charge, app, enrollment, presence, email and appearance source included; component witnesses green, actual full lifecycle and all adjacent routes pending. |
+| Remaining central | projects, briefs, reviews, evidence/repairs, public/learning, owner views/media | Native projects, agreements, case, work/decision, delivery, project sources, weekly/public signoff sources included. Actual native project/decision/mailbox and signoff/case/anonymous outcome component gates 6/6; more owner/portal/transport source pending. |
 
 ## Bootstrap dependencies and final acceptance
 
@@ -354,3 +354,7 @@ test_worklog_headline_order.py test_worklog_pages.py tool_signatures.py voice_re
 ### Intentionally separate SQLite boundary
 
 `agent_store`, `agent.py`, `agent_local`, `agent_postgres` (personal encrypted image, not shared), `client_expenses`, actor-local memory/call/recall/mail/receipt/credential and worker modules remain actor-owned. `agent_connector` shared trusted path is being converted; shared portable registry uses explicit native central tables, not private actor DB. Inspect `sdk`, app/call/worker mixed entrypoints before declaring the split complete.
+
+## Concurrency acceptance (not implemented yet)
+
+Preserve this coarse-lock baseline for the actual sustained 10/100/1000 mixed signed workload before comparing a narrower design. Native identity sequences do not imply commit order; a later visible event must never advance a cursor across an earlier pending insert. A transaction-local dirty marker should defer the durable revision write to the final publication boundary. Independent actors and unrelated scopes should avoid unnecessary global business locking, but same signed serial, request/receipt, grant/revoke, role/placement, directory and ordered public event/card publication must remain atomic. Read-only MVCC snapshots require proof of the exact authorization linearization. No provider dispatch or automatic retry while a transaction is uncertain. The permanent signed concurrency regressions and p95/p99/throughput comparison are required before review.

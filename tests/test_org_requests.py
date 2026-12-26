@@ -135,6 +135,39 @@ class CurrentRequests(TestCase):
         service.prepare()
         return service
 
+    def test_daemon_admits_only_current_signed_queue_and_retains_original_unknown(self):
+        from studio import cloud_daemon, cloud_operations, cloud_public, cloud_requests
+        service=self.service()
+        swarm=service.w.service.swarm
+        with patch.object(cloud_operations,"due",side_effect=AssertionError("No retired rollout lane")) as rollout, \
+             patch.object(cloud_public,"due",side_effect=AssertionError("No retired social lane")) as social:
+            with service.w.db() as db:
+                self.assertFalse(db.table_exists("org_operations"))
+                self.assertFalse(db.table_exists("org_public_attempts"))
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
+            queued=service.call(service.request)
+            self.assertEqual(queued["state"],"queued")
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[cloud_requests.tick])
+            service.transport.side_effect=PowerLoss
+            with self.assertRaises(PowerLoss):
+                service.tick()
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
+            service.w.now+=121
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[cloud_requests.tick])
+            self.assertTrue(service.tick())
+            self.assertFalse(service.tick())
+            with service.w.db() as db:
+                self.assertEqual(list(cloud_daemon._external(db,swarm,service.w.now)),[])
+                receipt=db.execute("SELECT state,response FROM org_service_requests WHERE id=%s",(queued["id"],)).fetchone()
+                self.assertEqual(tuple(receipt),("unknown",None))
+            rollout.assert_not_called()
+            social.assert_not_called()
+            self.assertEqual(service.usage(),(0,80,1))
+            service.transport.assert_called_once()
+
     def test_departed_queued_request_is_held_without_provider_or_data(self):
         from studio import agent_arrival
         service=self.service()

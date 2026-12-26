@@ -83,6 +83,7 @@ class Email(TestCase):
         self.service.vault=SimpleNamespace(metadata=lambda:dict(revision=1,configured=False))
         self.http=self.enterContext(TestClient(cloud.routes(self.service),base_url=ORIGIN))
         self.http.cookies.set(cloud.SESSION,self.session)
+        self.agent_http=self.enterContext(TestClient(cloud.routes(self.service),base_url=ORIGIN))
         self.founder=Agent.create(self.root/"founder","Aster")
         if claim:
             initial=assembly.status(self.service)
@@ -119,7 +120,7 @@ class Email(TestCase):
         return self.board()["invites"][0]
 
     def send(self,packet):
-        response=self.http.post(AGENT,json=packet)
+        response=self.agent_http.post(AGENT,json=packet)
         self.assertNotIn(ADDRESS,response.text)
         self.assertNotIn("join1_",response.text)
         if response.status_code==403:

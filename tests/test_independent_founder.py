@@ -29,7 +29,7 @@ class Independent(TestCase):
         self.service.swarm.org_api_model = "test-hosted"
 
     def send(self, packet):
-        response = self.http.post(relay.AGENT, json=packet)
+        response = self.agent_http.post(relay.AGENT, json=packet)
         self.assertNotIn("join1_", response.text)
         self.assertNotIn(relay.ADDRESS, response.text)
         if response.status_code in (403, 409):

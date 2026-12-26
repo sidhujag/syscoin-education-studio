@@ -28,10 +28,24 @@ def result():
 
 
 def placed(test, one, two):
+    from studio import agent_cloud, agent_inference
+    from studio.agent import Agent
+    from tests.test_agent_arrival import PROFILE
+    from tests.native_pg_fixture import native_pool
     from tests.test_peer_placement import Placement
+    from tests.test_agent_hiring import PARENT, ORIGIN
+    test.enterContext(patch.object(Placement.exchange,"studio_origin",wire.https(ORIGIN).studio_origin,create=True))
     f = Placement()
     test.addCleanup(f.doCleanups)
-    f.setUp()
+    token = f.workspace()
+    f.fleet = agent_cloud.Fleet(native_pool(test), token_bytes(32))
+    f.agent = Agent.create(f.fleet.slot(PARENT), "Aster Venn")
+    reply = wire.join(f.agent, token, dict(PROFILE,name="Aster Venn"), f.exchange)
+    test.assertEqual(reply["member"], "coordinator")
+    f.share(True)
+    with f.agent.store(write=True) as db:
+        agent_inference.grant(db,f.agent.actor,route="llama:test",private=True)
+        agent_inference.prefer(db,f.agent.actor,route="llama:test",now=f.now)
     f.send=f.exchange
     f.service.config.deployment="test-build"
     test.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1"))
@@ -192,6 +206,9 @@ class Handoff(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(ring,"_WAIT",.6))
         self.enterContext(patch.object(ring,"_CALL",2))
         self.f = setup(self,pool,pool)
+        # The ordinary join and consent already committed their public owner/seat hints.
+        # Inspect only subsequent private ring publication.
+        pool.hints.clear()
         self.server = AsyncMock(return_value=result())
         self.tasks = []
         self.addAsyncCleanup(self.stop)
@@ -297,7 +314,14 @@ class Handoff(IsolatedAsyncioTestCase):
         terms = dict(hire.PAID,provider_managed=True)
         del terms["budget_micros"]
         f = self.f
-        cfg = f.load(voice=True,live_route=pool.MODEL,voice_socket=True,grants=[terms])
+        import json
+        from studio import agent_hiring
+        self.enterContext(patch.dict(os.environ,dict(zip(pool.NAMES,pool.VALUES)),
+                                     AGENT_MODEL_POOLS=pool.config()))
+        config=f.root/"team.json"
+        config.write_text(json.dumps(dict(hire.PRIVATE,voice=True,live_route=pool.MODEL,
+                                          voice_socket=True,grants=[terms])))
+        cfg=agent_hiring.config(config)
         with f.agent.store(write=True) as db:
             agent_inference.grant(db,f.agent.actor,private=True,**cfg.grants[0])
         self.enterContext(patch.object(agent_cloud,"deployment",return_value=nullcontext(f.fleet)))

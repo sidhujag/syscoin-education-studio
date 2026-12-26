@@ -511,6 +511,37 @@ export function checkChannelButton(run,cls){
   return check;
 }
 
+// After a channel read, browsers can redirect a tap over empty space
+// to a nearby write and rewrite its click coordinates. WebKit can even
+// dispatch the original touch to the empty space, so listen on the dialog.
+function guardChannelActions(dialog){
+  const writes="#group-status button:not(.channel-check),.discussion-restore,#discussion-send,#post";
+  const at=event=>document.elementFromPoint(event.clientX,event.clientY)?.closest(writes);
+  let touch=null;
+  dialog.addEventListener("pointerdown",event=>{
+    touch=null;
+    if(event.pointerType!=="touch")return;
+    const button=at(event);
+    touch={id:event.pointerId,start:button?.matches(":enabled:not([aria-disabled=true])")?button:null};
+  },true);
+  dialog.addEventListener("pointerup",event=>{
+    if(touch?.id===event.pointerId)touch.end=at(event);
+  },true);
+  dialog.addEventListener("pointercancel",()=>{touch=null;},true);
+  function check(event){
+    const contact=touch;
+    if(event.type==="click")touch=null;
+    if(!contact||!event.detail)return;
+    const button=event.target.closest(writes);
+    if(button&&(contact.start!==button||contact.end!==button)){
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }
+  dialog.addEventListener("mousedown",check,true);
+  dialog.addEventListener("click",check,true);
+}
+
 export function messageAction(article,item,icon,first=false){
   const menu=article.querySelector(".message-actions")||messageMenu(article);
   item.type="button";item.tabIndex=-1;item.setAttribute("role","menuitem");
@@ -520,6 +551,7 @@ export function messageAction(article,item,icon,first=false){
 
 export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
+  guardChannelActions($("detail"));
   const hint=value=>text("receipt",value);
   // Independent prompts can clear themselves without clearing a delivery
   // result or another active warning.

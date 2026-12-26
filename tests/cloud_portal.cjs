@@ -9009,6 +9009,46 @@ test("Profile archive · no shared access to confirm when the owner is alone",as
   assert.deepEqual(posts.map(r=>r.body.action),["archive_group"]);
 });
 
+async function tapBesideChannelAction(p,button,side){
+  const box=await button.boundingBox(),y=box.y+box.height/2;
+  const x=side==="left"?box.x-3:box.x+box.width+3;
+  const clicks=await button.evaluateHandle((el,[x,y])=>{
+    if(el.contains(document.elementFromPoint(x,y)))throw Error("Expected a touch outside the button");
+    const seen=[];
+    el.addEventListener("click",()=>seen.push(true),{once:true});
+    return seen;
+  },[x,y]);
+  await p.touchscreen.tap(x,y);
+  assert.deepEqual(await clicks.jsonValue(),[]);
+  await clicks.dispose();
+}
+
+for(const [width,height] of [[390,760],[501,240]])test("Profile archive · a repeat tap cannot undo a change at "+width,async t=>{
+  const {p,enter,handlers,posts,config,state:{group}}=await channelFixture(t,390);
+  group.members=[];group.status={archived:false,checkpoint:"empty"};
+  handlers.group=body=>{
+    const archived=body.action==="archive_group";
+    group.status={archived,checkpoint:body.request_id};
+    return {version:config.version,archived};
+  };
+  await enter();
+  if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+  await enlargedChannelProfile(p,width,height,"monospace");
+  const archive=p.getByRole("button",{name:"Archive channel",exact:true});
+  const restore=p.getByRole("button",{name:"Restore channel",exact:true});
+  for(const [action,opposite] of [[archive,restore],[restore,archive]]){
+    await action.focus();
+    await tapBesideChannelAction(p,action,action===archive?"right":"left");
+    const box=await action.boundingBox(),tap=()=>p.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+    await tap();await opposite.waitFor();
+    const next=await opposite.boundingBox();
+    assert.ok(next.x+next.width+24<=box.x||box.x+box.width+24<=next.x);
+    await tap();
+    assert.ok(await opposite.isVisible());
+  }
+  assert.deepEqual(posts.map(r=>r.body.action),["archive_group","restore_group"]);
+});
+
 test("A new reply clears obsolete group confirmations",async t=>{
   const {p,open,handlers,config}=await inboxFixture(t,320);
   let archived=false;
@@ -37699,6 +37739,20 @@ for(const width of [320,390,1180])test("Linked archive · Work keeps the thread 
   assert.equal(state.replies.filter(row=>row.body===note).length,1);
 });
 
+test("Linked archive · a second touch inside the Check edge cannot restore a channel",async t=>{
+  const {p,input,posts,submit,check,restore}=await archivedLink(t,390);
+  await input.fill("Keep this reply.");
+  const box=await check.boundingBox(),tap=()=>p.touchscreen.tap(box.x+.5,box.y+box.height/2);
+  await tap();await restore.waitFor();
+  const next=await restore.boundingBox();
+  await tap();
+  assert.equal(await input.inputValue(),"Keep this reply.");
+  assert.deepEqual(posts,[]);assert.ok(await submit.isDisabled());
+  assert.ok(next.x+next.width+24<=box.x);
+  await restore.tap();await p.waitForSelector("#discussion-send:enabled");
+  assert.deepEqual(posts.map(row=>row.body.action),["restore_group"]);
+});
+
 test("Linked archive · failed and pending channel checks never offer an early restore",async t=>{
   const {p,handlers,posts,input,check,restore,submit}=await archivedLink(t,320);
   const hold=Promise.withResolvers(),started=Promise.withResolvers(),channel=handlers.conversation;
@@ -37854,6 +37908,57 @@ test("Archived thread · a subsequent archive retires the old pending receipt",a
   assert.equal(await input.inputValue(),"Review the changed channel.");
 });
 
+test("Archived thread · a touch beside Restore or Reply cannot submit",async t=>{
+  const {p,input,posts,restore,submit}=await archivedThread(t,390);
+  await input.fill("Only send when requested.");
+  await tapBesideChannelAction(p,restore,"right");
+  assert.deepEqual(posts,[]);
+  await restore.tap();await p.waitForSelector("#discussion-send:enabled");
+  await tapBesideChannelAction(p,submit,"left");
+  assert.equal(await input.inputValue(),"Only send when requested.");
+  assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);
+  await submit.tap();await p.waitForSelector('.discussion-list [data-message="13"]');
+  assert.deepEqual(posts.map(r=>r.op),["group","group-message"]);
+});
+
+for(const [width,height] of [[390,760],[501,240]])for(const mode of ["same","changed","saved"]){
+  test("Archived thread · repeated touch at Check edge stays read-only, "+mode+" at "+width,async t=>{
+    const {p,handlers,posts,state,input,submit,restore,notice}=await archivedThread(t,390);
+    const save=handlers.group,read=handlers.conversation,saved=mode==="saved";
+    let reads=0;
+    handlers.group=body=>{if(saved)save(body);return "drop";};
+    handlers.conversation=(...args)=>!args[3].has("root")&&++reads===1?{status:503,error:"Unavailable"}:read(...args);
+    await input.fill("Keep this.");
+    await restore.press("Enter");
+    const check=notice.getByRole("button",{name:"Check latest channel messages"});
+    await check.waitFor();
+    await enlargedChannelProfile(p,width,height,"monospace");
+    if(height<300)await notice.evaluate(el=>{el.style.font="26px/1.35 monospace";});
+    await check.focus();
+    // A real touch can be redirected to a nearby button even over blank space.
+    const box=await check.boundingBox();
+    // A driver that truncates fractional coordinates must still start inside.
+    const edge=start=>Math.max(start+.5,Math.ceil(start));
+    const tap=()=>saved?p.touchscreen.tap(box.x+box.width-20,edge(box.y)):p.touchscreen.tap(edge(box.x),box.y+box.height/2);
+    if(mode==="changed"){state.group.revision++;state.group.status.checkpoint="later";}
+    handlers.group=save;
+    await tap();await check.waitFor({state:"hidden"});
+    if(saved)await p.waitForSelector("#discussion-send:enabled");else await restore.waitFor();
+    const next=await (saved?submit:restore).boundingBox();
+    await tap();
+    assert.equal(await input.inputValue(),"Keep this.");
+    assert.deepEqual(posts.map(row=>row.body.action),["restore_group"]);
+    assert.ok((saved?box.y-next.y-next.height:box.x-next.x-next.width)>=24);
+    if(saved)return;
+    await restore.press("Enter");await p.waitForSelector("#discussion-send:enabled");
+    assert.equal(posts.length,2);
+    if(mode==="changed"){
+      assert.equal(posts[1].body.checkpoint,"later");
+      assert.notEqual(posts[1].body.request_id,posts[0].body.request_id);
+    }else assert.deepEqual(posts[1],posts[0]);
+  });
+}
+
 test("Archived thread · a keyboard check leaves room for the draft after an interrupted restore",async t=>{
   const {p,handlers,posts,input,submit,restore,notice}=await archivedThread(t,320);
   const save=handlers.group,read=handlers.conversation;
@@ -37940,11 +38045,13 @@ for(const [width,height,font] of [[320,760],[1180,760],[320,240],[501,240,"monos
   });
 }
 
-for(const changed of [false,true])test("Archived thread · repeated Profile check stays read-only, changed checkpoint "+changed,async t=>{
-  const {p,handlers,posts,restore,notice,state}=await archivedThread(t,501);
+for(const [changed,edge,saved] of [[false],[true],[false,.5],[true,3],[false,.5,true]])
+test("Archived thread · repeated Profile check stays read-only, changed checkpoint "+changed+
+     (edge?" touch "+edge+"px":"")+(saved?" after commit":""),async t=>{
+  const {p,handlers,posts,restore,notice,state}=await archivedThread(t,edge?390:501);
   const save=handlers.group,read=handlers.conversation;
   let reads=0;
-  handlers.group=()=>"drop";
+  handlers.group=body=>{if(saved)save(body);return "drop";};
   handlers.conversation=(...args)=>!args[3].has("root")&&++reads===1?{status:503,error:"Unavailable"}:read(...args);
   await restore.press("Enter");
   const name="Check latest channel messages";
@@ -37956,16 +38063,21 @@ for(const changed of [false,true])test("Archived thread · repeated Profile chec
   await enlargedChannelProfile(p,501,240,"monospace");
   assert.equal(await check.innerText(),"Check latest");
   await check.focus();
-  const box=await check.boundingBox(),click=()=>p.mouse.click(box.x+box.width/2,box.y+box.height/2);
+  const box=await check.boundingBox(),y=box.y+box.height/2;
+  const click=()=>edge?p.touchscreen.tap(Math.max(box.x+edge,Math.ceil(box.x)),y):p.mouse.click(box.x+box.width/2,y);
   if(changed){state.group.revision++;state.group.status.checkpoint="later";}
   handlers.group=save;
   await click();await check.waitFor({state:"hidden"});
-  assert.ok(await retry.isEnabled());
+  const followUp=saved?profile.getByRole("button",{name:"Archive channel"}):retry;
+  assert.ok(await followUp.isEnabled());
   assert.ok(await p.isVisible("#chat-side:focus"));
-  const next=await retry.boundingBox();
-  assert.ok(next.x+next.width<=box.x);
+  const next=await followUp.boundingBox();
+  assert.ok(next.x+next.width+24<=box.x);
+  let prompts=0;
+  p.on("dialog",dialog=>{prompts++;return dialog.dismiss();});
   await click();await p.keyboard.press("Enter");
-  assert.equal(reads,2);assert.equal(posts.length,1);
+  assert.equal(prompts,0);assert.equal(reads,2);assert.equal(posts.length,1);
+  if(saved)return;
   await retry.press("Enter");
   await profile.getByRole("button",{name:"Archive channel"}).waitFor();
   assert.equal(posts.length,2);

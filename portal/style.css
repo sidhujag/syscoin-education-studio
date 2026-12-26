@@ -403,14 +403,14 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .chat-state{display:inline-block;align-self:flex-start;font-size:11px;border:1px solid currentColor;border-radius:12px;padding:1px 7px;margin:4px 6px 0 0;color:var(--mint)}
 .chat-state.stale{color:#eccb85}
 #group-status p{margin:8px 0;font-size:14px}
-#group-status .buttons{gap:6px;flex-wrap:wrap}
-#group-status button{padding:6px 11px;font-size:13px;min-height:44px;scroll-margin-block:2px}
+/* A touch browser may retarget taps just outside a button. Keep both
+   columns stable across a read and the action that follows it. */
+#group-status .buttons{display:grid;grid-template-columns:1fr 1fr;gap:6px 24px}
+#group-status button{grid-column:1;min-height:44px;scroll-margin-block:2px;padding:1px 4px;
+ font-size:13px;line-height:1.15;overflow-wrap:anywhere}
+#group-status .channel-check,#group-status .channel-end button{grid-column:2}
 #group-status button[aria-disabled=true]{opacity:.52;cursor:default}
 #group-status small[role=status]:empty{display:none}
-/* Keep Restore clear of a second tap on Check even if the read replaces the whole row. */
-#group-status .buttons:has([data-restore]){display:grid;grid-template-columns:7fr 6fr;justify-items:start}
-#group-status .buttons:has([data-restore]) button{padding:1px 4px;line-height:1.15;overflow-wrap:anywhere}
-#group-status [data-restore]{grid-column:1}
 #quiet-list{max-height:35dvh;overflow:auto;margin-bottom:10px}
 #quiet-list small{display:block}
 .initiative .trace p{margin:4px 0 10px;white-space:pre-wrap}
@@ -1117,8 +1117,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 .discussion-status:focus-visible{scroll-margin-block:2px}
 .discussion-status:not(:empty,:has(>.sr)){padding-top:8px}
 /* Keep Check and Reply on the right, Restore on the left. A second
-   tap at the same point must never activate the newly available action. */
-.discussion-status:has(button){display:grid;grid-template-columns:.9fr 1.1fr;gap:8px;align-items:center}
+   tap near the old edge can target a neighbouring button on touchscreens. */
+.discussion-status:has(button){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;align-items:center;
+ padding-inline:clamp(6px,50% - 10ch,14px)}
+.discussion-status button:not(.discussion-restore){margin-top:22px}
 .discussion-status .discussion-restore{order:-1}
 .discussion-status button{min-height:44px;padding:6px 4px;scroll-margin-block:5px;outline-offset:-2px;color:var(--mint);border-color:var(--hair)}
 .discussion-status button[aria-disabled=true]{opacity:.52;cursor:default}
@@ -1522,6 +1524,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 @container chat (max-height:280px){
  #detail[open] .chat-head:has(#rail-toggle),#detail #chat-side .side-head{padding-block:0}
  #detail #draft{max-height:1lh}
+ #detail .discussion-status:has(button),#detail .discussion-status button{line-height:max(18px,1.1em)}
  #detail .discussion-compose:has(+.discussion-status:not(:empty)){scroll-margin-block-end:2lh}
 }
 @container chat ((max-height:640px) and (max-width:500px)) or (max-height:540px){
@@ -1552,7 +1555,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 }
 @container chat (max-height:540px) and (max-width:500px){
  /* Keep an enlarged two-line restore or check action in view. */
- #detail:not(.view-only)[data-side=profile] #chat-side:has([data-restore]){flex-basis:min(160px,44cqh)}
+ #detail:not(.view-only)[data-side=profile] #chat-side:has(#group-status:not([hidden])){flex-basis:min(160px,44cqh)}
  /* Let the transcript shrink before Earlier and Send have to scroll. */
  #detail[data-side=profile]:has(#profile-work:not([hidden])) #chat:has(#pages:not([hidden])) #messages{min-height:min(1lh,36px)}
 }
@@ -1562,11 +1565,11 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   order:2;flex:0 0 clamp(188px,34cqw,342px);max-height:none;border-left:1px solid var(--hair);border-bottom:0}
  #detail[data-side=profile] #chat-side .side-head{flex-wrap:wrap;padding-inline:4px;gap:0 2px}
  /* Leave room for enlarged channel actions beside the transcript. */
- #detail:not(.view-only)[data-side=profile] #chat-side:has(#group-status:not([hidden])){flex-basis:min(50cqw,342px)}
- #detail[data-side=profile] #person-more:has([data-restore]){padding-inline:8px}
+ #detail:not(.view-only)[data-side=profile] #chat-side:has(#group-status:not([hidden])){flex-basis:clamp(276px,50cqw,342px)}
 }
 @container chat (max-height:540px){
- #group-status button{padding-block:2px;line-height:1.15}
+ #detail[data-side=profile] #person-more:has(#group-status:not([hidden])){padding-inline:clamp(4px,50% - 158px,12px)}
+ #group-status button{padding-inline:2px}
 }
 @container chat (max-height:540px) and ((width > 500px) or (height > 320px)){
  #detail[data-side=profile] #chat-side:has(#group-status:not([hidden])) .side-head{container:channel-heading / inline-size}

@@ -1735,9 +1735,20 @@ function changeGroupStatus(group,action){
     }
   });
 }
+function revealChannelAction(target){
+  if(target&&!elementPlacement(target)?.full)
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+}
 function focusChannelDetails(){
   const panel=$("chat-side");
   panel.tabIndex=-1;panel.focus({preventScroll:true});
+  // The refreshed member list can be taller. Reveal the new action
+  // without focusing it or following a user who already moved on.
+  queueMicrotask(()=>{
+    if(document.activeElement!==panel)return;
+    const buttons=$("group-status").querySelectorAll("button:not([hidden])");
+    revealChannelAction(buttons[buttons.length-1]);
+  });
 }
 function groupStatus(group,paused){
   const box=$("group-status"),s=group.status;
@@ -1759,9 +1770,15 @@ function groupStatus(group,paused){
   if(box.contains(document.activeElement))focusChannelDetails();
   box.dataset.key=signature;
   const actions=node("div","buttons");
+  // A second tap must not undo a completed change, even in a channel
+  // with only the owner. A read always leaves the right side clear.
+  const previous=box.querySelector(".buttons");
+  if(previous&&!previous.querySelector(".channel-check:not([hidden])")){
+    const switched=!!previous.querySelector("[data-restore]")!==!!s.archived;
+    actions.classList.toggle("channel-end",previous.classList.contains("channel-end")!==switched);
+  }
   actions.addEventListener("focusin",({target})=>{
-    if(target.matches(":focus-visible")&&!elementPlacement(target)?.full)
-      target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    if(target.matches(":focus-visible"))revealChannelAction(target);
   });
   box.replaceChildren();
   if(info)box.append(node("p","",info));
@@ -1783,7 +1800,7 @@ function groupStatus(group,paused){
         // control so reconciliation can return focus unless the user moved.
         check.focus({preventScroll:true});
         state.run();
-      });
+      },"channel-check");
       check.hidden=true;
       note.role="status";
       box.append(note);actions.append(button,check);
@@ -1793,7 +1810,7 @@ function groupStatus(group,paused){
         button.ariaDisabled=String(!state||state.disabled||state.check);
         const message=channelRestores.has("group:"+group.id)?state?.message||"":"";
         if(note.textContent!==message)note.textContent=message;
-        if(state?.check&&check.hidden){button.ariaLabel=label;button.textContent="Restore";}
+        if(state?.check)actions.classList.remove("channel-end");
         if(!state?.check&&document.activeElement===check)focusChannelDetails();
         check.hidden=!state?.check;
         check.ariaDisabled=String(!!state?.disabled);

@@ -335,9 +335,10 @@ def cleared(db,ticket,now):
 
 def _current(db,actor,now):
     if installed(db):
-        rows=db.execute("""SELECT a.*,c.status,c.last_ping FROM org_attendance a
+        rows=db.execute("""SELECT a.*,c.status,c.last_ping FROM
+                (SELECT * FROM org_attendance WHERE actor=%s OFFSET 0) a
                 LEFT JOIN org_calls c ON c.ticket=a.ticket
-                WHERE a.actor=%s AND a.expires>%s AND a.checked>%s""",(actor,now,now-FRESH)).fetchall()
+                WHERE a.expires>%s AND a.checked>%s""",(actor,now,now-FRESH)).fetchall()
         if len(rows)==1:
             return rows[0]
 

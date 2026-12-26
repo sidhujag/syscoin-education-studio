@@ -90,6 +90,32 @@ class Pages(TestCase):
         self.team.now += org_attendance.FRESH
         self.assertEqual(self.page(cursor=second["next"]), {"items": []})
 
+    def test_multiple_empty_raw_pages_preserve_visible_cursor_and_exact_current_identity(self):
+        members=self.fill(100)
+        with self.team.db() as db:
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id>=%s AND id<%s",
+                       (self.team.now,members[0][0],members[20][0]))
+            db.execute("UPDATE org_attendance SET checked=0 WHERE actor>=%s AND actor<%s",
+                       (members[20][0],members[40][0]))
+            db.execute("""INSERT INTO org_attendance(actor,room,binding,expires,cleanup_until,checked,
+                state,after_event,ticket) SELECT actor,'other',binding,expires,cleanup_until,checked,
+                state,after_event,'other-'||ticket FROM org_attendance WHERE actor>=%s AND actor<%s""",
+                       (members[40][0],members[60][0]))
+        first=self.page()
+        self.assertEqual([(x["member"],x["name"]) for x in first["items"]],members[60:76])
+        self.assertEqual(first["next"],members[75][1])
+        next_page=self.page(cursor=first["next"])
+        self.assertEqual([(x["member"],x["name"]) for x in next_page["items"]],members[76:92])
+        last=self.page(cursor=next_page["next"])
+        self.assertEqual([(x["member"],x["name"]) for x in last["items"]],members[92:])
+        self.assertNotIn("next",last)
+        for index in (20,40):
+            self.assertEqual(self.page(member=members[index][0]),{"items":[]})
+        with self.assertRaises(ValueError):
+            self.page(member=members[0][0])
+        for value in members[-1]:
+            self.assertEqual(self.page(member=value),{"items":last["items"][-1:]})
+
     def test_small_complete_page_and_exact_id_precedence(self):
         first, other = self.fill(2)
         with self.team.db() as db:

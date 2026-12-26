@@ -85,13 +85,25 @@ def _attendance(ctx, args):
             raise ValueError("Clear Continue after to look up one member.")
         rows = [_member(ctx, args["member"])]
     elif org_attendance.installed(ctx.db):
-        # Seek on the unique roster name. Match _current's one fresh occurrence
-        # rule before the limit so ambiguous members cannot strand later pages.
-        rows = ctx.db.execute("""SELECT m.id,m.name FROM org_members m
-            WHERE m.active=1 AND lower(m.name COLLATE "C") > lower(%s::text COLLATE "C") AND 1=(
-                SELECT count(*) FROM org_attendance a WHERE a.actor=m.id AND a.expires>%s AND a.checked>%s)
-            ORDER BY lower(m.name COLLATE "C") LIMIT %s""",
-            (cursor, ctx.now, ctx.now - org_attendance.FRESH, _PAGE + 1)).fetchall()
+        # Seek bounded raw name-ordered roster candidates before applying
+        # current visit eligibility. A whole page can be retired, stale or
+        # ambiguous; advance the internal raw cursor, not the visible cursor.
+        # Keep the attendance seek actor-local before applying time filters.
+        while len(rows) <= _PAGE:
+            candidates = ctx.db.execute("""WITH candidates AS MATERIALIZED (
+                SELECT id,name,active FROM org_members
+                WHERE lower(name COLLATE "C") > lower(%s::text COLLATE "C")
+                ORDER BY lower(name COLLATE "C") LIMIT %s)
+                SELECT m.id,m.name,CASE WHEN m.active=1 THEN 1=(
+                    SELECT count(*) FROM (
+                        SELECT expires,checked FROM org_attendance WHERE actor=m.id OFFSET 0) a
+                    WHERE a.expires>%s AND a.checked>%s) ELSE false END AS present
+                FROM candidates m ORDER BY lower(m.name COLLATE "C")""",
+                (cursor, _PAGE+1, ctx.now, ctx.now-org_attendance.FRESH)).fetchall()
+            rows.extend((member,name) for member,name,present in candidates if present)
+            if len(candidates)<_PAGE+1:
+                break
+            cursor=candidates[-1]["name"]
     items = []
     for member, name in rows[:_PAGE]:
         if visit := org_voice_access.meet_view(ctx.db, member, ctx.now, ctx.deployment):
@@ -108,7 +120,7 @@ def _attendance(ctx, args):
     if len(items) > 3:
         text += f" · {len(items) - 3} more on this page"
     if len(rows) > _PAGE:
-        data["next"] = rows[_PAGE - 1]["name"]
+        data["next"] = rows[_PAGE - 1][1]
         actions.append(Action("attendance", "Next page", f"Visits after {data['next']}", {"cursor": data["next"]}))
         text += f". Continue after {data['next']} for more visits."
     return Reply(text or "No current Meet invitation found.", data, actions=tuple(actions),

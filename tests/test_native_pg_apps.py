@@ -175,6 +175,22 @@ class NativeApps(TestCase):
         with self.workspace.org_database() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_app_results").fetchone()[0],0)
 
+    def test_native_updates_reject_malformed_group_suffixes(self):
+        target=self.enable("guest",subscribed=True)
+        aliases=(f"group:0{self.room}",f"group:{self.room}tail",
+                 f"GROUP:{self.room}",f"group:{self.room}.0",
+                 "group:99999999999999999999999999999",f"group: {self.room}")
+        with self.workspace.org_database(write=True) as db:
+            for seq, thread in enumerate(aliases, 1):
+                event=org_store.event(db,100,"owner","group","Fixture",org_app_chat._BODY)
+                db.execute("INSERT INTO org_chat_log VALUES(%s,%s,0)",(event,thread))
+                db.execute("""INSERT INTO org_app_cards(event,actor,thread,root,parent,
+                    app,revision,source,checksum,mode,updated,seq)
+                    VALUES(%s,'owner',%s,0,NULL,%s,%s,'unused','fixture','snapshot',100,%s)""",
+                    (event,thread,target["app"],target["revision"],seq))
+        self.assertEqual(self.api("guest",action="updates",after=0),
+                         dict(items=[],after=0,more=False))
+
     def test_eager_native_card_join_and_forms_witness(self):
         target=self.enable()
         with self.workspace.org_database(write=True) as db:

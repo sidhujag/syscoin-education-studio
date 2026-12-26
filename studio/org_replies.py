@@ -41,7 +41,8 @@ def lookup_indexes(db):
                 ON org_chat_routes({field}) WHERE {field} IS NOT NULL""")
 
 
-def _save(db, event, member, group, question):
+def install(db):
+    """Install current routed message/answer links and their partial indexes."""
     db.execute("""CREATE TABLE IF NOT EXISTS org_chat_routes(
         event BIGINT NOT NULL REFERENCES org_events(id), member TEXT NOT NULL REFERENCES org_members(id),
         room BIGINT REFERENCES org_chat_groups(id), question BIGINT REFERENCES org_events(id),
@@ -52,6 +53,9 @@ def _save(db, event, member, group, question):
     db.execute("""CREATE INDEX IF NOT EXISTS org_chat_children ON org_chat_routes(question)
                   WHERE report IS NULL""")
     lookup_indexes(db)
+
+
+def _save(db, event, member, group, question):
     db.execute("""INSERT INTO org_chat_routes(event,member,room,question,voice)
                   VALUES(%s,%s,%s,%s,%s)""",(event,member,group,(question or {}).get("event"),
                                          (question or {}).get("note")))

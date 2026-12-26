@@ -21,11 +21,17 @@ def validate(pg, ids):
         raise ValueError("Choose an available photo or video preview.")
 
 
+def install(db):
+    """Install only current consent and private attachment marker metadata; never store media bytes."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_preview_workers(
+        applicant BIGINT PRIMARY KEY REFERENCES org_arrivals(id) ON DELETE CASCADE)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_private_media(
+        event BIGINT PRIMARY KEY REFERENCES org_events(id) ON DELETE CASCADE)""")
+
+
 def advertise(db, applicant, enabled):
     if applicant["sponsor"] or type(enabled) is not bool:
         raise ValueError("Choose whether this independent worker can receive previews.")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_preview_workers(
-        applicant BIGINT PRIMARY KEY REFERENCES org_arrivals(id) ON DELETE CASCADE)""")
     if enabled:
         db.execute("INSERT INTO org_preview_workers VALUES(%s) ON CONFLICT(applicant) DO NOTHING", (applicant["id"],))
     else:
@@ -43,8 +49,6 @@ def available(db, member, *, applicant=None):
 def mark(db, event):
     # Keep even removed attachments and their replies out of Meet. Neither the
     # bytes nor the attachment IDs belong in the ordinary chat projection.
-    db.execute("""CREATE TABLE IF NOT EXISTS org_private_media(
-        event BIGINT PRIMARY KEY REFERENCES org_events(id) ON DELETE CASCADE)""")
     db.execute("INSERT INTO org_private_media VALUES(%s) ON CONFLICT(event) DO NOTHING", (event,))
 
 

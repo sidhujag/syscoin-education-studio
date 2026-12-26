@@ -18,6 +18,8 @@ def _installed(db):
 
 
 def _install(db):
+    if _installed(db):
+        return
     # Keep the historical label on a post. Only a *current* room grant can
     # turn a verified address digest into an actor, even after a fresh invite.
     db.execute("""CREATE TABLE IF NOT EXISTS org_people(

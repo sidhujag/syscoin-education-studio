@@ -29,8 +29,8 @@ def _policy(value,actor):
 
 
 def _declared(db,target):
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_render_policy'").fetchone():
-        return db.execute("SELECT * FROM org_arrival_render_policy WHERE applicant=?",
+    if db.table_exists("org_arrival_render_policy"):
+        return db.execute("SELECT * FROM org_arrival_render_policy WHERE applicant=%s",
                           (target["id"],)).fetchone()
 
 
@@ -83,11 +83,7 @@ def declare(db,caller,target,data):
     previous_pins=json.loads(old["inventory_pins"]) if old else {}
     pins={key:previous_pins.get(key,next_value["revision"])
           for key in (digest(pair) for pair in next_value["inventory"])}
-    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_render_policy(
-               applicant INTEGER PRIMARY KEY REFERENCES org_arrivals(id),revision INTEGER NOT NULL,
-               policy_revision INTEGER NOT NULL,policy TEXT NOT NULL,inventory TEXT NOT NULL,
-               inventory_pins TEXT NOT NULL)""")
-    db.execute("""INSERT INTO org_arrival_render_policy VALUES(?,?,?,?,?,?) ON CONFLICT(applicant)
+    db.execute("""INSERT INTO org_arrival_render_policy VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(applicant)
                DO UPDATE SET revision=excluded.revision,policy_revision=excluded.policy_revision,
                policy=excluded.policy,inventory=excluded.inventory,inventory_pins=excluded.inventory_pins""",
                (target["id"],next_value["revision"],next_value["policy_revision"],
@@ -127,24 +123,28 @@ def _grant(db,target,choice,now=None):
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_render_jobs'").fetchone()
+    return db.table_exists("org_arrival_render_jobs")
 
 
 def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_render_policy(
+               applicant BIGINT PRIMARY KEY REFERENCES org_arrivals(id),revision BIGINT NOT NULL,
+               policy_revision BIGINT NOT NULL,policy TEXT NOT NULL,inventory TEXT NOT NULL,
+               inventory_pins TEXT NOT NULL)""")
     # A durable charge reservation survives replacement/retirement of an appearance.
     # No cascading delete can restore the provider allowance.
     db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_render_jobs(
-        applicant INTEGER NOT NULL, revision INTEGER NOT NULL, asset TEXT NOT NULL, sha256 TEXT NOT NULL,
+        applicant BIGINT NOT NULL, revision BIGINT NOT NULL, asset TEXT NOT NULL, sha256 TEXT NOT NULL,
         grant_id TEXT NOT NULL, request TEXT NOT NULL, name TEXT NOT NULL UNIQUE,
-        state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, charged INTEGER NOT NULL DEFAULT 0,
-        polls INTEGER NOT NULL DEFAULT 0,
-        avatar TEXT NOT NULL DEFAULT '', pixels TEXT NOT NULL DEFAULT '', next_at INTEGER NOT NULL,
+        state TEXT NOT NULL, attempts BIGINT NOT NULL DEFAULT 0, charged INTEGER NOT NULL DEFAULT 0,
+        polls BIGINT NOT NULL DEFAULT 0,
+        avatar TEXT NOT NULL DEFAULT '', pixels TEXT NOT NULL DEFAULT '', next_at BIGINT NOT NULL,
         PRIMARY KEY(applicant,revision))""")
 
 
 def job(db,row):
     if row and installed(db):
-        return db.execute("SELECT * FROM org_arrival_render_jobs WHERE applicant=? AND revision=?",
+        return db.execute("SELECT * FROM org_arrival_render_jobs WHERE applicant=%s AND revision=%s",
                           (row["applicant"],row["revision"])).fetchone()
 
 
@@ -157,12 +157,12 @@ def media(db,row):
 
 def _worker_mode(db,applicant):
     from . import org_voice_access
-    if os.getenv("STUDIO_SHARED_VOICE")!="1" or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_grants'").fetchone():
+    if os.getenv("STUDIO_SHARED_VOICE")!="1" or not db.table_exists("org_voice_grants"):
         return ""
-    grant=db.execute("SELECT seat FROM org_voice_grants WHERE applicant=?",(applicant,)).fetchone()
+    grant=db.execute("SELECT seat FROM org_voice_grants WHERE applicant=%s",(applicant,)).fetchone()
     if grant:
         mode=org_voice_access._mode(grant[0])
-        target=db.execute("SELECT * FROM org_arrivals WHERE id=?",(applicant,)).fetchone()
+        target=db.execute("SELECT * FROM org_arrivals WHERE id=%s",(applicant,)).fetchone()
         if mode in org_voice_access._WORKER_MODES:
             route=org_voice_access._connection(mode)
             if route!="unavailable" and target and grant[0]==org_voice_access._seat(db,target,route,mode):
@@ -181,7 +181,7 @@ def approved_media(db,row):
     found=job(db,row)
     if found and found["state"]=="ready":
         choice=json.loads(found["request"])
-        target=db.execute("SELECT * FROM org_arrivals WHERE id=?",(row["applicant"],)).fetchone()
+        target=db.execute("SELECT * FROM org_arrivals WHERE id=%s",(row["applicant"],)).fetchone()
         if target and _grant(db,target,choice) and _compatible(db,choice,target):
             return dict(media(db,row),appearance_digest=row["sha256"],appearance_revision=str(row["revision"]))
 
@@ -190,7 +190,7 @@ def view(db,row,now=None):
     if found:=job(db,row):
         selected=json.loads(found["request"])
         state=found["state"]
-        target=db.execute("SELECT * FROM org_arrivals WHERE id=?",(row["applicant"],)).fetchone()
+        target=db.execute("SELECT * FROM org_arrivals WHERE id=%s",(row["applicant"],)).fetchone()
         if not target or not _grant(db,target,selected) or not _compatible(db,selected,target) or state in ("unknown","pending") and found["polls"]>=MAX_POLLS:
             state="blocked"
         elif state in ("requested","busy"):
@@ -204,8 +204,8 @@ def view(db,row,now=None):
 def _spent(db,target,key):
     # Agent-local policy IDs need not be globally unique. Never let another
     # worker consume this actor's allowance by choosing the same ID.
-    return db.execute("""SELECT coalesce(sum(j.charged),0) FROM org_arrival_render_jobs j
-        JOIN org_arrivals a ON a.id=j.applicant WHERE a.public_key=? AND j.grant_id=?""",
+    return db.execute("""SELECT coalesce(sum(j.charged),0)::bigint FROM org_arrival_render_jobs j
+        JOIN org_arrivals a ON a.id=j.applicant WHERE a.public_key=%s AND j.grant_id=%s""",
         (target["public_key"],key)).fetchone()[0] if installed(db) else 0
 
 
@@ -214,8 +214,8 @@ def _reserved(db,target):
     if org_appearance._installed(db):
         yield from db.execute("""SELECT p.* FROM org_arrival_appearance p
             JOIN org_arrivals a ON a.id=p.applicant LEFT JOIN org_members m ON m.id=a.member
-            WHERE a.batch=? AND p.applicant!=? AND p.state IN ('active','accepted')
-            AND (a.state='submitted' OR a.state='placed' AND m.active)""",(target["batch"],target["id"]))
+            WHERE a.batch=%s AND p.applicant!=%s AND p.state IN ('active','accepted')
+            AND (a.state='submitted' OR a.state='placed' AND m.active=1)""",(target["batch"],target["id"]))
 
 
 def _duplicate(db,target,row):
@@ -250,14 +250,13 @@ def options(db,now,founder,target,candidate=None):
 def request(db,now,founder,target,row,choice):
     if json.loads(row["media"]) or choice not in options(db,now,founder,target,row):
         raise store.Conflict("Choose an available approved appearance provider.")
-    install(db)
     from . import org_arrivals
     workspace=wire._public(org_arrivals._signer(db))
     # No names or prompt text transmitted to the provider; enough entropy to
     # recover one exact operation without repeating a billed creation.
     name="Studio-"+digest([workspace,target["reference"],row["revision"],row["asset"],choice])[:36]
     db.execute("""INSERT INTO org_arrival_render_jobs(applicant,revision,asset,sha256,grant_id,request,name,state,next_at)
-                  VALUES(?,?,?,?,?,?,?,'requested',?)""",
+                  VALUES(%s,%s,%s,%s,%s,%s,%s,'requested',%s)""",
                (target["id"],row["revision"],row["asset"],row["sha256"],choice["grant"],encode(choice),name,now))
 
 
@@ -287,12 +286,12 @@ def exchange(db,now,caller,target,row,action,data):
                 # Commit uncertainty BEFORE sending the one create permission.
                 # A lost answer or worker restart never gives out a new one.
                 db.execute("""UPDATE org_arrival_render_jobs SET state='unknown',charged=1,
-                           attempts=attempts+1,next_at=? WHERE applicant=? AND revision=?""",(now+POLL,*key))
+                           attempts=attempts+1,next_at=%s WHERE applicant=%s AND revision=%s""",(now+POLL,*key))
                 return dict(action="create",render=view(db,row,now))
         elif state in ("unknown","pending") and found["next_at"]<=now and (found["polls"]<MAX_POLLS or action=="render-inspect"):
             # An idempotent read may recover lost provider replies. No create.
             delay=min(120,POLL*(1+found["polls"]//4))
-            db.execute("UPDATE org_arrival_render_jobs SET next_at=?,polls=polls+1 WHERE applicant=? AND revision=?",
+            db.execute("UPDATE org_arrival_render_jobs SET next_at=%s,polls=polls+1 WHERE applicant=%s AND revision=%s",
                        (now+delay,*key))
             return dict(action="inspect",render=view(db,row,now))
         return dict(action="hold",render=view(db,row,now))
@@ -312,8 +311,8 @@ def exchange(db,now,caller,target,row,action,data):
         if avatar or pixels or found["avatar"] or state not in ("unknown","busy"):
             raise store.Conflict("Only a definitive no-job response can release a reservation.")
         if state=="unknown":
-            db.execute("""UPDATE org_arrival_render_jobs SET state='busy',charged=0,next_at=?
-                       WHERE applicant=? AND revision=?""",(now+BUSY,*key))
+            db.execute("""UPDATE org_arrival_render_jobs SET state='busy',charged=0,next_at=%s
+                       WHERE applicant=%s AND revision=%s""",(now+BUSY,*key))
     elif result=="unknown":
         if avatar or pixels or state not in ("unknown","pending"):
             raise store.Conflict("Keep the original uncertain provider operation.")
@@ -325,8 +324,8 @@ def exchange(db,now,caller,target,row,action,data):
                 or found["pixels"] and pixels!=found["pixels"]):
             raise store.Conflict("Keep the exact confirmed provider identity.")
         if state!=result:
-            db.execute("""UPDATE org_arrival_render_jobs SET state=?,avatar=?,pixels=?,next_at=?
-                          WHERE applicant=? AND revision=?""",(result,avatar,pixels,now+POLL,*key))
+            db.execute("""UPDATE org_arrival_render_jobs SET state=%s,avatar=%s,pixels=%s,next_at=%s
+                          WHERE applicant=%s AND revision=%s""",(result,avatar,pixels,now+POLL,*key))
     else:
         raise ValueError("Choose the exact provider result.")
     return view(db,row,now)

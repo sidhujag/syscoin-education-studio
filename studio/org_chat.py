@@ -42,6 +42,16 @@ links or introductions. Up to 80 characters. Use an empty string if nothing usef
 This is an editable suggestion, never a message or instruction."""
 
 
+def install_extras(db):
+    """Install current suggestions and immutable membership change markers after SCHEMA."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_suggestions(
+       report BIGINT PRIMARY KEY REFERENCES org_events(id), question TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_changes(
+        room BIGINT NOT NULL REFERENCES org_chat_groups(id), revision BIGINT NOT NULL,
+        after_event BIGINT NOT NULL, created_at BIGINT NOT NULL, actor TEXT NOT NULL,
+        action TEXT NOT NULL, members TEXT NOT NULL, PRIMARY KEY(room,revision))""")
+
+
 def suggest(db,event,text):
     """Only keep a suggestion attached to the actual reply. Never index it as dialogue."""
     if not isinstance(text,str):
@@ -49,8 +59,6 @@ def suggest(db,event,text):
     text=" ".join(text.split())
     if not text or len(text)>100 or "@" in text or "://" in text:
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_suggestions(
-       report BIGINT PRIMARY KEY REFERENCES org_events(id), question TEXT NOT NULL)""")
     db.execute("INSERT INTO org_chat_suggestions VALUES(%s,%s)",(event,text))
 
 
@@ -445,10 +453,6 @@ def _recipients(db, group):
 
 def membership(db,now,group,actor,action,people):
     """Timeline markers share the message order without buying a turn or moving a read cursor."""
-    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_changes(
-        room BIGINT NOT NULL REFERENCES org_chat_groups(id), revision BIGINT NOT NULL,
-        after_event BIGINT NOT NULL, created_at BIGINT NOT NULL, actor TEXT NOT NULL,
-        action TEXT NOT NULL, members TEXT NOT NULL, PRIMARY KEY(room,revision))""")
     db.execute("""INSERT INTO org_chat_changes SELECT id,revision,
         (SELECT coalesce(max(event_id),0) FROM org_chat_log WHERE thread='group:'||g.id),
         %s,%s,%s,%s FROM org_chat_groups g WHERE g.id=%s""",

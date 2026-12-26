@@ -8,7 +8,7 @@ LABELS = [dict(input=f"review first{{{s}}} done", output=s) for s in ("centaur",
 
 def review(db, now, target, cases=COPY):
     actor, audience, state = db.execute(
-        "SELECT actor,audience,state FROM org_peer_entries WHERE id=?", (target,)).fetchone()
+        "SELECT actor,audience,state FROM org_peer_entries WHERE id=%s", (target,)).fetchone()
     if audience == "team" and state == "active":
         return
     if state != "pending":

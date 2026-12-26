@@ -667,13 +667,23 @@ def current_preference(db, now, applicant, result):
     return dict(member=target["member"],mode=mode,through=cutoff)
 
 
-def preference(db, applicant, target, mode):
-    if mode not in ("normal","muted","blocked"):
-        raise ValueError("Choose normal, muted or blocked direct messages.")
+def install(db):
+    """Install current personal contact preferences and signed mail receipt pointers."""
     db.execute("""CREATE TABLE IF NOT EXISTS org_contact_preferences(
         recipient TEXT NOT NULL, sender TEXT NOT NULL, mode TEXT NOT NULL,
         quiet_through BIGINT NOT NULL DEFAULT 0,
         PRIMARY KEY(recipient,sender))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_mail(
+        applicant BIGINT REFERENCES org_arrivals(id), operation TEXT, checksum TEXT NOT NULL,
+        event BIGINT NOT NULL REFERENCES org_events(id), PRIMARY KEY(applicant,operation))""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_arrival_mail_event ON org_arrival_mail(event)")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_handoff_recent
+        ON org_events(member_id,peer_id,reply_to,created_at) WHERE kind='handoff'""")
+
+
+def preference(db, applicant, target, mode):
+    if mode not in ("normal","muted","blocked"):
+        raise ValueError("Choose normal, muted or blocked direct messages.")
     key=(applicant["identity"],target["identity"])
     old=db.execute("SELECT mode,quiet_through FROM org_contact_preferences WHERE recipient=%s AND sender=%s",key).fetchone()
     if mode!="normal" or old:
@@ -900,9 +910,6 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         raise ValueError("Use a plain conversation message to amend an earlier message.")
     body = _text(data["body"], 1200, optional=bool(event))
     checksum = digest(data)
-    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_mail(
-        applicant BIGINT REFERENCES org_arrivals(id), operation TEXT, checksum TEXT NOT NULL,
-        event BIGINT NOT NULL REFERENCES org_events(id), PRIMARY KEY(applicant,operation))""")
     prior = db.execute("SELECT checksum,event FROM org_arrival_mail WHERE applicant=%s AND operation=%s",
                        (applicant["id"], key)).fetchone()
     if prior:

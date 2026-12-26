@@ -68,12 +68,16 @@ def move(db,now,data):
     raise ValueError("Choose archived groups or a saved Trash batch.")
 
 
-def _trash(db,now,batch,groups,ids,state):
-    from . import org_people
+def install(db):
+    """Install current owner Trash receipt and closed room references."""
     db.execute("""CREATE TABLE IF NOT EXISTS org_chat_trash(id TEXT PRIMARY KEY,at BIGINT NOT NULL,
                 rooms BIGINT NOT NULL,posts BIGINT NOT NULL,originals TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_closed_chats(id BIGINT PRIMARY KEY REFERENCES org_chat_groups(id),
                 batch TEXT NOT NULL REFERENCES org_chat_trash(id))""")
+
+
+def _trash(db,now,batch,groups,ids,state):
+    from . import org_people
     state["messages"]=ids
     state["members"]=[list(row) for row in db.execute("""SELECT group_id,member_id,joined_after,seen
         FROM org_chat_members WHERE group_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) ORDER BY ordinal""",(store.compact(groups),))]

@@ -6,6 +6,13 @@ def installed(db):
     return db.table_exists("org_chat_corrections")
 
 
+def install(db):
+    """Install immutable same-conversation authored amendment links."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_corrections(
+        event BIGINT PRIMARY KEY REFERENCES org_events(id),
+        target BIGINT NOT NULL UNIQUE REFERENCES org_events(id))""")
+
+
 def add(db, now, actor, event, target):
     """Only an author can amend their earlier, available message in the same thread."""
     from . import org_chat, org_task_threads
@@ -35,9 +42,6 @@ def add(db, now, actor, event, target):
                 after=max(after,db.execute("SELECT coalesce(max(joined_after),0) FROM org_people_channels WHERE group_id=%s",(room,)).fetchone()[0])
         if not org_replies.visible_parent(db,now,room,target,after):
             raise store.Conflict("Choose a message visible to the whole current audience.")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_chat_corrections(
-        event BIGINT PRIMARY KEY REFERENCES org_events(id),
-        target BIGINT NOT NULL UNIQUE REFERENCES org_events(id))""")
     if db.execute("SELECT 1 FROM org_chat_corrections WHERE target=%s",(target,)).fetchone():
         raise store.Conflict("Amend the latest message instead.")
     db.execute("INSERT INTO org_chat_corrections VALUES(%s,%s)",(event,target))

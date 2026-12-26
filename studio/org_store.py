@@ -120,13 +120,19 @@ def seed_core(db, now):
 def install(db, now=None):
     """Fresh native schema. Each module owns its DDL and FK dependencies."""
     now = int(time.time() if now is None else now)
-    from . import org_app_forms, org_chat, org_decisions, org_guide_catalog, org_signoffs
+    from . import org_app_forms, org_apps, org_app_chat, org_app_results, app_native, app_directory
+    from . import org_chat, org_decisions, org_guide_catalog, org_signoffs
     from . import org_readers, org_projects, org_growth, org_semantic, org_agenda, org_inboxes
     from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
     from . import org_arrivals, org_peer_access, org_peers, org_shared_work, org_repairs, org_storyboard
     from . import org_expenses, org_peer_methods, org_tool_review, org_worklog, org_field_reports
     from . import org_grants, org_requests, org_peer_services, org_people, org_spoken
     from . import org_portable_tools, agent_connector, org_agent_relay, org_skills
+    from . import org_learning, org_study_expenses, org_service_receipts
+    from . import org_peer_resources, org_peer_compute, org_peer_hosts, org_peer_cpu_alerts, org_task_threads, org_peer_placement
+    from . import org_groups, org_coord_events, org_agent_chat, org_arrival_mail, org_arrival_media
+    from . import org_chat_cleanup, org_chat_sources, org_arrival_context, org_people_chat, org_replies
+    from . import org_presence, org_email_invites, org_team_plan, org_appearance, org_appearance_render, org_recruitment
     install_core(db)
     # Each native SCHEMA is executed as DDL in the same transaction (never
     # executescript, which previously committed a SQLite transaction).
@@ -140,7 +146,22 @@ def install(db, now=None):
     # Interim ordered foundation: remaining domain conversion owns these
     # installers. Do not publish until every installer is native and fresh.
     org_arrivals.install(db)
+    org_chat.install_extras(db)
+    org_groups.install(db)
+    org_coord_events.install(db)
+    org_agent_chat.install(db)
+    org_arrival_mail.install(db)
+    org_arrival_media.install(db)
+    org_chat_cleanup.install(db)
+    org_chat_sources.install(db)
+    org_arrival_context.install(db)
+    org_presence.install(db)
+    org_recruitment.install(db)
+    org_email_invites.install(db)
+    org_team_plan.install(db)
     org_expenses.install(db)
+    org_learning.install(db)
+    org_study_expenses.install(db)
     org_peer_access.install(db)
     org_peers.install(db)
     org_shared_work.install(db)
@@ -152,13 +173,29 @@ def install(db, now=None):
     org_tool_review.install(db)
     org_skills.install(db)
     org_grants.install(db)
-    org_requests._install(db)
+    org_requests.install(db)
+    org_service_receipts.install(db)
     org_peer_services.install(db)
+    org_peer_resources.install(db)
+    org_peer_compute.install(db)
+    org_peer_cpu_alerts.install(db)
+    org_peer_hosts.install(db)
+    org_peer_placement.install(db)
     org_people._install(db)
     org_spoken.install(db)
+    org_people_chat.install(db)
+    org_replies.install(db)
+    org_appearance.install(db)
+    org_appearance_render.install(db)
     org_chat.upgrade(db)
+    org_task_threads.install(db)
     org_field_reports.install(db)
     org_app_forms.install(db)
+    org_apps.install(db)
+    org_app_chat._install(db)
+    org_app_results._install(db)
+    app_native.install(db)
+    app_directory.install(db)
     org_guide_catalog.install(db)
     org_repairs.install(db)
     org_storyboard.install(db)

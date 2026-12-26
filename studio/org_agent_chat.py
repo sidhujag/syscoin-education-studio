@@ -344,6 +344,22 @@ def _read(db, now, applicant, scope, data):
     raise ValueError("Choose a channel read.")
 
 
+def install(db):
+    """Install the native group membership/invitation and receipt index after arrivals and coordination."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_agent_channels(
+        room BIGINT PRIMARY KEY REFERENCES org_chat_groups(id),
+        admin BIGINT NOT NULL REFERENCES org_arrivals(id), stay TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_channel_invites(
+        event BIGINT PRIMARY KEY REFERENCES org_coord_events(event),room BIGINT REFERENCES org_chat_groups(id),
+        issuer BIGINT REFERENCES org_arrivals(id),target BIGINT REFERENCES org_arrivals(id),
+        issuer_seat TEXT NOT NULL,target_seat TEXT NOT NULL,expires BIGINT NOT NULL,state TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_channel_invitee ON org_channel_invites(target,event)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_channel_invite_room ON org_channel_invites(room,state,expires)")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_arrival_chat_receipt_event
+        ON org_arrival_receipts(((result::jsonb->>'event_id')::bigint))
+        WHERE action='chat' AND jsonb_typeof(result::jsonb->'event_id')='number'""")
+
+
 def _mutation(db, now, applicant, scope, data):
     actor, action = applicant["member"], data["action"]
     fields = {"action","operation"}
@@ -365,9 +381,6 @@ def _mutation(db, now, applicant, scope, data):
             raise store.Conflict("You already have a group by that name.")
         room=db.execute("INSERT INTO org_chat_groups(title,creator,created_at) VALUES(%s,%s,%s) RETURNING id",(title,actor,now)).fetchone()[0]
         _join(db,room,actor)
-        db.execute("""CREATE TABLE IF NOT EXISTS org_agent_channels(
-            room BIGINT PRIMARY KEY REFERENCES org_chat_groups(id),
-            admin BIGINT NOT NULL REFERENCES org_arrivals(id), stay TEXT NOT NULL)""")
         # The existing membership marker pins the original creator stay.
         db.execute("INSERT INTO org_agent_channels VALUES(%s,%s,%s)",(room,applicant["id"],""))
         org_chat.membership(db,now,room,actor,"created",[actor])
@@ -406,12 +419,10 @@ def _mutation(db, now, applicant, scope, data):
         room=group["id"]
         if not view["admin"] or not target or target[1]!=data["seat"] or _stay(db,room,data["member"]):
             raise store.Conflict(_CHANGED)
-        db.execute("""CREATE TABLE IF NOT EXISTS org_channel_invites(
-            event BIGINT PRIMARY KEY REFERENCES org_coord_events(event),room BIGINT REFERENCES org_chat_groups(id),
-            issuer BIGINT REFERENCES org_arrivals(id),target BIGINT REFERENCES org_arrivals(id),
-            issuer_seat TEXT NOT NULL,target_seat TEXT NOT NULL,expires BIGINT NOT NULL,state TEXT NOT NULL)""")
-        db.execute("CREATE INDEX IF NOT EXISTS org_channel_invitee ON org_channel_invites(target,event)")
-        db.execute("CREATE INDEX IF NOT EXISTS org_channel_invite_room ON org_channel_invites(room,state,expires)")
+        # A deliberate missing index does not change current invitation
+        # authority. Repair on an actual admitted writer only.
+        if not db.execute("SELECT to_regclass('org_channel_invite_room')").fetchone()[0]:
+            db.execute("CREATE INDEX org_channel_invite_room ON org_channel_invites(room,state,expires)")
         pending = list(db.execute("""SELECT * FROM org_channel_invites WHERE room=%s AND state='pending'
             AND expires>%s""",(room,now)))
         for old in pending:

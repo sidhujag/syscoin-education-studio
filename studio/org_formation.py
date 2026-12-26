@@ -93,12 +93,12 @@ def _snapshot(db, batch, now, reorganize, *, bounded=False):
     if not founder or (founder["parent_id"], founder["sector"], founder["rank"]) != (None, "studio", "coordinator"):
         raise store.Conflict("The founder changed. Review the roster.")
     paths = {key:[m["id"] for m in roster._lineage(db, key)] for key in active}
-    installed = db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrivals'").fetchone()
+    installed = db.table_exists("org_arrivals")
     rows = []
     if installed and (batch or not reorganize):
         rows = list(db.execute("""SELECT id,sponsor,identity,public_key,name,role,region,
             qualifications,introduction,member FROM org_arrivals
-            WHERE batch=? AND state='submitted' ORDER BY id""", (batch,)))
+            WHERE batch=%s AND state='submitted' ORDER BY id""", (batch,)))
     if not rows and not reorganize:
         raise store.Conflict("No submitted applications remain in this batch.")
     sponsors = [r["sponsor"] for r in rows if r["sponsor"]]
@@ -286,7 +286,7 @@ def _validate(db, offer, now, plan):
     if org_grants.installed(db):
         proposed = {offer.members[k]:p for k,p in paths.items() if k in offer.members}
         for member, pinned in db.execute("""SELECT m.member,m.path FROM org_grant_members m
-                JOIN org_grants g ON g.id=m.grant_id WHERE g.status='active' AND g.expires_at>?""", (now,)):
+                JOIN org_grants g ON g.id=m.grant_id WHERE g.status='active' AND g.expires_at>%s""", (now,)):
             if (member in proposed and proposed[member] != offer.paths[member]
                     and store.compact(proposed[member]) == pinned):
                 raise store.Conflict("Review the previous target permission before restoring that reporting line.")
@@ -302,14 +302,14 @@ def _join(db, now, profile, row, parent):
     name = roster._label(profile["name"], "name", 60)
     key = roster._name_key(name)
     if key in ("", "owner", "studio") or db.execute(
-            "SELECT 1 FROM org_reserved_names WHERE name_key=?", (key,)).fetchone():
+            "SELECT 1 FROM org_reserved_names WHERE name_key=%s", (key,)).fetchone():
         name = ""
     alias = roster._identity(db, name)
     ident = "member-" + uuid4().hex
     region = roster._label(profile["region"], "audience focus", 80)
     db.execute(roster._INSERT, (ident, parent, row["sector"], row["rank"], alias, row["role"], region,
                                 "", "", now))
-    db.execute("INSERT INTO org_minds(id) VALUES(?)", (ident,))
+    db.execute("INSERT INTO org_minds(id) VALUES(%s)", (ident,))
     return ident
 
 
@@ -325,8 +325,8 @@ def _write(db, offer, now, placements):
         if retired:
             from . import org_portraits
             org_portraits.preserve(db)
-        db.executemany("""UPDATE org_members SET active=0,retired_at=?,reason='Not placed during formation.'
-            WHERE id=? AND active=1""", ((now, actor) for actor in retired))
+        db.executemany("""UPDATE org_members SET active=0,retired_at=%s,reason='Not placed during formation.'
+            WHERE id=%s AND active=1""", ((now, actor) for actor in retired))
     # Release only displaced top-level seats before a swap. No history,
     # account, permission, review or funding data moves with a seat.
     for item in accepted:
@@ -334,7 +334,7 @@ def _write(db, offer, now, placements):
         old = offer.active.get(actor)
         if (old and old["parent_id"] == founder_id and old["sector"] != "studio"
                 and (item["sector"] != old["sector"] or item["manager"] != "founder")):
-            db.execute("UPDATE org_members SET sector='studio' WHERE id=?", (actor,))
+            db.execute("UPDATE org_members SET sector='studio' WHERE id=%s", (actor,))
     targets = {}
     for item in accepted:
         key = item["application"]
@@ -343,8 +343,8 @@ def _write(db, offer, now, placements):
         if key not in members:
             members[key] = _join(db, now, offer.arrivals[key], item, parent)
         elif values != _position(offer.active[members[key]]):
-            db.execute("""UPDATE org_members SET parent_id=?,sector=?,rank=?,role=?
-                        WHERE id=? AND active=1""", (*values, members[key]))
+            db.execute("""UPDATE org_members SET parent_id=%s,sector=%s,rank=%s,role=%s
+                        WHERE id=%s AND active=1""", (*values, members[key]))
         targets[members[key]] = values
     joined = []
     decided = {p["application"] for p in placements}
@@ -354,8 +354,8 @@ def _write(db, offer, now, placements):
         if key not in decided:
             continue  # explicitly unreviewed in a partial placement
         actor = members[key] if key in kept else ""
-        if not db.execute("""UPDATE org_arrivals SET state=?,member=?,placed=?
-            WHERE id=? AND state='submitted' AND member=''""",
+        if not db.execute("""UPDATE org_arrivals SET state=%s,member=%s,placed=%s
+            WHERE id=%s AND state='submitted' AND member=''""",
             ("placed" if actor else "declined", actor, now if actor else 0, row["id"])).rowcount:
             raise store.Conflict("The submitted application changed.")
         if actor:

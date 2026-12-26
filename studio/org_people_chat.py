@@ -21,6 +21,14 @@ def subject(db, actor):
     return "Human participant: " + name
 
 
+def install(db):
+    """Install exact verified-person post receipts after current room participants."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_people_posts(
+        actor TEXT NOT NULL REFERENCES org_people(id), request TEXT NOT NULL, checksum TEXT NOT NULL,
+        event BIGINT NOT NULL REFERENCES org_events(id), responders TEXT NOT NULL,
+        PRIMARY KEY(actor,request))""")
+
+
 def post(db, now, actor, data):
     """Called inside the workspace writer. Only an explicit agent tag requests a reply."""
     fields = {"group_id", "revision", "body", "request_id"}
@@ -50,10 +58,6 @@ def post(db, now, actor, data):
     if "reply_to" in data:
         from . import org_people_view
         reply = org_people_view.verify_reply(db, now, actor, room, data["reply_to"])
-    db.execute("""CREATE TABLE IF NOT EXISTS org_people_posts(
-        actor TEXT NOT NULL REFERENCES org_people(id), request TEXT NOT NULL, checksum TEXT NOT NULL,
-        event BIGINT NOT NULL REFERENCES org_events(id), responders TEXT NOT NULL,
-        PRIMARY KEY(actor,request))""")
     group = org_chat._group(db, room)
     if revision != group["revision"]:
         raise store.Conflict("Membership changed. Check the recipients and try again.")

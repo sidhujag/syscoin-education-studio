@@ -9,20 +9,15 @@ from studio.agent_peers import Client
 from studio.agent_resources import Client as ResourceClient
 from tests.independent_fixtures import current, place
 from tests import test_peer_review
+from tests.native_pg_metrics import measure_reads,index_exists
 
 
 class SparseResourceHistory(TestCase):
-    def fixture(self, postgres):
+    def fixture(self):
         f=self.f=test_peer_review.Review()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.p=p=f.p
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
-                p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
 
     def add(self,name,sector,parent=None):
         client=Client(self.p.submit(name),self.p.exchange)
@@ -47,40 +42,28 @@ class SparseResourceHistory(TestCase):
     def copies(self,event,count,prefix):
         with self.p.db() as db:
             row=db.execute("""SELECT at,actor,name,resource,purpose,summary,reference,binding,
-                supervisors,request,result_digest FROM org_peer_use WHERE id=?""",(event,)).fetchone()
+                supervisors,request,result_digest FROM org_peer_use WHERE id=%s""",(event,)).fetchone()
             start=db.execute("SELECT max(id) FROM org_peer_use").fetchone()[0]
             db.executemany("""INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,reference,
-                binding,supervisors,request,result_digest,operation) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                binding,supervisors,request,result_digest,operation) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 ((*tuple(row),f"{prefix}-{i}") for i in range(count)))
             return start,start+count
 
     def read(self,*,client=None,before=0,seek=None):
-        work,queries=[],[]
-        database=store.database
-        @contextmanager
-        def counted(path,write=False):
-            with database(path,write=write) as db:
-                db.set_progress_handler(lambda:work.append(1) or 0,100)
-                db.set_trace_callback(queries.append)
-                try:
-                    yield db
-                finally:
-                    db.set_progress_handler(None,0)
-                    db.set_trace_callback(None)
-        with patch.object(store,"database",counted):
+        with measure_reads() as work:
             packet=self.resource(client or self.f.manager).overview(before=before)
         if seek is not None:
-            stream=[q for q in queries if "FROM org_peer_use NOT INDEXED" in q and "ORDER BY id DESC" in q]
+            stream=[q for q in work.statements if "SELECT id,actor,name,resource,purpose,summary,at,reference,binding,supervisors" in q and "ORDER BY id DESC" in q]
             self.assertEqual(len(stream),1)
-            self.assertEqual("AND id IN (SELECT value FROM json_each" in stream[0],seek)
+            self.assertEqual("AND id = ANY" in stream[0],seek)
         if client is None:
             with store.database(self.p.path) as db:
-                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 self.assertEqual(packet,resources.overview(db,self.f.lead,self.p.now,before=before))
-        return packet,len(work)
+        return packet,work.blocks
 
-    def exercise(self,postgres):
-        self.fixture(postgres)
+    def exercise(self):
+        self.fixture()
         p,f=self.p,self.f
         former=self.add("Former worker","engineering","Lead")
         active=self.search(f.member,"Current worker evidence.")
@@ -120,19 +103,19 @@ class SparseResourceHistory(TestCase):
         # Legacy snapshot: no optional index and no read-side schema update.
         with p.db() as db:
             db.execute("DROP INDEX org_peer_use_current")
-        legacy,legacy_work=self.read(seek=False)
+        legacy,legacy_work=self.read(seek=True)
         self.assertEqual(legacy,sparse)
         self.assertGreater(legacy_work,work*2)
         with store.database(p.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_use_current'").fetchone())
+            self.assertFalse(index_exists(db,"org_peer_use_current"))
             self.assertEqual(resources.inspect(db,p.now,None,moved)["id"],moved)
         with p.db() as db:
-            resources._install(db)
-            db.execute("ANALYZE")
+            db.execute("CREATE INDEX org_peer_use_current ON org_peer_use(actor,resource,binding,at,id)")
+            db.execute("ANALYZE org_peer_use")
         self.assertLess(self.read(seek=True)[1],legacy_work//2)
 
         # Exactly one complete page qualifies; the seventeenth candidate
-        # switches to the established rowid stream and retains its cursor.
+        # switches to the established descending receipt stream and retains its cursor.
         start,_=self.copies(latest,14,"page-boundary")
         full,_=self.read(seek=True)
         self.assertEqual((len(full["events"]),full["before"]),(16,0))
@@ -147,7 +130,7 @@ class SparseResourceHistory(TestCase):
         # Preserve exact supervisor binding after a current placement change,
         # even when the sparse branch candidates all still belong to reports.
         with p.db() as db:
-            db.execute("DELETE FROM org_peer_use WHERE id>? AND id<=?",(start,last))
+            db.execute("DELETE FROM org_peer_use WHERE id>%s AND id<=%s",(start,last))
         preview=f.founder.placements()
         plan=current(preview["packet"])
         plan["Lead"]["role"]="Updated build lead"
@@ -172,8 +155,4 @@ class SparseResourceHistory(TestCase):
             self.assertEqual(resources.overview(db,None,p.now,before=moved+1)["events"][0]["id"],moved)
 
     def test_sparse_manager_history(self):
-        self.exercise(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires isolated loopback Postgres.")
-    def test_sparse_manager_history_postgres(self):
-        self.exercise(postgres=True)
+        self.exercise()

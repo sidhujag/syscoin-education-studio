@@ -485,12 +485,14 @@ def _page(view, data):
             # authority checks remain.
             if view.agent:
                 destination_filter = """ AND (c.thread=%s OR EXISTS (
-                    SELECT 1 FROM org_chat_members m WHERE m.group_id=CASE WHEN c.thread LIKE 'group:%%' THEN substr(c.thread,7)::bigint END
+                    SELECT 1 FROM org_chat_members m WHERE m.group_id=CASE WHEN c.thread LIKE 'group:%%' AND pg_input_is_valid(substr(c.thread,7),'bigint')
+                        THEN substr(c.thread,7)::bigint END
                     AND m.member_id=%s AND c.thread='group:'||m.group_id))"""
                 destination_args = ("owner:" + view.actor, view.actor)
             elif org_people._installed(db):
                 destination_filter = """ AND EXISTS (
-                    SELECT 1 FROM org_people_channels m WHERE m.group_id=CASE WHEN c.thread LIKE 'group:%%' THEN substr(c.thread,7)::bigint END
+                    SELECT 1 FROM org_people_channels m WHERE m.group_id=CASE WHEN c.thread LIKE 'group:%%' AND pg_input_is_valid(substr(c.thread,7),'bigint')
+                        THEN substr(c.thread,7)::bigint END
                     AND m.person=%s AND c.thread='group:'||m.group_id LIMIT 1)"""
                 destination_args = (view.actor,)
             else:

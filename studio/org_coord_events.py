@@ -41,14 +41,18 @@ def placements(db, actors, scope, *, capture=False):
     return current_placements(db, actors)
 
 
-def emit(db, now, actor, kind, object_id, revision, facts, audience, *, expires=0):
-    # Keep opaque source facts out of the ordinary activity and chat indices.
+def install(db):
+    """Install the immutable signed coordination and recipient pin tables at bootstrap."""
     db.execute("""CREATE TABLE IF NOT EXISTS org_coord_events(
         event BIGINT PRIMARY KEY REFERENCES org_events(id), payload TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_coord_audience(
         applicant BIGINT NOT NULL REFERENCES org_arrivals(id),
         event BIGINT NOT NULL REFERENCES org_coord_events(event), pin TEXT NOT NULL,
         PRIMARY KEY(applicant,event))""")
+
+
+def emit(db, now, actor, kind, object_id, revision, facts, audience, *, expires=0):
+    # Keep opaque source facts out of the ordinary activity and chat indices.
     payload = dict(type=kind, object=object_id, revision=revision, facts=facts, expires=expires)
     from .agent_messages import coordination
     coordination(dict(kind="coordination",coordination=payload))

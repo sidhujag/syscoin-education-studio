@@ -7,6 +7,7 @@ from studio import agent_arrival, org_peer_access, org_peer_hosts, org_peer_reso
 from studio.agent import Agent
 from studio.agent_resources import Client
 from tests import test_peer_resources as fixture
+from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
 
 
 PG_URL = os.getenv("STUDIO_TEST_PG_URL")
@@ -64,7 +65,7 @@ class Host(TestCase):
         key=dict(host=host["host"],id=job["id"])
         self.assertTrue(self.call(self.reader,"host_check",**key)["current"])
         with self.f.db() as db:
-            provider=db.execute("SELECT * FROM org_arrivals WHERE member=?",(self.member,)).fetchone()
+            provider=db.execute("SELECT * FROM org_arrivals WHERE member=%s",(self.member,)).fetchone()
             who, grant, method, args, operation=org_peer_hosts.principal(db,self.f.now,provider,**key)
             self.assertEqual((who["member"],method,args,operation),
                              ("coordinator","review",job["arguments"],"first"))
@@ -105,18 +106,8 @@ class Host(TestCase):
         offer=self.offer(self.manager)
         host,=self.listed(self.reader)
         queued=self.request(self.reader,host)
-        database=org_store.database
         def measured(call):
-            work=[]
-            @contextmanager
-            def counted(path,write=False):
-                with database(path,write=write) as db:
-                    db.set_progress_handler(lambda:work.append(1) or 0,100)
-                    try:
-                        yield db
-                    finally:
-                        db.set_progress_handler(None,0)
-            with patch.object(org_store,"database",counted), patch.object(
+            with trace_statements() as work, patch.object(
                     org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes:
                 result=call(self.reader,host)
             self.assertEqual([call.args[2] for call in scopes.call_args_list],[self.member,"coordinator"])
@@ -150,16 +141,6 @@ class Host(TestCase):
             self.request(self.reader,host)
         self.assertEqual(retained(),prior)
 
-    @skipUnless(PG_URL,"Use isolated loopback PostgreSQL.")
-    def test_exact_host_result_reuses_only_current_requester_scope_postgres(self):
-        from studio import pg_workspace
-        # The local mail/owner fixture intentionally clears the environment.
-        with patch.dict(os.environ,{"STUDIO_TEST_PG_URL":PG_URL}):
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-        with patch.object(pg_workspace,"_initial_image",return_value=self.f.path.read_bytes()):
-            self.f.path=self.f.service.swarm.db_path=pg_workspace.Workspace(pool,None)
-        self.test_exact_host_result_reuses_only_current_requester_scope()
 
     def test_title_is_no_grant_and_replacing_offer_cannot_revive_work(self):
         reader=agent_arrival.public_key(self.agent)
@@ -310,7 +291,7 @@ class Host(TestCase):
         host,=self.listed(self.manager)
         job=self.request(self.manager,host)
         with self.f.db(True) as db:
-            db.execute("DELETE FROM org_peer_use WHERE resource='services' AND reference=?",(-job["id"],))
+            db.execute("DELETE FROM org_peer_use WHERE resource='services' AND reference=%s",(-job["id"],))
         self.assertFalse(self.call(self.reader,"host_pull",host=host["host"])["jobs"])
         self.assertFalse(self.call(self.reader,"host_check",host=host["host"],id=job["id"])["current"])
         with self.assertRaises(ValueError):
@@ -334,7 +315,7 @@ class Host(TestCase):
             self.call(self.manager,"host_finish",id=b["id"],**finish)
         self.call(self.manager,"host_finish",id=a["id"],**finish)
         with self.f.db() as db:
-            self.assertIsNone(db.execute("SELECT response FROM org_peer_host_jobs WHERE id=?",(a["id"],)).fetchone()[0])
+            self.assertIsNone(db.execute("SELECT response FROM org_peer_host_jobs WHERE id=%s",(a["id"],)).fetchone()[0])
         self.assertEqual([r["state"] for r in self.board()["events"]],["unavailable","succeeded"])
         self.f.api(dict(action="resource_restore",batch=self.batch,id=event,operation="restore",reason="Done"))
         replacement,=self.listed(self.reader)
@@ -437,7 +418,7 @@ class Host(TestCase):
         with self.f.db(True) as db:
             role=org_store.member(db,self.member)["role"]
             for name in ("Temporary assignment",role):
-                db.execute("UPDATE org_members SET role=? WHERE id=?",(name,self.member))
+                db.execute("UPDATE org_members SET role=%s WHERE id=%s",(name,self.member))
         current,=self.listed(self.reader)
         self.assertNotEqual(former["grant"],current["grant"])
         self.request(self.reader,current,"current")
@@ -469,25 +450,16 @@ class Host(TestCase):
 
 class Queue(TestCase):
     def test_small_host_audience_does_not_resolve_unrelated_service_tokens(self):
-        self._small_audience(postgres=False)
+        self._small_audience()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_small_host_audience_does_not_resolve_unrelated_service_tokens_postgres(self):
-        self._small_audience(postgres=True)
 
-    def _small_audience(self, *, postgres):
+    def _small_audience(self):
         from studio import org_arrivals
         from tests.test_peer_placement import Placement
         from tests.independent_fixtures import place
         p=Placement()
         self.addCleanup(p.doCleanups)
         p.setUp()
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
-                p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
         person=p.submit("Single requester")
         self.assertEqual(p.call(p.decision())["placed"],1)
         provider=Client(p.agent,p.exchange)
@@ -504,29 +476,21 @@ class Queue(TestCase):
             packet=agent_arrival._request(provider.agent,"resource",dict(action="host_idle",host=host["host"]),"")
             with org_store.database(p.path) as db:
                 row,fields,_,_=org_arrivals.application(db,packet)
-                ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
-                    with (patch.object(org_peer_resources,"_token",wraps=org_peer_resources._token) as calls,
-                          patch.object(org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes):
-                        result=org_peer_hosts.exchange(db,p.now,row,fields["data"],packet)
-                    self.assertEqual([call.args[2] for call in scopes.call_args_list],[provider_id,requester_id])
-                finally:
-                    db.set_progress_handler(None,0)
+                with measure_reads() as work, patch.object(
+                        org_peer_resources,"_token",wraps=org_peer_resources._token) as calls, patch.object(
+                        org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes:
+                    result=org_peer_hosts.exchange(db,p.now,row,fields["data"],packet)
+                self.assertEqual([call.args[2] for call in scopes.call_args_list],[provider_id,requester_id])
                 self.assertEqual(result,{"idle":False})
-                return len(ticks),calls.call_count
+                return work.blocks,calls.call_count
         baseline,calls=measure()
         self.assertLessEqual(calls,5)
 
         def approval():
             from studio import org_peer_services
             with org_store.database(p.path) as db:
-                trace=[]
-                db.set_trace_callback(trace.append)
-                try:
+                with trace_statements() as trace:
                     deployment,seats=org_peer_services.approval(db,p.now,"offline")
-                finally:
-                    db.set_trace_callback(None)
                 self.assertEqual(deployment,"offline")
                 self.assertEqual(sum("SELECT id FROM org_members WHERE active=1 AND rank='coordinator'" in q
                                      for q in trace),1)
@@ -559,7 +523,7 @@ class Queue(TestCase):
         self.assertEqual([j["id"] for j in jobs],[j["id"] for j in same[:4]])
         self.assertEqual([call.args[2] for call in scopes.call_args_list],[provider_id,requester_id])
         with org_store.database(p.path,write=True) as db:
-            db.execute("DELETE FROM org_peer_use WHERE resource='services' AND reference=?",(-same[1]["id"],))
+            db.execute("DELETE FROM org_peer_use WHERE resource='services' AND reference=%s",(-same[1]["id"],))
         self.assertEqual([j["id"] for j in provider.resource(dict(action="host_pull",host=host["host"]))["jobs"]],
                          [j["id"] for i,j in enumerate(same) if i!=1])
 
@@ -591,7 +555,7 @@ class Queue(TestCase):
         packet=agent_arrival._request(provider.agent,"resource",dict(action="host_idle",host=shared["host"]),"")
         with org_store.database(p.path) as db:
             row,fields,_,_=org_arrivals.application(db,packet)
-            raw=db.execute("SELECT audience FROM org_peer_hosts WHERE host=?",(shared["host"],)).fetchone()[0]
+            raw=db.execute("SELECT audience FROM org_peer_hosts WHERE host=%s",(shared["host"],)).fetchone()[0]
             with patch.object(org_peer_hosts.json,"loads",wraps=org_peer_hosts.json.loads) as loads:
                 result=org_peer_hosts.exchange(db,p.now,row,fields["data"],packet)
             self.assertEqual(result,{"idle":False})
@@ -605,8 +569,8 @@ class Queue(TestCase):
                          [(j["id"],i+1) for i,j in enumerate(expected)])
         self.assertEqual([call.args[2] for call in scopes.call_args_list],[provider_id,requester_id,colleague_id])
         with p.db() as db:
-            actor=db.execute("SELECT member FROM org_arrivals WHERE public_key=?",(audience[8],)).fetchone()[0]
-            db.execute("UPDATE org_members SET role='New assignment' WHERE id=?",(actor,))
+            actor=db.execute("SELECT member FROM org_arrivals WHERE public_key=%s",(audience[8],)).fetchone()[0]
+            db.execute("UPDATE org_members SET role='New assignment' WHERE id=%s",(actor,))
         fresh_approval=approval()
         self.assertEqual({key for key in wide_approval if fresh_approval[key]!=wide_approval[key]},{actor})
         self.assertFalse(provider.resource(dict(action="host_check",host=shared["host"],id=expected[1]["id"]))["current"])
@@ -623,13 +587,10 @@ class Queue(TestCase):
         self.assertEqual(provider.resource(dict(action="host_idle",host=shared["host"])),{"idle":True})
 
     def test_current_queue_ignores_obsolete_requester_generations(self):
-        self._queue(postgres=False)
+        self._queue()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_current_queue_ignores_obsolete_requester_generations_postgres(self):
-        self._queue(postgres=True)
 
-    def _queue(self, *, postgres):
+    def _queue(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
         from studio import org_arrivals
@@ -637,7 +598,7 @@ class Queue(TestCase):
         from tests.test_peer_records import SignedRecords
         f=SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=postgres)
+        f.start()
         w=f.w
         provider,requester=(Client(a,w.transport) for a in w.agents)
         colleague=w.leads["community"].work
@@ -663,14 +624,10 @@ class Queue(TestCase):
             packet=agent_arrival._request(provider.agent,"resource",dict(action="host_idle",host=host),"")
             with w.db() as db:
                 applicant,fields,_,_=org_arrivals.application(db,packet)
-                ticks=[]
-                db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                try:
+                with measure_reads() as work:
                     result=org_peer_hosts.exchange(db,w.now,applicant,fields["data"],packet)
-                finally:
-                    db.set_progress_handler(None,0)
                 self.assertEqual(result,{"idle":True})
-                return len(ticks)
+                return work.blocks
         baseline=idle()
         # The original eight admissions above are genuinely signed. Seed
         # retained generations (eight jobs each) to model a long-lived host
@@ -683,13 +640,13 @@ class Queue(TestCase):
                 operation=f"retired-{i}"
                 key=db.execute("""INSERT INTO org_peer_host_jobs(provider,host,applicant,actor,permission,
                     operation,method,purpose,arguments,payload,updated)
-                    SELECT provider,host,applicant,actor,?,?,method,purpose,arguments,payload,updated
-                    FROM org_peer_host_jobs WHERE id=?""",
-                    (digest(["retired-grant",i//8]),operation,old_id)).lastrowid
+                    SELECT provider,host,applicant,actor,%s,%s,method,purpose,arguments,payload,updated
+                    FROM org_peer_host_jobs WHERE id=%s RETURNING id""",
+                    (digest(["retired-grant",i//8]),operation,old_id)).fetchone()[0]
                 db.execute("""INSERT INTO org_peer_use(at,actor,name,resource,purpose,summary,reference,
                     binding,supervisors,request,result_digest,operation)
-                    SELECT at,actor,name,resource,purpose,summary,?,?,supervisors,request,result_digest,?
-                    FROM org_peer_use WHERE resource='services' AND reference=?""",
+                    SELECT at,actor,name,resource,purpose,summary,%s,%s,supervisors,request,result_digest,%s
+                    FROM org_peer_use WHERE resource='services' AND reference=%s""",
                     (-key,digest(["retired-binding",i//8]),":"+operation,-old_id))
         self.assertLessEqual(idle(),baseline+50)
         self.assertEqual(provider.resource(dict(action="host_idle",host=host)),{"idle":True})
@@ -713,27 +670,26 @@ class Queue(TestCase):
             db.execute("DROP INDEX org_peer_host_admission")
         self.assertEqual(pull(),jobs)
         with w.db() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_host_admission'").fetchone())
+            self.assertFalse(index_exists(db,"org_peer_host_admission"))
         with w.db(write=True) as db:
             db.execute("""CREATE INDEX org_peer_host_admission
                 ON org_peer_host_jobs(host,actor,permission) WHERE state='queued'""")
-        if postgres:
-            packets=[agent_arrival._request(provider.agent,"resource",dict(action="host_pull",host=host),"")
-                     for _ in range(2)]
-            barrier=Barrier(2)
-            def parallel(packet):
-                barrier.wait(timeout=5)
-                try:
-                    return w.transport(packet)
-                except Exception as error:
-                    # An older serial can lose the workspace write race.
-                    if getattr(getattr(error,"response",None),"status_code",None) not in (403,409):
-                        raise
-            with ThreadPoolExecutor(max_workers=2) as workers:
-                replies=[r for r in workers.map(parallel,packets) if r is not None]
-            self.assertTrue(replies)
-            for reply in replies:
-                self.assertEqual(reply["result"]["jobs"],jobs)
+        packets=[agent_arrival._request(provider.agent,"resource",dict(action="host_pull",host=host),"")
+                 for _ in range(2)]
+        barrier=Barrier(2)
+        def parallel(packet):
+            barrier.wait(timeout=5)
+            try:
+                return w.transport(packet)
+            except Exception as error:
+                # An older serial can lose the workspace write race.
+                if getattr(getattr(error,"response",None),"status_code",None) not in (403,409):
+                    raise
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            replies=[r for r in workers.map(parallel,packets) if r is not None]
+        self.assertTrue(replies)
+        for reply in replies:
+            self.assertEqual(reply["result"]["jobs"],jobs)
         f.move_reader("engineering")
         self.assertFalse(provider.resource(dict(action="host_check",host=host,id=expected[1]["id"]))["current"])
         self.assertEqual([j["id"] for j in pull()],[expected[0]["id"],expected[2]["id"]])
@@ -751,12 +707,6 @@ class Directory(TestCase):
         from tests.independent_fixtures import place
         p=Placement(); p.setUp()
         self.addCleanup(p.doCleanups)
-        if os.getenv("STUDIO_TEST_PG_URL"):
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=p.path.read_bytes()):
-                p.path=p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
         providers=[]
         for i in range(21):
             with p.db() as db:

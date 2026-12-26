@@ -124,14 +124,18 @@ def read(db, now, who, applicant, msg, lookup, *, intent=None, vector=None, chec
     return dict(page=page, check=digest([msg["source"], lookup, page]))
 
 
+def install(db):
+    """Install exact signed shared source-reference links."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_references(
+        report BIGINT REFERENCES org_events(id) ON DELETE CASCADE,
+        message BIGINT NOT NULL, PRIMARY KEY(report,message))""")
+
+
 def _references(db, sent, lines):
     """Persist exact quoted provenance, never infer a claim from words."""
     sources={line["id"] for line in lines if line.get("quoted")}
     if not sources:
         return
-    db.execute("""CREATE TABLE IF NOT EXISTS org_arrival_references(
-        report BIGINT REFERENCES org_events(id) ON DELETE CASCADE,
-        message BIGINT NOT NULL, PRIMARY KEY(report,message))""")
     sources.update(r[0] for r in db.execute("""SELECT message FROM org_chat_answers
         WHERE report IN (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb))
         UNION ALL SELECT message FROM org_arrival_references

@@ -36,7 +36,7 @@ def measure_reads():
             # The fixtures' CTE reads are named roots/outputs, not mutating
             # data statements. Other SQL remains observable without re-running.
             prefix=query.lstrip().lower()
-            if prefix.startswith(("select ","select\n","with roots(","with outputs(")):
+            if prefix.startswith(("select ","select\n","with roots(","with outputs(","with pairs(","with visible as (")):
                 report=execute(db,"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query,params).fetchone()[0]
                 result.plans.append(report[0]["Plan"])
         return execute(db,query,params)

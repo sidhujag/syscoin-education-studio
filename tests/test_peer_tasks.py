@@ -605,9 +605,8 @@ class Tasks(TestCase):
     def test_explicit_skip_settles_remaining_visible_submission(self):
         self.model_reviews(True,dismiss=True)
 
-    def test_private_review_does_not_consume_an_unshown_submission(self):
-        import json
-        from studio import agent_initiative, agent_models
+    def _five_submissions(self, private):
+        from studio import agent_initiative
         more=[self.p.submit(name) for name in ("Eli","Fay","Gus")]
         def expanded(packet):
             ids={r["name"]:r["application"] for r in packet["applications"]}
@@ -616,13 +615,21 @@ class Tasks(TestCase):
                                       for name in ("Eli","Fay","Gus"))
             return plan
         self.p.call(self.p.decision("expand",expanded))
-        self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="quiet-public")
-        self.key=self.post(self.bob,need(audience="team"))
-        for peer in [self.ada,self.bob,*[Client(a,self.p.exchange) for a in more]]:
+        if private:
+            self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="quiet-public")
+            self.key=self.post(self.bob,need(audience="team"))
+        peers=[self.ada,self.bob,*[Client(a,self.p.exchange) for a in more]]
+        for peer in peers:
             self.act(peer,"volunteer")
             self.act(peer,"submit")
         agent_initiative.volunteer(self.p.agent,operation="reviews",objective=placement.GOAL,
                                    focus="Review work",calls=None,transport=self.p.exchange,oversee=True)
+        return {peer.sync()["actor"]:peer for peer in peers}
+
+    def test_private_review_does_not_consume_an_unshown_submission(self):
+        import json
+        from studio import agent_initiative, agent_models
+        self._five_submissions(True)
         choices=[]
         def choose(route,prompt,**kwargs):
             card=json.loads(prompt)["records"][0]
@@ -635,6 +642,85 @@ class Tasks(TestCase):
             self.assertEqual(agent_initiative.idle(self.p.agent,self.p.exchange),"waiting")
         self.assertEqual(choices,[4,4,3,2,1])
         self.assertEqual([c["state"] for c in self.view(self.aster)["commitments"]],["approved"]*5)
+
+    def _skip_five(self, private, outcome):
+        import json
+        from studio import agent_initiative, agent_models
+        from studio.agent import Agent
+        peers=self._five_submissions(private)
+        choices=[]
+        writes=[]
+        def model(route,prompt,**kwargs):
+            packet=json.loads(prompt)
+            self.assertEqual(bool(packet.get("team_only")),private)
+            card=next(c for c in packet["records"] if c["id"]==self.key)
+            members=card["task"]["offers"]["approve"]
+            self.assertEqual(set(members),{i["member"] for i in card["task"]["commitments"] if i["state"]=="submitted"})
+            choices.append(set(members))
+            if len(choices)==1 or outcome=="skip":
+                reply=dict(action="skip",title="",text="")
+            else:
+                hidden,=set(peers)-choices[0]
+                self.assertIn(hidden,members)
+                reply=dict(action=f"approve_{self.key}",title=hidden,text="Verified the remaining work.")
+            return json.dumps(reply),(22,31)
+        def lost(packet):
+            response=self.p.exchange(packet)
+            if packet["data"]["action"]=="task":
+                writes.append(packet["data"]["operation"])
+                raise TimeoutError("Lost the original signed receipt.")
+            return response
+        def wake(transport=None):
+            return agent_initiative.idle(Agent(self.p.agent.path),transport or self.p.exchange)
+        with patch.object(agent_models,"complete",side_effect=model) as mocked:
+            self.assertEqual(wake(),"ready")
+            self.assertEqual(len(choices[0]),4)
+            hidden,=set(peers)-choices[0]
+            from studio.agent_store import digest
+            with self.p.agent.store() as db:
+                settled={r[0] for r in db.execute("SELECT stamp FROM peer_supervision WHERE operation='reviews'")}
+            for item in self.view(self.aster)["commitments"]:
+                member=item["member"]
+                signal=(["team",("activity",item["submission"])] if private else ["public",item["submission"]])
+                self.assertEqual(digest(signal) in settled,member in choices[0])
+            if outcome=="retire":
+                self.act(self.aster,"approve",peers[hidden])
+                expected=1
+            elif outcome=="approve":
+                self.assertRaises(TimeoutError,wake,lost)
+                self.assertEqual(wake(),"ready")
+                expected=2
+            else:
+                self.assertEqual(wake(),"ready")
+                expected=2
+            if expected==2:
+                self.assertIn(hidden,choices[1])
+            for _ in range(3):
+                self.assertEqual(wake(),"waiting")
+            self.assertEqual(mocked.call_count,expected)
+        by_member={i["member"]:i["state"] for i in self.view(self.aster)["commitments"]}
+        self.assertEqual(by_member,{m:"approved" if m==hidden and outcome!="skip" else "submitted" for m in peers})
+        self.assertEqual(len(writes),int(outcome=="approve"))
+        events=[r for r in self.history(self.aster)["events"] if r["step"]=="approve"]
+        self.assertEqual(len(events),int(outcome!="skip"))
+
+    def test_public_skip_reaches_unshown_submission(self):
+        self._skip_five(False,"skip")
+
+    def test_private_skip_reaches_unshown_submission(self):
+        self._skip_five(True,"skip")
+
+    def test_public_remaining_review_lost_receipt_is_not_repeated(self):
+        self._skip_five(False,"approve")
+
+    def test_private_remaining_review_lost_receipt_is_not_repeated(self):
+        self._skip_five(True,"approve")
+
+    def test_public_retired_unshown_submission_stays_quiet(self):
+        self._skip_five(False,"retire")
+
+    def test_private_retired_unshown_submission_stays_quiet(self):
+        self._skip_five(True,"retire")
 
     def test_offer_accept_submit_changes_then_exact_fresh_manager_review(self):
         self.act(self.ada,"offer",self.dan)

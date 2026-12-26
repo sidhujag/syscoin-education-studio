@@ -436,12 +436,22 @@ def _pending_help(row, seen, *, team, oversee):
             digest(["team",("activity",key)] if team else ["public",key]) not in seen}
 
 
+def _pending_reviews(row, seen, *, team, after=0):
+    """Only unconsidered submissions with a current signed review action."""
+    task=row["task"]
+    return {i["member"] for i in task["commitments"] if i["member"] in task["offers"].get("changes",())
+            and ((i.get("submission",0)>after and digest(
+                ["team",("activity",i["submission"])] if team else ["public",i["submission"]]) not in seen)
+                or (team and i["output"] and digest(["team",("delivery",i["output"])]) not in seen))}
+
+
 def _review(row, actor, seen, *, oversee):
     """One team's own decisions only. Neither tools nor public posts are offered."""
     allowed = {"useful","duplicate","question","revise","offer","approve","changes"} if oversee else set()
     if row["actor"]==actor:
         allowed.add("answer")
-    task = tasks.card(row,actor,decide=True,pending_help=_pending_help(row,seen,team=True,oversee=oversee))
+    task = tasks.card(row,actor,decide=True,pending_help=_pending_help(row,seen,team=True,oversee=oversee),
+                      pending_review=_pending_reviews(row,seen,team=True) if oversee else ())
     task["offers"] = {k:v for k,v in task["offers"].items() if k in allowed}
     if not task["offers"]:
         return None
@@ -661,7 +671,8 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
             card = public(row)
             if row.get("task"):
                 card["task"] = tasks.card(row,actor,decide=True,pending_help=_pending_help(
-                    row,reviewed,team=False,oversee=spec.get("oversee",False)))
+                    row,reviewed,team=False,oversee=spec.get("oversee",False)),
+                    pending_review=_pending_reviews(row,reviewed,team=False,after=seen))
                 if card["task"]["offers"]:
                     stamps[str(row["id"])] = row["task"]["stamp"]
             visible.append(card)

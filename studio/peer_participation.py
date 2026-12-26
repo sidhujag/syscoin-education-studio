@@ -98,12 +98,12 @@ def summary_commitment(item):
             ("accepted_id", "assignment_note", "previous_submission")}
 
 
-def card(row, actor, *, decide, pending_help=()):
+def card(row, actor, *, decide, pending_help=(), pending_review=()):
     """No grant, version pin, private authority, or executable material on a card."""
     task = row["task"]
     items = sorted(task["commitments"],key=lambda i:(
         i["member"]==actor, i.get("help_id") in pending_help,
-        i["state"]=="submitted", bool(i.get("interest")), i["at"]),reverse=True)[:4]
+        i["member"] in pending_review, i["state"]=="submitted", bool(i.get("interest")), i["at"]),reverse=True)[:4]
     items = [summary_commitment(item) for item in items]
     result = dict(state=task["state"],commitments=items)
     for field in ("last","curation"):

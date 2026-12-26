@@ -9,7 +9,7 @@ import sqlite3
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_inference, agent_local, agent_models, agent_relay, agent_tools, agent_wasm, client_expenses, org_store
+from studio import agent_inference, agent_local, agent_models, agent_relay, agent_tools, agent_wasm, client_expenses, org_store, org_portable_tools
 from studio.agent import Agent, main
 from studio.agent_connector import Studio
 from tests import test_agent_discovery as discovery
@@ -384,7 +384,7 @@ class Recovery(_Peers, TestCase):
         goal, tool = self.available()
         self.assertEqual(self.reopen().run()["next"], "tool")
         with org_store.database(self.t.team, write=True) as db:
-            agent_tools.withdraw(db, "auxpow", tool["id"], tool["version"], now=self.t.now, reason="Review.")
+            org_portable_tools.withdraw(db, "auxpow", tool["id"], tool["version"], now=self.t.now, reason="Review.")
         with patch.object(self.t.reader, "use_shared", side_effect=AssertionError("Withdrawn version")):
             self.assertEqual(self.reopen().run(goal=goal, steps=2)["state"], "help")
         self.assertFalse(self.record(goal)["result"])

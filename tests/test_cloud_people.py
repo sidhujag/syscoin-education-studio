@@ -293,7 +293,7 @@ class Channels(TestCase):
         self.assertNotIn(EMAIL, str(owner))
         with org_store.database(self.service.swarm.db_path) as db:
             self.assertNotIn(EMAIL.encode(), db.serialize().lower())
-            self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=?", (actor,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=%s", (actor,)).fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_owner_http_typed_mention_reaches_only_selected_signed_inbox(self):

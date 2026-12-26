@@ -431,6 +431,22 @@ Preserve this coarse-lock baseline for the actual sustained 10/100/1000 mixed si
   passed their respective exact targeted cases. Prior broad gate retained red
   fixtures and native transport/dialect errors; the whole current suite must
   complete, including external SDK and browser qualification.
+- The frozen same-current 1000-member native exclusive-control run has now
+  admitted 1000 distinct actual signed active memberships (including the
+  coordinator) through 176 genuine bounded placement review pages, without
+  direct roster seeding or bypass. Timed phases and the matched scoped run
+  remain separate; no final throughput conclusion is drawn from onboarding.
+- The immutable `a9c76b8` full gate is a diagnostic baseline, **not green**.
+  Its later source-correction branch preserves the signed receipt, provider
+  custody, current/withdrawn source and current owner/guest controls while
+  replacing obsolete shared image fixtures with genuine native schema leases,
+  physical read plans and server-enforced read-only transactions. A real
+  en_US.utf8 thread-prefix omission was identified and fixed with deterministic
+  native collation; bound-query and current receipt/projection bugs are also
+  tracked individually. Current actual planner-bound failures remain blockers;
+  neither their quantitative assertions nor the broad gate are waived. The
+  current scope and all later source changes must pass a new exact integrated
+  native gate. The frozen measured 1000-member pair is never edited in place.
 - This draft is intentionally incomplete until full actual native backend,
   installed SDK, real browser and sustained mixed qualification finish.
   Remaining historical-only fixture/reader branches need verified

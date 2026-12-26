@@ -869,3 +869,20 @@ class Placement(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],0)
         result=placement.status(self.agent,"review")["last"]
         self.assertEqual((result["active"],result["changed"],result["declined"]),(100,0,1))
+        # A separate real signed applicant can join after the former total
+        # ceiling: exact current graph and manager grant, no bypass or reset.
+        with self.db() as db:
+            token=org_arrivals.invite(db,self.now,batch=self.batch)
+        extra=sdk.Client.create(self.root/"additional-colleague",self.exchange)
+        self.assertEqual(extra.join(token,dict(PROFILE,name="Additional colleague",role=long_role))["state"],"submitted")
+        view,members=read()
+        result=apply(view,[place(members["Additional colleague"]["application"],
+                                 manager=members["Lead 7"]["application"],sector=long_sector,role=long_role)],
+                     "admit-beyond-former-ceiling")
+        self.assertEqual((result["active"],result["placed"],result["changed"]),(101,1,0))
+        self.assertEqual(extra.status()["state"],"placed")
+        with self.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active=1").fetchone()[0],101)
+            self.assertEqual(original,[tuple(row) for row in db.execute(
+                "SELECT id,parent_id,sector,rank,role FROM org_members WHERE active=1 "
+                "AND name!='Additional colleague' ORDER BY id")])

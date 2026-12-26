@@ -1,14 +1,16 @@
 """Offline vectors over public sources only, including a real signed placement."""
+from hashlib import sha256
 from struct import pack
 from unittest import TestCase
+import os
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, agent_resources, agent_shared
 from studio import guide_sources, org_field_reports, org_guide_catalog as catalog, org_guides as guides
-from studio import org_multilingual, org_peers, org_semantic as semantic, org_store as store, pg_workspace
+from studio import org_multilingual, org_peers, org_semantic as semantic, org_store as store
 from tests import test_peer_placement
-from tests.independent_fixtures import _Pool, _Workspace
-from tests.test_org_semantic import Vectors
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_pg_fixture import SyntheticVectorEncoder as Vectors
 
 
 GUIDE = dict(title="Sound measurements", summary="A stronghit frequency example.",
@@ -32,11 +34,15 @@ class Encoder(Vectors):
 
 class PublicIndex(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
         self.enterContext(patch.object(guide_sources, "OFFICIAL", (GUIDE, OTHER)))
         self.f = f = test_peer_placement.Placement()
         self.addCleanup(f.doCleanups)
         f.setUp()
         self.path = f.path
+        with self.path.pool.connection() as pg:
+            self.assertTrue(pg.execute("SELECT to_regtype('studio_extensions.vector') IS NOT NULL").fetchone()[0],
+                            "Native public semantic tests require local pgvector")
         self.encoder = Encoder()
         self.index = semantic.Index(self.encoder, public=True)
         self.vector = self.index.query(QUERY)
@@ -47,21 +53,18 @@ class PublicIndex(TestCase):
 
     def read(self, query=QUERY, **kw):
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             return guides.references(db, self.f.now, "coordinator", query, **kw)
 
     def reports(self, *bodies):
         with self.f.db() as db:
-            org_peers.install(db)
-            org_field_reports.install(db)
             for body in bodies:
                 key = db.execute("""INSERT INTO org_peer_entries(
                     goal,actor,seat,name,created,kind,target,audience,circle,details,state)
-                    VALUES('knowledge','coordinator','seat','Aster',?,'lesson',0,'studio','{}','{}','active')""",
-                    (self.f.now,)).lastrowid
-                db.execute("""INSERT INTO org_field_reports
-                    VALUES(?,'Acoustics','A recording',?,'coordinator',?,?,NULL)""",
-                    (key, body, "Hidden identity "+str(key), self.f.now))
+                    VALUES('knowledge','coordinator','seat','Aster',%s,'lesson',0,'studio','{}','{}','active') RETURNING id""",
+                    (self.f.now,)).fetchone()[0]
+                db.execute("""INSERT INTO org_field_reports(id,topic,title,title_key,body,body_hash,author,identity,created,withdrawn)
+                    VALUES(%s,'Acoustics','A recording','a recording',%s,%s,'coordinator',%s,%s,NULL)""",
+                    (key, body, sha256(body.encode()).digest(), "Hidden identity "+str(key), self.f.now))
 
     def test_signed_history_uses_one_query_for_both_sources_and_rechecks_authority(self):
         f = self.f
@@ -106,7 +109,6 @@ class PublicIndex(TestCase):
         self.assertNotIn("lessons", page(f.agent, QUERY))
         with store.database(self.path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_vectors WHERE family='lesson'").fetchone())
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_public_report_listing_and_literal_hits_keep_their_position(self):
         f = self.f
@@ -121,7 +123,6 @@ class PublicIndex(TestCase):
             ids.append(author.publish(item, grant=grant, operation=title, knowledge=key)["id"])
         self.index.update(self.path)
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             scope = org_peers._current(db, "coordinator", f.now)
 
             def matches(query, limit=6):
@@ -134,9 +135,9 @@ class PublicIndex(TestCase):
             self.assertEqual(matches("Calibration"), [ids[1], ids[0]])
             self.assertEqual(matches(QUERY), ids[:2])
 
-    def test_hosted_opt_in_uses_one_existing_batch_and_no_table_on_empty_workspace(self):
+    def test_hosted_opt_in_uses_one_existing_batch_and_empty_report_catalog(self):
         with self.f.db() as db:
-            self.assertFalse(semantic._installed(db, "org_field_reports"))
+            self.assertFalse(db.execute("SELECT 1 FROM org_field_reports").fetchone())
             self.assertEqual(semantic.lessons(db, self.vector), [])
             self.assertFalse(db.execute("SELECT 1 FROM org_vectors WHERE family='guide'").fetchone())
             for action in ("share", "share_studio"):
@@ -144,7 +145,7 @@ class PublicIndex(TestCase):
                            action=action, id=0, revision=0, source_note=0)
                 result = guides.apply(db, store.member(db, "coordinator"), {}, dict(guide=row), self.f.now)
                 self.assertIn("Shared", result)
-        with patch.object(org_multilingual, "location", return_value=self.path.parent), \
+        with patch.object(org_multilingual, "location", return_value=self.f.root), \
              patch.object(org_multilingual, "Multilingual", return_value=self.encoder):
             hosted = semantic.hosted_index()
         self.assertEqual(hosted.update(self.path), 2)
@@ -154,13 +155,12 @@ class PublicIndex(TestCase):
         self.assertEqual(self.encoder.queries, [[QUERY]])
         with store.database(self.path) as db:
             self.assertEqual(semantic.guides(db, self.vector), [0, 1])
-            self.assertFalse(semantic._installed(db, "org_field_reports"))
+            self.assertFalse(db.execute("SELECT 1 FROM org_field_reports").fetchone())
         self.reports("stronghit signal")
         self.assertEqual(hosted.update(self.path), 1)
         self.assertEqual(self.encoder.documents[-1], ["Acoustics A recording", "stronghit signal"])
         with store.database(self.path) as db:
             self.assertEqual(semantic.lessons(db, self.vector), [1])
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_exact_first_fallback_deduplicated_and_explicit_selectors_ignore_vectors(self):
         self.index.update(self.path)
@@ -171,7 +171,7 @@ class PublicIndex(TestCase):
         self.assertEqual(self.read("OpenAI", vector=self.vector), [other,hit])
         self.assertEqual(self.read("OpenAI", vector=self.vector, limit=1), [other])
         self.assertEqual(self.read(vector=("other-model", self.vector[1])), [])
-        self.assertEqual(self.read(vector=(self.vector[0], pack("=ff", .4, -.9165))), [])
+        self.assertEqual(self.read(vector=(self.vector[0], pack("=ff", .4, -.916515).ljust(1536,b"\0"))), [])
         with patch.object(semantic, "guides", side_effect=AssertionError("Literal selector")):
             self.assertEqual(self.read("@guides:OpenAI", vector=self.vector), [other])
             self.assertEqual(self.read("@guides:"+QUERY, vector=self.vector), [])
@@ -186,7 +186,7 @@ class PublicIndex(TestCase):
             with patch.object(guide_sources, "OFFICIAL", (dict(GUIDE, summary="No match"),)), \
                  patch.object(catalog, "REVISION", catalog.REVISION+1), self.f.db() as db:
                 catalog.upgrade(db)
-                db.execute("UPDATE org_field_reports SET withdrawn=?", (self.f.now,))
+                db.execute("UPDATE org_field_reports SET withdrawn=%s", (self.f.now,))
             return encode(texts)
         with patch.object(self.encoder, "encode", side_effect=delayed):
             self.assertEqual(self.index.update(self.path), 0)
@@ -196,11 +196,13 @@ class PublicIndex(TestCase):
         self.assertEqual(self.index.update(self.path), 1)
         self.assertEqual(self.read(vector=self.vector), [])
 
-    def test_removing_or_replacing_a_source_retires_native_and_decimal_text_refs(self):
+    def test_removing_or_replacing_a_source_retires_canonical_refs(self):
         self.reports("stronghit", "weakhit", "stronghit")
         self.index.update(self.path)
         with self.f.db() as db:
-            db.execute("UPDATE org_vectors SET ref=CAST(ref AS TEXT) WHERE family IN ('guide','lesson') AND ref%2=0")
+            from psycopg import IntegrityError
+            with self.assertRaises(IntegrityError), db.transaction():
+                db.execute("UPDATE org_vectors SET ref='0'||ref WHERE family='lesson'")
             self.assertEqual(semantic.lessons(db, self.vector), [3, 1, 2])
             self.assertEqual(semantic.lessons(db, self.vector, limit=1), [3])
             db.execute("UPDATE org_field_reports SET withdrawn=12 WHERE id=2")
@@ -216,7 +218,6 @@ class PublicIndex(TestCase):
         self.assertEqual(self.index.update(self.path), 1)
         with store.database(self.path) as db:
             self.assertEqual(semantic.lessons(db, self.vector), [])
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_partial_windows_retry_and_wrap_to_position_zero_after_an_unsupported_part(self):
         self.reports("plain " * 100 + "unsupported stronghit", "weakhit")
@@ -249,56 +250,49 @@ class PublicIndex(TestCase):
             self.assertEqual(semantic.lessons(db, current.query(QUERY)), [1])
             self.assertEqual(semantic.guides(db, current.query(QUERY)), [0,1])
 
-    def test_restore_without_report_table_during_encode_and_later_first_report(self):
-        prior = self.path.read_bytes()
+    def test_removed_report_during_encode_cannot_publish_stale_vector(self):
         self.reports("stronghit")
         encode = self.encoder.encode
-        def restore(texts):
-            self.path.write_bytes(prior)
+        def remove(texts):
+            with self.f.db() as db:
+                db.execute("DELETE FROM org_field_reports")
             return encode(texts)
-        with patch.object(self.encoder, "encode", side_effect=restore):
+        with patch.object(self.encoder, "encode", side_effect=remove):
             self.assertEqual(self.index.update(self.path), 2)
         with store.database(self.path) as db:
-            self.assertFalse(semantic._installed(db, "org_field_reports"))
+            self.assertFalse(db.execute("SELECT 1 FROM org_field_reports").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_vectors WHERE family='lesson'").fetchone())
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
         self.reports("No match")
         self.assertEqual(self.index.update(self.path), 1)
         with store.database(self.path) as db:
             self.assertEqual(semantic.lessons(db, self.vector), [])
 
-    def test_block_workspace_rolls_back_withdrawal_and_its_vectors_together(self):
+    def test_native_workspace_rolls_back_withdrawal_and_its_vectors_together(self):
         self.reports("stronghit")
-        pool = _Pool(workspace_image=self.path.read_bytes())
-        self.addCleanup(pool.db.close)
-        self.assertEqual(self.index.update(_Workspace(pool)), 3)
-        with self.assertRaises(InterruptedError), store.database(_Workspace(pool),write=True) as db:
+        self.assertEqual(self.index.update(self.path), 3)
+        cold = reopen_workspace(self, self.path)
+        with self.assertRaises(InterruptedError), store.database(self.path,write=True) as db:
             db.execute("UPDATE org_field_reports SET withdrawn=1")
             self.assertEqual(semantic.lessons(db, self.vector), [])
             self.assertFalse(db.execute("SELECT 1 FROM org_vectors WHERE family='lesson'").fetchone())
             raise InterruptedError
-        with store.database(_Workspace(pool)) as db:
+        with store.database(cold) as db:
             self.assertEqual(semantic.lessons(db, self.vector), [1])
-            self.assertEqual(db.total_changes, 0)
-            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
-        with store.database(_Workspace(pool),write=True) as db:
+        with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_field_reports SET withdrawn=2")
-        with store.database(_Workspace(pool)) as db:
+        with store.database(cold) as db:
             self.assertEqual(semantic.lessons(db, self.vector), [])
 
     def test_idle_and_ranked_reads_do_not_rescan_each_source_per_part(self):
         self.reports(*(["stronghit"]*256))
         self.assertEqual(self.index.update(self.path, limit=500), 258)
         with self.f.db() as db:
-            db.execute("UPDATE org_vectors SET ref=CAST(ref AS TEXT) WHERE family IN ('guide','lesson') AND ref%2=0")
-            ticks = []
-            db.set_progress_handler(lambda: ticks.append(1), 1000)
-            try:
-                self.assertEqual(semantic._pending(db, "lesson", 6, 0), [])
-                self.assertEqual(semantic._pending(db, "guide", 6, None), [])
-                self.assertEqual(semantic.lessons(db, self.vector), [256,255,254,253,252,251])
-            finally:
-                db.set_progress_handler(None, 0)
-            self.assertLess(len(ticks), 100)
+            self.assertEqual(semantic._pending(db, "lesson", 6, 0), [])
+            self.assertEqual(semantic._pending(db, "guide", 6, None), [])
+            self.assertEqual(semantic.lessons(db, self.vector), [256,255,254,253,252,251])
+            # Native canonical reference lookup has a concrete composite index.
+            self.assertTrue(db.execute("""SELECT 1 FROM pg_indexes
+                WHERE schemaname=current_schema() AND tablename='org_vectors'
+                AND indexdef LIKE '%%(family, ref, part)%%'""").fetchone())
         self.assertEqual(self.index.update(self.path), 0)
         self.assertEqual(semantic.Index(Encoder(), public=True).update(self.path), 0)

@@ -19,9 +19,12 @@ CREATE TABLE IF NOT EXISTS org_vector_format (
 );
 CREATE TABLE IF NOT EXISTS org_vectors (
  family TEXT NOT NULL, ref TEXT NOT NULL, part TEXT NOT NULL,
- model TEXT NOT NULL, vector BIGINT NOT NULL UNIQUE,
+ model TEXT NOT NULL, vector BIGINT NOT NULL UNIQUE CHECK(vector>0),
  CHECK(family IN ('note','person','guide','lesson')),
- CHECK(family='person' OR ref ~ '^(0|[1-9][0-9]{0,18})$'),
+ CHECK(CASE WHEN family='person' THEN length(ref) BETWEEN 1 AND 128
+       WHEN ref ~ '^(0|[1-9][0-9]{0,18})$'
+       THEN ref::numeric<=9223372036854775807 AND (family='guide' OR ref<>'0')
+       ELSE FALSE END),
  PRIMARY KEY(family,ref,part)
 );
 CREATE OR REPLACE FUNCTION org_vector_source_changed() RETURNS trigger LANGUAGE plpgsql AS $$

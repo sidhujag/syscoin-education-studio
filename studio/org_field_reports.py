@@ -61,7 +61,6 @@ def append(scope, item, reference, knowledge):
     public = dict(title=title,body=body,source=topic)
     if org_agent_library._item(public,tuple(public))!=public:
         return dict(state="held")
-    install(db)
     prior = db.execute("""SELECT id FROM org_field_reports WHERE identity=%s AND title=%s AND body_hash=%s AND body=%s
                           AND withdrawn IS NULL""",(identity,title,sha256(body.encode()).digest(),body)).fetchone()
     if prior:

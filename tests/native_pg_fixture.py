@@ -56,3 +56,19 @@ def reopen_workspace(testcase, workspace):
     testcase.addCleanup(pool.close)
     pool.fixture_dsn = workspace.pool.fixture_dsn
     return pg_workspace.Workspace(pool, SOURCES)
+
+
+class SyntheticVectorEncoder:
+    """Deterministic normalized 384-component vectors, no model files."""
+    def __init__(self, tag="fixture-a"):
+        self.tag = tag
+        self.blocked = True
+
+    def encode(self, texts, *, query=False):
+        from struct import pack
+        def vector(text):
+            if self.blocked and "unsupported" in text:
+                return None
+            xy = (1,0) if query or "stronghit" in text else (.6,.8) if "weakhit" in text else (0,1)
+            return self.tag, pack("=ff",*xy).ljust(1536,b"\0")
+        return [vector(text) for text in texts]

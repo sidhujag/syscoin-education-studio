@@ -31,9 +31,9 @@ recommendation to owner. Never forward transcripts. No team actions, grants or m
 
 
 def _coordinator(db, actor):
-    return db.execute("""SELECT 1 FROM org_members WHERE id=? AND active
+    return db.execute("""SELECT 1 FROM org_members WHERE id=%s AND active=1
         AND rank='coordinator' AND parent_id IS NULL AND sector='studio'
-        AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=?)""",(actor,actor)).fetchone()
+        AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=%s)""",(actor,actor)).fetchone()
 
 
 def _safe(text):
@@ -52,7 +52,7 @@ def _key(text):
 
 def oversight_after(db):
     """The current root reviews new conversation events, never a predecessor's private history."""
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_founder_successions'").fetchone():
+    if db.table_exists("org_founder_successions"):
         return db.execute("""SELECT coalesce(max(history_after),0) FROM org_founder_successions
             WHERE state='placed'""").fetchone()[0]
     return 0
@@ -63,13 +63,13 @@ def _index_threads(db):
     # DM. These are only candidates; the message checks below still decide
     # eligibility. A larger index keeps the ordinary event-order scan.
     keys = [r[0] for r in db.execute("""WITH RECURSIVE threads(thread,ceiling) AS (
-        SELECT min(thread),'group;' FROM org_chat_log WHERE thread>'group:' AND thread<'group;'
+        (SELECT min(thread),'group;' FROM org_chat_log WHERE thread>'group:' AND thread<'group;'
         UNION ALL
-        SELECT min(thread),'pair;' FROM org_chat_log WHERE thread>'pair:' AND thread<'pair;'
+        SELECT min(thread),'pair;' FROM org_chat_log WHERE thread>'pair:' AND thread<'pair;')
         UNION ALL
         SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread AND l.thread<t.ceiling),t.ceiling
         FROM threads t WHERE t.thread IS NOT NULL
-    ) SELECT thread FROM threads WHERE thread IS NOT NULL LIMIT ?""",(PAGE+1,))]
+    ) SELECT thread FROM threads WHERE thread IS NOT NULL LIMIT %s""",(PAGE+1,))]
     return keys if len(keys)<=PAGE else None
 
 
@@ -85,23 +85,23 @@ def _messages(db, now, thread, before, query):
     # The role confers oversight from succession onward, never the former
     # member's private history. Event IDs also fence a same-second cutover.
     if cutoff := oversight_after(db):
-        restrictions += " AND e.id>:history_after"
+        restrictions += " AND e.id>%(history_after)s"
         args["history_after"] = cutoff
     if thread:
-        restrictions += " AND l.thread=:thread AND l.event_id<:before"
+        restrictions += " AND l.thread=%(thread)s AND l.event_id<%(before)s"
         args.update(thread=thread,before=before or 2**63-1)
     names, human_names, rooms = {}, {}, {}
     room_query = title_query = None
     def name_of(member):
         if member not in names:
-            row = db.execute("SELECT name FROM org_members WHERE id=?",(member,)).fetchone()
+            row = db.execute("SELECT name FROM org_members WHERE id=%s",(member,)).fetchone()
             names[member] = row[0] if row else None
         return names[member]
     def room_for(key):
         nonlocal room_query, title_query
         if key not in rooms:
             if room_query is None:
-                room_query = ("SELECT id,title,title AS original,created_at FROM org_chat_groups g WHERE g.id=?"
+                room_query = ("SELECT id,title,title AS original,created_at FROM org_chat_groups g WHERE g.id=%s"
                               +org_chat_cleanup.exclude_closed(db,"g.id"))
             row = db.execute(room_query,(key,)).fetchone() if 0<key<2**63 else None
             rooms[key] = dict(row) if row else None
@@ -117,14 +117,14 @@ def _messages(db, now, thread, before, query):
             from . import org_agent_chat
             native = bool(org_agent_chat.native(db,room_id))
             stay = db.execute("""SELECT joined_after FROM org_chat_members
-                WHERE group_id=? AND member_id=?""",(room_id,org_roster.coordinator(db))).fetchone() if native else None
+                WHERE group_id=%s AND member_id=%s""",(room_id,org_roster.coordinator(db))).fetchone() if native else None
             stays[room_id] = (native, stay[0] if stay else None)
         return stays[room_id]
 
     sql = """SELECT e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread
         FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-        WHERE (l.thread LIKE 'pair:%' OR l.thread LIKE 'group:%')
-        AND l.inferred=0 AND e.work_id IS NULL AND e.created_at BETWEEN 1 AND :now
+        WHERE (l.thread LIKE 'pair:%%' OR l.thread LIKE 'group:%%')
+        AND l.inferred=0 AND e.work_id IS NULL AND e.created_at BETWEEN 1 AND %(now)s
         AND length(e.body) BETWEEN 1 AND 1400
         AND e.id NOT IN (SELECT id FROM org_simulated_events)"""+restrictions
     keys = None if thread else _index_threads(db)
@@ -141,7 +141,7 @@ def _messages(db, now, thread, before, query):
             if native:
                 if after is None:
                     return
-                where += " AND l.event_id>:joined_after"
+                where += " AND l.event_id>%(joined_after)s"
                 values = dict(values,joined_after=after)
         yield from db.execute(sql+where+order,values)
 
@@ -152,7 +152,7 @@ def _messages(db, now, thread, before, query):
             yield from db.execute(sql+order,args)
         else:
             for ref in keys:
-                for row in selected_rows(ref," AND l.thread=:ref",dict(args,ref=ref)):
+                for row in selected_rows(ref," AND l.thread=%(ref)s",dict(args,ref=ref)):
                     yield row
                     # The newest eligible match is final, even when the page
                     # cursor excludes it. Never scan this thread's older posts.
@@ -282,14 +282,14 @@ def _scope(db, who, context, now, *, applicant=None):
         return
     from . import org_meet_chat
     if org_meet_chat._installed(db) and (bound:=db.execute(
-            "SELECT call FROM org_meet_chat WHERE message=?",(questions[0],)).fetchone()):
+            "SELECT call FROM org_meet_chat WHERE message=%s",(questions[0],)).fetchone()):
         # This is still an owner DM on the independent worker. Only the
         # original signed seat can answer it with private context. Sending
         # anything to Live has a separate, current voice and audience check.
         if not applicant or not bound[0]:
             return
         from . import org_voice_access
-        call = db.execute("""SELECT id FROM org_calls WHERE id=? AND actor=?
+        call = db.execute("""SELECT id FROM org_calls WHERE id=%s AND actor=%s
             AND channel='Meet' AND room!=''""", (bound[0],actor)).fetchone()
         pin = org_voice_access.pinned(db, call) if call else None
         if not pin or pin[0] != applicant["id"]:
@@ -326,7 +326,7 @@ class View:
             return
         ids = [item["id"] for item in self.page["items"]]
         jobs = {r[0] for r in db.execute("""SELECT job FROM org_review_events
-                WHERE event IN (SELECT value FROM json_each(?))""",(store.compact(ids),))}
+                WHERE event = ANY(%s)""",(ids,))}
         rooms = {int(item["thread"][6:]):item["title"] for item in self.page["items"]
                  if item["thread"].startswith("group:")}
         jobs.update(job for room,job,title,held in org_group_sources._links(db,rooms)

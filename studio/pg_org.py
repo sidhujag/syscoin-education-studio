@@ -4,6 +4,8 @@ SQL belongs to each domain module. This boundary does not translate SQL,
 change parameter types, serialize a database, or hide transaction commits.
 """
 from collections.abc import Sequence
+from contextlib import contextmanager
+from uuid import uuid4
 
 from psycopg import sql
 
@@ -101,6 +103,14 @@ class Database:
         except BaseException:
             cursor.close()
             raise
+
+    @contextmanager
+    def stream(self, query, params=None):
+        """Explicit bounded native server cursor in the current transaction."""
+        self._check()
+        with self._pg.cursor(name="studio_" + uuid4().hex, row_factory=row_factory) as cursor:
+            cursor.execute(query, params or None)
+            yield Result(self, cursor)
 
     def executemany(self, query, params):
         self._check()

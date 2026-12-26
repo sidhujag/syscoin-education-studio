@@ -1,7 +1,5 @@
-"""Standing authority, turnover and accounting in disposable local SQLite workspaces."""
+"""Standing authority, turnover and accounting in disposable native PostgreSQL workspaces."""
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest import TestCase
 
@@ -35,26 +33,24 @@ def reserve(db, key="try-1", actor="rpc", when=NOW, **changes):
 
 class StandingPermissions(TestCase):
     def setUp(self):
-        self.path = Path(self.enterContext(TemporaryDirectory())) / "workspace.sqlite"
-        seeded_roster.init(self.path, NOW-1)
+        self.path = seeded_roster.init(self, NOW-1)
 
     def write(self):
         return store.database(self.path, write=True)
 
     def test_empty_workspace_query_only_and_rollback(self):
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             self.assertEqual(grants.view(db, NOW), [])
             self.assertIsNone(grants.find(db, NOW, "rpc", "draft_pr", REPO))
             self.assertIsNone(reserve(db))
             self.assertFalse(grants.current(db, NOW, 1))
-            self.assertFalse(grants.installed(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_grants").fetchone()[0],0)
         with self.assertRaisesRegex(RuntimeError, "rollback"), self.write() as db:
             issue(db)
             self.assertTrue(reserve(db))
             raise RuntimeError("rollback")
         with store.database(self.path) as db:
-            self.assertFalse(grants.installed(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_grants").fetchone()[0],0)
 
     def test_owner_scope_and_amounts_are_exact(self):
         invalid = [
@@ -197,7 +193,6 @@ class StandingPermissions(TestCase):
             self.assertTrue(grants.current(db, NOW, claim))
             grants.finish(db, NOW, claim, "succeeded", receipt="pull-1")
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
             self.assertEqual(grants.find(db, NOW+1, "rpc", "draft_pr", REPO)["id"], key)
             self.assertFalse(grants.current(db, NOW+1, claim))
             self.assertEqual(grants.view(db, NOW+1)[0]["spent_micros"], 0)

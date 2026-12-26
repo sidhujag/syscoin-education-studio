@@ -9,7 +9,7 @@ from . import cloud_services, org_grants, org_readers, org_requests as requests,
 _LEASE=120
 _NEXT="""SELECT * FROM org_service_requests
          WHERE (state='queued' OR (state='dispatch' AND deadline<=%s))
-         AND (substr(request,1,5)='peer:' OR NOT (SELECT enabled FROM org_control WHERE id=1)
+         AND (substr(request,1,5)='peer:' OR (SELECT enabled FROM org_control WHERE id=1)=0
               OR (epoch>=0 AND epoch!=(SELECT epoch FROM org_control WHERE id=1)))
          ORDER BY state='dispatch' DESC,id LIMIT 1"""
 

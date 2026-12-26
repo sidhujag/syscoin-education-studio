@@ -7,38 +7,17 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import (app_directory, app_mcp, app_native, cloud_apps, cloud_identity,
-                    org_app_chat, org_app_forms, org_app_results, org_apps,
-                    org_arrivals, org_chat, org_people, org_store, pg_workspace)
+from studio import (app_mcp, cloud_apps, cloud_identity, org_app_chat, org_app_forms,
+                    org_apps, org_store)
 from studio.agent_store import digest
 from studio.text_rules import canonical_casefold
-from tests.pg_fixture import pg_pool
-
-
-def apps_bootstrap(db, _sources):
-    """Interim native domain bootstrap; shared installers are the production ones."""
-    org_store.install_core(db)
-    db.execute(org_chat.SCHEMA)
-    org_arrivals.install(db)
-    org_people._install(db)
-    org_app_forms.install(db)
-    org_apps.install(db)
-    org_app_chat._install(db)
-    org_app_results._install(db)
-    app_native.install(db)
-    app_directory.install(db)
-    org_store.seed_core(db, 100)
+from tests.native_pg_fixture import native_workspace
 
 
 class NativeApps(TestCase):
     def setUp(self):
-        self.pool = self.enterContext(pg_pool())
-        # Temporary isolated domain bootstrap until the remaining shared
-        # installers are composed. No replacement of authorization or SQL.
-        self.enterContext(patch.object(pg_workspace, "_bootstrap", apps_bootstrap))
-        self.enterContext(patch.object(pg_workspace.org_updates, "watch", return_value=None))
-        self.enterContext(patch("studio.org_guide_catalog.upgrade"))
-        self.workspace = pg_workspace.Workspace(self.pool, None)
+        self.workspace = self.enterContext(native_workspace("founder", now=100))
+        self.pool = self.workspace.pool
         self.path = Path(self.enterContext(TemporaryDirectory())) / "apps.json"
         self.human = "human-" + "a"*32
         self.owner = cloud_identity.Principal("owner@example.invalid", "owner", 2**60, 2**60)

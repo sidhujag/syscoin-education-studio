@@ -68,7 +68,7 @@ def _arm(team, assignments, *, share, reviews=None):
     return reports, duration
 
 
-def run(model, port, *, postgres=True):
+def run(model, port):
     route = "llama:" + model
     reader = [_sample(), _sample(compound=True)]
     author = [_sample(compound=True)]
@@ -76,7 +76,7 @@ def run(model, port, *, postgres=True):
     checks = [_sample(), _sample(compound=True)]
     if len({c["output"] for c in reader + author + examples + checks}) != 7:
         raise RuntimeError("Generated cases overlapped.")
-    with peer_workspace(postgres=postgres, goal=GOAL) as team:
+    with peer_workspace(goal=GOAL) as team:
         before = _hosted(team)
         for i, agent in enumerate(team.agents):
             with agent.store(write=True) as db:
@@ -99,7 +99,7 @@ def run(model, port, *, postgres=True):
             raise RuntimeError("A hosted turn ran after placement.")
     lifecycle = {name: _cost([a for a in creation + adoption if a["kind"] == name])
                  for name in ("create", "own", "check", "reuse")}
-    return dict(model=route, storage="postgres" if postgres else "offline-blocks", limits=LIMITS,
+    return dict(model=route, storage="postgres", limits=LIMITS,
                 hosted_calls_after_placement=0, solo=solo[1], solo_ns=solo_ns, creator=joint[0],
                 reader=joint[1], together=_cost(creation + adoption), together_ns=joint_ns,
                 stages=lifecycle, reviews=reviews, evidence=records)
@@ -109,8 +109,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, help="Alias served locally by llama.cpp")
     parser.add_argument("--port", required=True, type=int)
-    parser.add_argument("--offline", action="store_true", help="Use the encrypted block fixture")
     args = parser.parse_args()
-    if not args.offline and not os.environ.get("STUDIO_TEST_PG_URL"):
-        parser.error("Supply a disposable STUDIO_TEST_PG_URL or use --offline")
-    print(json.dumps(run(args.model, args.port, postgres=not args.offline), sort_keys=True))
+    if not os.environ.get("STUDIO_TEST_PG_URL"):
+        parser.error("Supply a disposable loopback PostgreSQL STUDIO_TEST_PG_URL")
+    print(json.dumps(run(args.model, args.port), sort_keys=True))

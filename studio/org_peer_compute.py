@@ -503,9 +503,7 @@ def expire(db, now):
     """Abandoned claims never go back to the queue. A possibly sent job is unknown."""
     if not installed(db):
         return
-    # Signed status already settles expirations in a write transaction. Upgrade
-    # older CPU ledgers here without changing their read-only views or receipts.
-    db.execute(_PERMISSIONS_INDEX)
+    # The native startup owns the permission index. Expiry only settles receipts.
     # Idle sweeps and elapsed deadlines need no current roster or host view.
     view = None
     for job in db.execute("""SELECT * FROM org_peer_cpu_jobs

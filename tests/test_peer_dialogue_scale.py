@@ -4,9 +4,11 @@ from unittest import TestCase, skipUnless
 
 from studio import org_chat, org_chat_cleanup, org_peer_dialogue as dialogue, org_store as store
 from tests import test_agent_chat as channels
+from tests.native_pg_metrics import measure_reads,trace_statements,index_exists,advance_fixture_identity
 
 
-class Scale:
+class Scale(TestCase):
+    fixture=channels.Channels
     def setUp(self):
         f = self.f = self.fixture()
         self.addCleanup(f.doCleanups)
@@ -15,16 +17,12 @@ class Scale:
     def read(self, **options):
         f = self.f
         with store.database(f.team.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             request = dict(action="conversations",**options)
             dialogue.read(db,"coordinator",f.team.now,request)
-            ticks = []
-            db.set_progress_handler(lambda: ticks.append(1) or 0,100)
-            try:
-                page = dialogue.read(db,"coordinator",f.team.now,request)
-            finally:
-                db.set_progress_handler(None,0)
-            return page,len(ticks)
+            with measure_reads() as work:
+                page=dialogue.read(db,"coordinator",f.team.now,request)
+            return page,work.blocks
 
     def retained(self, sender, peer, kind, thread):
         # Bulk insert ordinary retained events using the same indexed thread
@@ -33,10 +31,12 @@ class Scale:
             base = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
             db.execute("""WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4000)
                 INSERT INTO org_events(id,member_id,peer_id,kind,title,body,created_at)
-                SELECT ?+i,?,?,?,'Build notes','Packaging history '||i,? FROM n""",
+                SELECT %s+i,%s,%s,%s,'Build notes','Packaging history '||i,%s FROM n""",
                 (base,sender,peer,kind,self.f.team.now))
             db.execute("""INSERT INTO org_chat_log(event_id,thread,inferred)
-                SELECT id,?,0 FROM org_events WHERE id>? AND id<=?""",(thread,base,base+4000))
+                SELECT id,%s,0 FROM org_events WHERE id>%s AND id<=%s""",(thread,base,base+4000))
+            advance_fixture_identity(db,"org_events")
+            db.execute("ANALYZE org_events,org_chat_log")
 
     def test_current_thread_names_and_rooms_ignore_unrelated_retired_history(self):
         f = self.f
@@ -53,17 +53,18 @@ class Scale:
         self.assertEqual([f.lead.work.conversations(**q) for q in options],[r[0] for r in small])
         with f.team.db() as db:
             db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,personality,
-                interests,active,created_at,retired_at) VALUES(?,?,'studio','staff',?,'Former work','Global','','',0,1,2)""",
+                interests,active,created_at,retired_at) VALUES(%s,%s,'studio','staff',%s,'Former work','Global','','',0,1,2)""",
                 ((f"old-peer-{i}","coordinator",f"Former colleague {i}") for i in range(12000)))
             base = db.execute("SELECT max(id) FROM org_chat_groups").fetchone()[0]
-            db.executemany("INSERT INTO org_chat_groups(id,title,creator,created_at) VALUES(?,?,?,1)",
+            db.executemany("INSERT INTO org_chat_groups(id,title,creator,created_at) VALUES(%s,%s,%s,1)",
                 ((base+i+1,f"Unrelated closed room {i}",a) for i in range(12000)))
+            advance_fixture_identity(db,"org_chat_groups")
             db.execute("""CREATE TABLE IF NOT EXISTS org_chat_trash(id TEXT PRIMARY KEY,at INTEGER NOT NULL,
                 rooms INTEGER NOT NULL,posts INTEGER NOT NULL,originals TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS org_closed_chats(id INTEGER PRIMARY KEY REFERENCES org_chat_groups(id),
                 batch TEXT NOT NULL REFERENCES org_chat_trash(id))""")
             db.execute("INSERT INTO org_chat_trash VALUES('unrelated-archive',1,12000,0,'{}')")
-            db.executemany("INSERT INTO org_closed_chats VALUES(?,'unrelated-archive')",
+            db.executemany("INSERT INTO org_closed_chats VALUES(%s,'unrelated-archive')",
                            ((base+i+1,) for i in range(12000)))
         for q,(before,ticks) in zip(options,small):
             after,work = self.read(**q)
@@ -107,14 +108,14 @@ class Scale:
         # Historic title-source tables, if installed, still resolve live
         # exact title and held-source state for each selected room.
         with f.team.db() as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone():
+            if not db.table_exists("org_sessions"):
                 historical_session_fixture.install(db)
             db.execute("""CREATE TABLE IF NOT EXISTS org_review_events(
                 event INTEGER REFERENCES org_events(id),job INTEGER REFERENCES org_sessions(id),
-                source INTEGER NOT NULL REFERENCES org_notes(id),PRIMARY KEY(event,job)) WITHOUT ROWID""")
+                source INTEGER NOT NULL REFERENCES org_notes(id),PRIMARY KEY(event,job))""")
             db.execute("""CREATE TABLE IF NOT EXISTS org_group_titles(
                 room INTEGER REFERENCES org_chat_groups(id),event INTEGER NOT NULL,job INTEGER NOT NULL,
-                PRIMARY KEY(room,job),FOREIGN KEY(event,job) REFERENCES org_review_events(event,job)) WITHOUT ROWID""")
+                PRIMARY KEY(room,job),FOREIGN KEY(event,job) REFERENCES org_review_events(event,job))""")
         after,work = self.read()
         absent,miss = self.read(query="not present phrase")
         self.assertEqual(after,current)
@@ -151,10 +152,10 @@ class Scale:
         with f.team.db() as db:
             store.event(db,f.team.now+1,b,"handoff","Future","Packaging next day.",peer=a)
             inferred = store.event(db,f.team.now,b,"handoff","Old inference","Packaging unconfirmed.",peer=a)
-            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=?",(inferred,))
+            db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(inferred,))
             hidden = store.event(db,f.team.now,a,"group","Release discussion","Packaging prejoin branch.",
                                  reply_to=prejoin)
-            db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(hidden,ref))
+            db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",(hidden,ref))
 
         page,work = self.read()
         self.assertEqual([i["id"] for i in page["items"]],[latest,visible,quiet_id])
@@ -173,13 +174,13 @@ class Scale:
         # A held current head has to fall back within the same thread without
         # widening the audience or reviving a hidden prior branch.
         with f.team.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(visible,f.team.now+60))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(visible,f.team.now+60))
         held,_ = self.read()
         self.assertEqual({i["thread"] for i in held["items"]},{pair,quiet,ref})
         self.assertNotIn(visible,[i["id"] for i in held["items"]])
         self.assertNotIn(hidden,[i["id"] for i in held["items"]])
         with f.team.db() as db:
-            db.execute("DELETE FROM org_held_events WHERE event_id=?",(visible,))
+            db.execute("DELETE FROM org_held_events WHERE event_id=%s",(visible,))
         f.lead.chat.leave(f.lead.chat.get(room),operation="leave")
         self.assertEqual([i["id"] for i in self.read()[0]["items"]],[latest,quiet_id])
         f.join(room,f.ada,f.lead,"lead-rejoin")
@@ -227,7 +228,7 @@ class Scale:
         with f.team.db() as db:
             hidden = store.event(db,f.team.now,f.ids["Ada"],"group","Release discussion",
                                  "Packaging hidden parent",reply_to=first)
-            db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(hidden,ref))
+            db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)",(hidden,ref))
         for q in options:
             result,work = self.read(**q)
             self.assertEqual([item["id"] for item in result["items"]],[visible])
@@ -239,7 +240,7 @@ class Scale:
             self.assertLess(work,220)
             self.assertEqual(f.lead.work.conversations(**q),result)
         with f.team.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(?,?)",(visible,f.team.now+60))
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(visible,f.team.now+60))
         for q in options:
             self.assertEqual(self.read(**q)[0]["items"],[])
         f.lead.chat.leave(f.lead.chat.get(room),operation="native-leave")
@@ -265,9 +266,8 @@ class Scale:
             expected=[dialogue.read(db,"coordinator",f.team.now,q) for q in requests]
             db.execute("SAVEPOINT legacy")
             db.execute("DROP INDEX org_chat_history")
-            version=db.execute("PRAGMA schema_version").fetchone()[0]
             self.assertEqual([dialogue.read(db,"coordinator",f.team.now,q) for q in requests],expected)
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],version)
+            self.assertFalse(index_exists(db,"org_chat_history"))
             db.execute("ROLLBACK TO legacy")
             db.execute("RELEASE legacy")
             org_chat_cleanup._trash(db,f.team.now,"native-cutoff-archive",[room],[fresh],{})
@@ -285,7 +285,7 @@ class Scale:
         thread = f"group:{room}"
 
         def revision(db):
-            return db.execute("SELECT revision FROM org_chat_groups WHERE id=?",(room,)).fetchone()[0]
+            return db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
 
         def add(db, name, email):
             return org_people.change(db,f.team.now,dict(action="add",group_id=room,revision=revision(db),
@@ -312,15 +312,10 @@ class Scale:
 
         def read(**options):
             with store.database(f.team.path) as db:
-                db.execute("PRAGMA query_only=ON")
-                statements=[]
-                db.set_trace_callback(statements.append)
-                try:
-                    with patch.object(org_people,"names",wraps=org_people.names) as names, \
-                         patch.object(org_replies,"visible_parent",wraps=org_replies.visible_parent) as ancestry:
-                        page=dialogue.read(db,"coordinator",f.team.now,dict(action="conversations",thread=thread,**options))
-                finally:
-                    db.set_trace_callback(None)
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                with trace_statements() as statements, patch.object(org_people,"names",wraps=org_people.names) as names, \
+                        patch.object(org_replies,"visible_parent",wraps=org_replies.visible_parent) as ancestry:
+                    page=dialogue.read(db,"coordinator",f.team.now,dict(action="conversations",thread=thread,**options))
                 work=sum("SELECT id,name FROM org_people" in q for q in statements)
                 checks={call.args[3] for call in ancestry.call_args_list}
                 # Ancestry itself can resolve a complete author set; count only
@@ -363,12 +358,3 @@ class Scale:
         self.assertLessEqual(work,3)
         with store.database(f.team.path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
-
-
-class SQLite(Scale,TestCase):
-    fixture = channels.Channels
-
-
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use an isolated PostgreSQL workspace.")
-class Postgres(Scale,TestCase):
-    fixture = channels.PostgresChannels

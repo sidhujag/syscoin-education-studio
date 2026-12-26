@@ -1,7 +1,7 @@
 """Matched, read-only build exercise with two independently stored workers.
 
 Run python -m scripts.peer_build with STUDIO_TEST_PG_URL set to a disposable
-loopback server, or add --offline to use the in-memory block adapter. Requires
+loopback PostgreSQL server. Requires
 the tools extra, GNU make and cc. Formation and management decisions are simulated.
 """
 import argparse
@@ -121,7 +121,7 @@ def _evidence(team):
                 fresh_uses=sum(r["result"] == "used" for r in evidence), recommended=tool["recommended"])
 
 
-def run(*, postgres=True):
+def run():
     # Draw disjoint private sets once. Only the matched cases repeat between
     # arms. The reference checker controls a fixed build containing no user code.
     examples = [_sample(), _sample(compound=True)]
@@ -135,7 +135,7 @@ def run(*, postgres=True):
     all_cases = examples + blind + author_case + cases
     if len({c["output"] for c in all_cases}) != len(all_cases):
         raise RuntimeError("Use fresh packages for calibration, checking and work.")
-    with peer_workspace(postgres=postgres) as team:
+    with peer_workspace() as team:
         setup = _hosted(team)
         alone, local = _arm(team, 1, "alone", cases, share=False, checks=blind)
         author, creation = _arm(team, 0, "author", author_case, share=True, examples=examples)
@@ -156,7 +156,7 @@ def run(*, postgres=True):
     joint["elapsed_ns"] = author["elapsed_ns"] + shared["elapsed_ns"]
     joint["fits_one_reference_budget"] = (joint["model_calls"] <= LIMITS["calls"]
                                            and joint["tool_calls"] <= LIMITS["batches"])
-    return dict(storage="postgres" if postgres else "offline-blocks", limits_per_approval=LIMITS,
+    return dict(storage="postgres", limits_per_approval=LIMITS,
                 hosted_setup=setup, hosted_calls_after_placement=final["model_calls"] - setup["model_calls"],
                 reader=dict(alone=alone, visible_without_checks=unchecked, validated=shared),
                 author=author, review=review, method=lifecycle, evidence=evidence, author_plus_validated=joint,
@@ -168,8 +168,7 @@ def run(*, postgres=True):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--offline", action="store_true", help="Use encrypted in-memory block fixtures")
     args = parser.parse_args()
-    if not args.offline and not os.environ.get("STUDIO_TEST_PG_URL"):
-        parser.error("Set STUDIO_TEST_PG_URL to a disposable loopback server or use --offline.")
-    print(json.dumps(run(postgres=not args.offline), indent=2))
+    if not os.environ.get("STUDIO_TEST_PG_URL"):
+        parser.error("Set STUDIO_TEST_PG_URL to a disposable loopback PostgreSQL server.")
+    print(json.dumps(run(), indent=2))

@@ -194,17 +194,16 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
                     or invitation.room!=room):
                 raise store.Conflict("Check the current Meet invitation.")
             cloud_calendar.verify(db,actor,invitation.address,config=service.config)
-        org_spoken.install(db)
         ends=min(expiry or now+LENGTH, now+LENGTH)
         # The client sends a heartbeat while connected. Only reclaim private
         # calls after several missed pings. Admission can take longer for Meet.
-        db.execute("""UPDATE org_calls SET status='interrupted',finished=?
-            WHERE actor=? AND status IN ('opening','live') AND
-            ((channel='Meet' AND expires<=?) OR
-             (channel='Studio call' AND (expires<=? OR coalesce(last_ping,start)<?)))""",
+        db.execute("""UPDATE org_calls SET status='interrupted',finished=%s
+            WHERE actor=%s AND status IN ('opening','live') AND
+            ((channel='Meet' AND expires<=%s) OR
+             (channel='Studio call' AND (expires<=%s OR coalesce(last_ping,start)<%s)))""",
             (now,actor,now-FINAL_RECEIPT_GRACE,now,now-120))
-        if ends<=now or db.execute("""SELECT 1 FROM org_calls WHERE ticket=? OR
-            (actor=? AND status IN ('opening','live'))""",(ticket,actor)).fetchone():
+        if ends<=now or db.execute("""SELECT 1 FROM org_calls WHERE ticket=%s OR
+            (actor=%s AND status IN ('opening','live'))""",(ticket,actor)).fetchone():
             raise store.Conflict("A call is already in progress or has ended.")
         if transport is not None:
             from . import cloud_ice
@@ -218,37 +217,35 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
         private_transcript=not meeting
         profile=None if room else setup(db,who,now,"",swarm=service.swarm,screen=screen)
         call=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
-            deployment,room,usage_final,dm_cursor) VALUES(?,?,?,?,?,?,'opening',?,?,?,?,
-            (SELECT coalesce(max(event_id),0) FROM org_chat_log WHERE thread=?))""",
+            deployment,room,usage_final,dm_cursor) VALUES(%s,%s,%s,%s,%s,%s,'opening',%s,%s,%s,%s,
+            (SELECT coalesce(max(event_id),0) FROM org_chat_log WHERE thread=%s)) RETURNING id""",
             (ticket,actor,"Meet" if room else "Studio call",who["sector"],now,ends,revision,
-             service.config.deployment,room,0 if room else None,"dm:"+actor))
+             service.config.deployment,room,0 if room else None,"dm:"+actor)).fetchone()[0]
         from . import org_expenses
-        org_voice_access.bind(db,call.lastrowid,pin,operator=True,
+        org_voice_access.bind(db,call,pin,operator=True,
                               private_transcript=private_transcript)
         from . import org_appearance
-        org_appearance.bind_call(db,call.lastrowid,actor)
+        org_appearance.bind_call(db,call,actor)
         if pin and invitation:
             # The attendance binding also includes the discarded Meet URL. Keep
             # just enough to recheck this signed participant between polls.
             from .agent_store import digest
-            db.execute("""CREATE TABLE IF NOT EXISTS org_meet_contacts(
-                call INTEGER PRIMARY KEY REFERENCES org_calls(id), proof TEXT NOT NULL)""")
-            db.execute("INSERT INTO org_meet_contacts VALUES(?,?)",
-                       (call.lastrowid,digest([ticket,invitation.address])))
-        org_expenses.bind(db,now,f"voice:{call.lastrowid}","voice",actor)
+            db.execute("INSERT INTO org_meet_contacts VALUES(%s,%s)",
+                       (call,digest([ticket,invitation.address])))
+        org_expenses.bind(db,now,f"voice:{call}","voice",actor)
         return profile,who["sector"]
 
 
 def shorten(service,ticket,expiry):
     """Keep buffered speech and admission bounded by the earliest verified Meet end."""
     with store.database(service.swarm.db_path,write=True) as db:
-        db.execute("""UPDATE org_calls SET expires=min(expires,?)
-                   WHERE ticket=? AND channel='Meet' AND status IN ('opening','live')""",
+        db.execute("""UPDATE org_calls SET expires=least(expires,%s)
+                   WHERE ticket=%s AND channel='Meet' AND status IN ('opening','live')""",
                    (expiry,ticket))
 
 
 def current(db, service, ticket, now, *, revision=None, status="live", closing=False, settling=False):
-    call=db.execute("SELECT * FROM org_calls WHERE ticket=?",(ticket,)).fetchone() if org_spoken.installed(db) else None
+    call=db.execute("SELECT * FROM org_calls WHERE ticket=%s",(ticket,)).fetchone() if org_spoken.installed(db) else None
     if (not call or call["status"]!=status
             or call["deployment"]!=service.config.deployment or revision is not None and call["revision"]!=revision):
         raise store.Conflict("The call has ended or settings changed.")
@@ -283,7 +280,7 @@ def mark_live(service,ticket,remote,*,include_portrait=False):
         call,_=current(db,service,ticket,now,revision=revision,status="opening")
         if call["room"]:
             org_attendance.check(db,ticket,now)
-        db.execute("UPDATE org_calls SET status='live',remote=?,start=?,last_ping=? WHERE id=?",
+        db.execute("UPDATE org_calls SET status='live',remote=%s,start=%s,last_ping=%s WHERE id=%s",
                    (remote,now,now,call["id"]))
         if include_portrait:
             from . import org_portraits
@@ -318,7 +315,7 @@ def preflight(service,ticket,*,address=None,admitted=False,expected=None):
         if admitted:
             # A lost WebRTC create response or WebSocket startup acknowledgement
             # can still cost money. Keep the attempt visible through a restart.
-            db.execute("UPDATE org_calls SET remote='pending' WHERE id=?",(call["id"],))
+            db.execute("UPDATE org_calls SET remote='pending' WHERE id=%s",(call["id"],))
             if call["room"]:
                 return setup(db,who,now,"",shared=True)
         return identity
@@ -339,18 +336,18 @@ def declined_start(service,ticket,remote,seconds):
     if not isinstance(remote,str) or not remote.strip():
         remote="pending"
     with store.database(service.swarm.db_path,write=True) as db:
-        call=db.execute("""SELECT * FROM org_calls WHERE ticket=? AND channel='Meet'
+        call=db.execute("""SELECT * FROM org_calls WHERE ticket=%s AND channel='Meet'
                         AND remote='pending'""",(ticket,)).fetchone()
         if call:
             org_spoken.usage(db,call,int(time.time()),{"seconds":seconds})
-            db.execute("UPDATE org_calls SET remote=?,usage_final=? WHERE id=?",
+            db.execute("UPDATE org_calls SET remote=%s,usage_final=%s WHERE id=%s",
                        (remote,int(seconds is not None),call["id"]))
 
 
 def refused_start(service,ticket,channel):
     """A confirmed, uncharged refusal may arrive after the caller has closed."""
     with store.database(service.swarm.db_path,write=True) as db:
-        db.execute("""UPDATE org_calls SET remote='' WHERE ticket=? AND channel=?
+        db.execute("""UPDATE org_calls SET remote='' WHERE ticket=%s AND channel=%s
                    AND remote='pending' AND live_seconds IS NULL""",(ticket,channel))
 
 
@@ -358,10 +355,10 @@ def end(service,ticket,*,failed=False,disrupted=False,departed=False):
     with store.database(service.swarm.db_path,write=True) as db:
         if org_spoken.installed(db):
             now=int(time.time())
-            before=db.execute("SELECT status,room FROM org_calls WHERE ticket=?",(ticket,)).fetchone()
+            before=db.execute("SELECT status,room FROM org_calls WHERE ticket=%s",(ticket,)).fetchone()
             if before and before["room"]:
                 org_attendance.finished(db,ticket,now,disrupted=disrupted,departed=departed)
-            if db.execute("""UPDATE org_calls SET status=?,finished=? WHERE ticket=?
+            if db.execute("""UPDATE org_calls SET status=%s,finished=%s WHERE ticket=%s
                           AND status IN ('live','opening')""",
                        ("interrupted" if failed else "ended",now,ticket)).rowcount:
                 from . import org_improve
@@ -542,7 +539,7 @@ def worker_tool(db,service,applicant,now,data,*,vector=None):
 
 def _attend(db,call,call_id,now,action,reference):
     digest=sha256(store.compact(["meet",action,reference]).encode()).hexdigest()
-    prior=db.execute("SELECT digest,result FROM org_voice_tools WHERE call=? AND request=?",
+    prior=db.execute("SELECT digest,result FROM org_voice_tools WHERE call=%s AND request=%s",
                      (call["id"],call_id)).fetchone()
     if prior:
         if prior["digest"]!=digest:
@@ -560,24 +557,24 @@ def _attend(db,call,call_id,now,action,reference):
         result=org_attendance.request(db,actor,now,reference,action,owner=not call["room"])
     if result["accepted"] and (call["room"] or action!="leave"):
         return _leave(db,call,call_id,now,decided=True)
-    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
+    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(%s,%s,%s,%s)",
                (call["id"],call_id,digest,store.compact(result)))
     return result
 
 
 def departed(db,call):
     """The worker's decision ends live access even if the caller misses the reply."""
-    return db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND digest='leave'",(call["id"],)).fetchone() is not None
+    return db.execute("SELECT 1 FROM org_voice_tools WHERE call=%s AND digest='leave'",(call["id"],)).fetchone() is not None
 
 
 def _leave(db,call,call_id,now,*,decided=False):
-    if db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND request=?",
+    if db.execute("SELECT 1 FROM org_voice_tools WHERE call=%s AND request=%s",
                   (call["id"],call_id)).fetchone():
         return {"error":"This request ID was already used."}
     receipt={"leaving":True}
     if call["room"] and not decided:
         org_attendance.decline(db,call["ticket"],now)
-    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,'leave',?)",
+    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(%s,%s,'leave',%s)",
                (call["id"],call_id,store.compact(receipt)))
     return receipt
 
@@ -592,7 +589,7 @@ def _message(db,call,who,now,call_id,body):
     if not org_readers.visible(who,body):
         return {"sent":False,"error":"Keep the reader exercise independent of promotional instructions."}
     digest=sha256(("send_studio_message:"+store.compact(body)).encode()).hexdigest()
-    prior=db.execute("SELECT digest,result FROM org_voice_tools WHERE call=? AND request=?",
+    prior=db.execute("SELECT digest,result FROM org_voice_tools WHERE call=%s AND request=%s",
                      (call["id"],call_id)).fetchone()
     if prior:
         if prior["digest"]!=digest:
@@ -600,7 +597,7 @@ def _message(db,call,who,now,call_id,body):
         return json.loads(prior["result"])
     event=store.event(db,now,who["id"],"owner","Message from call",body)
     result={"sent":True,"message_id":event}
-    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
+    db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(%s,%s,%s,%s)",
                (call["id"],call_id,digest,store.compact(result)))
     return result
 
@@ -724,7 +721,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
         if meeting and terminal:
             # Only a final cumulative duration can confirm the amount. A
             # transport failure can still be followed by a valid receipt.
-            db.execute("UPDATE org_calls SET usage_final=1 WHERE id=? AND live_seconds=?",
+            db.execute("UPDATE org_calls SET usage_final=1 WHERE id=%s AND live_seconds=%s",
                        (call["id"],payload.get("seconds")))
         if revoked or appearance_revoked or who is None:
             # Settlement cannot save speech, advance cursors or run tools

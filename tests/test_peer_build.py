@@ -35,7 +35,8 @@ class PeerBuild(TestCase):
             return reply
 
         with patch.object(PeerWorkspace, "transport", observe):
-            result = pilot.run(postgres=False)
+            result = pilot.run()
+        self.assertEqual(result["storage"],"postgres")
         orders = {c.kwargs["operation"]: c for c in approve.call_args_list}
         self.assertEqual(list(orders), ["alone", "author", "visible", "checked"])
         same_reader = [orders[k] for k in ("alone", "visible", "checked")]
@@ -85,7 +86,7 @@ class PeerBuild(TestCase):
 
     @skipUnless(agent_wasm.engine_path(), "Requires the tools extra.")
     def test_stale_diagnostic_breaks_reuse_and_retires_the_recommendation(self):
-        team = self.enterContext(pilot.peer_workspace(postgres=False))
+        team = self.enterContext(pilot.peer_workspace())
         pilot._arm(team, 0, "maker", [pilot._sample()], share=True,
                    examples=[pilot._sample(), pilot._sample(compound=True)])
         pilot._review(team, pilot.work.report(team.reopen(0), "maker")["posted"])

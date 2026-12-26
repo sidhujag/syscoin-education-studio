@@ -34,10 +34,7 @@ def lesson():
 
 class Board(unittest.TestCase):
     def setUp(self):
-        tmp=TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.swarm=SimpleNamespace(db_path=Path(tmp.name)/"studio.db")
-        seeded_roster.init(self.swarm.db_path,NOW)
+        self.swarm=SimpleNamespace(db_path=seeded_roster.init(self,NOW))
         self.project=None
         self.work=0
 
@@ -54,10 +51,10 @@ class Board(unittest.TestCase):
             if self.project is None:
                 self.project=db.execute("""INSERT INTO org_projects
                      (proposer_id,manager_id,lead_id,title,body,status,created_at,updated_at,work_id)
-                     VALUES('coordinator','coordinator','marketing','Campaign','Storyboard','active',?,?,?)""",
-                     (NOW+1,NOW+3,self.work)).lastrowid
+                     VALUES('coordinator','coordinator','marketing','Campaign','Storyboard','active',%s,%s,%s) RETURNING id""",
+                     (NOW+1,NOW+3,self.work)).fetchone()[0]
             elif attach:
-                db.execute("UPDATE org_projects SET work_id=? WHERE id=?",(self.work,self.project))
+                db.execute("UPDATE org_projects SET work_id=%s WHERE id=%s",(self.work,self.project))
 
     def details(self):
         return cloud_briefing.details(self.swarm,f"project:{self.project}",NOW+12)
@@ -111,7 +108,7 @@ class Board(unittest.TestCase):
         self.save()
         with self.db() as db:
             self.assertEqual([x[0] for x in db.execute("SELECT language FROM org_story_renders "
-                                                       "WHERE work=? ORDER BY language",(self.work,))],["en","es"])
+                                                       "WHERE work=%s ORDER BY language",(self.work,))],["en","es"])
         fields=self.args()
         en=self.action(fields,language="en")
         es=self.action(fields,language="es")
@@ -133,7 +130,7 @@ class Board(unittest.TestCase):
         self.assertRaises(ValueError,self.action,fields,language="de")
         self.assertEqual(self.action(fields,language="es"),es)
         with self.db() as db:
-            db.execute("DELETE FROM org_story_renders WHERE work=?",(self.work,))
+            db.execute("DELETE FROM org_story_renders WHERE work=%s",(self.work,))
         self.assertEqual(self.action(fields,language="es"),es)
 
     def test_subtitle_and_svg_are_text(self):
@@ -263,7 +260,7 @@ class Board(unittest.TestCase):
         self.assertRaises(store.Conflict,self.publish,prior)
         self.assertRaises(store.Conflict,self.action,prior,language="en")
         with self.db() as db:
-            db.execute("UPDATE org_projects SET work_id=? WHERE id=?",(self.work,self.project))
+            db.execute("UPDATE org_projects SET work_id=%s WHERE id=%s",(self.work,self.project))
         info=self.details()["work"]["media"]
         self.assertEqual((info["supersedes"],info["review"]),(prior["work_id"],"pending"))
         self.assertNotEqual(info["pin"],prior["pin"])
@@ -277,14 +274,14 @@ class Board(unittest.TestCase):
         self.approve(self.args())
         old=self.args()
         with self.db() as db:
-            db.execute("INSERT INTO org_simulated_work VALUES(?)",(initial,))
+            db.execute("INSERT INTO org_simulated_work VALUES(%s)",(initial,))
         self.assertNotIn("work",self.details())
         self.assertRaises(store.Conflict,self.publish,old)
         with self.db() as db:
-            db.execute("DELETE FROM org_simulated_work WHERE id=?",(initial,))
+            db.execute("DELETE FROM org_simulated_work WHERE id=%s",(initial,))
             key=archived.brief(db,NOW+3,dict(track="engineering",title="Held brief",
                                                    body="Private instructions."))["project_id"]
-            db.execute("INSERT INTO org_brief_links VALUES('work',?,?)",(initial,key))
+            db.execute("INSERT INTO org_brief_links VALUES('work',%s,%s)",(initial,key))
             org_coordination.owner_review(db,NOW+4,dict(project_id=key,
                 revision=org_coordination.brief(db,key)["revision"],decision="archive"))
         self.assertNotIn("work",self.details())
@@ -299,7 +296,7 @@ class Board(unittest.TestCase):
         self.approve(prior)
         self.assertNotEqual(card["media_revision"],cloud_briefing.read(self.swarm,NOW+5)["items"][0]["media_revision"])
         with self.db() as db:
-            db.execute("UPDATE org_work SET sources=? WHERE id=?",(json.dumps([RELEASE]),self.work))
+            db.execute("UPDATE org_work SET sources=%s WHERE id=%s",(json.dumps([RELEASE]),self.work))
         self.assertRaises(store.Conflict,self.publish,prior)
         self.assertEqual(self.details()["work"]["media"]["review"],"pending")
 
@@ -320,7 +317,7 @@ class Board(unittest.TestCase):
     def test_corrupt_receipt_or_invalid_track_fails_closed(self):
         self.save()
         with self.db() as db:
-            db.execute("UPDATE org_story_renders SET packet=x'01' WHERE work=?",(self.work,))
+            db.execute("UPDATE org_story_renders SET packet=decode('01','hex') WHERE work=%s",(self.work,))
         self.assertRaises(store.Conflict,self.action,self.args(),language="en")
         for tracks in ({"en":["one","two","three"]},{"es":["one"]},{"x":[]}):
             self.assertRaises(ValueError,self.save,dict(lesson(),subtitles=tracks))
@@ -329,7 +326,7 @@ class Board(unittest.TestCase):
         self.save(links=org_briefs.marketing(None,NOW)["sources"])
         self.attach()
         with self.db() as db:
-            db.execute("UPDATE org_story_renders SET packet=x'01' WHERE work=? AND language='es'",(self.work,))
+            db.execute("UPDATE org_story_renders SET packet=decode('01','hex') WHERE work=%s AND language='es'",(self.work,))
         self.action(self.args(),language="en")
         self.assertRaises(store.Conflict,self.approve,self.args())
         self.assertRaises(store.Conflict,self.manager)

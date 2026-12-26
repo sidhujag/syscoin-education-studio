@@ -222,6 +222,8 @@ def install(db, now=None):
     cloud_readings.install(db)
     org_repairs.install(db)
     org_storyboard.install(db)
+    from . import story_render
+    story_render.install(db)
     org_signoffs.install(db)
     seed_core(db, now)
 

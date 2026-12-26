@@ -133,8 +133,7 @@ class Service:
             row = pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,
                 seen > clock_timestamp()-interval '90 seconds',
                 deployment=%s AND model=%s AND capacity=%s AS compatible
-                FROM (SELECT deployment,model,capacity,seen FROM studio_presence_workers
-                      UNION ALL SELECT deployment,model,capacity,seen FROM studio_presence WHERE id=1) workers
+                FROM studio_presence_workers
                 ORDER BY compatible DESC,seen DESC LIMIT 1""",
                 (self.config.deployment, self.config.model, self.config.workers)).fetchone()
         return (row[0], bool(row[1] and row[2])) if row else (None,False)

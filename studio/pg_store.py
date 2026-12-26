@@ -47,6 +47,9 @@ class Pool:
             # are rejected locally without waiting for the database.
             self.local.connection = checkout.enter_context(self._connections.connection())
             checkout.callback(delattr, self.local, "connection")
+            # Auth/session SELECTs and the first shared projection share a
+            # server-enforced read-only transaction from its first statement.
+            self.local.connection.execute("SET TRANSACTION READ ONLY")
             yield self.local.connection
             return
         with self._connections.connection() as db:

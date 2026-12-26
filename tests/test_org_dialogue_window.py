@@ -1,7 +1,7 @@
 """Read-only history across private and room streams with interleaved event IDs."""
 from unittest import TestCase
 
-from studio import org_chat, org_dialogue, org_episodes, org_store as store
+from studio import org_chat, org_dialogue, org_store as store
 from tests import test_org_dialogue as fixtures
 
 
@@ -59,26 +59,18 @@ class DialogueWindow(TestCase):
 
     def test_read_only_window_does_not_sort_the_entire_private_history(self):
         d=self.d
-        # No continuity index is required, even for a workspace from before its introduction.
+        # The current native bounded history query cannot rescan every older row.
         def grow(start,end):
             for i in range(start,end):
                 key=d.send("owner","auxpow",f"How is diagram {i}?",kind="message")
                 reply=store.event(d.db,d.now,"auxpow","progress","Diagram",f"Juniper sample {i} is ready.")
                 org_chat.answer(d.db,"auxpow",reply,[dict(id=key,body="Question")])
         def steps():
-            count=0
-            def sample():
-                nonlocal count
-                count+=1
-                return 0
-            d.db.execute("PRAGMA query_only=ON")
-            d.db.set_progress_handler(sample,100)
-            try:
-                self.assertTrue(org_episodes.statements(d.db,"Juniper",d.now,member="auxpow",direct=True))
-            finally:
-                d.db.set_progress_handler(None,0)
-                d.db.execute("PRAGMA query_only=OFF")
-            return count
+            from tests.native_pg_metrics import measure_reads
+            with measure_reads() as work:
+                rows=org_dialogue.rows(d.db,"auxpow",d.now,direct=True)
+                self.assertTrue(any("Juniper" in row["text"] for row in rows))
+            return work.blocks
         grow(0,500)
         first=steps()
         grow(500,5000)

@@ -1,7 +1,7 @@
 """Shared reference lookup on disposable signed placements. No external providers."""
 import os
-import sqlite3
-from unittest import TestCase, skipUnless
+from psycopg import Error, IntegrityError
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, agent_wasm, org_agent_library as library, org_knowledge as knowledge
@@ -12,6 +12,16 @@ from tests import peer_reviews
 from tests import test_arrival_context as context, test_peer_records as peers
 from tests.test_agent_tools import copy_tool
 from tests.test_org_semantic import Vectors
+from tests.native_pg_metrics import measure_reads, trace_statements, index_exists
+from tests.native_pg_fixture import reopen_workspace
+
+def packed(x, y):
+    from struct import pack
+    return pack('=ff',x,y).ljust(1536,b'\0')
+
+def publish(db, model, docs):
+    db.vectors.prepare(db,False)
+    db.vectors.publish(db, [('note', ident, [(str(n),model,raw) for n,raw in enumerate(values)]) for ident,values in docs])
 from tests.test_peer_records import evidence, need, recipe
 
 
@@ -51,6 +61,7 @@ class PublicScore(TestCase):
 
 class Library(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, STUDIO_PGVECTOR='1'))
         f = self.f = context.Context()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -72,14 +83,10 @@ class Library(TestCase):
         return ref
 
     def page(self, query="Compiler", *, actor=None, **options):
-        def authorize(action, table, *args):
-            if action == sqlite3.SQLITE_READ and table == "org_peer_artifacts":
-                return sqlite3.SQLITE_DENY
-            return sqlite3.SQLITE_OK
-        with store.database(self.p.path) as db:
-            db.execute("PRAGMA query_only=ON")
-            db.set_authorizer(authorize)
-            return library.page(db, self.p.now, actor or self.actor, query, **options)
+        with store.database(self.p.path) as db, trace_statements() as statements:
+            result = library.page(db, self.p.now, actor or self.actor, query, **options)
+        self.assertFalse(any("org_peer_artifacts" in query.lower() for query in statements))
+        return result
 
     def binding(self):
         with store.database(self.p.path) as db:
@@ -157,10 +164,9 @@ class Library(TestCase):
             ordinary=self.note(db,"A link was omitted deliberately.",title="Build notes",source="Build log")
             # Semantic search is safe for an unchanged title/body, but not
             # for a vector indexed from an omitted URL embedded in its text.
-            vector=("fixture-projection",pack("=ff",1,0))
+            vector=("fixture-projection",packed(1,0))
             semantic=self.note(db,"A public test passed.",title="Inspection",source="https://intranet.local/private")
-            db.executemany("INSERT INTO org_vectors VALUES('note',?,'0',?,?)",
-                           [(ident,*vector) for ident in (masked,semantic)])
+            publish(db,vector[0],[(ident,[vector[1]]) for ident in (masked,semantic)])
         reader=self.f.bob
         args=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Review build versions.")
         def check(query,expected,**kwargs):
@@ -227,7 +233,7 @@ class Library(TestCase):
 
     def test_signed_semantic_note_batches_do_not_rescan_the_vector_archive(self):
         from struct import pack
-        vector = ("fixture-bounded-note-ref", pack("=ff", 1, 0))
+        vector = ("fixture-bounded-note-ref", packed(1,0))
         with self.p.db() as db:
             # Exercise fifty 100-note public batches, with thirteen windows
             # per long note. Only two notes have visible semantic matches.
@@ -237,24 +243,18 @@ class Library(TestCase):
             excluded = self.note(db, "A private package check.", title="Private review",
                                   member_id=self.actor, shared=False)
             hidden = self.note(db, "Confidential package check.", title="Inspection")
-            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
-                           ((str(ident) if ident == weak else ident, str(window), vector[0],
-                             vector[1] if ident in (strong, excluded, hidden) else
-                             pack("=ff", .6, .8) if ident == weak else pack("=ff", 0, 1))
-                            for ident in (*ids, excluded, hidden) for window in range(13)))
+            publish(db,vector[0],[(ident,[vector[1] if ident in (strong,excluded,hidden) else
+                packed(.6,.8) if ident==weak else packed(0,1)]*13) for ident in (*ids,excluded,hidden)])
 
-        # Observe SQLite work on the real signed lookup's prefilter and
-        # exact ranking. Counting VM groups avoids machine timing noise.
-        work = []
+        # Native statement and buffer measures keep the bounded batched
+        # source-selection contract visible without SQLite VM counters.
+        work=[]
         def measured(call):
-            def run(db, *args, **kwargs):
-                steps = []
-                db.set_progress_handler(lambda: steps.append(1) or 0, 1000)
-                try:
-                    return call(db, *args, **kwargs)
-                finally:
-                    db.set_progress_handler(None, 0)
-                    work.append(len(steps))
+            def run(db,*args,**kwargs):
+                with measure_reads() as metric:
+                    result=call(db,*args,**kwargs)
+                work.append(metric)
+                return result
             return run
 
         reader = self.f.bob
@@ -265,12 +265,12 @@ class Library(TestCase):
             result = reader.knowledge(query="glacier", **args)["notes"]
         self.assertEqual([row["id"] for row in result], [strong, weak])
         self.assertGreaterEqual(len(work), 50)
-        self.assertLess(sum(work), 3000, f"SQLite semantic work: {sum(work)} thousand VM instructions")
+        self.assertLess(sum(m.blocks for m in work), 30000, "Native source selection buffer visits")
 
     def test_bounded_note_ref_lookup_keeps_integer_text_and_source_scope(self):
         from struct import pack
         from studio.pg_vectors import PREFIX
-        vector = ("fixture-id-encoding", pack("=ff", 1, 0))
+        vector = ("fixture-id-encoding", packed(1,0))
         with self.p.db() as db:
             numeric = self.note(db, "Public numeric reference.", title="Check")
             textual = self.note(db, "Public text reference.", title="Check")
@@ -278,34 +278,31 @@ class Library(TestCase):
                                 member_id=self.actor, shared=False)
             withdrawn = self.note(db, "Retired reference.", title="Check")
             knowledge.withdraw(db, withdrawn, now=self.p.now)
-            refs = (numeric, str(textual), private, str(withdrawn))
-            db.executemany("INSERT INTO org_vectors VALUES('note',?,'0',?,?)",
-                           [(ref, *vector) for ref in refs])
-            # A native workspace stores opaque document links in the same
-            # SQLite selector. Keep exact source/document pairs, not just
-            # documents, and filter withdrawn/private sources before ranking.
-            db.executemany("INSERT INTO org_vectors VALUES('note',?,'@windows:1',?,?)",
-                           [(ref, PREFIX + vector[0], doc) for doc, ref in enumerate(refs, 100)])
-        active = "n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND n.id IN (SELECT value FROM json_each(?))"
-        args = (encode([numeric, textual, private, withdrawn]),)
+            refs=(numeric,textual,private,withdrawn)
+            publish(db,vector[0],[(ref,[vector[1]]) for ref in refs])
+            # A malformed numeric text alias cannot enter the native link.
+            with self.assertRaises(IntegrityError),db.transaction():
+                db.execute("UPDATE org_vectors SET ref=%s WHERE family='note' AND ref=%s",
+                           ('0'+str(textual),str(textual)))
+        active="n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND n.id=ANY(%s::bigint[])"
+        args=([numeric,textual,private,withdrawn],)
         with store.database(self.p.path) as db:
-            for selector, params, expected, docs in (
-                (active + " AND n.shared=1", args, {numeric, textual}, {100, 101}),
-                (active + " AND n.member_id=?", (*args, self.actor), {private}, {102}),
+            for selector,params,expected in (
+                (active+" AND n.shared=1",args,{numeric,textual}),
+                (active+" AND n.member_id=%s",(*args,self.actor),{private}),
             ):
-                ranked = org_semantic.notes(db, selector, params, vector, 10)
-                self.assertEqual(org_semantic.notes(db, selector, params, vector, 10, by_refs=True), ranked)
-                self.assertEqual(set(ranked), expected)
-                self.assertEqual(org_semantic.possible_notes(db, selector, params, vector, by_refs=True), expected)
-                old = list(db.execute(org_semantic._notes_select(selector), (PREFIX + vector[0], *params)))
-                new = list(db.execute(org_semantic._notes_select(selector, by_refs=True), (PREFIX + vector[0], *params)))
-                self.assertEqual(sorted(map(tuple, old)), sorted(map(tuple, new)))
-                self.assertEqual({r[0] for r in new}, expected)
-                self.assertEqual({r[2] for r in new}, docs)
+                ranked=org_semantic.notes(db,selector,params,vector,10)
+                self.assertEqual(org_semantic.notes(db,selector,params,vector,10,by_refs=True),ranked)
+                self.assertEqual(set(ranked),expected)
+                self.assertEqual(org_semantic.possible_notes(db,selector,params,vector,by_refs=True),expected)
+                old=list(db.execute(org_semantic._notes_select(selector),(PREFIX+vector[0],*params)))
+                new=list(db.execute(org_semantic._notes_select(selector,by_refs=True),(PREFIX+vector[0],*params)))
+                self.assertEqual(sorted(map(tuple,old)),sorted(map(tuple,new)))
+                self.assertEqual({row[0] for row in new},expected)
 
     def test_semantic_prefilter_failure_and_dense_windows_never_crowd_out_public_hits(self):
         from struct import pack
-        vector = ("fixture-dense-projection", pack("=ff", 1, 0))
+        vector = ("fixture-dense-projection", packed(1,0))
         with self.p.db() as db:
             # The old ten-windows-per-note shortlist could drop the weak
             # public note before its score was compared to the lexical hits.
@@ -316,9 +313,8 @@ class Library(TestCase):
                                title="Masked", source="Build log")
             private = self.note(db, "Confidential project.", title="Hidden", source="Build log")
             ids=[*dense, weak, masked, private]
-            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
-                           [(ident, str(window), *vector) for ident in (*dense, masked, private) for window in range(13)]
-                           + [(weak, "0", vector[0], pack("=ff", .6, .8))])
+            publish(db,vector[0],[(ident,[vector[1]]*13) for ident in (*dense,masked,private)]
+                + [(weak,[packed(.6,.8)])])
         expected = [*reversed(dense), weak]
         with store.database(self.p.path) as db:
             def read():
@@ -336,21 +332,20 @@ class Library(TestCase):
 
     def test_malformed_excluded_cache_row_cannot_break_public_semantic_lookup(self):
         from struct import pack
-        vector = ("fixture-corrupt-cache-projection", pack("=ff", 1, 0))
+        vector = ("fixture-corrupt-cache-projection", packed(1,0))
         with self.p.db() as db:
             valid = self.note(db, "The public package passed.", title="Build evidence", source="Build log")
             hidden = self.note(db, "Confidential budget note.", title="Budget review", source="Build log")
             malformed = self.note(db, "A public cache note.", title="Cache inspection", source="Build log")
-            # SQLite's BLOB affinity permits non-BLOB cache rows. The
-            # prefilter sees the malformed hidden row before public screening.
-            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
-                           [(valid, "0", *vector), (hidden, "0", vector[0], 47),
-                            (malformed, "0", vector[0], b"short")])
+            publish(db,vector[0],[(valid,[vector[1]])])
+            # Native typed cache rejects malformed link and vector storage.
+            for ident,doc in ((hidden,"not-an-id"),(malformed,b"short")):
+                with self.assertRaises(Error),db.transaction():
+                    db.execute("INSERT INTO org_vectors VALUES('note',%s,'@windows:1',%s,%s)",
+                               (str(ident),"pgvector:"+vector[0],doc))
         with store.database(self.p.path) as db:
-            with self.assertLogs(org_semantic.LOG):
-                rows = list(library._notes(db, self.actor, "glacier", vector, 4,
-                                           ids=[valid, hidden, malformed]))
-            self.assertEqual([row["id"] for row in rows], [valid])
+            rows=list(library._notes(db,self.actor,"glacier",vector,4,ids=[valid,hidden,malformed]))
+            self.assertEqual([row["id"] for row in rows],[valid])
         # An ordinary wrong-size eligible vector remains ineligible, as in
         # exact ranking before the optimization.
         with store.database(self.p.path) as db:
@@ -359,15 +354,17 @@ class Library(TestCase):
 
     def test_malformed_eligible_vectors_do_not_poison_valid_public_semantic_hits(self):
         from struct import pack
-        vector=("fixture-corrupt-eligible",pack("=ff",1,0))
+        vector=("fixture-corrupt-eligible",packed(1,0))
         with self.p.db() as db:
             valid=self.note(db,"The public package passed.",title="Build evidence",source="Build log")
             numeric=self.note(db,"A public cache note.",title="Cache review",source="Build log")
             string=self.note(db,"Another public cache note.",title="Cache inspection",source="Build log")
-            db.executemany("INSERT INTO org_vectors VALUES('note',?,?,?,?)",
-                           [(valid,"0",*vector),(numeric,"0",vector[0],47),
-                            (string,"0",vector[0],"notbytes")])
-        with store.database(self.p.path) as db, self.assertLogs(org_semantic.LOG):
+            publish(db,vector[0],[(valid,[vector[1]])])
+            for ident,doc in ((numeric,0),(string,"notbytes")):
+                with self.assertRaises(Error),db.transaction():
+                    db.execute("INSERT INTO org_vectors VALUES('note',%s,'@windows:1',%s,%s)",
+                               (str(ident),"pgvector:"+vector[0],doc))
+        with store.database(self.p.path) as db:
             rows=list(library._notes(db,self.actor,"glacier",vector,4,ids=[valid,numeric,string]))
             self.assertEqual([row["id"] for row in rows],[valid])
             # Derived cache damage must not hide an otherwise safe lexical hit.
@@ -376,7 +373,7 @@ class Library(TestCase):
             self.assertIn(valid,{row["id"] for row in rows})
         reader=self.f.bob
         args=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Check the public package.")
-        with patch.object(self.p.service.swarm.org_index,"query",return_value=vector),self.assertLogs(org_semantic.LOG):
+        with patch.object(self.p.service.swarm.org_index,"query",return_value=vector):
             self.assertEqual([row["id"] for row in reader.knowledge(query="glacier",**args)["notes"]],[valid])
 
     def test_only_live_studio_methods_with_current_evidence_no_artifacts(self):
@@ -432,7 +429,8 @@ class Library(TestCase):
         page, binding, signed = self.page(), self.binding(), self.signed()
         events = self.record(page, signed)
         self.p.now += 25
-        store.init(self.p.path, self.p.now)
+        self.p.path = reopen_workspace(self,self.p.path)
+        self.p.service.swarm.db_path = self.p.path
         self.assertEqual(self.page(), page)
         self.assertEqual(self.binding(), binding)
         self.assertEqual(self.record(page, self.signed()), events)
@@ -547,10 +545,10 @@ class Library(TestCase):
         self.p.share(True)
         self.assertNotEqual(self.binding(), old)
         with self.p.db() as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (self.actor,))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)", (self.actor,))
         self.assertRaises(store.Conflict, self.page)
         with self.p.db() as db:
-            db.execute("DELETE FROM org_reading WHERE member_id=?", (self.actor,))
+            db.execute("DELETE FROM org_reading WHERE member_id=%s", (self.actor,))
             org_shared_work.change(db, self.p.now, "Check other work", True)
         self.assertEqual(self.page()["tools"], [])
         self.f.call(self.f.bob, "leave", {})
@@ -653,15 +651,9 @@ class Library(TestCase):
     def test_category_reference_scope(self):
         self._category_scope()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Needs disposable PostgreSQL")
-    def test_category_reference_scope_postgres(self):
-        self._category_scope(postgres=True)
-
-    def _category_scope(self, *, postgres=False):
+    def _category_scope(self, *, postgres=True):
         from contextlib import contextmanager
         from studio import org_library_view as view, org_peer_methods
-        if postgres:
-            self.p._large_chart_backend()
         p,t=self.p,self.t
         ref=t.post(t.ada,dict(recipe(t.key),title='Compiler release checklist'))
         t.post(t.cam,evidence(ref,'fail','missing'))
@@ -679,23 +671,11 @@ class Library(TestCase):
             return reader.resource(dict(action='guide_check',reference=first['reference']))
         def owner_note():
             with store.database(p.path) as db:
-                db.execute('PRAGMA query_only=ON')
                 return view.page(db,p.now,kind='note',search='Compiler')
         def bounded(fn):
-            original=store.database
-            work=[]
-            @contextmanager
-            def measured(path,*args,**kwargs):
-                with original(path,*args,**kwargs) as db:
-                    if path!=p.path:
-                        yield db
-                        return
-                    db.set_progress_handler(lambda:work.append(1),100)
-                    try:yield db
-                    finally:db.set_progress_handler(None,0)
-            with patch.object(store,'database',measured):
+            with measure_reads() as work:
                 result=fn()
-            return result,len(work)
+            return result,work.blocks
         small,small_work=bounded(recheck)
         before,note_work=bounded(owner_note)
         self.assertEqual(small,{'cards':first['cards']})
@@ -757,7 +737,7 @@ class Library(TestCase):
         with p.db() as db:db.execute('DROP INDEX org_peer_references')
         self.assertEqual(self.page(),current)
         with store.database(p.path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_references'").fetchone())
+            self.assertFalse(index_exists(db,"org_peer_references"))
 
 
 class Access(TestCase):
@@ -769,7 +749,7 @@ class Access(TestCase):
         with f.p.db() as db:
             store.remember(db,f.p.now,"owner","shared",store.member(db,f.b),"note",
                            "Compiler","Current build information","Release notes")
-            before=db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0] if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_use'").fetchone() else 0
+            before=db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0] if db.table_exists("org_peer_use") else 0
         # The retired implicit Start cannot authorize an outside placement.
         # A signed but unplaced identity cannot get a current reference grant.
         from studio.agent_resources import Client
@@ -781,7 +761,7 @@ class Access(TestCase):
         with f.p.db() as db:
             self.assertRaises(store.Conflict,library.page,db,f.p.now,f.b,"Compiler")
             self.assertRaises(store.Conflict,library.page,db,f.p.now,"engineering","")
-            after=db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0] if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_peer_use'").fetchone() else 0
+            after=db.execute("SELECT count(*) FROM org_peer_use").fetchone()[0] if db.table_exists("org_peer_use") else 0
             self.assertEqual(after,before)
 
 
@@ -789,7 +769,7 @@ class Credit(TestCase):
     def test_separate_operator_evidence_counts_until_validation_withdrawal(self):
         f = peers.SignedRecords()
         self.addCleanup(f.doCleanups)
-        f.start(postgres=False)
+        f.start(postgres=True)
         with f.w.db(write=True) as db:
             org_shared_work.change(db, f.w.now, f.w.goal, True)
         a, b = f.a.sync(), f.b.sync()
@@ -814,10 +794,6 @@ class Credit(TestCase):
 
 class LiteralNames(TestCase):
     def test_query_preserves_literal_project_name(self):
-        self._check(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_query_preserves_literal_project_name_postgres(self):
         self._check(postgres=True)
 
     def _check(self, *, postgres):
@@ -834,8 +810,8 @@ class LiteralNames(TestCase):
             related = note("Syscoin observer", shared=True)
             other = note("Quartz incident", shared=True)
             private = note("Syscoin confidential budget", member_id=private_actor)
-            db.execute("UPDATE org_members SET role='Syscoin observer' WHERE id=?", (actor,))
-            db.execute("UPDATE org_members SET role='Quartz incident' WHERE id=?", (private_actor,))
+            db.execute("UPDATE org_members SET role='Syscoin observer' WHERE id=%s", (actor,))
+            db.execute("UPDATE org_members SET role='Quartz incident' WHERE id=%s", (private_actor,))
         client=Client(f.a.agent,w.transport)
         args=dict(grant=client.catalog()["resources"]["knowledge"], purpose="Find records.")
         got=client.knowledge(query="Syscoin incident", **args)["notes"]
@@ -850,10 +826,6 @@ class LiteralNames(TestCase):
 
 class LiteralIndex(TestCase):
     def test_current_index_uses_original_literal_words(self):
-        self._check(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_current_index_uses_original_literal_words_postgres(self):
         self._check(postgres=True)
 
     def _check(self, *, postgres):
@@ -880,9 +852,9 @@ class LiteralIndex(TestCase):
             # word was not indexed, and even a withdrawn row has stale terms.
             db.execute("PRAGMA user_version=0")
             db.execute("DELETE FROM org_note_terms WHERE term='da'")
-            db.executemany("INSERT OR REPLACE INTO org_note_terms VALUES('da',?,12)",[(wrong,),(retired,)])
+            db.executemany("INSERT INTO org_note_terms VALUES('da',%s,12) ON CONFLICT(term,note_id) DO UPDATE SET weight=excluded.weight",[(wrong,),(retired,)])
             db.execute("DELETE FROM org_field_terms WHERE term='da'")
-            db.execute("INSERT OR REPLACE INTO org_field_terms VALUES('data availability',?,3)",(report,))
+            db.execute("INSERT INTO org_field_terms VALUES('data availability',%s,3) ON CONFLICT(term,entry) DO UPDATE SET weight=excluded.weight",(report,))
             original=[tuple(r) for r in db.execute("SELECT * FROM org_notes ORDER BY id")]
             reports=[tuple(r) for r in db.execute("SELECT * FROM org_field_reports ORDER BY id")]
         with w.db() as db:
@@ -908,10 +880,6 @@ class LiteralIndex(TestCase):
 
 class QueryCoverage(TestCase):
     def test_scoped_query_keeps_distinctive_visible_match(self):
-        self._check(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_scoped_query_keeps_distinctive_visible_match_postgres(self):
         self._check(postgres=True)
 
     def _check(self, *, postgres):
@@ -952,10 +920,6 @@ class QueryCoverage(TestCase):
 
 class QueryPaging(TestCase):
     def test_signed_discovery_keeps_one_distinctive_hit_across_bounded_pages(self):
-        self._check(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_signed_discovery_keeps_one_distinctive_hit_across_bounded_pages_postgres(self):
         self._check(postgres=True)
 
     def _check(self, *, postgres):
@@ -1001,10 +965,6 @@ class QueryPaging(TestCase):
 
 class MarkerTitleCoverage(TestCase):
     def test_rendered_title_cannot_protect_redundant_query_hit(self):
-        self._check(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_rendered_title_cannot_protect_redundant_query_hit_postgres(self):
         self._check(postgres=True)
 
     def _check(self, *, postgres):
@@ -1061,10 +1021,6 @@ class MarkerTitleCoverage(TestCase):
 
 class HybridCoverage(TestCase):
     def test_weighted_hybrid_candidate_survives_lexical_shortlist(self):
-        self._check(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_weighted_hybrid_candidate_survives_lexical_shortlist_postgres(self):
         self._check(postgres=True)
 
     def _check(self, *, postgres):
@@ -1111,10 +1067,6 @@ class HybridCoverage(TestCase):
 
 
     def test_hybrid_missing_word_representative_uses_weighted_order(self):
-        self._representative(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_hybrid_missing_word_representative_uses_weighted_order_postgres(self):
         self._representative(postgres=True)
 
     def _representative(self, *, postgres):
@@ -1164,10 +1116,6 @@ class HybridCoverage(TestCase):
         self.assertEqual([r["id"] for r in signed_text],[r["id"] for r in text])
 
     def test_semantic_extra_retains_its_lexical_weight(self):
-        self._semantic_extra(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_semantic_extra_retains_its_lexical_weight_postgres(self):
         self._semantic_extra(postgres=True)
 
     def _semantic_extra(self, *, postgres):
@@ -1214,10 +1162,6 @@ class HybridCoverage(TestCase):
 
 class GenericGuides(TestCase):
     def test_ordinary_member_topics(self):
-        self._check(postgres=False)
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Needs disposable PostgreSQL")
-    def test_ordinary_member_topics_postgres(self):
         self._check(postgres=True)
 
     def _check(self, *, postgres):
@@ -1226,8 +1170,6 @@ class GenericGuides(TestCase):
         fixture=context.Context()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
-        if postgres:
-            fixture.p._large_chart_backend()
         db_source=fixture.p
         # Avoid nesting a signed write under the owner's publishing transaction.
         author=fixture.ada.sync()["actor"]

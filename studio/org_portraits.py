@@ -27,7 +27,8 @@ def _agents(db):
     counts = dict.fromkeys(CHOICES, 0)
     result, missing = {}, []
     for actor, code in db.execute("""SELECT m.id,p.portrait
-            FROM org_members m LEFT JOIN org_portraits p ON p.actor=m.id
+            FROM org_members m LEFT JOIN LATERAL (
+                SELECT portrait FROM org_portraits WHERE actor=m.id LIMIT 1) p ON TRUE
             WHERE m.active=1 ORDER BY m.rank!='coordinator',m.ordinal"""):
         if code in counts:
             result[actor] = code

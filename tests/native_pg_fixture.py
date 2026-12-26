@@ -40,3 +40,19 @@ def interrupt_write():
                 raise InterruptedError("Synthetic native transaction interruption")
 
     return patch.object(pg_workspace.Workspace, "org_database", failed)
+
+
+def native_pool(testcase):
+    """Real disposable PG connection pool for an independent encrypted slot."""
+    return testcase.enterContext(pg_pool())
+
+
+def reopen_workspace(testcase, workspace):
+    """Cold native worker, sharing only the same authoritative PG schema."""
+    from studio.pg_store import Pool
+    with workspace.pool.connection() as pg:
+        schema, = pg.execute("SELECT current_schema()").fetchone()
+    pool = Pool(workspace.pool.fixture_dsn, schema=schema)
+    testcase.addCleanup(pool.close)
+    pool.fixture_dsn = workspace.pool.fixture_dsn
+    return pg_workspace.Workspace(pool, SOURCES)

@@ -27,6 +27,7 @@ class NativeWorkspace(TestCase):
         self.pool = self.enterContext(pg_pool())
         self.bootstrap = self.enterContext(patch.object(pg_workspace, "_bootstrap", wraps=core))
         self.enterContext(patch.object(pg_workspace.org_updates, "watch", return_value=None))
+        self.enterContext(patch("studio.org_guide_catalog.upgrade"))
 
     def workspace(self):
         return pg_workspace.Workspace(self.pool, None)

@@ -123,6 +123,8 @@ def install(db, now=None):
     from . import org_readers, org_projects, org_growth, org_semantic, org_agenda, org_recall, org_inboxes
     from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
     from . import org_arrivals, org_peer_access, org_peers, org_shared_work, org_repairs
+    from . import org_expenses, org_peer_methods, org_tool_review, org_worklog, org_field_reports
+    from . import org_grants, org_requests, org_peer_services, org_people, org_spoken
     install_core(db)
     # Each native SCHEMA is executed as DDL in the same transaction (never
     # executescript, which previously committed a SQLite transaction).
@@ -136,9 +138,20 @@ def install(db, now=None):
     # Interim ordered foundation: remaining domain conversion owns these
     # installers. Do not publish until every installer is native and fresh.
     org_arrivals.install(db)
+    org_expenses.install(db)
     org_peer_access.install(db)
     org_peers.install(db)
     org_shared_work.install(db)
+    org_worklog.install(db)
+    org_peer_methods.install(db)
+    org_tool_review.install(db)
+    org_grants.install(db)
+    org_requests._install(db)
+    org_peer_services.install(db)
+    org_people._install(db)
+    org_spoken.install(db)
+    org_chat.upgrade(db)
+    org_field_reports.install(db)
     org_app_forms.install(db)
     org_guide_catalog.install(db)
     org_repairs.install(db)

@@ -149,7 +149,9 @@ def install_revision_triggers(db):
     rows = db.execute("""SELECT c.relname FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname=current_schema() AND c.relkind='r'
-          AND left(c.relname,4)='org_' ORDER BY c.relname""").fetchall()
+          AND (left(c.relname,4)='org_' OR c.relname IN
+            ('agent_tools','agent_tool_versions','agent_tool_runs','agent_tool_decisions','agent_tool_holdouts'))
+        ORDER BY c.relname""").fetchall()
     for table, in rows:
         db.execute(sql.SQL("""CREATE TRIGGER studio_org_dirty
             AFTER INSERT OR UPDATE OR DELETE ON {} FOR EACH ROW

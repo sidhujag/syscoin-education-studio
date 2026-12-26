@@ -1,0 +1,356 @@
+# Shared Studio native PostgreSQL port — draft milestone
+
+**Incomplete; do not merge or deploy this draft.** Baseline
+`8164a0ad48f63b1cea70e8775c3fa5439501d7e8`. The current stack still contains
+unconverted domain SQL and test scaffolding. Local milestones are not a whole
+gate. There is no second shared production storage mode or SQLite-to-PG data
+migration; a new Studio initializes its native schema on PostgreSQL. Self-host
+uses the same contract. Reject any unsupported shared format rather than
+silently importing or starting another workspace.
+
+## Contract
+
+* The shared workspace owns organization hierarchy, signed current placement,
+  event/chat audiences, tasks, approvals, shared tool receipts, shared knowledge
+  and resource usage. Agent-private stores, actor-owned credentials/reflections,
+  local audio/Meet observations, and independent worker SQLite/optional sealed
+  personal PostgreSQL stay separate. No central raw transcript, private thinking,
+  credentials or new cache. Existing native chunk/object boundaries remain.
+* One `pg_workspace.Workspace` per pool/schema. Native psycopg bindings
+  (`%s`, `%(name)s`); no statement translator, serialize/deserialize image, or
+  runtime dual dialect. `pg_org.Database` returns immutable-style named and
+  positional rows, exact order, explicit `RETURNING` IDs, native result cursor
+  reads, and explicit transaction savepoints.
+* Shared writer acquires one exclusive transaction-scoped advisory lock for its
+  workspace; shared readers acquire the counterpart before any organization
+  query. READ COMMITTED + shared lock ensures one current coherent snapshot,
+  including current vector and native receipt authority. PostgreSQL enforces
+  read-only mode before session projection and within rollback-scoped nested
+  reads, even after an enclosing write. A borrowed idle Pool checkout begins its
+  outer transaction before creating a write savepoint. Never commit an enclosing
+  owner action from a nested workspace scope. No provider work under the lock.
+* Durable change revision is a wake hint only. Native row trigger advances once
+  per actual changed transaction; no-op, savepoint rollback, enclosing rollback
+  do not advance. Native scoped update journal keeps only typed affected refs and
+  exact old required edge, rechecks current audience, then existing PG NOTIFY
+  after actual commit. Notification failure cannot promote authorization.
+* Use bigint for IDs/timestamps/amounts and explicit native identity/RETURNING;
+  insertion order requiring former hidden rowid is explicit ordinal. Identity
+  sequence gaps on rollback are legal; signed replay orders committed event IDs,
+  never assumes dense arithmetic. Existing INTEGER 0/1 flags remain explicit
+  and converted at SQL writes; no implicit bool-to-integer. Preserve Python
+  Unicode canonical keys and signed canonical TEXT JSON/bytea, use JSONB only
+  for derived query fields. Explicit collation/order/tie rules must match old
+  behavior; wire schemas, hashes, byte bounds, receipt identity, grants and ACLs
+  remain unchanged. No arbitrary English/model steering or provider-specific
+  behavior added.
+* One ordered fresh bootstrap, native module-owned schema installers, FK/index/
+  trigger dependencies explicit. Eagerly install current shared schema (including
+  every update-watched table, native tool receipts and optional-feature storage);
+  no per-write legacy upgrades. Actual new feature opt-in/permissions remain
+  separate from table existence. Publish current public catalog revision once
+  under workspace lock when a deployment opens, not per write.
+
+## Workstream status
+
+| Lane | Disciplines | First milestone |
+|---|---|---|
+| Foundation | pg_org, pg_workspace, pg_store, org_store, roster, founder, assembly | Native core 7/7 actual PG16.2, 2 initial rollback reds reproduced and fixed; full bootstrap incomplete. |
+| Signed/privacy | placement, replay, chat/people/groups, discussions, exact source, spoken, lineage | Three native source slices and targeted real PG minimal-domain probes; full fixture and shared schema integration pending. |
+| Coordination | tasks, board, shared work, service binding, worklog, shared expense/tool review | First native slice and targeted actual PG; trusted portable registry/skills/relay pending, do not retire existing supported connector. |
+| Knowledge/fixtures | knowledge, lexical/semantic, guide and field catalog, readers, native fixture/benchmark | Native actual PG source smoke and vector source smoke; common fixture in progress; full constructor/learning pending. |
+| Updates | native typed transaction journal and exact recipient derivation | Actual native journal and old exact 13-capture parity; complete signed recipient gate pending. |
+| Ancillary resources | grants, request/receipt/charge linkage, service/compute/host, app contracts, enrollment/email, sessions/transport | Pending coordinated native source and end-to-end lifecycle tests. |
+| Remaining central | projects, briefs, reviews, evidence/repairs, public/learning, owner views/media | Pending source inventory below, native SQL and exact current functionality gate. |
+
+## Bootstrap dependencies and final acceptance
+
+1. Core roster/control/events/work/receipts; notes, projects and readers;
+   coordination/workflow before lineage; chat/groups/people/replies; placement
+   and founder; org_peer_access position trigger before shared board/tasks;
+   shared_work and native expense ledger; shared tool review/registry; resource
+   grants and service requests before peer-service binding; field reports after
+   peer entries; spoken after notes/events/turns; guide catalog and semantic links;
+   all current optional-feature schemas before org_updates and revision triggers.
+   Retire historical-only schema only after proving no fresh writer/current
+   supported contract uses it. Required future installer list generated below.
+2. Replace central local SQLite test/demos with disposable loopback PostgreSQL
+   schemas using `tests/native_pg_fixture.py` and the existing loopback-only
+   `tests/pg_fixture.py`; actor-local test SQLite remains. Preserve exact signed
+   fixtures, not a translation shim. Shared fixture explicit identities must not
+   break subsequent identity sequence allocation. The temporary core-only test
+   bootstrap and watched-table mocks must be removed before final integration.
+3. Actual fresh full constructor, concurrent seed, lock and read-only server,
+   all native actor placements/succession/current audience/receipt idempotence,
+   replay/lost ACK/rollback, resource budget approval/current lease and unknown
+   outcome, exact vector/native result scope and media signed bytes, committed
+   notifications only. Full native backend, installed SDK, and all real browser
+   fixtures; no hidden skips/legacy test waiver. No paid calls, external effects
+   or real organization data.
+4. Compare actual 10/100/1000 actor populated workloads and bounded dense histories
+   with baseline: complete response equality and current ACL, transactions/SQL
+   roundtrips, p50/p95, memory, pg bytes transferred, locks and query plans;
+   cold/warm and concurrent readers/writer. Preserve serial writer invariant
+   first; optimize per-domain concurrency only on measured, separately-reviewed
+   evidence. Do not claim performance from partial micro probes.
+
+## Current source inventory
+
+The lists below are a conservative source inventory against the baseline and
+staged tree, not an inference of dead code. Each listed pending file needs
+native-port or current-contract reachability proof. Pure projection callers and
+mixed modules must also be exercised; no grep-only declaration of completion.
+
+### Direct shared SQL baseline candidates (197)
+
+Staged and no direct SQLite marker in this scan (43; integration pending):
+
+```text
+cloud_assembly.py org_agent_chat.py org_agent_history.py org_agent_library.py org_arrival_context.py
+org_arrival_mail.py org_arrival_media.py org_arrivals.py org_chat.py org_chat_cleanup.py
+org_chat_sources.py org_coord_events.py org_departments.py org_discussions.py org_expenses.py
+org_field_reports.py org_founder.py org_groups.py org_guide_catalog.py org_guides.py
+org_knowledge.py org_lineage.py org_peer_access.py org_peer_methods.py org_peer_review.py
+org_peer_services.py org_peer_tasks.py org_peers.py org_people.py org_people_chat.py
+org_people_view.py org_readers.py org_replies.py org_roster.py org_semantic.py org_shared_work.py
+org_spoken.py org_store.py org_tool_review.py org_updates.py org_worklog.py pg_vectors.py
+pg_workspace.py
+```
+
+Pending native source or explicit review of residual marker (145):
+
+```text
+cloud_apps.py cloud_briefing.py cloud_calendar_guests.py cloud_calendar_tags.py cloud_captions.py
+cloud_correspondence.py cloud_email_invites.py cloud_engineering.py cloud_ice.py cloud_inspection.py
+cloud_learning.py cloud_mail.py cloud_media.py cloud_meet.py cloud_meet_stage.py cloud_operations.py
+cloud_operator_live.py cloud_people.py cloud_presence.py cloud_public.py cloud_pull.py
+cloud_readings.py cloud_rental.py cloud_requests.py cloud_resources.py cloud_revision.py
+cloud_ring.py cloud_screen.py cloud_servers.py cloud_services.py cloud_session_services.py
+cloud_signup.py cloud_thread_files.py cloud_understand.py cloud_usage.py cloud_view.py
+cloud_voice.py cloud_worker_stream.py org_activity.py org_agent_relay.py org_app_chat.py
+org_app_forms.py org_app_results.py org_appearance.py org_appearance_render.py org_apps.py
+org_attendance.py org_briefs.py org_capacity.py org_cases.py org_channel_media.py org_ci_followup.py
+org_coding.py org_community.py org_compute.py org_contributor.py org_conversation.py
+org_conversations.py org_coordination.py org_correspondence.py org_cost_sources.py org_decisions.py
+org_delivery.py org_developers.py org_dialogue.py org_directory.py org_dispatch.py
+org_distribution.py org_economy.py org_email_invites.py org_empty_archives.py org_engineering.py
+org_enrollment_signup.py org_episodes.py org_evidence.py org_experiments.py org_exposure.py
+org_fleet.py org_formation.py org_grants.py org_group_sources.py org_growth.py org_improve.py
+org_inboxes.py org_initiative.py org_interactive.py org_invited.py org_learning.py org_mailbox.py
+org_meet_chat.py org_method_cases.py org_observations.py org_operations.py org_outcome_costs.py
+org_peer_compute.py org_peer_cpu_alerts.py org_peer_dialogue.py org_peer_hosts.py
+org_peer_placement.py org_peer_resources.py org_personal.py org_perspective.py org_pods.py
+org_portraits.py org_presence.py org_private_notes.py org_private_records.py org_project_sources.py
+org_projects.py org_public.py org_public_media.py org_public_support.py org_quality.py org_recall.py
+org_recruitment.py org_reference_sources.py org_repairs.py org_requests.py org_research.py
+org_review_links.py org_reviews.py org_role_briefs.py org_service_receipts.py org_sessions.py
+org_setup.py org_shared_guides.py org_signals.py org_signoffs.py org_signup_returns.py org_skills.py
+org_standing.py org_steering.py org_storyboard.py org_study_evidence.py org_study_expenses.py
+org_task_threads.py org_team_plan.py org_turn_history.py org_voice_access.py org_voice_followup.py
+org_voice_outcomes.py org_voice_recall.py org_weekly.py org_work.py org_worker_mail.py
+```
+
+Mixed entrypoints, inspect exact DB boundary rather than convert actor-local SQLite (9):
+
+```text
+agent_connector.py app_directory.py app_knowledge.py app_native.py call_media.py operations.py
+organization.py sdk.py story_render.py
+```
+
+### Baseline shared schema producer candidates (127)
+
+```text
+agent_connector.py app_directory.py app_native.py call_media.py cloud_assembly.py cloud_captions.py
+cloud_email_invites.py cloud_ice.py cloud_media.py cloud_meet.py cloud_presence.py
+cloud_resources.py cloud_ring.py cloud_servers.py cloud_usage.py cloud_voice.py operations.py
+org_agent_chat.py org_agent_relay.py org_app_chat.py org_app_forms.py org_app_results.py
+org_appearance.py org_appearance_render.py org_apps.py org_arrival_context.py org_arrival_mail.py
+org_arrival_media.py org_arrivals.py org_attendance.py org_capacity.py org_cases.py
+org_channel_media.py org_chat.py org_chat_cleanup.py org_chat_sources.py org_coding.py
+org_community.py org_compute.py org_coord_events.py org_coordination.py org_correspondence.py
+org_decisions.py org_departments.py org_developers.py org_discussions.py org_distribution.py
+org_economy.py org_email_invites.py org_engineering.py org_enrollment_signup.py org_evidence.py
+org_exposure.py org_field_reports.py org_fleet.py org_founder.py org_grants.py org_group_sources.py
+org_groups.py org_growth.py org_guide_catalog.py org_guides.py org_improve.py org_inboxes.py
+org_invited.py org_knowledge.py org_learning.py org_lineage.py org_mailbox.py org_meet_chat.py
+org_method_cases.py org_operations.py org_peer_access.py org_peer_compute.py org_peer_cpu_alerts.py
+org_peer_hosts.py org_peer_placement.py org_peer_resources.py org_peer_services.py org_peer_tasks.py
+org_peers.py org_people.py org_people_chat.py org_personal.py org_pods.py org_portraits.py
+org_presence.py org_private_records.py org_project_sources.py org_projects.py org_public.py
+org_public_media.py org_public_support.py org_quality.py org_readers.py org_recall.py
+org_recruitment.py org_reference_sources.py org_repairs.py org_replies.py org_requests.py
+org_research.py org_review_links.py org_reviews.py org_role_briefs.py org_roster.py org_semantic.py
+org_service_receipts.py org_shared_work.py org_signoffs.py org_skills.py org_spoken.py org_store.py
+org_storyboard.py org_study_expenses.py org_task_threads.py org_team_plan.py org_tool_review.py
+org_updates.py org_voice_access.py org_voice_outcomes.py org_weekly.py org_worklog.py pg_vectors.py
+pg_workspace.py sdk.py story_render.py
+```
+
+### Central fixture and mixed integration scope (547)
+
+These modules reference shared organization/PG fixtures; inspect each and retain independent actor-local stores when mixed. Whole-suite discovery is authoritative.
+
+```text
+historical_brain_fixture.py historical_delivery_fixture.py historical_developer_fixture.py
+historical_engineering_fixture.py historical_hosted_receipts.py historical_note_lookup.py
+historical_reader_projection.py historical_session_fixture.py historical_workspace_fixture.py
+hosted_fixture.py independent_fixtures.py independent_pg_fixture.py independent_voice_pg_fixture.py
+media_storage_fixture.py meet_fixtures.py meet_legacy_fixture.py neutral_portal_fixture.py
+peer_reviews.py peer_workspace.py seeded_roster.py signed_service_fixture.py
+test_active_appearance_updates.py test_actor_audio_brain.py test_actor_local_voice.py
+test_agent_activity.py test_agent_activity_scale.py test_agent_affordability.py
+test_agent_anam_account.py test_agent_anam_transport.py test_agent_app_forms.py
+test_agent_app_turn.py test_agent_apps.py test_agent_arrival.py test_agent_assignment.py
+test_agent_assignment_receipts.py test_agent_attention_recovery.py test_agent_call.py
+test_agent_camera.py test_agent_catalog_recovery.py test_agent_challenge_recovery.py
+test_agent_channel_media.py test_agent_channel_replies.py test_agent_chat.py test_agent_citations.py
+test_agent_client_provider.py test_agent_cloud.py test_agent_connector.py test_agent_cooperation.py
+test_agent_cooperation_delivery.py test_agent_cross_provider.py test_agent_decisions.py
+test_agent_discovery.py test_agent_hiring.py test_agent_history.py test_agent_host.py
+test_agent_host_introductions.py test_agent_host_overlap.py test_agent_inbox.py
+test_agent_inference.py test_agent_initiative.py test_agent_initiative_guides.py
+test_agent_initiative_resources.py test_agent_introduction.py test_agent_invitation_bots.py
+test_agent_invitation_context.py test_agent_invitation_mail.py test_agent_iterative_memory.py
+test_agent_lessons.py test_agent_live.py test_agent_live_recall.py test_agent_live_sdk.py
+test_agent_local_correction_replay.py test_agent_mail_archive.py test_agent_mail_context.py
+test_agent_mail_log.py test_agent_mail_media.py test_agent_mail_quota.py test_agent_mail_routing.py
+test_agent_mail_scheduling.py test_agent_mail_sender.py test_agent_mailbox.py
+test_agent_mailbox_reply_receipts.py test_agent_managed.py test_agent_memory_mail.py
+test_agent_memory_paging.py test_agent_metered_continuation.py test_agent_model_pool.py
+test_agent_model_post_boundary.py test_agent_observation_attention.py test_agent_onboarding.py
+test_agent_operator_accounts.py test_agent_owner_progress.py test_agent_parallel.py
+test_agent_participation.py test_agent_peer_compute.py test_agent_peer_pass_scale.py
+test_agent_peer_pin_scale.py test_agent_peer_work.py test_agent_pending_studio_stream.py
+test_agent_public_scope.py test_agent_push.py test_agent_record_selection.py
+test_agent_reference_titles.py test_agent_relay.py test_agent_replay_backlog.py
+test_agent_reply_recovery.py test_agent_resource_numbers.py test_agent_resource_turn.py
+test_agent_session_controls.py test_agent_session_skills.py test_agent_speech_history.py
+test_agent_stream.py test_agent_studio_turn.py test_agent_study_queue.py test_agent_supervision.py
+test_agent_team.py test_agent_tool_regressions.py test_agent_tools.py test_agent_transfer_receipt.py
+test_agent_unified_experience.py test_agent_unified_memory_privacy.py test_agent_voice_inbox.py
+test_agent_volunteer.py test_agent_worker_mail.py test_anam_provision.py
+test_app_catalog_rank_scale.py test_app_chat.py test_app_chat_stamp.py test_app_directory.py
+test_app_directory_fresh.py test_app_discovery.py test_app_forms.py test_app_install_updates.py
+test_app_knowledge.py test_app_knowledge_actions.py test_app_live_vote_authority.py test_app_mcp.py
+test_app_mcp_resources.py test_app_mcp_views.py test_app_meet.py test_app_meet_actions.py
+test_app_meet_consent_follow.py test_app_meet_follow.py test_app_meet_pages.py
+test_app_meet_worker.py test_app_native.py test_app_preference_witness.py test_app_prewarm.py
+test_app_reader.py test_app_reader_discovery.py test_app_resource_actions.py
+test_app_resource_sources.py test_app_resources.py test_app_search.py test_app_search_canonical.py
+test_app_search_routes.py test_app_tool_prewarm.py test_app_update_audience.py test_app_views.py
+test_appearance.py test_appearance_pg.py test_arrival_context.py test_arrival_earlier.py
+test_arrival_endpoint.py test_arrival_exact_inbox.py test_arrival_mail.py test_arrival_media.py
+test_arrival_semantic.py test_arrival_welcome.py test_assembly_count_scale.py
+test_attention_succession.py test_autonomous_build_accounting.py test_calendar_context.py
+test_calendar_guests.py test_calendar_tags.py test_calendar_worker.py test_call_duration.py
+test_call_media.py test_channel_admin_snapshot.py test_channel_invitation_bytes.py
+test_channel_invite_sparse.py test_chat_corrections.py test_chat_scale.py test_chat_view_indexes.py
+test_check_apps.py test_client_contracts.py test_client_dialogue.py test_client_ring.py
+test_client_screen.py test_cloud_briefing.py test_cloud_builder.py test_cloud_calendar_bridge.py
+test_cloud_channel_media.py test_cloud_compute.py test_cloud_daemon_external.py test_cloud_direct.py
+test_cloud_direct_review.py test_cloud_discussions.py test_cloud_email_invites.py
+test_cloud_engineering.py test_cloud_fanout.py test_cloud_identity.py test_cloud_inspection.py
+test_cloud_learning.py test_cloud_maintenance.py test_cloud_meet.py test_cloud_meet_link.py
+test_cloud_meet_operator.py test_cloud_member_services.py test_cloud_observations.py
+test_cloud_peer_cpu.py test_cloud_people.py test_cloud_people_identity.py test_cloud_portal_reads.py
+test_cloud_portal_requests.py test_cloud_portal_stream.py test_cloud_presentation.py
+test_cloud_pull.py test_cloud_query_locks.py test_cloud_readings.py test_cloud_repair_checks.py
+test_cloud_resources.py test_cloud_ring.py test_cloud_servers.py test_cloud_services.py
+test_cloud_session_services.py test_cloud_source.py test_cloud_update_work.py test_cloud_updates.py
+test_cloud_view.py test_cloud_voice.py test_cloud_worker.py test_cloud_worker_calendar.py
+test_commitment_progress.py test_community_fresh.py test_coordination_only.py
+test_coordinator_succession.py test_cpu_readiness.py test_department_funding.py
+test_department_plan_updates.py test_department_sessions.py test_department_upgrade.py
+test_developer_outcomes.py test_email_invites.py test_empty_archives.py
+test_empty_department_leave.py test_event_replay.py test_event_replay_scale.py
+test_exact_external.py test_expense_migration.py test_expense_reconciliation.py
+test_explicit_communication_replay.py test_field_report_scale.py test_generated_tool_turn.py
+test_generic_workspace.py test_git_artifacts.py test_github_pages.py
+test_group_history_selector_scale.py test_group_status_scale.py test_guide_metadata_dates.py
+test_handoff_recent_scale.py test_historical_perspective_read.py test_host_delivery.py
+test_host_idle.py test_host_native_probe.py test_host_recovery.py test_hosted_empty_archives.py
+test_inbox_card_scope.py test_inbox_response_atomic.py test_independent_founder.py
+test_independent_labels.py test_independent_standing.py test_independent_voice.py
+test_independent_voice_mail.py test_inspection_cost_projection.py test_invitation_reader.py
+test_invite_orientation.py test_library_citations.py test_library_scope_reuse.py
+test_live_authority.py test_live_connection.py test_live_dispatch_cancellation.py
+test_live_recall_sources.py test_live_screen.py test_live_video.py test_mail_retirement.py
+test_meet_dialogue.py test_meet_duplex.py test_meet_handoff.py test_meet_live_screen.py
+test_meet_organizer.py test_meet_peer.py test_meet_permissions.py
+test_meet_prior_attendance_index.py test_meet_provider.py test_meet_queue.py test_meet_receipts.py
+test_meet_rotation.py test_meet_speech_order.py test_meet_stage.py test_meet_text.py
+test_meet_transcript_order.py test_member_schedule.py test_muted_attention.py
+test_native_source_current.py test_operations.py test_operator_meet_host.py test_operator_voice.py
+test_operator_voice_only.py test_operator_voice_wire.py test_org_access.py test_org_activity.py
+test_org_agenda.py test_org_agent_history.py test_org_agent_library.py test_org_allocations.py
+test_org_arrival_recall.py test_org_attendance.py test_org_briefs.py test_org_cases.py
+test_org_chat.py test_org_chat_cleanup.py test_org_ci_followup.py test_org_coding_arrivals.py
+test_org_cohorts.py test_org_community.py test_org_compute.py test_org_consent.py
+test_org_contributor.py test_org_conversation_dirty_scale.py test_org_conversations.py
+test_org_decision_review.py test_org_decision_wait.py test_org_decisions.py test_org_dialogue.py
+test_org_dialogue_window.py test_org_directory_snapshot.py test_org_economy.py
+test_org_enrollment_signup.py test_org_episodes.py test_org_evidence.py test_org_expenses.py
+test_org_experiments.py test_org_exposure.py test_org_fleet.py test_org_formation.py
+test_org_grants.py test_org_group_sources.py test_org_groups.py test_org_guide_audience.py
+test_org_guide_catalog.py test_org_guide_lookup_scale.py test_org_guide_methods.py
+test_org_guide_source_trials.py test_org_guide_sources.py test_org_guides.py test_org_inboxes.py
+test_org_initiative.py test_org_invited.py test_org_knowledge.py test_org_lab.py
+test_org_learning.py test_org_library_view.py test_org_lookup_sources.py test_org_mailbox_returns.py
+test_org_management.py test_org_measure_review.py test_org_method_cases.py test_org_method_offers.py
+test_org_model_setup.py test_org_outbound.py test_org_outcome_costs.py test_org_owner_updates.py
+test_org_patch.py test_org_people.py test_org_people_chat.py test_org_people_media.py
+test_org_people_view.py test_org_personal.py test_org_pod_records.py test_org_pods.py
+test_org_portraits.py test_org_private_channels.py test_org_private_clock.py
+test_org_private_focus.py test_org_private_notes.py test_org_private_records.py
+test_org_project_sources.py test_org_project_visibility.py test_org_projects.py test_org_public.py
+test_org_public_evidence.py test_org_public_media.py test_org_public_refresh.py
+test_org_public_safeguards.py test_org_public_semantic.py test_org_public_support.py
+test_org_quality.py test_org_question_versions.py test_org_readers.py test_org_recall.py
+test_org_repair_checks.py test_org_repair_revisions.py test_org_repairs.py test_org_reply_origins.py
+test_org_request_sources.py test_org_requests.py test_org_research_routes.py
+test_org_research_scope.py test_org_result_visibility.py test_org_retirement.py
+test_org_review_handoff.py test_org_review_memory.py test_org_reviews.py test_org_role_briefs.py
+test_org_roster.py test_org_rpc_benchmark.py test_org_semantic.py test_org_setup.py
+test_org_shared_skills.py test_org_signoffs.py test_org_skill_discovery.py
+test_org_skill_measurements.py test_org_skills.py test_org_social.py test_org_standing.py
+test_org_study_evidence.py test_org_study_resume.py test_org_study_team.py
+test_org_subject_learning.py test_org_support_history.py test_org_trial_approval.py
+test_org_trial_counts.py test_org_trial_objectives.py test_org_trial_rules.py test_org_updates.py
+test_org_voice_window.py test_owner_grant_usage.py test_owner_history.py
+test_owner_inspection_grant_path.py test_owner_tool_reader_projection.py
+test_owner_typed_mentions.py test_participant_reply_receipt.py test_paused_event_scope_reuse.py
+test_peer_build.py test_peer_compute.py test_peer_cpu_lazy_expiry.py test_peer_cpu_owner_scale.py
+test_peer_decision_history_scale.py test_peer_dialogue.py test_peer_dialogue_scale.py
+test_peer_exact_branch.py test_peer_founder.py test_peer_hosts.py test_peer_participation.py
+test_peer_placement.py test_peer_records.py test_peer_resource_currency.py
+test_peer_resource_sparse.py test_peer_resources.py test_peer_review.py
+test_peer_review_dependency_updates.py test_peer_review_queue_scale.py test_peer_review_updates.py
+test_peer_services.py test_peer_signoffs.py test_peer_standing_roles.py
+test_peer_task_commitment_pages.py test_peer_task_history_order.py test_peer_task_log_scale.py
+test_peer_task_page_projection.py test_peer_tasks.py test_peer_workspace.py test_people_worklog.py
+test_pg_apps.py test_pg_encoder.py test_pg_first_claim.py test_pg_identity.py test_pg_inspection.py
+test_pg_invitation_check.py test_pg_session_reads.py test_pg_vector_recovery.py
+test_pg_vector_repair.py test_pg_vector_sources.py test_pg_vectors.py test_pg_workspace.py
+test_placement_departments.py test_placement_task_summary.py test_portable_expenses.py
+test_private_meet.py test_project_distribution.py test_provider_guides.py
+test_public_measurements.py test_public_readings.py test_public_task_succession.py
+test_public_title_rank_scale.py test_recruitment_capacity_scale.py test_reference_events.py
+test_regression_case_drafts.py test_regression_work_description.py test_renderer_grant_boundary.py
+test_reply_queue_scale.py test_research_retirement.py test_role_guidance_commit.py
+test_rpc_runbook.py test_sdk.py test_service_inventory_snapshot.py test_service_plane_receipts.py
+test_service_receipts.py test_service_replay.py test_service_review_history.py
+test_session_budgets.py test_shared_work.py test_signed_library_history_scope.py
+test_signed_recruitment.py test_signed_task_discussion_scope.py test_signup_returns.py
+test_status_context.py test_story_captions.py test_storyboard.py test_storyboard_caption_reuse.py
+test_storyboard_preview_projection.py test_storyboard_review_scale.py test_storyboard_text.py
+test_studio_apps.py test_study_deployment.py test_task_link_scale.py test_task_threads.py
+test_thread_files.py test_thread_link_page.py test_tool_signoffs.py test_unspent_status.py
+test_vercel_http.py test_voice_contact_projection_scale.py test_voice_enrollment.py
+test_voice_followup.py test_voice_language.py test_voice_reminder_reply.py test_worker_memory.py
+test_worker_push.py test_worker_stream.py test_worker_voice_control.py test_worklog.py
+test_worklog_headline_order.py test_worklog_pages.py tool_signatures.py voice_relay_fixture.py
+```
+
+### Intentionally separate SQLite boundary
+
+`agent_store`, `agent.py`, `agent_local`, `agent_postgres` (personal encrypted image, not shared), `client_expenses`, actor-local memory/call/recall/mail/receipt/credential and worker modules remain actor-owned. `agent_connector` shared trusted path is being converted; shared portable registry uses explicit native central tables, not private actor DB. Inspect `sdk`, app/call/worker mixed entrypoints before declaring the split complete.

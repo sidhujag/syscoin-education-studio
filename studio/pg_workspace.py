@@ -76,6 +76,14 @@ class Workspace:
                 row = pg.execute("SELECT format FROM studio_workspace WHERE id=1").fetchone()
                 if not row or row[0] != FORMAT:
                     raise RuntimeError("Studio requires a fresh native PostgreSQL workspace.")
+                # Deployment-owned public reference revisions are content
+                # publication, not a database format migration.
+                from . import org_guide_catalog
+                db = pg_org.Database(pg, write=True)
+                try:
+                    org_guide_catalog.upgrade(db)
+                finally:
+                    db.close()
 
     def revision(self):
         """A wake hint. Every operation still checks its current authorization."""

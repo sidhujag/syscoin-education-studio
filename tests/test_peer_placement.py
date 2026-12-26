@@ -1,5 +1,5 @@
 """One external founder and real signed applicants. All stores and inference are disposable."""
-from tests import seeded_roster
+from tests.native_pg_fixture import native_workspace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,8 +29,7 @@ class Placement(TestCase):
         for method in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(method, side_effect=AssertionError("Offline only")))
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.path = self.root / "workspace"
-        self.path.write_bytes(org_founder.initial(None))
+        self.path = self.enterContext(native_workspace())
         self.now, self.sent = NOW, []
         self.service = SimpleNamespace(swarm=SimpleNamespace(db_path=self.path),
                                        config=SimpleNamespace(deployment="offline"))
@@ -124,7 +123,7 @@ class Placement(TestCase):
             db.execute("DELETE FROM org_shared_work")
         self.assertRaises(ValueError, self.preview)
         with self.db() as db:
-            db.execute("INSERT INTO org_shared_work VALUES(?,?,?)",original)
+            db.execute("INSERT INTO org_shared_work VALUES(%s,%s,%s)",original)
         self.share(True)
         with self.db() as db:
             db.execute("UPDATE org_control SET enabled=0,staffing=0")
@@ -137,11 +136,11 @@ class Placement(TestCase):
             db.execute("UPDATE org_assembly SET state='active',batch='different'")
         self.assertRaises(ValueError, self.preview)
         with self.db() as db:
-            db.execute("UPDATE org_assembly SET batch=?", (self.batch,))
+            db.execute("UPDATE org_assembly SET batch=%s", (self.batch,))
             db.execute("UPDATE org_founder SET claimed=NULL")
         self.assertRaises(ValueError, self.preview)
         with self.db() as db:
-            db.execute("DROP TABLE org_founder")
+            db.execute("DELETE FROM org_founder")
         self.assertRaises(ValueError, self.preview)
 
     def test_replay_reorg_and_defer_without_inheriting_team_permissions(self):
@@ -176,14 +175,12 @@ class Placement(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_arrival_receipts").fetchone())
 
     def test_hosted_founder_never_gets_signed_placement_rights(self):
-        self.path = self.root / "hosted"
+        self.path = self.enterContext(native_workspace("founder", now=NOW))
         self.service.swarm.db_path = self.path
-        seeded_roster.init(self.path, NOW, founder_only=True)
         hosted = Agent.create(self.root / "hosted-agent", "Aster Venn")
         with self.db() as db:
-            db.execute(cloud_assembly._TABLE)
             db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
-                          VALUES(?,'active',?,1,'existing','','',1,3)""", (self.batch,NOW))
+                          VALUES(%s,'active',%s,1,'existing','','',1,3)""", (self.batch,NOW))
             token = org_arrivals.invite(db,NOW,batch=self.batch,sponsor="coordinator",
                                         identity=hosted.identity,public_key=agent_arrival.public_key(hosted))
         agent_arrival.join(hosted, token, dict(PROFILE,name="Aster Venn"), self.exchange)
@@ -201,7 +198,7 @@ class Placement(TestCase):
         before = self.decision("role")
         with self.db() as db:
             for role in ("Other role", "Product researcher"):
-                db.execute("UPDATE org_members SET role=? WHERE id!='coordinator'", (role,))
+                db.execute("UPDATE org_members SET role=%s WHERE id!='coordinator'", (role,))
         self.assertEqual(self.call(before), dict(held=True))
         before = self.decision("arrival")
         bob = self.submit("Bob")
@@ -581,18 +578,8 @@ class Placement(TestCase):
         self.submit("Zed")
         self.assertRaises(ValueError,self.call,request)
 
-    def _large_chart_backend(self):
-        import os
-        if os.getenv("STUDIO_TEST_PG_URL"):
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=self.path.read_bytes()):
-                self.path=self.service.swarm.db_path=pg_workspace.Workspace(pool,None)
-
     def test_max_multilingual_intake_fits_and_full_signed_profiles_still_open(self):
         from studio import org_peer_placement as server, sdk
-        self._large_chart_backend()
         people={}
         for index in range(99):
             name="橋"*56+f"{index:03d}"
@@ -668,7 +655,6 @@ class Placement(TestCase):
 
     def test_wide_deep_contact_directory_has_complete_snapshot_pinned_pages(self):
         from studio import sdk
-        self._large_chart_backend()
         from studio import agent_studio_turn, agent_chat
         clients={}
         def wire(request):
@@ -776,7 +762,6 @@ class Placement(TestCase):
 
     def test_explicit_partial_window_keeps_exact_full_chart_and_unreviewed_applicants(self):
         from studio import sdk
-        self._large_chart_backend()
         long_role="役割"*50
         long_sector="部署"*30
         names=["Lead "+str(i) for i in range(8)]+[f"Staff {i:02d}" for i in range(92)]

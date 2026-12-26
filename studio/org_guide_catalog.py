@@ -41,6 +41,11 @@ def upgrade(db):
     db.execute("INSERT INTO org_guide_catalog_meta VALUES(1,%s,%s) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,fingerprint=excluded.fingerprint", (REVISION, fingerprint))
 
 
+def install(db):
+    """Install the deployment-owned catalog under the workspace bootstrap lock."""
+    upgrade(db)
+
+
 def sources(db):
     """Read only. A hot source change must invalidate old pins even mid-turn."""
     head = _head(db) if db is not None else None

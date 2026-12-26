@@ -4,47 +4,30 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from secrets import token_bytes
 from tempfile import TemporaryDirectory
-from threading import Event
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
-from studio import agent_arrival, agent_cloud, cloud, cloud_assembly, org_founder, org_shared_work, org_store, sdk
+from studio import agent_arrival, agent_cloud, cloud, cloud_assembly, org_shared_work, org_store, sdk
 from studio.agent import Agent
-from tests.independent_fixtures import _Pool, _Workspace, place
+from tests.independent_fixtures import place
+from tests.pg_fixture import pg_pool
 
 
 GOAL = "Which missing package has no rule to make its build target?"
 _ORIGIN = "https://peers.example.invalid"
 
 
-def _pool(stack, postgres, *, workspace=False):
-    if postgres:
-        from tests.pg_fixture import pg_pool
-        return stack.enter_context(pg_pool())
-    # The same encrypted slot code on the offline block-table adapter from #36.
-    if workspace:
-        # The offline block adaptor starts with a prebuilt schema image.
-        # Supply the *real* fresh independent founder image, never a demo roster.
-        pool = _Pool(workspace_image=org_founder.initial(None))
-    else:
-        pool = _Pool()
-    stack.callback(pool.db.close)
-    return pool
+def _pool(stack):
+    return stack.enter_context(pg_pool())
 
 
-def _service(pool, postgres):
+def _service(pool):
     config = cloud.Config(_ORIGIN, "123-test.apps.googleusercontent.com", "owner@example.org", (),
                           urlsafe_b64encode(token_bytes(32)).decode(), "", deployment="fixture")
-    if postgres:
-        service = cloud.Service(config, pool)
-    else:
-        swarm = SimpleNamespace(db_path=_Workspace(pool), org_parallelism=config.workers, org_shutdown=Event(),
-                                org_deployment=config.deployment)
-        service = SimpleNamespace(pool=pool, config=config, swarm=swarm,
-                                  vault=SimpleNamespace(metadata=lambda: dict(configured=False, revision=0)))
+    service = cloud.Service(config, pool)
     # Test-only tripwire: never let old test assumptions call a central provider.
     service.swarm.org_api_request = Mock(side_effect=AssertionError("No hosted inference."))
     return service
@@ -54,11 +37,11 @@ class PeerWorkspace:
     names = ("Tala Fen", "Oren Lake")
     actors = ("maker", "reader")
 
-    def __init__(self, stack, postgres):
+    def __init__(self, stack):
         self.now = int(time.time())
-        self.service = _service(_pool(stack, postgres, workspace=True), postgres)
+        self.service = _service(_pool(stack))
         self.workspace = self.service.swarm.db_path
-        self.pools = tuple(_pool(stack, postgres) for _ in self.names)
+        self.pools = tuple(_pool(stack) for _ in self.names)
         self._keys = tuple(token_bytes(32) for _ in self.names)
         self.root = Path(stack.enter_context(TemporaryDirectory()))
         self.leads = {}
@@ -156,8 +139,12 @@ class PeerWorkspace:
 
 @contextmanager
 def peer_workspace(goal=GOAL, *, postgres=True):
-    """Use disposable loopback schemas by default. Reopen a personal slot with w.reopen(0 or 1)."""
+    """Always use disposable PostgreSQL; reopen a personal slot with w.reopen(0 or 1).
+
+    The old postgres keyword is accepted until duplicate test cases are
+    consolidated. It no longer controls a persistence backend.
+    """
     with ExitStack() as stack:
-        team = PeerWorkspace(stack, postgres)
+        team = PeerWorkspace(stack)
         team._start(goal)
         yield team

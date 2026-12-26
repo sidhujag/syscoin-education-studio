@@ -8,14 +8,16 @@ from studio import pg_workspace
 SOURCES = Path(__file__).resolve().parents[1] / "sources"
 
 @contextmanager
-def native_workspace():
+def native_workspace(mode="independent", *, now=None):
     """Use the same shared production entry point on a disposable schema.
 
     pg_pool pins literal loopback addresses, creates a unique schema and
     drops it on exit. No fallback to actor-local SQLite for shared data.
     """
+    from tests import seeded_roster
     with pg_pool() as pool:
-        workspace = pg_workspace.Workspace(pool, SOURCES)
+        with seeded_roster.workspace(mode, now=now):
+            workspace = pg_workspace.Workspace(pool, SOURCES)
         with pool.connection() as pg:
             direct, snapshot = pg.execute(
                 "SELECT to_regclass('org_members'), to_regclass('studio_block')"

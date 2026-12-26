@@ -5,20 +5,20 @@ only. It never stands in for a chat answer, a spoken line or a Meet action.
 """
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from dataclasses import replace
 from importlib.util import find_spec
 import json
 from threading import Barrier
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import patch
 
 from studio import cloud_briefing, cloud_live_chat, cloud_live_screen, cloud_meet, cloud_voice, org_attendance as attendance
 from studio import org_meet_chat as queue, org_store as store
 from tests.signed_service_fixture import SignedServiceHistory
 from studio import agent_arrival_mail as mail
 from tests.meet_fixtures import event
+from tests.native_pg_metrics import trace_statements
 
 REQUEST="BRING ME INTO CONVO NOW!"
 
@@ -213,7 +213,7 @@ class MeetQueue(TestCase):
         self.deliver(visit,first,text)
         self.deliver(visit,second,correction)
         self.deliver_reply(visit,first,"I understand the request.")
-        self.assertEqual(self.f.one("SELECT id FROM org_events WHERE member_id='owner' AND unread")[0],second)
+        self.assertEqual(self.f.one("SELECT id FROM org_events WHERE member_id='owner' AND unread=1")[0],second)
 
     def test_a_live_ack_does_not_replace_the_text_answer(self):
         visit=self.join("coordinator")
@@ -448,19 +448,7 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
 
     async def test_first_guided_context_uses_only_the_existing_delivery_receipt(self):
         message=self.q.send()
-        statements=[]
-        database=store.database
-
-        @contextmanager
-        def trace(*args,**kwargs):
-            with database(*args,**kwargs) as db:
-                db.set_trace_callback(statements.append)
-                try:
-                    yield db
-                finally:
-                    db.set_trace_callback(None)
-
-        with patch.object(store,"database",trace):
+        with trace_statements() as statements:
             await self.pump()
             await self.pump()
         self.assertEqual(len(self.frames),1)

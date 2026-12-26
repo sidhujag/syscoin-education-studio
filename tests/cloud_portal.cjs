@@ -33060,3 +33060,98 @@ for(const [width,height,scale] of [[320,340,2],[568,300,2],[1180,760,1]])test(`W
   assert.doesNotMatch(await scope.innerText(),/LongResourceIdentifier|Approve resource|Report #24/);
   assert.equal(reads.filter(op=>op==="worklog").length,before+1);await kept();assert.deepEqual(posts,[]);
 });
+
+
+test("Actual enlarged short chat suggestion retains reachable glyphs and Page keys",async t=>{
+ const width=320,height=240;
+ const {p,enter,state,posts,reads}=await channelFixture(t,width);
+ const names=Array.from({length:8},(_,i)=>"Example E\u0301cole Person "+(i+1));
+ state.group.people=names.map((name,i)=>({id:"human-"+String(i+1).repeat(32),name}));
+ await enter();await p.setViewportSize({width,height});
+ const input=p.locator("#draft"),menu=p.locator("#mentions"),options=menu.getByRole("option");
+ await input.fill("@Examp");await menu.waitFor();assert.equal(await options.count(),8);
+ await p.locator("#detail").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await pauseAfterSetup(p);const initialReads=reads.length;
+ const measure=()=>p.evaluate(async()=>{
+  const {elementPlacement}=await import("/ui.js"),menu=document.querySelector("#mentions"),b=menu.querySelector('[aria-selected="true"]'),first=b.firstChild,active=document.activeElement;
+  const {rect:r,clip:c}=elementPlacement(menu),port={left:Math.max(r.left+menu.clientLeft,c.left),right:Math.min(r.left+menu.clientLeft+menu.clientWidth,c.right),top:Math.max(r.top+menu.clientTop,c.top),bottom:Math.min(r.top+menu.clientTop+menu.clientHeight,c.bottom)};
+  const glyphs=[];for(const {segment,index} of new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(first.textContent)){if(!/\S/u.test(segment))continue;const range=new Range();range.setStart(first,index);range.setEnd(first,index+segment.length);const g=range.getBoundingClientRect(),hit=document.elementFromPoint((g.left+g.right)/2,(g.top+g.bottom)/2);glyphs.push({segment,index,top:g.top,bottom:g.bottom,left:g.left,right:g.right,full:g.top>=port.top-.5&&g.bottom<=port.bottom+.5&&g.left>=port.left-.5&&g.right<=port.right+.5,hit:b.contains(hit)});}
+  return {text:b.textContent,active:active.id,selected:active.getAttribute("aria-activedescendant"),button:b.id,menuHeight:menu.clientHeight,rowHeight:b.getBoundingClientRect().height,menuY:menu.scrollTop,chatY:document.querySelector("#chat").scrollTop,chatMax:document.querySelector("#chat").scrollHeight-document.querySelector("#chat").clientHeight,port,lines:[...new Set(glyphs.map(g=>g.top))],glyphs,missing:glyphs.filter(g=>!g.full||!g.hit)};
+ });
+
+ const seen=[];
+ const log=async label=>{const m=await measure();seen.push({label,...m});return m;};
+ await input.press("ArrowDown");await input.press("ArrowUp");await log("first:selected");
+ for(const key of ["PageUp","PageUp","PageDown","PageDown","PageUp"]) {await input.press(key);await log("first:"+key);}
+ let m=await measure();await p.mouse.move((m.port.left+m.port.right)/2,(m.port.top+m.port.bottom)/2);
+ for(const delta of [-300,40,-40]) {await p.mouse.wheel(0,delta);await p.waitForTimeout(120);await log("first:wheel"+delta);}
+ await input.press("ArrowUp");await log("last:selected");
+ for(const key of ["PageUp","PageUp","PageDown","PageDown"]) {await input.press(key);await log("last:"+key);}
+ m=await measure();await p.mouse.move((m.port.left+m.port.right)/2,(m.port.top+m.port.bottom)/2);
+ for(const delta of [-30,30,300]) {await p.mouse.wheel(0,delta);await p.waitForTimeout(120);await log("last:wheel"+delta);}
+ for(const label of ["first","last"]){const group=seen.filter(x=>x.label.startsWith(label));const all=group[0].glyphs.map(g=>g.index),full=new Set(group.flatMap(x=>x.glyphs.filter(g=>g.full&&g.hit).map(g=>g.index)));assert.deepEqual(all.filter(i=>!full.has(i)),[],label+" each glyph must be reachable with real native input");assert.ok(group.every(x=>x.selected===x.button&&x.active==="draft"));}
+ assert.ok(new Set(seen.filter(x=>x.label.startsWith("first:Page")).map(x=>x.menuY)).size>1,"Page keys must scroll an oversized option");
+ await input.press("Enter");await menu.waitFor({state:"hidden"});assert.equal(await input.inputValue(),"@"+names[7]+" ");assert.ok(await input.evaluate(e=>e===document.activeElement));assert.deepEqual(posts,[]);assert.equal(reads.length,initialReads);
+});
+
+test("Open mention placement releases viewport listeners when its anchor is lost",async t=>{
+ const {p,enter,state,posts,reads}=await channelFixture(t,320);
+ state.group.people=Array.from({length:8},(_,i)=>({id:"human-"+String(i+1).repeat(32),name:"Example E\u0301cole Person "+(i+1)}));
+ await enter();await p.setViewportSize({width:320,height:340});await pauseAfterSetup(p);
+ const input=p.locator("#draft"),menu=p.locator("#mentions"),initialReads=reads.length;
+ await p.evaluate(()=>{
+  const add=EventTarget.prototype.addEventListener;window.mentionPlacementSignals=[];
+  EventTarget.prototype.addEventListener=function(type,listener,options){
+   if(options?.signal&&(this===visualViewport&&["resize","scroll"].includes(type)||this===window&&type==="scroll"))
+    window.mentionPlacementSignals.push(options.signal);
+   return add.call(this,type,listener,options);
+  };
+ });
+ const active=()=>p.evaluate(()=>window.mentionPlacementSignals.filter(s=>!s.aborted).length);
+ const draft=()=>input.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e===document.activeElement]);
+ const clean=async()=>{assert.equal(await active(),0);assert.equal(await input.getAttribute("aria-activedescendant"),null);assert.equal(await input.getAttribute("aria-controls"),null);};
+ await input.fill("@Exam");await menu.waitFor();assert.equal(await active(),3);
+ const saved=await draft(),selected=await input.getAttribute("aria-activedescendant");
+ const session=await p.context().newCDPSession(p);
+ await session.send("Emulation.setPageScaleFactor",{pageScaleFactor:1.08});
+ await p.waitForFunction(()=>visualViewport.scale>1);
+ await pauseAfterSetup(p);
+ assert.ok(await menu.isVisible());assert.equal(await input.getAttribute("aria-activedescendant"),selected);
+ await session.send("Emulation.setPageScaleFactor",{pageScaleFactor:2});
+ await p.waitForFunction(()=>visualViewport.scale===2);
+ await menu.waitFor({state:"hidden",timeout:2000});await clean();assert.deepEqual(await draft(),saved);
+ await session.send("Emulation.setPageScaleFactor",{pageScaleFactor:1});await session.detach();
+ await p.waitForFunction(()=>visualViewport.scale===1);
+ await input.press("p");await menu.waitFor();assert.equal(await active(),3);
+ await input.press("Escape");await menu.waitFor({state:"hidden"});await clean();
+ await input.press("l");await menu.waitFor();assert.equal(await active(),3);
+ const beforeDetach=await draft();await menu.evaluate(e=>e.remove());
+ await p.waitForFunction(()=>window.mentionPlacementSignals.every(s=>s.aborted));
+ await clean();assert.deepEqual(await draft(),beforeDetach);
+ assert.deepEqual(posts,[]);assert.equal(reads.length,initialReads);
+});
+
+for(const surface of ["channel","discussion"])for(const key of ["Enter","Tab"])test("Offscreen mention anchor refuses stale "+key+" "+surface,async t=>{
+ const {p,enter,state,posts,reads}=await channelFixture(t,320);
+ state.group.people=[1,2].map(i=>({id:"human-"+String(i).repeat(32),name:"Example E\u0301cole Person"}));
+ await enter();await p.setViewportSize({width:320,height:240});
+ if(surface==="discussion"){await p.click("#messages .thread-summary");await p.waitForSelector('.discussion-list [data-message="12"]');}
+ const input=p.locator(surface==="channel"?"#draft":"#discussion-draft"),menu=p.locator(surface==="channel"?"#mentions":"#discussion-mentions");
+ await input.fill("@Exam");await menu.waitFor();await input.press("ArrowDown");await pauseAfterSetup(p);
+ const initialReads=reads.length;
+ await input.evaluate(async(e,key)=>{
+  const {elementPlacement}=await import("/ui.js");const menu=document.getElementById(e.getAttribute("aria-controls"));
+  document.addEventListener("keydown",event=>{
+   if(event.target!==e||event.key!==key)return;
+   // Force the same-task reflow before the trusted selection key reaches
+   // the picker, without waiting for ResizeObserver or a scroll callback.
+   const visible=elementPlacement(e)?.visible;e.closest("form").style.marginTop="650px";
+   e.dataset.anchorRace=JSON.stringify([event.isTrusted,visible,elementPlacement(e)?.visible,menu.hidden]);
+  },{capture:true,once:true});
+ },key);
+ await input.press(key);await menu.waitFor({state:"hidden"});
+ assert.deepEqual(JSON.parse(await input.getAttribute("data-anchor-race")),[true,true,false,false]);
+ assert.equal(await input.inputValue(),"@Exam");assert.equal(await input.getAttribute("aria-activedescendant"),null);
+ assert.ok(await input.evaluate(e=>e===document.activeElement&&e.selectionStart===5&&e.selectionEnd===5));
+ assert.deepEqual(posts,[]);assert.equal(reads.length,initialReads);
+});

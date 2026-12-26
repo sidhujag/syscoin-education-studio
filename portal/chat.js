@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption } from "./ui.js";
+import { $, node, text, answerWithSources, memberRole, memberIdentity, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
 // This belongs to the appointment, including independent workers whose
@@ -252,8 +252,34 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
   const draft=mentionDraft(input,members,author);
   let choice=0;
   const normalized=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[‘’‛ʼʻ]/gu,"'").toLowerCase().replace(/\s+/gu," ");
+  let placementEvents=null,shift=0;
+  const fitting=new ResizeObserver(fit);
+  function fit(){
+    if(menu.hidden||!menu.isConnected||!elementPlacement(input)?.visible){dismiss();return false;}
+    const placement=elementPlacement(menu);
+    if(!placement){dismiss();return false;}
+    const {rect,clip}=placement;
+    const bottom=rect.bottom+shift;
+    const nextShift=Math.max(0,bottom-clip.bottom);
+    const available=Math.floor(Math.min(bottom,clip.bottom)-clip.top);
+    if(available<=0){dismiss();return false;}
+    if(nextShift!==shift){shift=nextShift;menu.style.marginBottom=shift?shift+"px":"";}
+    const cap=available+"px";
+    if(menu.style.getPropertyValue("--mention-clip")!==cap)menu.style.setProperty("--mention-clip",cap);
+    return true;
+  }
+  function outerScroll(e){if(e.target!==menu)fit();}
+  function watchPlacement(){
+    placementEvents=new AbortController();
+    const options={passive:true,signal:placementEvents.signal};
+    window.addEventListener("scroll",outerScroll,{...options,capture:true});
+    window.visualViewport?.addEventListener("resize",fit,options);
+    window.visualViewport?.addEventListener("scroll",fit,options);
+    for(let el=menu;el;el=el.parentElement)fitting.observe(el);
+  }
   function dismiss(){
-    menu.hidden=true;menu.replaceChildren();
+    placementEvents?.abort();placementEvents=null;fitting.disconnect();shift=0;
+    menu.hidden=true;menu.replaceChildren();menu.style.removeProperty("--mention-clip");menu.style.removeProperty("margin-bottom");
     input.removeAttribute("aria-activedescendant");input.removeAttribute("aria-controls");
   }
   function highlight(i){
@@ -280,7 +306,7 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
       button.setAttribute("role","option");
       button.onmousedown=e=>e.preventDefault();
       button.onclick=()=>{
-        if(!ready()||!members().includes(id)||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
+        if(!fit()||!ready()||!members().includes(id)||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
         const rest=input.value.slice(end);
         const length=label.length-match[1].length;
         const suffix=query&&length>0&&normalized(match[1]+rest.slice(0,length))===normalized(label)&&
@@ -293,7 +319,8 @@ export function mentionPicker({input,menu,members,author,ready,changed,beforeSho
       menu.append(button);
     }
     if(!menu.children.length)return;
-    beforeShow();menu.hidden=false;input.setAttribute("aria-controls",menu.id);highlight(0);
+    beforeShow();menu.hidden=false;if(!fit())return;
+    input.setAttribute("aria-controls",menu.id);highlight(0);watchPlacement();
   }
   function key(e){
     if(!menu.hidden&&input.selectionStart!==input.selectionEnd)dismiss();

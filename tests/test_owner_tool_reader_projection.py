@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_synthesis, agent_tools, cloud_inspection, org_store
+from studio import agent_synthesis, agent_tools, cloud_inspection, org_portable_tools as registry, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio
 from tests import seeded_roster
@@ -31,7 +31,7 @@ class InspectionReaders(TestCase):
         host.authorize(author, kinds=["tool"], expires=NOW+3600)
         author.connect(host)
         swarm = SimpleNamespace(org_deployment="")
-        versions, discover = agent_tools.versions, agent_tools.discover
+        versions, discover = registry.versions, registry.discover
 
         def detailed(read):
             def original(*args, **kwargs):
@@ -49,8 +49,8 @@ class InspectionReaders(TestCase):
                     return [cloud_inspection.view(db, swarm, member, NOW)
                             for member in ("auxpow", "protocol", "marketing")]
                 with trace_statements() as statements, \
-                        patch.object(agent_tools, "versions", side_effect=detailed(versions)), \
-                        patch.object(agent_tools, "discover", side_effect=detailed(discover)), \
+                        patch.object(registry, "versions", side_effect=detailed(versions)), \
+                        patch.object(registry, "discover", side_effect=detailed(discover)), \
                         patch.object(agent_synthesis, "reader", wraps=agent_synthesis.reader) as reader:
                     expected = read()
                     self.assertGreater(reader.call_count, 0)
@@ -80,15 +80,15 @@ class InspectionReaders(TestCase):
                 with org_store.database(path, write=True) as db:
                     blind = [dict(input=f"Blind {label} crate[{value}]", output=value)
                              for label,value in (("one","network"),("two","storage"))]
-                    check = agent_tools.evaluate(db, "protocol", remote["id"], remote["version"], blind,
+                    check = registry.evaluate(db, "protocol", remote["id"], remote["version"], blind,
                               objective=OBJECTIVE, request_id=f"check-{n}", now=NOW)
                     self.assertTrue(check["ok"],check)
                     if n == 1:
-                        agent_tools.reject(db,"protocol",remote["id"],remote["version"],now=NOW,
+                        registry.reject(db,"protocol",remote["id"],remote["version"],now=NOW,
                                            reason="Synthetic review requests a revision.")
                     elif n != 2:
                         sign_release(db, "protocol", remote["id"], remote["version"], now=NOW,
-                                     reason="Independent examples matched.")
+                                     reason="Independent examples matched.",registry=registry)
             if n == 0:
                 small = paired()
                 self.assertEqual(len(small[0]["tools"]), 1)
@@ -108,24 +108,24 @@ class InspectionReaders(TestCase):
         self.assertEqual({r["id"] for r in large[2]["tools"]},{ids[0], ids[3]})
         with org_store.database(path) as db:
             # Existing SDK/worker calls still get checked reader metadata.
-            cards = agent_tools.discover(db, "marketing", shared_only=True, now=NOW)
+            cards = registry.discover(db, "marketing", shared_only=True, now=NOW)
             self.assertEqual({c["id"] for c in cards}, {ids[0], ids[3]})
             self.assertTrue(all(c.get("reader") for c in cards))
-            status = agent_tools.discover(db, "marketing", shared_only=True, now=NOW, reader_metadata=False)
+            status = registry.discover(db, "marketing", shared_only=True, now=NOW, reader_metadata=False)
             self.assertEqual([c["id"] for c in status], [c["id"] for c in cards])
             self.assertTrue(all(c.get("manual_only") and "reader" not in c for c in status))
-            self.assertTrue(any(c.get("reader") for c in agent_tools.versions(db, "auxpow", now=NOW)))
-            self.assertTrue(any(c.get("reader") for c in agent_tools.versions(db, "protocol", review=True, now=NOW)))
+            self.assertTrue(any(c.get("reader") for c in registry.versions(db, "auxpow", now=NOW)))
+            self.assertTrue(any(c.get("reader") for c in registry.versions(db, "protocol", review=True, now=NOW)))
         with author.store() as db:
             self.assertTrue(all(c.get("reader") for c in agent_tools.discover(db,author.actor)))
         # A separate write still rechecks current availability; no cached
         # display information can bring the withdrawn version back.
         with org_store.database(path,write=True) as db:
-            agent_tools.withdraw(db,"auxpow",ids[0],1,now=NOW,reason="The input format changed.")
+            registry.withdraw(db,"auxpow",ids[0],1,now=NOW,reason="The input format changed.")
         final = paired()
         self.assertEqual([r["id"] for r in final[2]["tools"]],[ids[3]])
         with org_store.database(path) as db:
-            self.assertEqual([r["id"] for r in agent_tools.discover(db,"marketing",shared_only=True,now=NOW)],[ids[3]])
+            self.assertEqual([r["id"] for r in registry.discover(db,"marketing",shared_only=True,now=NOW)],[ids[3]])
 
     def test_owner_status_does_not_compute_reader_metadata(self):
         self.exercise()

@@ -168,12 +168,12 @@ class Withdrawal(TestCase):
             unrelated = view.post(db,room,"Check the release calendar.",now=now)
             current = view.post(db,room,"@Aster Is the calendar current?",parent=unrelated,now=now)
             self.assertEqual({r["event"] for r in org_replies.pending(db,now,actor="coordinator")},
-                             {question,current})
+                             {root,child,question,unrelated,current})
         case.withdraw()
         case.f.restart()
         with store.database(case.f.path) as db:
             self.assertEqual({r["event"] for r in org_replies.pending(db,now,actor="coordinator")},
-                             {current})
+                             {unrelated,current})
             self.assertEqual(org_review_links.hidden(db,[root,unrelated]),{root})
         case.f.request.assert_not_called()
 

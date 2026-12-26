@@ -186,6 +186,47 @@ class References(TestCase):
             # provider. A direct title still ranks ahead of that pointer.
             self.assertIn(topic.casefold(),cards[0]["title"].casefold())
 
+    def test_named_series_keeps_eligible_member_notes_in_signed_search(self):
+        title="Real memory indexing lesson"
+        with self.f.db() as db:
+            self.assertIn("Shared Studio",share(db,self.member,title))
+            self.assertIn("Shared Studio",share(db,self.member,"Real calendar indexing lesson"))
+            self.assertIn("Shared team",share(db,self.member,"Private memory indexing lesson",studio=False))
+        reader=agent_resources.Client(self.agent,self.f.exchange)
+        grant=reader.catalog()["resources"]["knowledge"]
+        expected=[card["title"] for card in self.read("memory",limit=12,shared=False)]
+        self.assertEqual([name.split(".")[0] for name in expected],[f"AiDA memory {i}" for i in range(1,6)])
+        for index,query in enumerate(("memory","@guides:memory")):
+            cards=self.read(query,limit=12)
+            history=self.agent.history(query,limit=12,transport=self.f.exchange)["studio"]["library"]["guides"]
+            receipt=reader.guides(query,grant=grant,purpose="Compare memory indexing",operation=f"memory-{index}")
+            for path,found in (("reference",cards),("history",history),("resource",receipt["cards"])):
+                with self.subTest(query=query,path=path):
+                    self.assertEqual([card["title"] for card in found],expected+[title])
+            self.assertEqual(reader.resource(dict(action="guide_check",reference=receipt["reference"]))["cards"],
+                             receipt["cards"])
+        self.assertEqual(self.read(title,limit=1)[0]["title"],title)
+        self.assertEqual(self.read("@guides:"+title,limit=1)[0]["title"],title)
+        self.assertEqual([card["title"] for card in self.read("@guides:memory indexing") if card["kind"]=="member note"],[title])
+        # A hold still removes all shared cards; the original read cannot be revived.
+        use=reader.knowledge(grant=grant,query="compiler",purpose="Check versions")["use"]
+        manager=agent_resources.Client(self.f.agent,self.f.exchange)
+        manager.restrict(use,operation="hold-memory",reason="Recheck source")
+        self.assertEqual([card["title"] for card in self.read("@guides:memory",limit=12)],expected)
+        history=self.agent.history("memory",limit=12,transport=self.f.exchange)["studio"]["library"]["guides"]
+        self.assertEqual([card["title"] for card in history],expected)
+        self.assertEqual(reader.resource(dict(action="guide_check",reference=receipt["reference"])),{"current":False})
+
+    def test_named_series_still_prefers_an_exact_member_title(self):
+        with self.f.db() as db:
+            self.assertIn("Shared Studio",share(db,self.member,"Memory"))
+        for query in ("memory","@guides:memory"):
+            with self.subTest(query=query):
+                cards=self.read(query,limit=6)
+                self.assertEqual(cards[0]["title"],"Memory")
+                self.assertEqual([card["title"].split(".")[0] for card in cards[1:]],
+                                 [f"AiDA memory {i}" for i in range(1,6)])
+
     def test_explicit_search_finds_literal_evidence_independent_of_heading(self):
         expected="OpenAI GPT Live 1.2 voice and video"
         for query in ("@guides:webrtc","@guides:OpenAI WebRTC"):

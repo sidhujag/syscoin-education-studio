@@ -387,9 +387,10 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
         if wanted and library.title_key(card["title"]) == wanted:
             matches.append((1,card))
             continue
-        if series:
-            chapter=(re.fullmatch(re.escape(series)+r" ([1-9][0-9]*)\. .+",card["title"])
-                     if card["kind"]=="official link" else None)
+        if series and card["kind"]=="official link":
+            # Named starter navigation preserves chapters; member evidence
+            # still follows the ordinary eligible literal ranking below.
+            chapter=re.fullmatch(re.escape(series)+r" ([1-9][0-9]*)\. .+",card["title"])
             if chapter:
                 matches.append((-int(chapter[1]),card))
             continue
@@ -422,7 +423,7 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
                 continue
         if browse or score:
             matches.append((score,card))
-    matches.sort(key=lambda pair:-pair[0])
+    matches.sort(key=lambda pair:(bool(series and pair[1]["kind"]=="member note"),-pair[0]))
     if wanted:
         matches.sort(key=lambda pair: library.title_key(pair[1]["title"]) != wanted)
     # A restricted reader can exclude otherwise public examples. Screen in

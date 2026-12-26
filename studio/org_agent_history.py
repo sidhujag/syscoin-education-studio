@@ -369,10 +369,10 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             continue
         ranked.append(((*speaker,score), row, org_episodes._topics(row["text"])))
 
-    # A displayed name can also be a word in a question. Rank substantive
-    # evidence first, keeping exact speaker preference for names-only recall
-    # and as a tie-break among equally relevant remarks.
-    subject=topics-speaker_terms
+    # A displayed name can also be a subject word. Do not erase literal
+    # body evidence because an eligible label happens to contain that word.
+    # Only an all-label query retains the names-only fallback.
+    subject=topics if topics-speaker_terms else set()
     ranked=[((len(subject & body),*rank),row) for rank,row,body in ranked]
     result, private = [], []
 

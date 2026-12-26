@@ -158,6 +158,20 @@ class Speech(TestCase):
             with self.assertRaises(ValueError):
                 agent_history.selector(**args)
 
+    def test_incidental_display_label_cannot_erase_literal_topic_coverage(self):
+        relevant="The orchid timetable moved to May."
+        incidental="The orchid timetable moved to June."
+        self.say(("user",relevant),meeting=True,label="Nia")
+        self.say(("user",incidental),meeting=True,label="May")
+        for query in ("May orchid timetable","What was the orchid timetable in May?"):
+            with self.subTest(query=query):
+                rows=self.history(query,limit=1)["speech"]
+                self.assertEqual([(r["display_name"],r["text"]) for r in rows],[("Nia",relevant)])
+        named=self.history("What did May say?")["speech"]
+        self.assertEqual((named[0]["display_name"],named[0]["text"]),("May",incidental))
+        explicit=self.history("orchid timetable",speakers=["May"])["speech"]
+        self.assertEqual([(r["display_name"],r["text"]) for r in explicit],[("May",incidental)])
+
     def test_same_display_label_keeps_distinct_archived_sources(self):
         older="The orchid timetable moves to May."
         later="The orchid timetable moves to June."

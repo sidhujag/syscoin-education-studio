@@ -293,19 +293,38 @@ class Updates(TestCase):
         revision = self.ws.revision()
         with self.pool.connection() as pg:
             pg.execute("CREATE TABLE hints(area TEXT)")
+        from concurrent.futures import ThreadPoolExecutor
+        event = None
+        def snapshot(pg):
+            return (pg.execute("SELECT revision FROM studio_workspace").fetchone()[0],
+                    pg.execute("SELECT count(*) FROM org_events WHERE id=%s AND peer_id=%s",
+                               (event,self.b)).fetchone()[0],
+                    tuple(r[0] for r in pg.execute("SELECT area FROM hints")))
+        def independent():
+            with self.pool.connection() as pg:
+                return snapshot(pg)
         def queue(pg, namespace, owner, members):
             self.assertIs(pg, self.pool.local.connection)
-            self.assertEqual(pg.execute("SELECT revision FROM studio_workspace").fetchone()[0],revision+1)
+            self.assertEqual((namespace,owner,members),(self.ws.record_namespace,"chat",{self.b:"chat"}))
+            # Deferred revision is visible only at outer COMMIT, not at
+            # publication time. Rows and the queued hint still share one txn.
+            self.assertEqual(snapshot(pg),(revision,1,()))
             pg.execute("INSERT INTO hints VALUES(%s)",(owner,))
         self.publish.side_effect = queue
-        with self.assertRaises(InterruptedError), self.pool.connection() as outer:
-            with self.p.db() as db:
-                self.message(db,self.b)
-            self.assertEqual(outer.execute("SELECT area FROM hints").fetchone()[0],"chat")
-            raise InterruptedError
-        self.assertEqual(self.ws.revision(),revision)
-        with self.pool.connection() as pg:
-            self.assertFalse(pg.execute("SELECT * FROM hints").fetchall())
+        with ThreadPoolExecutor(max_workers=1) as readers:
+            with self.assertRaises(InterruptedError), self.pool.connection() as outer:
+                with self.p.db() as db:
+                    event=self.message(db,self.b)
+                self.assertEqual(snapshot(outer),(revision,1,("chat",)))
+                self.assertEqual(readers.submit(independent).result(timeout=10),(revision,0,()))
+                raise InterruptedError
+            self.assertEqual(independent(),(revision,0,()))
+            with self.pool.connection() as outer:
+                with self.p.db() as db:
+                    event=self.message(db,self.b)
+                self.assertEqual(snapshot(outer),(revision,1,("chat",)))
+                self.assertEqual(readers.submit(independent).result(timeout=10),(revision,0,()))
+            self.assertEqual(independent(),(revision+1,1,("chat",)))
 
     def test_optional_capture_collection_or_publishing_failure_preserves_write(self):
         for module, method in ((org_updates,"watch"),(org_updates,"collect"),(cloud_updates,"publish")):
@@ -1130,7 +1149,7 @@ class PausedContactUpdates(TestCase):
         from studio.agent import Agent
         from tests.test_agent_arrival import PROFILE
         from tests.test_peer_exact_branch import ExactBranch
-        t=ExactBranch.fixture(self,True)
+        t=ExactBranch.fixture(self)
         p=t.p
         # A separate signed listener with a real local worker origin. Its
         # transport stays entirely inside the disposable fixture.

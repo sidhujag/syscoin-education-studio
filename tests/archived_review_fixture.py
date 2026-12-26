@@ -57,7 +57,7 @@ class ArchivedReview(old.ReviewMemory):
             rows=[dict(task_id=r[0],result=r[1]) for r in db.execute("""SELECT q.job,s.answer
                 FROM org_quality q JOIN org_sessions s ON s.id=q.job
                 WHERE q.reviewer=%s AND q.status='met' AND s.state='completed' AND s.cancel=0
-                AND s.note IS NOT NULL ORDER BY q.job""",(self.boss,))]
+                AND s.note IS NOT NULL AND q.job=%s ORDER BY q.job""",(self.boss,job))]
             self.assertIn(job,{r["task_id"] for r in rows})
             return dict(you=dict(id=self.boss),quality_inbox=rows)
 

@@ -73,16 +73,16 @@ def supported(db):
 def level(db,actor):
     if not installed(db):
         return 0
-    return db.execute(f"SELECT coalesce(max(level),0) FROM org_advances WHERE actor=? AND {supported(db)}",
+    return db.execute(f"SELECT coalesce(max(level),0) FROM org_advances WHERE actor=%s AND {supported(db)}",
                       (actor,)).fetchone()[0]
 
 
 def _reassess(db,actor):
     pending = []
     for row in db.execute(f"""SELECT id,level,at,milestone FROM org_advances
-            WHERE actor=? AND NOT {supported(db)} ORDER BY level""",(actor,)):
+            WHERE actor=%s AND NOT {supported(db)} ORDER BY level""",(actor,)):
         item = dict(row)
-        milestone = db.execute("SELECT kind FROM org_milestones WHERE id=?",(row["milestone"],)).fetchone()
+        milestone = db.execute("SELECT kind FROM org_milestones WHERE id=%s",(row["milestone"],)).fetchone()
         if milestone and milestone[0] in ("accepted","review"):
             item["reason"] = "Project signoff unconfirmed. Seek an explicit submission and independent review."
         elif milestone and milestone[0]=="repair":

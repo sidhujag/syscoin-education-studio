@@ -182,7 +182,8 @@ the model can also choose the same private `author` or `revise` operation
 described above, within the remaining tool and decision steps. A revision cannot
 replace a tool version already observed in this goal. The isolated test receipt
 is an observation, not execution on the goal input; a later decision chooses
-whether to use the tested method. Source code and tests stay in the local
+whether to use the tested method. Exact current versions tested in this goal
+remain selectable within the bounded compatible-method menu. Source code and tests stay in the local
 implementation and original decision receipt, not the portable checkpoint.
 
 A next model must be inside the same original payer, grant generations and

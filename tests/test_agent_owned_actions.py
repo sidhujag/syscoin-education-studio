@@ -78,6 +78,34 @@ class OwnedActions(TestCase):
             self.assertEqual(len({r["root"] for r in charges}),1)
         self.assertEqual(self.client.status()["canonical"]["sha256"],self.canonical["sha256"])
 
+    def test_owned_and_pure_observations_share_the_current_goal(self):
+        from tests.test_agent_authoring import DOUBLE, CASES
+        tool=self.staff.author(dict(name="double",purpose="Double one digit.",
+            contract=dict(input="integer",output="integer"),source=DOUBLE,tests=CASES),objective="Double")
+        self.assertTrue(tool["ok"])
+        self.staff.continuation(dict(route=ROUTE,effort="low",steps=5,budget_micros=200000,
+                                    owned_actions=["image_edit"]))
+        goal=self.staff.goal("Consider a new outfit and double the provided value.",args=4)
+        def model(route,prompt,**kw):
+            body=json.loads(prompt)
+            if not body["observations"]:
+                action=next(k for k,v in body["methods"].items() if v.get("name")=="image_edit")
+                return json.dumps(dict(action=action,text="Change jacket, preserve face.",next="keep")),(20,10)
+            if len(body["observations"])==1:
+                self.assertTrue(body["observations"][0]["ok"])
+                action=next(k for k,v in body["methods"].items() if v.get("name")=="double")
+                return json.dumps(dict(action=action,text="Use the tested method.",next="keep")),(20,10)
+            self.assertEqual(body["observations"][-1]["value"],8)
+            return json.dumps(dict(action="answer",text="8",next="keep")),(20,10)
+        self.model.side_effect=model
+        self.assertEqual(self.staff.run(goal=goal,steps=2)["state"],"ready")
+        result=Agent(self.staff.path).run(goal=goal,steps=3)
+        self.assertEqual((result["state"],result.get("text")),("completed","8"),result)
+        self.assertEqual(self.model.call_count,3)
+        self.provider.assert_called_once()
+        with self.staff.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+
     def test_no_standing_owned_approval_no_action(self):
         goal=self.goal(owned=False)
         self.model.side_effect=self.choose

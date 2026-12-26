@@ -527,6 +527,10 @@ def _authoring_menu(row, methods, observed):
                             and v["contract"]["input"]==kind and v["tool"]["id"] not in observed}}
 
 
+def _tool_version(card):
+    return card["id"],card["version"],card["digest"]
+
+
 def _authored(db, row, actor, index, *, execute=False):
     """Exact local implementation selection and its own receipt, not a tool result."""
     identity = db.execute("SELECT identity FROM person").fetchone()[0]
@@ -559,12 +563,12 @@ def _authored(db, row, actor, index, *, execute=False):
     value={k:actual[k] for k in ("ok","name","version","passed","total")}
     if history:=actual.get("regression"):
         value["regression"]={k:history[k] for k in ("passed","total")}
-    return value,dict(authored=actual["usage_ref"])
+    return value,dict(authored=actual["usage_ref"]),_tool_version(actual) if actual["ok"] else None
 
 
 def _source(db, row, actor, cards, public=None):
     values, observations, assets = ({} if public else {"input":_source_value(row)}), [], []
-    observed = set()
+    observed_tools, created = set(), set()
     begin=public["begin"] if public else 0
     history=agent_public_scope.history(db,row["id"]) if not public else None
     for index, value, usage in db.execute("""SELECT step,value,receipt FROM checkpoints
@@ -595,8 +599,11 @@ def _source(db, row, actor, cards, public=None):
             raise _Wait("held","Private observations cannot enter a public capability scope.")
         if "authored" in usage:
             try:
-                if _authored(db,row,actor,index)!=(value,usage):
+                result,proof,version=_authored(db,row,actor,index)
+                if (result,proof)!=(value,usage):
                     raise ValueError
+                if version:
+                    created.add(version)
             except (ValueError,KeyError,TypeError):
                 raise _Wait("held","The original authoring receipt changed.") from None
             observations.append(dict(source=f"result:{index}",tool=value["name"],authored=True,**value))
@@ -613,7 +620,7 @@ def _source(db, row, actor, cards, public=None):
                 raise ValueError
         except (ValueError, KeyError, TypeError):
             raise _Wait("held", "An observed tool or its receipt changed. Review the original result.") from None
-        observed.add(pin["id"])
+        observed_tools.add(pin["id"])
         label = f"result:{index}"
         if value["ok"]:
             values[label] = value["value"]
@@ -621,7 +628,7 @@ def _source(db, row, actor, cards, public=None):
     if history and history["end"] is not None:
         observations.append(dict(source=f"public_scope:{history['begin']}",tool="public_scope",
                                  public_action=history["kind"],**history["result"]))
-    return values, observations, assets, observed
+    return values, observations, assets, observed_tools, created
 
 
 def _bind(row, card, value):
@@ -632,12 +639,17 @@ def _bind(row, card, value):
     return binding
 
 
-def _menu(row, cards, values):
+def _menu(row, cards, values, created=()):
     methods = {}
     # One capability per exact source. Search signals only bound the menu;
     # the model, not keyword rules, chooses whether any method is useful.
     for label, value in values.items():
         ranked = agent_discovery.rank(list(cards.values()), row, value, choosing=True)
+        # Keep exact tested versions authored during this goal accessible
+        # within the same bounded menu. Compatibility and input binding still
+        # apply; no version is chosen for execution.
+        if created:
+            ranked.sort(key=lambda pair:_tool_version(pair[1]) not in created)
         eligible = 0
         for _, card in ranked:
             try:
@@ -730,7 +742,7 @@ class Iterative(agent_local.Personal):
                        not agent_public_scope.source_current(db,self.agent.actor,public)):
             raise _Wait("held","Original public capability approval or placement changed.")
         cards = {} if public else _current_tools(db, self.agent.actor)
-        values, observations, assets, observed = _source(db, row, self.agent.actor, cards,public)
+        values, observations, assets, observed, created = _source(db, row, self.agent.actor, cards,public)
         studio_records = [] if public else _studio_records(db,row,config,saved["route"])
         remaining = config["steps"] - row["step"]
         standing = "standing" in config
@@ -840,7 +852,7 @@ class Iterative(agent_local.Personal):
 
         if not saved["offer"]:
             pure = remaining >= 3 and not public and not config.get("local_attention")
-            methods = _menu(row, cards, values) if pure else {}
+            methods = _menu(row, cards, values, created) if pure else {}
             if pure:
                 methods.update(_authoring_menu(row, methods, observed))
             if remaining>=(4 if public else 3) and standing and config.get("owned_actions"):
@@ -1199,7 +1211,7 @@ class Iterative(agent_local.Personal):
             return None
         public=agent_public_scope.scope(db,self.goal)
         plan=json.loads(saved["offer"])["methods"][choice["action"]]
-        _,_,assets,_=_source(db,row,self.agent.actor,{},public)
+        _,_,assets,_,_=_source(db,row,self.agent.actor,{},public)
         try:
             if token!=dict(public_proposal=True,pin=digest(plan)) or not agent_public_scope.verify_proposal(db,self.agent.actor,config,public,plan,assets):
                 raise ValueError
@@ -1311,10 +1323,10 @@ class Iterative(agent_local.Personal):
             row, _, _, _ = self._current(db, step)
             plan = agent_local.checkpoint(db, self.goal, row["step"]-1)["tool_plan"]
             cards = _current_tools(db, self.agent.actor)
-            values, _, _, _ = _source(db, row, self.agent.actor, cards)
+            values, _, _, _, _ = _source(db, row, self.agent.actor, cards)
             try:
                 if plan.get("authoring"):
-                    return _authored(db,row,self.agent.actor,row["step"],execute=True)
+                    return _authored(db,row,self.agent.actor,row["step"],execute=True)[:2]
                 value = _input(row, cards, values, plan)
                 pin = plan["tool"]
                 record = agent_tools.execute(db, self.agent.actor, pin["id"], pin["version"], value,
@@ -1440,7 +1452,7 @@ class Iterative(agent_local.Personal):
                     db.execute("UPDATE agent_goal_loops SET offer='' WHERE goal=?",(self.goal,))
                 elif "authored" in usage:
                     try:
-                        if _authored(db,row,self.agent.actor,row["step"])!=(value,usage):
+                        if _authored(db,row,self.agent.actor,row["step"])[:2]!=(value,usage):
                             raise ValueError
                     except (ValueError,KeyError,TypeError):
                         raise _Wait("held","The original authoring receipt changed.") from None

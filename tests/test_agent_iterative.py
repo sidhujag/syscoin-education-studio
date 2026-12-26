@@ -142,6 +142,68 @@ class Loops(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs").fetchone()[0],2)
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_steps WHERE goal=? AND task='tool'",(goal,)).fetchone()[0],2)
 
+    def _incumbent_tally_methods(self):
+        for i in range(6):
+            tool=self.a.author(dict(name=f"add{i}",purpose="Compute a tally increment.",
+                contract=dict(input="integer",output="integer"),
+                source=module(f"(i32.store8 (i32.const 32768) (i32.add (i32.load8_u (i32.const 0)) (i32.const {i}))) (i32.const 1)"),
+                tests=[dict(input=1,output=1+i),dict(input=2,output=2+i)]),objective="Tally")
+            self.assertTrue(tool["ok"])
+
+    def test_goal_authored_version_stays_in_bounded_menu_across_reconsideration(self):
+        from tests.test_agent_authoring import program
+        self._incumbent_tally_methods()
+        goal=self.a.goal("Compute twice the tally.",text="Measure the provided value.",args=4,
+                         loop=dict(route=A,effort="low",steps=7,budget_micros=0))
+        offered=[]
+        def model(route,prompt,**kw):
+            body=json.loads(prompt)
+            if not body["observations"]:
+                return self.response("author",program(name="multiply",purpose="Double one digit."))
+            if "value" in body["observations"][-1]:
+                return self.response("answer",str(body["observations"][-1]["value"]))
+            offered.append([v["name"] for v in body["methods"].values()])
+            if len(offered)==1:
+                return self.response("reconsider")
+            action=next((k for k,v in body["methods"].items() if v["name"]=="multiply"),None)
+            return self.response(action) if action else self.response("clarify","Cannot find the method.")
+        self.provider.side_effect=model
+        self.assertEqual(self.a.run(goal=goal,steps=2)["state"],"ready")
+        self.assertEqual(Agent(self.path).run(goal=goal,steps=1)["state"],"ready")
+        result=Agent(self.path).run(goal=goal,steps=4)
+        self.assertEqual(len(offered),2)
+        self.assertTrue(all(len(menu)==6 and "multiply" in menu for menu in offered),offered)
+        self.assertEqual(result["text"],"8")
+        self.assertEqual(self.provider.call_count,4)
+        with self.a.store() as db:
+            rows=[tuple(r) for r in db.execute("SELECT phase,name FROM agent_tool_runs r JOIN agent_tools t ON t.id=r.tool ORDER BY r.rowid")]
+            self.assertEqual(rows.count(("author","multiply")),1)
+            self.assertEqual([r for r in rows if r[0]=="run"],[("run","multiply")])
+
+    def test_goal_authorship_does_not_elevate_a_replaced_version(self):
+        from tests.test_agent_authoring import program
+        self._incumbent_tally_methods()
+        goal=self.a.goal("Compute twice the tally.",args=4,
+                         loop=dict(route=A,effort="low",steps=5,budget_micros=0))
+        self.provider.return_value=self.response("author",program(name="multiply",purpose="Double one digit."))
+        self.assertEqual(self.a.run(goal=goal,steps=2)["state"],"ready")
+        replacement=self.a.author(dict(name="multiply",purpose="Double one digit.",
+            contract=dict(input="integer",output="integer"),source=DOUBLE+" ",
+            tests=[dict(input=2,output=4),dict(input=4,output=8)]),objective="Other work")
+        self.assertTrue(replacement["ok"])
+        self.assertEqual(replacement["version"],2)
+        offered=[]
+        def finish(route,prompt,**kw):
+            body=json.loads(prompt)
+            self.assertEqual(body["observations"][0]["version"],1)
+            offered.extend(v["name"] for v in body["methods"].values())
+            return self.response("answer","Keep the result private.")
+        self.provider.side_effect=finish
+        self.assertEqual(Agent(self.path).run(goal=goal)["text"],"Keep the result private.")
+        self.assertEqual(set(offered),{f"add{i}" for i in range(6)})
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],0)
+
     def test_private_revision_does_not_run_or_replace_an_observed_tool(self):
         from tests.test_agent_authoring import program
         _,double=self.tools()

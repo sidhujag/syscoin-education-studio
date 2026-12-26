@@ -288,6 +288,9 @@ def concurrent(request):
         return True
     if action=="post":
         return set(data)-{"supersedes"}=={"to","subject","body","needs_reply","operation"}
+    if action in ("poll","deliver"):
+        from . import org_arrival_mail
+        return org_arrival_mail.concurrent(action,data)
     if action=="board":
         if data.get("action") in ("task","task_history","sync","receipt"):
             return "reference" not in data

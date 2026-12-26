@@ -16,6 +16,31 @@ _LOOKUP = {"lookup", "check"}
 _RECALL = {"recall", "recall_check"}
 
 
+def concurrent(action, data):
+    """Only a bounded current inbox read or a plain explicit read receipt."""
+    if action == "poll":
+        return set(data) in (set(), {"groups_after"}, {"delivered", "checksum"},
+                             {"receipt", "checksum"})
+    return action == "deliver" and set(data) == _REPLY and data["body"] == ""
+
+
+def _inbox_fence(db, actor, action, data):
+    """Hold the same admitted event snapshot as replay, with pair ordering for ACK."""
+    if not db.scoped or not concurrent(action, data):
+        return
+    if action == "deliver":
+        event = store.integer(data["event"], 1, 2**63-1, "a message")
+        origin = db.execute("""SELECT member_id,peer_id,kind FROM org_events WHERE id=%s""",
+                            (event,)).fetchone()
+        # Only an actual incoming direct pair can contend with that pair's
+        # unread backlog. This is a lock choice, never a grant: _question
+        # below still rechecks the exact current source/audience. Group and
+        # owner actions retain their existing event/authority boundaries.
+        if origin and origin["kind"] == "handoff" and origin["peer_id"] == actor:
+            db.lock_scope("pair", *sorted((actor, origin["member_id"])))
+    db.lock_scope("events", shared=True)
+
+
 def _installed(db, name):
     return db.table_exists(name)
 
@@ -810,6 +835,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         if not ctl["enabled"] or busy or applicant["sponsor"]:
             raise store.Conflict("Check this independent placement and shared work.")
         return org_arrival_context.history(db, now, actor, data, intent=intent, vector=vector)
+    _inbox_fence(db, actor, action, data)
     if action == "poll":
         if set(data) == {"delivered", "checksum"}:
             # Settle a lost automatic delivery without re-sending the body.

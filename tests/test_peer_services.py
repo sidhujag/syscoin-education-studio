@@ -609,7 +609,7 @@ class CurrentServiceScope(TestCase):
                 offer=org_formation._snapshot(db,w.batch,w.now,True,bounded=True)
                 evidence,notices=org_peer_placement._signals(scope,offer,standing)
                 revisions=dict(db.execute("SELECT actor,revision FROM org_peer_positions"))
-                grants=list(map(list,db.execute("""SELECT id,revision,status,expires_at,expires_at>%s
+                grants=list(map(list,db.execute("""SELECT id,revision,status,expires_at,(expires_at>%s)::integer
                     FROM org_grants ORDER BY id""",(w.now,))))
                 old_basis=[w.batch,scope.grant,org_store.settings(db)["version"],revisions,
                            offer.packet,evidence,grants]

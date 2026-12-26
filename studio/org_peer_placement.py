@@ -12,12 +12,18 @@ from .agent_store import digest, encode, identifier
 _NOTICE_PAGE = 1500
 
 
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_placement_receipts(
+        applicant BIGINT REFERENCES org_arrivals(id), operation TEXT, checksum TEXT NOT NULL,
+        result TEXT NOT NULL, created BIGINT NOT NULL, PRIMARY KEY(applicant,operation))""")
+
+
 def _founder(db, row, state):
     assembly = cloud_assembly.current(db)
     if (state != "placed" or row["member"] != org_roster.coordinator(db) or row["sponsor"]
             or not org_founder.independent(db) or not assembly or assembly["state"] != "active"
             or assembly["batch"] != row["batch"] or not db.execute(
-                """SELECT 1 FROM org_founder WHERE singleton=1 AND claimed=? AND batch=? AND reference=?""",
+                """SELECT 1 FROM org_founder WHERE singleton=1 AND claimed=%s AND batch=%s AND reference=%s""",
                 (row["id"], row["batch"], row["reference"])).fetchone()):
         raise store.Conflict("This action requires the current external founder of this Studio.")
 
@@ -248,13 +254,12 @@ def _preview(db, now, row, standing):
     sharing = org_shared_work.access(db, ctl)
     if not (sharing["explicit"] and sharing["enabled"] and ctl["staffing"]):
         raise store.Conflict("Open shared work and staffing to review placements.")
-    org_peer_access.install(db)
     scope = org_peer_access.Scope(db, now, row["member"])
     # Keep the same chart and opaque references as the hosted review. Only
     # the server-side mapping can associate an entry with its current author.
     offer = org_formation._snapshot(db, row["batch"], now, True, bounded=True)
     evidence, notices = _signals(scope, offer, standing)
-    grants = [list(r) for r in db.execute("""SELECT id,revision,status,expires_at,expires_at>?
+    grants = [list(r) for r in db.execute("""SELECT id,revision,status,expires_at,(expires_at>%s)::integer
         FROM org_grants ORDER BY id""", (now,))] if org_grants.installed(db) else []
     # Placement is the operation that binds the complete revision ledger,
     # including retired members. Ordinary authority reads never need it.
@@ -312,11 +317,8 @@ def exchange(db, now, row, data, state):
     else:
         raise ValueError("Choose a placement review, decision or receipt.")
     key = row["id"], identifier(data["operation"])
-    db.execute("""CREATE TABLE IF NOT EXISTS org_placement_receipts(
-        applicant INTEGER REFERENCES org_arrivals(id), operation TEXT, checksum TEXT NOT NULL,
-        result TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(applicant,operation))""")
     prior = db.execute("""SELECT checksum,result FROM org_placement_receipts
-        WHERE applicant=? AND operation=?""", key).fetchone()
+        WHERE applicant=%s AND operation=%s""", key).fetchone()
     if prior and prior["checksum"] != checksum:
         raise store.Conflict("This placement operation already has different contents.")
     # A receipt has only historical counts. It cannot open a chart or renew access.
@@ -352,6 +354,6 @@ def exchange(db, now, row, data, state):
         store.event(db, now, row["member"], "progress", "Team review",
                     f"Placed {result['placed']}. Deferred {result['declined']}. "
                     f"Changed assignments or reporting lines for {result['changed']}.")
-    db.execute("INSERT INTO org_placement_receipts VALUES(?,?,?,?,?)",
+    db.execute("INSERT INTO org_placement_receipts VALUES(%s,%s,%s,%s,%s)",
                (*key, checksum, encode(result), now))
     return result

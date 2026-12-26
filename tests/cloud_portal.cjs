@@ -13438,13 +13438,13 @@ for(const width of [320,1180])test("Resources shows only the current SSH CPU che
   const server=Object.assign(inventory.servers.sequencer,{mode:"ssh",configured:true,label:"Sequencer",
     jobs:true,last_seen:now,online:true,available:false,service:"active"});
   await p.selectOption("#server","sequencer");
-  for(const reason of ["Docker daemon access denied for the Studio account","Local python:3.12-slim image missing"]){
-    server.cpu_reason=reason;
+  for(const [code,reason] of [["daemon_denied","Docker daemon access denied for the Studio account"],["image_missing","Local python:3.12-slim image missing"]]){
+    Object.assign(server,{cpu_reason_code:code,cpu_reason:reason});
     await p.click("#resource-refresh");await p.waitForSelector('#server-state:has-text("'+reason+'")');
     assert.match(await p.innerText("#server-state"),/Reporting.*Service active.*CPU unavailable/s);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }
-  server.available=true;delete server.cpu_reason;
+  server.available=true;delete server.cpu_reason;delete server.cpu_reason_code;
   await p.click("#resource-refresh");await p.waitForSelector("#server-state:has-text('CPU available')");
   assert.doesNotMatch(await p.innerText("#server-state"),/missing|denied/);
   assert.deepEqual(posts,[]);
@@ -13454,7 +13454,7 @@ async function cpuPreparationPage(t,width=390){
   const page=await resourcesPage(t,{width});
   const {inventory,p}=page;
   const server={mode:"ssh",configured:true,online:true,jobs:true,available:false,
-    cpu_reason:"Local python:3.12-slim image missing",prepare_cpu:true,revision:7,last_seen:now-3};
+    cpu_reason_code:"image_missing",cpu_reason:"Local python:3.12-slim image missing",prepare_cpu:true,revision:7,last_seen:now-3};
   inventory.servers.sequencer={...server,label:"Sequencer"};
   inventory.servers.explorer={...server,label:"Explorer West",revision:9,last_seen:now-5};
   inventory.servers.faucet={...server,label:"Faucet"};
@@ -13478,7 +13478,7 @@ for(const width of [320,1180])test("Prepare CPU jobs · confirm one named server
   assert.deepEqual(posts,[]);
   const server=inventory.servers.explorer;
   handlers.resource=()=>{
-    Object.assign(server,{prepare_cpu:false,cpu_reason:"Insufficient spare capacity"});
+    Object.assign(server,{prepare_cpu:false,cpu_reason_code:"capacity_insufficient",cpu_reason:"Insufficient spare capacity"});
     return {...inventory,selected:"explorer",preparation:"ready"};
   };
   p.once("dialog",d=>d.accept());await button.click();
@@ -13555,7 +13555,7 @@ test("Prepare CPU jobs · the complete server report refreshes other slots witho
   p.once("dialog",d=>d.accept());await p.click("#prepare-cpu");await start.promise;
   const {sequencer,explorer,faucet}=inventory.servers;
   for(const s of [sequencer,explorer]){
-    Object.assign(s,{last_seen:now+10,available:true});delete s.prepare_cpu;delete s.cpu_reason;
+    Object.assign(s,{last_seen:now+10,available:true});delete s.prepare_cpu;delete s.cpu_reason;delete s.cpu_reason_code;
   }
   Object.assign(faucet,{label:"New Faucet",revision:8,jobs:false,prepare_cpu:false});
   ack.resolve({...inventory,selected:"sequencer",preparation:"ready",
@@ -13575,14 +13575,14 @@ test("Prepare CPU jobs · the complete server report refreshes other slots witho
   assert.equal(reads.filter(op=>op==="resources").length,before);assert.equal(posts.length,1);
 });
 for(const [name,change,ready] of [
-  ["spare capacity only",{last_seen:now+31,cpu_reason:"Insufficient spare capacity"},true],
-  ["Docker unavailable",{last_seen:now+31,cpu_reason:"Studio could not reach the Docker daemon"},false],
+  ["spare capacity only",{last_seen:now+31,cpu_reason_code:"capacity_insufficient",cpu_reason:"Spare CPU temporarily occupied"},true],
+  ["Docker unavailable",{last_seen:now+31,cpu_reason_code:"daemon_unreachable",cpu_reason:"Insufficient spare capacity"},false],
   ["overdue without a new timestamp",{online:false,issue:"Capacity report overdue"},false]])
 test("Prepare CPU jobs · reconcile a ready notice on "+name,async t=>{
   const {p,inventory,handlers,posts}=await cpuPreparationPage(t);
   const s=inventory.servers.sequencer;
   handlers.resource=()=>{
-    Object.assign(s,{available:true,last_seen:now+1});delete s.prepare_cpu;delete s.cpu_reason;
+    Object.assign(s,{available:true,last_seen:now+1});delete s.prepare_cpu;delete s.cpu_reason;delete s.cpu_reason_code;
     return {...inventory,selected:"sequencer",preparation:"ready"};
   };
   p.once("dialog",d=>d.accept());await p.click("#prepare-cpu");
@@ -13636,7 +13636,7 @@ async function pendingPreparation(t,team=false){
   }
   delete inventory.servers.sequencer.prepare_cpu;
   const reply=structuredClone(inventory);
-  Object.assign(reply.servers.sequencer,{available:true,last_seen:now+12});delete reply.servers.sequencer.cpu_reason;
+  Object.assign(reply.servers.sequencer,{available:true,last_seen:now+12});delete reply.servers.sequencer.cpu_reason;delete reply.servers.sequencer.cpu_reason_code;
   return {...page,current:inventory.servers,incoming:reply.servers,
     async reopen(){
       await p.click("#resources summary");await p.waitForSelector("#cpu-status:has-text('Preparing')");
@@ -13649,8 +13649,8 @@ async function pendingPreparation(t,team=false){
 for(const team of [false,true])
 test("Prepare CPU jobs · independent reports after "+(team?"leaving Settings":"collapsing Resources"),async t=>{
   const {p,current,incoming,posts,reopen,finish}=await pendingPreparation(t,team);
-  Object.assign(current.explorer,{available:true,prepare_cpu:false});delete current.explorer.cpu_reason;
-  Object.assign(incoming.explorer,{last_seen:now+10,prepare_cpu:false,cpu_reason:"Studio could not reach the Docker daemon"});
+  Object.assign(current.explorer,{available:true,prepare_cpu:false});delete current.explorer.cpu_reason;delete current.explorer.cpu_reason_code;
+  Object.assign(incoming.explorer,{last_seen:now+10,prepare_cpu:false,cpu_reason_code:"daemon_unreachable",cpu_reason:"Studio could not reach the Docker daemon"});
   Object.assign(incoming.faucet,{revision:8,label:"Monitor",jobs:false,prepare_cpu:false});
   await reopen();await p.fill("#compute-key","unsaved-edit");await finish();
   await p.waitForSelector("#cpu-status:has-text('Image ready')");
@@ -13711,7 +13711,7 @@ test("Prepare CPU jobs · reopened slot settles a late "+(lost?"lost":"successfu
   await p.click("#resources summary");await p.waitForSelector("#cpu-status:has-text('Preparing')");
   await p.fill("#compute-key","unsaved-provider-edit");
   const s=inventory.servers.sequencer;
-  Object.assign(s,{available:true,last_seen:now+10});delete s.cpu_reason;
+  Object.assign(s,{available:true,last_seen:now+10});delete s.cpu_reason;delete s.cpu_reason_code;
   ack.resolve(lost?"drop":{...inventory,selected:"sequencer",preparation:"ready"});
   await p.waitForSelector(lost?"#cpu-status:has-text('unconfirmed')":"#cpu-status:has-text('Image ready')");
   await p.clock.fastForward(68000);
@@ -32870,4 +32870,78 @@ for(const width of [320,1180])test("Channel audience review · same exact comple
  await rail();await p.click(channel);await p.waitForSelector("#audience:visible");const d=Promise.withResolvers(),count=reads.length;
  p.once("dialog",v=>{d.resolve(v.message());v.accept();});await p.click("#audience");
  assert.equal(await d.promise,"Use this audience?\n"+before+", Aster");assert.ok(await p.isEnabled("#post"));assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+
+for(const width of [860,960])for(const scale of [1,2])test(`Compact Chats shortcuts keep unread count and actions visible ${width} text ${scale}x`,async t=>{
+  const {p,start,handlers,posts,reads}=await chatDesk(t,width);
+  handlers.inbox=()=>({unread:202,latest:[{thread:"group:7",id:104,title:"Wallet beta",sender:"eng",count:202,kind:"mention"}]});
+  await p.setViewportSize({width,height:480});await start();
+  await p.waitForSelector('#rail-count:has-text("99+")');
+  await p.evaluate(scale=>{
+    const nodes=[...document.querySelectorAll("#rail-shortcuts button,#rail-shortcuts span")];
+    for(const [el,size] of nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]))el.style.setProperty("font-size",size*scale+"px","important");
+  },scale);
+  const inbox=p.locator("#rail-inbox"),badge=p.locator("#rail-count");
+  assert.equal(await badge.innerText(),"99+");
+  assert.ok((await inbox.ariaSnapshot()).includes("Inbox"));
+  const geometry=await badge.evaluate(el=>{
+    const button=el.closest("button"),bounds=button.getBoundingClientRect(),r=el.getBoundingClientRect(),range=new Range();range.selectNodeContents(el);
+    return {box:bounds.toJSON(),badge:r.toJSON(),scroll:[button.scrollWidth,button.clientWidth],glyphs:[...range.getClientRects()].filter(q=>q.width&&q.height).map(q=>({rect:q.toJSON(),hit:button.contains(document.elementFromPoint(q.left+q.width/2,q.top+q.height/2))}))};
+  });
+  const {box, badge:b, glyphs,scroll}=geometry;
+  assert.ok(b.left>=box.left-.5&&b.right<=box.right+.5&&b.top>=box.top-.5&&b.bottom<=box.bottom+.5&&scroll[0]<=scroll[1],JSON.stringify(geometry));
+  assert.equal(glyphs.length,1);assert.ok(glyphs.every(({rect:q,hit})=>hit&&q.left>=box.left-.5&&q.right<=box.right+.5&&q.top>=box.top-.5&&q.bottom<=box.bottom+.5),JSON.stringify(geometry));
+  await deskActions(p,"#rail-inbox","#rail-tasks","#rail-knowledge","#rail-history");
+  await inbox.focus();await p.keyboard.press("Tab");assert.ok(await p.locator("#rail-tasks").evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Tab");assert.ok(await p.locator("#rail-knowledge").evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Tab");assert.ok(await p.locator("#rail-history").evaluate(el=>el===document.activeElement));
+  await inbox.focus();await p.keyboard.press("Enter");await p.waitForSelector("#chat-inbox[open]");
+  await p.click("#inbox-close");assert.ok(!await p.isVisible("#chat-inbox"));
+  await p.click("#rail-tasks");await p.waitForSelector("#rail-board .task-card");
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,340,2],[568,300,2],[1180,760,1]])test(`Work participation · truthful current commitment report ${width}x${height} text ${scale}x`,async t=>{
+  const {p,handlers,posts,reads,kept}=await taskChat(t,width),original=handlers.worklog;
+  const next="افحص نسخة البناء.\nCheck the build.",blockers="Resource permission pending: "+"LongResourceIdentifier".repeat(2);
+  const unknown={next_action:null,wake_reason:null,evidence_outstanding:null,blockers:null,intervention:null};
+  let withdrawn=false;
+  handlers.worklog=(...args)=>{
+    const data=original(...args);
+    if(data.commitments)data.commitments=[
+      {member:"eng",state:"working",at:now-20,body:"Unshared body must not appear",progress:withdrawn?unknown:{
+        next_action:next,wake_reason:"After build receipt",evidence_outstanding:null,blockers,intervention:{when:"Approve resource",requested:true}},
+        ...(!withdrawn?{progress_source:{id:24,at:now-180}}:{})},
+      {member:"dev-1",state:"changes",at:now-40,progress:{next_action:"",wake_reason:null,evidence_outstanding:"",blockers:"",intervention:{when:"If the next check fails",requested:false}},progress_source:{id:25,at:now-60}},
+      {member:"coordinator",state:"working",at:now-80,progress:unknown}
+    ];
+    for(const c of data.commitments||[])assert.ok(Buffer.byteLength(JSON.stringify(c.progress))<=300,"fixture status must fit current signed report cap");
+    return data;
+  };
+  await p.setViewportSize({width,height});await p.click(".linked-task");
+  const scope=p.locator("#side-work"),heading=scope.getByRole("heading",{name:"Participation",exact:true});await heading.waitFor();
+  const reports=scope.locator(".task-progress"),first=reports.first(),second=reports.nth(1);
+  if(scale===2)await scope.evaluate(el=>{
+    const nodes=[...el.querySelectorAll(".task-byline,.task-byline span,.task-byline time,.task-progress,.task-progress dt,.task-progress dd,.task-progress span,.task-progress time")];
+    const sizes=nodes.map(e=>[e,parseFloat(getComputedStyle(e).fontSize)]);
+    for(const [e,size] of sizes)e.style.setProperty("font-size",size*2+"px","important");
+  });
+  const rows=report=>report.evaluate(el=>[...el.querySelectorAll("dt")].map(dt=>[dt.textContent,dt.nextElementSibling.textContent]));
+  assert.equal(await reports.count(),2);
+  assert.deepEqual(await rows(first),[["Next action",next],["Wake reason","After build receipt"],["Evidence outstanding","Not reported"],
+    ["Blockers",blockers],["Intervention","Intervention requested Approve resource"],["Progress source","Agent-reported · Report #24 · 3m ago"]]);
+  assert.equal(await first.locator("time").getAttribute("datetime"),new Date((now-180)*1000).toISOString());
+  assert.equal(await first.evaluate(el=>el.previousElementSibling.querySelector("time").dateTime),new Date((now-20)*1000).toISOString());
+  assert.deepEqual(await rows(second),[["Next action","None reported"],["Wake reason","Not reported"],["Evidence outstanding","None reported"],
+    ["Blockers","None reported"],["Intervention","Conditional · Not requested If the next check fails"],["Progress source","Agent-reported · Report #25 · 1m ago"]]);
+  assert.equal(await scope.getByText("No progress reported",{exact:true}).count(),1);
+  assert.equal(await first.locator(".task-report-text").first().getAttribute("dir"),"auto");
+  assert.ok(await reports.evaluateAll(nodes=>nodes.every(el=>[el,...el.querySelectorAll("dt,dd,span")].every(n=>n.scrollWidth<=n.clientWidth+1))),"Current reported facts must wrap inside the pane");
+  assert.equal(await reports.locator("button,a,input").count(),0);assert.doesNotMatch(await scope.innerText(),/Unshared body must not appear/);
+  const before=reads.filter(op=>op==="worklog").length;withdrawn=true;
+  const refresh=scope.getByRole("button",{name:"Refresh",exact:true});await refresh.focus();await refresh.press("Enter");
+  await p.waitForFunction(()=>document.querySelectorAll("#side-work .task-progress").length===1);
+  assert.equal(await scope.getByText("No progress reported",{exact:true}).count(),2);
+  assert.doesNotMatch(await scope.innerText(),/LongResourceIdentifier|Approve resource|Report #24/);
+  assert.equal(reads.filter(op=>op==="worklog").length,before+1);await kept();assert.deepEqual(posts,[]);
 });

@@ -1,14 +1,15 @@
 """Opt-in result-driven personal turns on existing leases, receipts and Turn.
 
-Only tested, agent-owned pure tools are offered. A tool input is the original
-local argument or an exact observed value, not a model-fabricated argument.
+Only tested, agent-owned pure tools can be selected for execution. A tool
+input is the original local argument or an exact observed value, not a
+model-fabricated argument. Private authoring uses the same isolated tests.
 The device's allowance and route grants are deliberately not portable.
 """
 from dataclasses import dataclass
 import json
 from uuid import uuid4
 
-from . import agent_decisions, agent_discovery, agent_inference as ai, agent_local, agent_observation_turn as attention, agent_owned_actions, agent_public_scope, agent_studio_turn as studio_turn, agent_tools, agent_wasm, source_ref
+from . import agent_authoring, agent_decisions, agent_discovery, agent_inference as ai, agent_local, agent_observation_turn as attention, agent_owned_actions, agent_public_scope, agent_studio_turn as studio_turn, agent_tools, agent_wasm, client_expenses, peer_participation as tasks, source_ref
 from .agent_store import database, digest, encode, text
 from .agent_core import Finished
 
@@ -351,7 +352,7 @@ class Choice(agent_decisions.Choices):
     memory_history: bool = False
 
     def contract(self):
-        actions = ["answer", "clarify", "decline", *self.methods]
+        actions = ["answer", "clarify", "decline", *(k for k,v in self.methods.items() if not v.get("authoring"))]
         if self.again:
             actions.append("reconsider")
         if self.pause:
@@ -381,6 +382,9 @@ class Choice(agent_decisions.Choices):
                       "are available; no private history is included. A publish option submits only its listed reviewed asset "
                       "for the specified public action, and authorizes no other effect. "
                       "If the result is not shown, do not claim to have seen it. You can answer or stop without submitting.")
+        if self.authoring:
+            revisions = {k.replace("revise:", "use:"):v for k,v in self.methods.items() if k.startswith("revise:")}
+            guide += agent_authoring.describe(self.authoring, revisions, fields, actions)
         if self.memory_history:
             from . import agent_recall
             fields["text"]=dict(anyOf=[fields["text"],agent_recall.SELECTION_SCHEMA])
@@ -398,7 +402,13 @@ class Choice(agent_decisions.Choices):
                       "not new authority. A terminal choice may explicitly release the exact text to that "
                       "task using one listed delivery action; retain keeps it private. When releasing, "
                       "write a concise task-only update of at most 300 characters; share no private "
-                      "information or unobserved results. All nonterminal actions must use retain.")
+                      "information or unobserved results. All nonterminal actions must use retain. "
+                      "When offered, update posts progress and waits; update_continue posts progress "
+                      "and requests one later eligible decision on this same commitment within your "
+                      "remaining approval.")
+        if ("update" in self.task_delivery and not (self.private_studio or self.local_ids or self.public_release)):
+            fields["text"]=dict(anyOf=[*fields["text"].get("anyOf",[fields["text"]]),tasks.progress_schema()])
+            guide += " For an explicit terminal update delivery, "+tasks.PROGRESS_GUIDE
         if self.private_studio and self.task_delivery:
             guide += " This goal saw a private Studio result; retain the answer locally."
         if self.attention_count:
@@ -455,6 +465,14 @@ class Choice(agent_decisions.Choices):
             studio_turn.select(plan,value["text"])
             return "Selected signed Studio capability.",dict({k:v for k,v in value.items() if k!="text"},
                                                              studio_selection=value["text"])
+        if value["action"] in self.methods and self.methods[value["action"]].get("authoring"):
+            return super().unpack(value)
+        if isinstance(report:=value.get("text"),dict) and "progress" in report:
+            if (set(report)!={"body","progress"} or value.get("delivery") not in ("update","update_continue")
+                    or value["delivery"] not in self.task_delivery or value["action"] not in ("answer","clarify")
+                    or self.private_studio or self.local_ids or self.public_release):
+                raise ValueError("Report status only with an explicit task-only update.")
+            return super().unpack(dict(value,text=report["body"],progress=tasks.progress(report["progress"])))
         if isinstance(value.get("text"),dict):
             from . import agent_recall
             if not self.memory_history or value["action"]!="reconsider":
@@ -499,8 +517,54 @@ def _current_tools(db, actor):
             and not card.get("manual_only")}
 
 
+def _authoring_menu(row, methods, observed):
+    kind = agent_authoring.input_type(row, json.loads(row["arguments"]))
+    if not kind:
+        return {}
+    plan = dict(authoring=kind, digest=digest(_source_value(row)))
+    return {"author":plan, **{k.replace("use:","revise:"):dict(plan,tool=v["tool"])
+                            for k,v in methods.items() if k.startswith("use:") and v["source"]=="input"
+                            and v["contract"]["input"]==kind and v["tool"]["id"] not in observed}}
+
+
+def _authored(db, row, actor, index, *, execute=False):
+    """Exact local implementation selection and its own receipt, not a tool result."""
+    identity = db.execute("SELECT identity FROM person").fetchone()[0]
+    choice = agent_local.checkpoint(db,row["id"],index-1)
+    plan = choice["tool_plan"]
+    receipt = ai.receipt(db,actor,agent_local.decision_key(identity,row["id"],index-1))
+    decision = receipt["proposal"]
+    implementation = decision["implementation"]
+    if (receipt["state"]!="completed" or choice["action"]!=decision["action"]
+            or choice["implementation_pin"]!=digest(implementation)
+            or plan["digest"]!=digest(_source_value(row))
+            or (choice["action"]=="author")!=("tool" not in plan)):
+        raise ValueError("The original authoring choice changed.")
+    objective = client_expenses.objective_id(row["objective"])
+    key = digest([identity,row["id"],index])
+    actual = agent_authoring.receipt(db,actor,plan["authoring"],implementation,objective=objective,key=key)
+    if actual is None and execute:
+        cards = {}
+        if pin:=plan.get("tool"):
+            card=_current_tools(db,actor).get(pin["id"])
+            if not card or not agent_discovery.same_operation(card,pin):
+                raise ValueError("The selected private revision changed.")
+            cards[choice["action"].replace("revise:","use:")] = card
+        choices=agent_decisions.Choices(cards,{}, {},0,0,"",authoring=plan["authoring"])
+        agent_authoring.build(db,actor,choices,choice["action"],implementation,
+                              objective=objective,key=key,now=agent_local.now())
+        actual = agent_authoring.receipt(db,actor,plan["authoring"],implementation,objective=objective,key=key)
+    if actual is None:
+        raise ValueError("The original authoring receipt is unavailable.")
+    value={k:actual[k] for k in ("ok","name","version","passed","total")}
+    if history:=actual.get("regression"):
+        value["regression"]={k:history[k] for k in ("passed","total")}
+    return value,dict(authored=actual["usage_ref"])
+
+
 def _source(db, row, actor, cards, public=None):
     values, observations, assets = ({} if public else {"input":_source_value(row)}), [], []
+    observed = set()
     begin=public["begin"] if public else 0
     history=agent_public_scope.history(db,row["id"]) if not public else None
     for index, value, usage in db.execute("""SELECT step,value,receipt FROM checkpoints
@@ -529,6 +593,14 @@ def _source(db, row, actor, cards, public=None):
             continue
         if public:
             raise _Wait("held","Private observations cannot enter a public capability scope.")
+        if "authored" in usage:
+            try:
+                if _authored(db,row,actor,index)!=(value,usage):
+                    raise ValueError
+            except (ValueError,KeyError,TypeError):
+                raise _Wait("held","The original authoring receipt changed.") from None
+            observations.append(dict(source=f"result:{index}",tool=value["name"],authored=True,**value))
+            continue
         try:
             tool, receipt = agent_tools._verified_run(db, actor, usage["usage_ref"])
             pin = usage["tool"]
@@ -541,6 +613,7 @@ def _source(db, row, actor, cards, public=None):
                 raise ValueError
         except (ValueError, KeyError, TypeError):
             raise _Wait("held", "An observed tool or its receipt changed. Review the original result.") from None
+        observed.add(pin["id"])
         label = f"result:{index}"
         if value["ok"]:
             values[label] = value["value"]
@@ -548,7 +621,7 @@ def _source(db, row, actor, cards, public=None):
     if history and history["end"] is not None:
         observations.append(dict(source=f"public_scope:{history['begin']}",tool="public_scope",
                                  public_action=history["kind"],**history["result"]))
-    return values, observations, assets
+    return values, observations, assets, observed
 
 
 def _bind(row, card, value):
@@ -657,7 +730,7 @@ class Iterative(agent_local.Personal):
                        not agent_public_scope.source_current(db,self.agent.actor,public)):
             raise _Wait("held","Original public capability approval or placement changed.")
         cards = {} if public else _current_tools(db, self.agent.actor)
-        values, observations, assets = _source(db, row, self.agent.actor, cards,public)
+        values, observations, assets, observed = _source(db, row, self.agent.actor, cards,public)
         studio_records = [] if public else _studio_records(db,row,config,saved["route"])
         remaining = config["steps"] - row["step"]
         standing = "standing" in config
@@ -766,7 +839,10 @@ class Iterative(agent_local.Personal):
             return studio_menu
 
         if not saved["offer"]:
-            methods = _menu(row, cards, values) if remaining >= 3 and not public and not config.get("local_attention") else {}
+            pure = remaining >= 3 and not public and not config.get("local_attention")
+            methods = _menu(row, cards, values) if pure else {}
+            if pure:
+                methods.update(_authoring_menu(row, methods, observed))
             if remaining>=(4 if public else 3) and standing and config.get("owned_actions"):
                 sources=agent_public_scope.owned_sources(public) if public else prefetched
                 owned=agent_owned_actions.menu(db,self.agent.actor,config,sources,assets,
@@ -808,8 +884,13 @@ class Iterative(agent_local.Personal):
                 or any(r not in routes or e not in routes[r]["efforts"] for r, e in offer["preferences"].values())):
             raise _Wait("held", "The original decision inputs or permissions changed.")
         try:
-            for item in offer["methods"].values():
-                if "public_scope" in item:
+            authored = (_authoring_menu(row,offer["methods"],observed) if remaining>=3 and not public
+                        and not config.get("local_attention") and "author" in offer["methods"] else {})
+            for action,item in offer["methods"].items():
+                if "authoring" in item:
+                    if authored.get(action)!=item:
+                        raise ValueError
+                elif "public_scope" in item:
                     if public or not agent_public_scope.verify_entry(db,self.agent.actor,config,saved["route"],item):
                         raise ValueError
                 elif "public_proposal" in item:
@@ -832,15 +913,20 @@ class Iterative(agent_local.Personal):
                     _input(row, cards, values, item)
         except (KeyError, TypeError, ValueError):
             raise _Wait("held", "An offered tool or its input changed.") from None
+        deliveries=tuple(config.get("assignment",{}).get("deliveries",()))
+        if "update" in deliveries:
+            deliveries=(*deliveries,"update_continue")
         choices = Choice(offer["methods"], {}, offer["preferences"], 0, 0,
-                         digest([config, saved["route"], saved["effort"], offer]), again=offer["again"],
+                         digest([config, saved["route"], saved["effort"], offer]),
+                         authoring=offer["methods"].get("author",{}).get("authoring",""),again=offer["again"],
                          pause=offer.get("pause",False), standing=standing, public_release=bool(public),
-                         task_delivery=tuple(config.get("assignment",{}).get("deliveries",())),
+                         task_delivery=deliveries,
                          local_ids=tuple(i["id"] for i in local_pin["items"]) if local_pin else (),
                          local_reply_ids=tuple(i["id"] for i in local_page["items"] if i["body"].get("reply_allowed"))
                              if local_page and local_pin["source"]=="personal_mail" and len(local_page["items"])==1 else (),
                          attention_count=offer.get("attention",{}).get("count",0),
-                         private_studio=bool(studio_records),memory_history=history_available and offer["again"])
+                         private_studio=studio_turn.private_results(studio_records),
+                         memory_history=history_available and offer["again"])
         prompt = (dict(objective=agent_public_scope.objective(public),source=public["source"]["sha256"])
                   if public else dict(objective=row["objective"],brief=row["brief"],
                                       input_supplied_locally=json.loads(row["arguments"]) is not None))
@@ -851,7 +937,7 @@ class Iterative(agent_local.Personal):
             if "public_proposal" in v: return agent_public_scope.describe_proposal(v)
             return dict(name=v["tool"]["name"],source=v["source"],purpose=v["purpose"],contract=v["contract"])
         prompt.update(observations=observations,remaining_steps=remaining,
-                      methods={k:describe(v) for k,v in choices.methods.items()})
+                      methods={k:describe(v) for k,v in choices.methods.items() if not v.get("authoring")})
         if studio_records:
             # The result projection is local to this private inference and
             # never part of the transferable checkpoint.
@@ -1007,12 +1093,22 @@ class Iterative(agent_local.Personal):
                         or action=="clarify" and delivery=="submit"
                         or action=="decline" and delivery not in ("decline","retain"))):
                 raise _Wait("held","Choose an exact terminal task-only delivery or retain the result.")
+            if "progress" in result:
+                try:
+                    if (delivery not in ("update","update_continue") or choices.private_studio
+                            or choices.local_ids or choices.public_release
+                            or tasks.progress(result["progress"])!=result["progress"]):
+                        raise ValueError
+                except (ValueError,TypeError,KeyError):
+                    raise _Wait("held","Review the original commitment status.") from None
         if action in choices.methods:
             result["tool_plan"] = choices.methods[action]
+            if result["tool_plan"].get("authoring"):
+                result["implementation_pin"]=digest(result.pop("implementation"))
         return result, agent_local.decision_usage(receipt)
 
     def operation(self, step, result):
-        if result["action"].startswith(("use:","act:","scope:","publish:","studio:")) or result["action"] in ("reconsider","local_attention"):
+        if result["action"].startswith(("use:","revise:","act:","scope:","publish:","studio:")) or result["action"] in ("author","reconsider","local_attention"):
             return result
         if result["action"] in ("answer","clarify","decline"):
             with self.agent.store() as db:
@@ -1103,7 +1199,7 @@ class Iterative(agent_local.Personal):
             return None
         public=agent_public_scope.scope(db,self.goal)
         plan=json.loads(saved["offer"])["methods"][choice["action"]]
-        _,_,assets=_source(db,row,self.agent.actor,{},public)
+        _,_,assets,_=_source(db,row,self.agent.actor,{},public)
         try:
             if token!=dict(public_proposal=True,pin=digest(plan)) or not agent_public_scope.verify_proposal(db,self.agent.actor,config,public,plan,assets):
                 raise ValueError
@@ -1215,8 +1311,10 @@ class Iterative(agent_local.Personal):
             row, _, _, _ = self._current(db, step)
             plan = agent_local.checkpoint(db, self.goal, row["step"]-1)["tool_plan"]
             cards = _current_tools(db, self.agent.actor)
-            values, _, _ = _source(db, row, self.agent.actor, cards)
+            values, _, _, _ = _source(db, row, self.agent.actor, cards)
             try:
+                if plan.get("authoring"):
+                    return _authored(db,row,self.agent.actor,row["step"],execute=True)
                 value = _input(row, cards, values, plan)
                 pin = plan["tool"]
                 record = agent_tools.execute(db, self.agent.actor, pin["id"], pin["version"], value,
@@ -1340,6 +1438,12 @@ class Iterative(agent_local.Personal):
                         if actual!=value or proof!=usage:
                             raise _Wait("held","The owned operation receipt changed.")
                     db.execute("UPDATE agent_goal_loops SET offer='' WHERE goal=?",(self.goal,))
+                elif "authored" in usage:
+                    try:
+                        if _authored(db,row,self.agent.actor,row["step"])!=(value,usage):
+                            raise ValueError
+                    except (ValueError,KeyError,TypeError):
+                        raise _Wait("held","The original authoring receipt changed.") from None
                 else:
                     pin = usage["tool"]
                     cards = _current_tools(db, self.agent.actor)

@@ -254,6 +254,44 @@ class Arrival(TestCase):
             self.assertEqual(list(map(tuple, db.execute("SELECT * FROM effects"))),
                              [("result", "independent-1"), ("leave", "independent-1")])
 
+    def test_current_read_retries_only_a_typed_sequence_rejection(self):
+        from studio.agent_studio_turn import read_current
+        self.apply()
+        self.place()
+        delivered = []
+
+        def delayed(request):
+            if not delivered:
+                # A genuine newer signed operation reaches the workspace
+                # before the earlier read. Its old serial cannot act.
+                delivered.append(self.invoke("poll"))
+            return self.send(request)
+
+        value = read_current(lambda: self.invoke("poll", send=delayed), lambda: True)
+        self.assertEqual(value["result"], {"current": self.now})
+        stale = self.calls[-2]
+        self.assertLess(stale["serial"], self.calls[-1]["serial"])
+        with self.assertRaises(ValueError) as rejection:
+            self.send(stale)
+        with self.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM effects").fetchone()[0], 2)
+
+        # A human-readable message is not a transport decision. A matching
+        # unrelated error must not repeat a read, even with current access.
+        bad = ValueError(str(rejection.exception))
+        with patch("time.sleep"), patch.object(self, "invoke", side_effect=bad) as read:
+            with self.assertRaises(ValueError) as failure:
+                read_current(read, lambda: True)
+            self.assertIs(failure.exception, bad)
+            read.assert_called_once()
+
+        self.assertIsInstance(rejection.exception, client.StaleSequence)
+        self.assertNotIsInstance(rejection.exception, client.Superseded)
+        with patch("time.sleep"), patch.object(self, "invoke", side_effect=rejection.exception) as read:
+            with self.assertRaises(ValueError):
+                read_current(read, lambda: False)
+            read.assert_called_once()
+
     def test_transaction_rollback_and_fresh_poll(self):
         self.apply()
         self.place()

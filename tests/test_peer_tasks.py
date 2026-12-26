@@ -552,6 +552,90 @@ class Tasks(TestCase):
         self.assertRaises(ValueError,self.act,self.dan,"submit")
         self.assertEqual(self.aster.sync()["people"][self.cam.sync()["actor"]]["role"],"Tutorial lead")
 
+    def model_reviews(self, private, dismiss=False):
+        import json
+        from studio import agent_initiative, agent_models
+        if private:
+            self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="quiet-public")
+            self.key=self.post(self.bob,need(audience="team"))
+        for peer in (self.ada,self.bob):
+            self.act(peer,"volunteer")
+            self.act(peer,"submit")
+        agent_initiative.volunteer(self.p.agent,operation="reviews",objective=placement.GOAL,
+                                   focus="Review submitted work",calls=None,transport=self.p.exchange,oversee=True)
+        choices=[]
+        def choose(route,prompt,**kwargs):
+            packet=json.loads(prompt)
+            card=next(c for c in packet["records"] if c["id"]==self.key)
+            members=card["task"]["offers"]["approve"]
+            choices.append(list(members))
+            reply=(dict(action="skip",title="",text="") if dismiss and len(choices)==2 else
+                   dict(action=f"approve_{self.key}",title=members[0],text="Verified work."))
+            self.assertEqual(bool(packet.get("team_only")),private)
+            return json.dumps(reply),(22,31)
+        def lost(packet):
+            result=self.p.exchange(packet)
+            if packet["data"]["action"]=="task":
+                raise TimeoutError("Committed review without acknowledgement.")
+            return result
+        def wake(transport=None):
+            return agent_initiative.idle(Agent(self.p.agent.path),transport or self.p.exchange)
+        with patch.object(agent_models,"complete",side_effect=choose) as model:
+            self.assertRaises(TimeoutError,wake,lost)
+            self.assertEqual(wake(),"ready")
+            self.assertEqual(model.call_count,1)
+            self.assertEqual(sorted(i["state"] for i in self.view(self.aster)["commitments"]),
+                             ["approved","submitted"])
+            self.assertEqual(wake(),"ready")
+            self.assertEqual(model.call_count,2)
+            self.assertEqual([len(i) for i in choices],[2,1])
+            self.assertEqual(sorted(i["state"] for i in self.view(self.aster)["commitments"]),
+                             ["approved","submitted" if dismiss else "approved"])
+            self.assertEqual(wake(),"waiting")
+            self.assertEqual(model.call_count,2)
+        steps=[event for event in self.history(self.aster)["events"] if event["step"]=="approve"]
+        self.assertEqual(len(steps),1 if dismiss else 2)
+
+    def test_private_review_leaves_other_submission_available(self):
+        self.model_reviews(True)
+
+    def test_public_review_leaves_other_submission_available(self):
+        self.model_reviews(False)
+
+    def test_explicit_skip_settles_remaining_visible_submission(self):
+        self.model_reviews(True,dismiss=True)
+
+    def test_private_review_does_not_consume_an_unshown_submission(self):
+        import json
+        from studio import agent_initiative, agent_models
+        more=[self.p.submit(name) for name in ("Eli","Fay","Gus")]
+        def expanded(packet):
+            ids={r["name"]:r["application"] for r in packet["applications"]}
+            plan=chart(packet)
+            plan["placements"].extend(place(ids[name],ids["Ada"],"engineering",role="QA")
+                                      for name in ("Eli","Fay","Gus"))
+            return plan
+        self.p.call(self.p.decision("expand",expanded))
+        self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="quiet-public")
+        self.key=self.post(self.bob,need(audience="team"))
+        for peer in [self.ada,self.bob,*[Client(a,self.p.exchange) for a in more]]:
+            self.act(peer,"volunteer")
+            self.act(peer,"submit")
+        agent_initiative.volunteer(self.p.agent,operation="reviews",objective=placement.GOAL,
+                                   focus="Review work",calls=None,transport=self.p.exchange,oversee=True)
+        choices=[]
+        def choose(route,prompt,**kwargs):
+            card=json.loads(prompt)["records"][0]
+            members=card["task"]["offers"]["approve"]
+            choices.append(len(members))
+            return json.dumps(dict(action=f"approve_{self.key}",title=members[0],text="Verified.")),(22,31)
+        with patch.object(agent_models,"complete",side_effect=choose):
+            for _ in range(5):
+                self.assertEqual(agent_initiative.idle(self.p.agent,self.p.exchange),"ready")
+            self.assertEqual(agent_initiative.idle(self.p.agent,self.p.exchange),"waiting")
+        self.assertEqual(choices,[4,4,3,2,1])
+        self.assertEqual([c["state"] for c in self.view(self.aster)["commitments"]],["approved"]*5)
+
     def test_offer_accept_submit_changes_then_exact_fresh_manager_review(self):
         self.act(self.ada,"offer",self.dan)
         self.act(self.dan,"accept")

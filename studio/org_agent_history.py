@@ -289,7 +289,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     Calls belong to the signing placement that opened them. A reused seat
     cannot inherit another person's calls, even if it has the same name.
     """
-    from . import org_conversation, org_episodes, org_knowledge, org_voice_recall
+    from . import client_terms, org_conversation, org_episodes, org_knowledge, org_voice_recall
     channel = org_conversation.reference_source(query)
     scope = org_episodes.scope(query)
     if (not org_peer_access.installed(db, "org_voice_call_grants")
@@ -301,6 +301,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
         return []
     # The private call archive supplies only exact, presently visible fragments.
     topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
+    words=client_terms._words(query)
     ids=set()
     if topics:
         sector = store.member(db, actor)["sector"]
@@ -347,14 +348,19 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             if row["at"] > question["at"] or row["after_event"] >= question["id"] and not delayed:
                 continue
         score = len(topics & org_episodes._topics(row["text"] + " " + name))
-        if topics and not score and row["room_id"] != live:
+        # Treat the actual displayed speaker's name as literal text, even
+        # if a word elsewhere would have little lexical weight.
+        label=client_terms._words(name)
+        exact=bool(label and any(words[i:i+len(label)]==label for i in range(len(words))))
+        speaker=(int(exact),len(topics & org_episodes._topics(name)))
+        if topics and not score and not exact and row["room_id"] != live:
             if (direct and (scope != "studio" or row["via"] == "Studio call")
                     and (overlap := direct & org_conversation._terms(row["text"]))):
                 literal.append((len(overlap),row))
             if question and row["via"] == "Studio call":
                 adjacent[key] = row
             continue
-        ranked.append((score, row))
+        ranked.append(((*speaker,score), row))
 
     result, private = [], []
 
@@ -372,7 +378,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             return True
         return False
 
-    for _, row in sorted(ranked or literal, key=lambda pair: -pair[0]):
+    for _, row in sorted(ranked or literal, key=lambda pair: pair[0], reverse=True):
         if include(row):
             if len(result) >= limit:
                 return result

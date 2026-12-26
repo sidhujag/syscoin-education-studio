@@ -249,28 +249,6 @@ def quiet(db, now, *, current=None):
     return result
 
 
-def updates_room(db, now, actor, data, allowed):
-    """Recent one-way updates to the same people can share a conversation."""
-    body = store.clean(data["body"],1200,"message")
-    if "@" in body or not org_replies.informational(body):
-        return
-    audience = org_chat._expand(db,data,actor,allowed)
-    candidates = [r[0] for r in db.execute("""SELECT id FROM org_chat_groups
-        WHERE creator=? AND revision=1 AND created_at>? ORDER BY id DESC""",(actor,now-3600))]
-    if not candidates:
-        return
-    current = groups(db,now,candidates)
-    for key in candidates:
-        room = current.get(key)
-        if (not room or set(room["members"])!=audience or room["serial"] or room["held"]
-                or room["owner"] or room["pending"] or room["last_held"] or not room["last"]):
-            continue
-        prior = db.execute("""SELECT member_id,body FROM org_chat_log l JOIN org_events e
-            ON e.id=l.event_id WHERE thread=?""",("group:"+str(key),))
-        if all(writer==actor and "@" not in text and org_replies.informational(text) for writer,text in prior):
-            return key
-
-
 def _change(db, now, g, actor, action):
     s = g["status"]
     if action == "restore_group":

@@ -821,8 +821,14 @@ test("A delayed private receipt keeps a newer chat edit focused",async t=>{
   await start();await frame.locator("#ask").click();
   let release;
   state.wait="call";state.drop="call";state.gate=new Promise(ok=>{release=ok;});t.after(release);
-  const pending=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="call");
-  await button(p,"Run privately").press("Enter");await pending;
+  // The provider frame opens its review asynchronously. Start the existing
+  // request deadline only after the native approval control is ready.
+  const approve=button(p,"Run privately");await approve.waitFor({state:"visible"});
+  assert.ok(await approve.isEnabled());
+  await Promise.all([
+    p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="call"),
+    approve.press("Enter")
+  ]);
   const draft=p.locator("#draft");
   await draft.fill("Do deploy.");await draft.evaluate(el=>el.setSelectionRange(2,2));
   release();await button(p,"Check receipt").waitFor();

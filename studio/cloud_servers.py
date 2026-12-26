@@ -67,15 +67,26 @@ def _check_unique(pg,cipher,slot,info):
         raise Conflict("All 32 server slots are occupied.")
 
 
+# Typed observations remain stable when the owner-facing wording changes.
+_CPU_ISSUES={
+    "image_unconfirmed":"Docker access or local python:3.12-slim image unconfirmed",
+    "image_verification_unavailable":"Image unavailable for verification",
+    "capacity_insufficient":"Insufficient spare capacity",
+    "capacity_unreported":"Available memory or CPU load was not reported",
+}
+
+
 def _sample(db, slot, rev, info, now, result, *, probe=None):
     metrics, status, image, *diagnostic = result
     if info["jobs"] and not image:
-        reason = diagnostic[0] if diagnostic else "Docker access or local python:3.12-slim image unconfirmed"
-        metrics=dict(metrics,cpu_reason=reason)
+        code=diagnostic[0] if diagnostic else "image_unconfirmed"
+        if not isinstance(code,str) or code not in cloud_machine.IMAGE_ISSUES and code!="image_verification_unavailable":
+            code="image_unconfirmed"
+        reason=cloud_machine.IMAGE_ISSUES.get(code) or _CPU_ISSUES[code]
+        metrics=dict(metrics,cpu_reason_code=code,cpu_reason=reason)
     elif info["jobs"] and not cloud_machine.idle(metrics):
-        reason=("Insufficient spare capacity" if {"ram_available_mib","load100"}<=metrics.keys()
-                else "Available memory or CPU load was not reported")
-        metrics=dict(metrics,cpu_reason=reason)
+        code="capacity_insufficient" if {"ram_available_mib","load100"}<=metrics.keys() else "capacity_unreported"
+        metrics=dict(metrics,cpu_reason_code=code,cpu_reason=_CPU_ISSUES[code])
     offer=bool(info["jobs"] and image and cloud_machine.idle(metrics))
     accepted=org_fleet.sample(db,slot,rev,info["label"],now,metrics,service=status,
                               jobs=info["jobs"],offer=offer,probe=probe)
@@ -146,7 +157,7 @@ def can_prepare(db, entry, item, now):
     """A current SSH observation must identify the missing image specifically."""
     if (entry.get("mode")!="ssh" or not entry.get("online") or entry.get("jobs") is not True
             or not item["recent"] or item["available"] or item["issue"]
-            or item.get("cpu_reason")!=cloud_machine.IMAGE_ISSUES["image_missing"]
+            or item.get("cpu_reason_code")!="image_missing"
             or not cloud_machine.can_prepare(item,item.get("service",""))):
         return False
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_cpu_preparations'").fetchone():
@@ -248,7 +259,7 @@ def _preparation_state(result,*,check_only):
     if result[2]:
         return "ready"
     if check_only or (len(result)>4 and result[4]):
-        return ("failed" if len(result)>3 and result[3]==cloud_machine.IMAGE_ISSUES["image_missing"]
+        return ("failed" if len(result)>3 and result[3]=="image_missing"
                 else "unconfirmed")
     return "failed" if cloud_machine.can_prepare(result[0],result[1]) else "busy"
 

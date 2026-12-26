@@ -101,7 +101,7 @@ class HumanChat(TestCase):
 
     def test_passive_and_human_tags_never_assign_an_agent(self):
         self.t.private_model()
-        bodies = ["Leo Grey did the review.", "Who checked?", "@Leo Grey no reply needed.",
+        bodies = ["Leo Grey did the review.", "Who checked?", "Leo Grey — no reply needed.",
                   "@Sam Miller Is it ready?", "@owner Seen?"]
         for index, body in enumerate(bodies):
             self.assertEqual(self.post(body, str(index))["responders"], [])
@@ -111,6 +111,33 @@ class HumanChat(TestCase):
             model.assert_not_called()
         self.assertEqual(self.poll(), [])
         self.assertEqual(len(self.t.history(self.thread)), len(bodies)+1)
+
+    def test_current_agent_tag_attention_does_not_depend_on_message_words_or_selection(self):
+        bodies = (
+            'The old email says “no reply needed”. Can you confirm the new date?',
+            'No reply needed.',
+            'No hace falta responder, según el correo. ¿Puedes comprobar la fecha?',
+            'For reference only. Please check the cited document.',
+            'Please confirm the new date.',
+        )
+        expected=[]
+        for index, body in enumerate(bodies):
+            for selected in (False, True):
+                fields={"mentions": [self.t.member]} if selected else {}
+                text="@Leo Grey "+body
+                request=f"attention-{index}-{selected}"
+                receipt=self.post(text, request, **fields)
+                self.assertEqual(receipt["responders"], [self.t.member])
+                self.assertEqual(self.post(text, request, **fields), receipt)
+                expected.append(receipt["event_id"])
+        self.assertEqual([m["id"] for m in self.poll()], expected)
+        for msg in self.poll():
+            self.assertTrue(msg["can_acknowledge"])
+            mail.deliver(self.t.a,msg["id"],"",self.p.exchange,source=msg["source"])
+        self.assertEqual(self.poll(), [])
+        self.assertEqual(len(self.t.history(self.thread)), len(expected))
+        self.assertEqual(self.post('No reply needed. Can anyone confirm?', 'no-tag')["responders"], [])
+        self.assertEqual(self.poll(), [])
 
     def test_lost_receipt_after_join_and_actor_scoped_retry(self):
         first = self.post("@Leo Grey Please check.")
@@ -261,7 +288,7 @@ class HumanChat(TestCase):
             room = org_chat.change(db, self.p.now, dict(action="create_group", title="News",
                                    members=[self.t.member]), actor="coordinator")["group_id"]
             org_chat.post(db, self.p.now, dict(group_id=room, revision=1, body="For reference only."),
-                          actor="coordinator", opening=True)
+                          actor="coordinator", opening=True, passive=True)
             self.p.now += org_groups.STALE_AFTER
             old, = org_groups.quiet(db, self.p.now)
         guest = self.add(room, 1)

@@ -151,7 +151,7 @@ class Personal(TestCase):
         self.answer(decision("submit","Both sample profiles passed."))
         self.assertEqual(self.wake(),"ready")
         card, actions = self.wire()
-        self.assertEqual(set(actions),{"submit_1","update_1","decline_1","skip"})
+        self.assertEqual(set(actions),{"submit_1","update_1","update_continue_1","decline_1","skip"})
         self.assertTrue(card["team_only"])
         self.assertIn("indigo",str(card))
         self.assertEqual(card["records"][0]["task"]["assignment_note"],"Can you try an ochre example?")
@@ -825,6 +825,74 @@ class Supervised(TestCase):
         self.assertNotIn("teal",self.model.call_args.args[1])
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.status()["calls"],2)
+
+    def test_private_task_author_can_choose_answer_without_supervisory_approval(self):
+        from studio import agent_initiative as initiative
+        from studio.agent import Agent
+
+        self.branch()
+        self.private_need()
+        self.staff.publish(records.need() | {"title":"Unrelated public activity"},
+                           grant=self.grant,operation="public")
+        with self.peer.store(write=True) as db:
+            ai.grant(db,self.peer.actor,route="llama:test",private=True)
+        self.peer.prefer("llama:test")
+        self.approve(self.peer,oversee=False,calls=4)
+        self.approve(calls=2)
+
+        def author(answer=personal.SKIP, transport=None):
+            self.model.side_effect=lambda *args,**kw:(json.dumps(answer),(24,11))
+            return initiative.idle(Agent(self.peer.path),transport or self.send)
+
+        self.assertEqual(author(),"ready")
+        self.assertEqual(author(),"waiting")
+        self.assertEqual(self.wake(decision("question","Which private pilot case did you check?")),"ready")
+        before=self.staff.sync()
+        task=next(r["task"] for r in before["records"] if r["id"]==1)
+        self.assertIn("answer",task["offers"])
+        self.assertEqual(author(),"ready")  # The author may defer explicitly.
+        prompt=json.loads(self.model.call_args.args[1])
+        self.assertTrue(prompt["team_only"])
+        self.assertEqual([r["id"] for r in prompt["records"]],[1])
+        self.assertIn("Which private pilot case",str(prompt))
+        self.assertNotIn("Unrelated public activity",str(prompt))
+        choices=self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"]
+        self.assertEqual(set(choices),{"answer_1","skip"})
+        count=self.model.call_count
+        self.assertEqual(author(),"waiting")
+        self.assertEqual(self.model.call_count,count)
+
+        page=self.lead.sync()
+        manager_task=next(r["task"] for r in page["records"] if r["id"]==1)
+        self.assertNotIn("answer",manager_task["offers"])
+        with self.assertRaises(ValueError):
+            self.lead.task(1,"answer",grant=page["grant"],operation="not-author",
+                           stamp=manager_task["stamp"],body="Not the author's answer.")
+        self.lead.task(1,"revise",grant=page["grant"],operation="revise",
+                       stamp=manager_task["stamp"],body="Please clarify the pilot version.")
+        with self.assertRaises(ValueError):
+            self.staff.task(1,"answer",grant=before["grant"],operation="old-question",
+                            stamp=task["stamp"],body="The old question is no longer current.")
+
+        sent=[]
+        def lost(packet):
+            reply=self.send(packet)
+            if packet["data"]["action"]=="task":
+                sent.append(packet["data"])
+                raise TimeoutError
+            return reply
+        with self.assertRaises(TimeoutError):
+            author(decision("answer","Version six covers the teal pilot."),lost)
+        count=self.model.call_count
+        self.assertEqual(author(),"ready")
+        self.assertEqual(author(),"waiting")
+        self.assertEqual(self.model.call_count,count)
+        history=self.staff.task_history(1,grant=self.staff.sync()["grant"])
+        self.assertEqual([e["body"] for e in history["events"] if e["step"]=="answer"],
+                         ["Version six covers the teal pilot."])
+        self.assertEqual(len(sent),1)
+        self.assertEqual(set(sent[0]),{"action","target","step","grant","operation","stamp","body","member","operator"})
+        self.assertEqual(sent[0]["target"],1)
 
     def test_aster_private_question_and_public_curation_with_resource_review_first(self):
         self.branch()

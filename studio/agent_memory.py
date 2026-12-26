@@ -536,10 +536,11 @@ def _literal_tags(db, row, indexed):
     tags = _terms(" ".join(row[k] for k in ("topic","insight","summary")))
     origins=json.loads(row["origins"])
     work = origins.get("work",[])
+    source=set()
     if row["scope"]=="personal" and work and (prior:=_work(db,work[0])):
-        tags.update(_terms(_subject(prior[0])) | _labels(prior[1][:1000]))
+        source=_terms(" ".join(prior)) | _labels(prior[1][:1000])
     hints = _opaque_source_tags(row,indexed,origins)
-    return _merge_tags(tags,hints)
+    return _merge_tags(source,_merge_tags(tags,hints))
 
 
 def _merge_tags(tags,hints):
@@ -559,7 +560,7 @@ def _refresh_terms(db):
     db.execute("PRAGMA user_version=1")
 
 
-def _ranked(db, scope, query, now, *, explicit=False, subject=""):
+def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
     terms = _terms(query)
     if scope != "personal":
         labels=_labels(query)
@@ -595,9 +596,17 @@ def _ranked(db, scope, query, now, *, explicit=False, subject=""):
         # filling the signed source window even when the model never used it.
         if not overlap and (query or not explicit):
             continue
-        # An auxiliary brief may contain the actual topic, or just repeat
-        # the same instruction on every job. A single match there should
-        # identify a topic, not a stray word in another lesson's prose.
+        # A source index can match boilerplate. Keep learned lessons
+        # independently relevant and use actual current objective matches
+        # for source pointers. The raw text has a separate stricter check.
+        if scope=="personal" and subject and not explicit:
+            learned=" ".join(row[k] for k in ("topic","insight","summary"))
+            work=json.loads(row["origins"]).get("work",())
+            if (work and not focus.intersection(_terms(learned))
+                    and not terms.intersection(_terms(row["topic"]))):
+                prior=_work(db,work[0])
+                if not prior or not _source_relevance(subject,prior,auxiliary)[0]:
+                    continue
         if focus and overlap == 1 and matches.isdisjoint(focus) and matches.isdisjoint(_terms(row["topic"])):
             continue
         score = overlap * 4 + _strength(row, now)
@@ -1160,9 +1169,39 @@ def _card(db, row):
     return dict(view=view, key=row["id"], scope=row["scope"], origins=origins)
 
 
-def _subject(objective):
-    """Use the leading topic so a common response-format suffix cannot recall unrelated work."""
-    return next((s.strip() for s in client_terms._sentences(objective) if s.strip()), objective)
+def _source_relevance(query, prior, auxiliary=""):
+    """Rank a source pointer separately from reopening its original text."""
+    original,brief,result=prior
+    record=" ".join(prior)
+    words=agent_recall._terms(record)
+    # A named or structured reference can anchor a literal match. Repeating
+    # an entire earlier input segment, however, is not itself evidence of
+    # the result's relevance (for example a shared formatting instruction).
+    named=_labels(record,writing=True)
+    inputs=[agent_recall._terms(s) for value in (original,brief)
+            for s in client_terms._sentences(value)]
+    evidence=agent_recall._terms(result)
+    def match(text):
+        related=anchored=False
+        complete=True
+        for sentence in client_terms._sentences(text):
+            focus=agent_recall._terms(sentence)
+            if not focus:
+                continue
+            reference=_labels(sentence)&named
+            matches=bool(focus<=words or reference)
+            related |= matches
+            complete &= matches
+            anchored |= matches and bool(focus & evidence or reference and focus not in inputs)
+        return related,complete,anchored
+    related,complete,anchored=match(query)
+    # A real task brief can clarify an otherwise unanchored objective.
+    # An unrelated brief never grants raw access from repeated wording.
+    auxiliary_anchor=False
+    if not anchored and auxiliary:
+        _,qualified,anchor=match(auxiliary)
+        auxiliary_anchor=qualified and anchor
+    return related or auxiliary_anchor, anchored or (complete and related and auxiliary_anchor)
 
 
 def _work(db, key):
@@ -1265,14 +1304,14 @@ def _retained_sources(db, query, focus, links, terms, origins, count):
     return tuple(cards)
 
 
-def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_seeds=True):
+def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_seeds=True, auxiliary=""):
     """One private personal mind across original work and retained observation sources."""
     cards = _seeds(db, cfg, "personal", query) if include_seeds else []
     terms = agent_recall._terms(query)
     focus = agent_recall._terms(subject)
     links = _labels(subject)
     origins = dict(observations=dict(observations)) if observations else {}
-    for previous in _ranked(db, "personal", query, now, subject=subject):
+    for previous in _ranked(db, "personal", query, now, subject=subject,auxiliary=auxiliary):
         if len(cards) >= 7:
             break
         card = _card(db, previous)
@@ -1290,8 +1329,7 @@ def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_
             original, brief, result = prior
             # Use the current subject for opening a source. A general
             # preference may help even when its original facts do not.
-            record = original + " " + brief
-            if focus and (focus <= agent_recall._terms(record) or links.intersection(_labels(record))):
+            if _source_relevance(subject,prior,auxiliary)[1]:
                 card["view"]["earlier_request"] = agent_recall._snippet(original, terms)
                 if brief and brief != result:
                     card["view"]["earlier_input"] = agent_recall._snippet(brief, terms)
@@ -1366,7 +1404,7 @@ def conversation(db, prompt, now, *, opportunities=""):
         labels.extend(value for item in prompt.get(opportunities,()) if isinstance(item,dict)
                       for value in item.values() if isinstance(value,str))
     query="\n".join(labels)
-    cards=_personal_cards(db,cfg,query,_subject(query),now) if query else ()
+    cards=_personal_cards(db,cfg,query,query,now) if query else ()
     return Context(cfg["revision"],"personal",_base(db,cfg),cards,draft_context=True)
 
 
@@ -1409,7 +1447,7 @@ def personal(db, goal, now):
             "SELECT 1 FROM agent_model_trials WHERE goal=?", (goal,)).fetchone():
         return None
     query = row["objective"] + " " + row["brief"][:1000]
-    cards = _personal_cards(db,cfg,query,_subject(row["objective"]),now)
+    cards = _personal_cards(db,cfg,query,row["objective"],now,auxiliary=row["brief"][:1000])
     return Context(cfg["revision"], "personal", _base(db, cfg), tuple(cards), encode(dict(work=[goal])))
 
 
@@ -1467,7 +1505,7 @@ def owner_plan(db, msg, now, *, speech=""):
             ids.extend(extra)
             choices.append(card)
     if len(choices)<7:
-        personal_cards=_personal_cards(db,cfg,query,_subject(msg["body"]),now,include_seeds=False)
+        personal_cards=_personal_cards(db,cfg,query,msg["body"],now,include_seeds=False)
         choices.extend(personal_cards[:7-len(choices)])
     return Context(cfg["revision"], scope, _base(db, cfg), tuple(choices),
                    event=msg["id"], recall=tuple(ids))
@@ -1771,9 +1809,9 @@ def _remember(db, key, scope, draft, now):
     if scope == "personal" and work and (prior := _work(db, work[0])):
         # Keep local references to named topics even if the lesson is abstract.
         # Only the current question can match pairs from an earlier input.
-        subject = _terms(_subject(prior[0]))
+        subject = _terms(" ".join(prior))
         if len(subject) > 1:
-            terms = _merge_tags(set(terms) | subject,[])
+            terms = _merge_tags(subject,terms)
         links = _labels(prior[1][:1000]) - set(terms)
         terms = _merge_tags(links,terms)
     # A concurrent answer can already have changed this view. Keep the

@@ -182,7 +182,25 @@ class References(TestCase):
         for topic in ("llama.cpp", "Claude", "OpenAI", "Google", "Gemini", "Antigravity", "/swarm"):
             cards = self.read("@guides:"+topic, limit=6)
             self.assertTrue(cards)
-            self.assertNotIn("Studio field guide", {c["version"] for c in cards})
+            # Explicit text may also find a field guide that references the
+            # provider. A direct title still ranks ahead of that pointer.
+            self.assertIn(topic.casefold(),cards[0]["title"].casefold())
+
+    def test_explicit_search_finds_literal_evidence_independent_of_heading(self):
+        expected="OpenAI GPT Live 1.2 voice and video"
+        for query in ("@guides:webrtc","@guides:OpenAI WebRTC"):
+            self.assertIn(expected,[card["title"] for card in self.read(query,limit=6,shared=False)])
+        novel=dict(FIRST,title="Gemini diagnostic",summary="IT handles the current connection.",
+                   example="Compare QuetzalMesh with ñandú.")
+        with patch.object(guide_sources,"OFFICIAL",(novel,)):
+            for query in ("@guides:IT","@guides:QuetzalMesh","@guides:ñandú"):
+                card,=self.read(query,shared=False)
+                self.assertEqual(card["title"],novel["title"])
+            self.assertEqual(self.read("@guides:unrelated",shared=False),[])
+        reader=agent_resources.Client(self.agent,self.f.exchange)
+        receipt=reader.resource(dict(action="guides",grant=reader.catalog()["resources"]["knowledge"],
+                     query="@guides:webrtc",purpose="Compare transport",operation="webrtc"))
+        self.assertIn(expected,[card["title"] for card in receipt["cards"]])
 
     def test_private_call_handoff_guidance_is_discoverable_without_sharing(self):
         cards = self.read("@guides:voice", limit=6, shared=False)
@@ -199,7 +217,8 @@ class References(TestCase):
             self.assertTrue(any(c.get("audience") == "team"
                                 for c in guides._visible(db, store.member(db, self.member), NOW)))
         cards = self.read("@guides:Antigravity")
-        self.assertCountEqual([card["title"] for card in cards], [FIRST["title"], "Shared Antigravity"])
+        self.assertCountEqual([card["title"] for card in cards],
+                              [FIRST["title"],"Shared Antigravity","Provider options and model features"])
         by_title = {card["title"]: card for card in cards}
         public, shared = by_title[FIRST["title"]], by_title["Shared Antigravity"]
         self.assertEqual(self.read("@guides")[-1], shared)

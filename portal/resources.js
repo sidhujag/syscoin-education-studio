@@ -180,14 +180,14 @@ export function resourcePanel({api,visible,expires,members}){
   // During a download the original reading can still be visible without its
   // Prepare button. Only that reading can be superseded by a late success.
   const awaitingReport=(s,current)=>current?.state==="ready"&&!s.available&&
-    s.last_seen===current.observed&&s.cpu_reason==="Local python:3.12-slim image missing";
+    s.last_seen===current.observed&&s.cpu_reason_code==="image_missing";
   function preparation(){
     const slot=$("server").value, s=inventory?.servers[slot], receipt=preparations.get(slot);
     if(!receipt||receipt.until!==expires()||receipt.revision!==s?.revision)return;
     // Capacity limits alone do not contradict a verified image. An overdue
     // report can invalidate it even without advancing last_seen.
-    const capacityOnly=s.cpu_reason==="Insufficient spare capacity"||
-      s.cpu_reason==="Available memory or CPU load was not reported";
+    const capacityOnly=s.cpu_reason_code==="capacity_insufficient"||
+      s.cpu_reason_code==="capacity_unreported";
     if(receipt.state==="ready"&&(!s.online||!s.configured||!s.jobs||s.mode!=="ssh"||
         (!s.available&&!capacityOnly&&!awaitingReport(s,receipt)))){
       preparations.delete(slot);return;

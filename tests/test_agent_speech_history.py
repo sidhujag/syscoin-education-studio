@@ -80,6 +80,19 @@ class Speech(TestCase):
         self.worker.wake("idle")
         self.assertEqual(self.model.call_count, 1)
 
+    def test_archived_speaker_names_remain_literal_and_private(self):
+        entries=(("Esther","The review starts Monday."),("Astra","The van is parked."),
+                 ("Astor","Bring the folder."),("Will","The train is early."),
+                 ("İpek","The board is ready."),("Nia","Lunch is delayed."),
+                 ("Ruth","Esther is checking the schedule."))
+        for name,body in entries:
+            self.say(("user",body),meeting=True,label=name)
+        for name,body in entries[:5]:
+            with self.subTest(name=name):
+                result=self.history("What did "+name+" say?")["speech"]
+                self.assertEqual((result[0]["display_name"],result[0]["text"]),(name,body))
+                self.assertNotIn("speech",self.history(name,agent=self.p.agent))
+
     def test_signed_meet_has_participant_and_current_label_only_in_private_history(self):
         self.say(("user", "The Cypress release has been delayed."), meeting=True, label="Rowan Dale")
         seeded_roster.init(self.p.path, self.p.now)

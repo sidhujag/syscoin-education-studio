@@ -177,7 +177,13 @@ or ask for clarification. No action mutates global model preferences or grants.
 The model cannot supply a different tool input: the chosen source and method
 version are pinned and rechecked. Only bindable methods count toward the menu
 limit of six per source. A failed pure execution is evidence rather
-than permission to repeat the operation.
+than permission to repeat the operation. For a supported typed local argument,
+the model can also choose the same private `author` or `revise` operation
+described above, within the remaining tool and decision steps. A revision cannot
+replace a tool version already observed in this goal. The isolated test receipt
+is an observation, not execution on the goal input; a later decision chooses
+whether to use the tested method. Source code and tests stay in the local
+implementation and original decision receipt, not the portable checkpoint.
 
 A next model must be inside the same original payer, grant generations and
 call/spend ceilings. A new or changed grant cannot widen a running goal. Each
@@ -369,7 +375,11 @@ store the raw response or query. Studio-capable goals do not automatically
 turn private results into cross-route recall or personal reflections.
 A private Studio result belongs to the original provider route and placement.
 An accepted assignment can retain such a result, but cannot automatically
-publish it to the team. The existing app-sharing permissions remain separate.
+publish it to the team. A complete, empty signed service catalogue discloses no service
+details; it does not remove an already offered terminal task-only delivery.
+An update can deliberately request a later eligible task decision within
+the same approval, or report progress and wait. The existing app-sharing
+permissions remain separate.
 Installed remote Apps and native provider-bearing effects still use their
 existing explicit workflows; an Apps descriptor alone is not a spend limit.
 

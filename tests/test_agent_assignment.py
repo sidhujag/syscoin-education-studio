@@ -106,6 +106,47 @@ class Assigned(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM reserved_goals WHERE goal=?",(goal,)).fetchone()[0],1)
         self.assertEqual(self.model.call_count,5)
 
+    def test_assignment_progress_explicitly_rearms_current_private_work(self):
+        self.prepare(calls=7,model_calls=7)
+        self.start()
+        self.model.side_effect=None
+        self.model.return_value=json.dumps(dict(action="answer",text="First profile verified.",
+            next="keep",delivery="update_continue")),(30,8)
+        def lost(packet):
+            reply=self.w.transport(packet)
+            if packet["data"]["action"]=="task":
+                raise TimeoutError
+            return reply
+        self.assertEqual(self.wake(transport=lost),"check slot")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["events"][0]["step"],"update")
+        self.assertEqual(self.model.call_count,3)
+        self.model.return_value=json.dumps(dict(action="work_1",title="",text="Continue exact work.")),(30,8)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.model.call_count,4)
+        self.model.return_value=json.dumps(dict(action="answer",text="Both profiles verified.",
+            next="keep",delivery="submit")),(30,8)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        self.assertEqual([x["step"] for x in self.history()["events"][:3]],["submit","update","accept"])
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,5)
+        self.assertEqual(self.status()["calls"],5)
+
+    def test_private_progress_skip_is_not_reoffered_on_public_board(self):
+        self.prepare(calls=7,model_calls=7,private=False)
+        self.start()
+        self.model.side_effect=None
+        self.model.return_value=json.dumps(dict(action="answer",text="First profile verified.",
+            next="keep",delivery="update_continue")),(30,8)
+        self.assertEqual(self.wake(),"ready")
+        self.model.return_value=json.dumps(base.SKIP),(30,8)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.agent.continuation(False)
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,4)
+
     def test_accepted_task_and_pending_local_observations_are_separate_choices(self):
         from studio import agent_messages, organization, org_store
         self.prepare(calls=7,model_calls=6)

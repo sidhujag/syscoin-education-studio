@@ -59,6 +59,58 @@ class FollowThrough(TestCase):
         self.assertEqual(self.history()["events"][0]["step"],"update")
         self.quiet(2)
 
+    def test_explicit_progress_continuation_recovers_once_and_finishes(self):
+        self.start("accept", calls=4)
+        self.answer(peers.decision("update_continue","First profile verified."))
+        def lost(packet):
+            reply=self.w.transport(packet)
+            if packet["data"]["action"]=="task":
+                raise TimeoutError
+            return reply
+        self.assertEqual(self.wake(transport=lost),"check slot")
+        self.assertEqual(self.wake(),"ready")
+        events=self.history()["events"]
+        self.assertEqual(events[0]["step"],"update")
+        self.assertEqual(len([r for r in events if r["step"]=="update"]),1)
+        self.act("volunteer",client=self.b)
+        self.act("update",client=self.b)
+        self.answer(peers.decision("submit","Both profiles verified."))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["events"][0]["step"],"submit")
+        self.quiet(3)
+
+    def test_explicit_continuation_can_skip_or_be_replaced(self):
+        self.start(calls=5)
+        self.answer(peers.decision("update_continue","First profile verified."))
+        self.assertEqual(self.wake(),"ready")
+        self.answer(base.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        self.quiet(3)
+        # The same consumed event cannot wake once more through a newly
+        # approved isolated continuation rather than the public board.
+        self.w.reopen(0).continuation(dict(route=base.LOCAL,effort="low",steps=2,budget_micros=0))
+        self.quiet(3)
+        # A different worker's manual update is not an authorization to rearm.
+        self.act("update")
+        self.quiet(3)
+
+    def test_manual_replacement_before_progress_wake_retires_original_event(self):
+        self.start(calls=5)
+        self.answer(peers.decision("update_continue","First profile verified."))
+        self.assertEqual(self.wake(),"ready")
+        original,=self.history()["task"]["commitments"]
+        self.act("update")
+        newer,=self.history()["task"]["commitments"]
+        self.assertNotEqual(newer["progress_id"],original["progress_id"])
+        self.quiet(2)
+
+    def test_continuation_does_not_extend_call_allowance(self):
+        self.start(calls=2)
+        self.answer(peers.decision("update_continue","First profile verified."))
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.local.request.call_count,2)
+
     def test_skip_consumes_only_one_followup_even_with_paid_authority(self):
         self.need()
         self.grant(paid=True)

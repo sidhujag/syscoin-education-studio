@@ -98,6 +98,25 @@ class Replies(TestCase):
         direct = h.post("@Leo Grey Are we ready?",request="check",revision=6)
         self.assertEqual([m["id"] for m in h.poll()],[direct["event_id"]])
 
+    def test_exact_thread_retry_proves_refusal_or_recovers_original_commit(self):
+        h=self.h
+        committed=self.tag()
+        h.t.owner("remove_group",group_id=h.room,revision=4,members=[h.t.member])
+        h.t.owner("add_group",group_id=h.room,revision=5,members=[h.t.member])
+        # Receipt lookup precedes the now-inaccessible branch and old membership.
+        self.assertEqual(self.tag(),committed)
+        body="@Leo Grey Another question?"
+        for _ in range(2):
+            with self.assertRaises(org_replies.ThreadUnavailable):
+                h.post(body,request="retry-thread",revision=6,reply_to=self.root)
+        with h.p.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_people_posts WHERE actor=? AND request=?",
+                                        (h.actor,"retry-thread")).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE body=?",(body,)).fetchone())
+        self.assertEqual(h.poll(),[])
+        new=h.post(body,request="new-channel-message",revision=6)
+        self.assertEqual([m["id"] for m in h.poll()],[new["event_id"]])
+
     def test_owner_can_post_an_ordinary_reply_but_cannot_partially_assign(self):
         h = self.h
         h.t.owner("remove_group",group_id=h.room,revision=4,members=[h.t.member])

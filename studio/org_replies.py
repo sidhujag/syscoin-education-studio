@@ -162,12 +162,6 @@ def _bare_tag(body, name):
     return org_roster._name_key(body.strip(" ,.!?？")) in ("@"+name,"@"+name.split()[0])
 
 
-def informational(body):
-    return bool(re.search(
-        r"\b(?:no (?:response|reply|action) (?:is )?(?:needed|required)|for (?:reference|information) only|"
-        r"no (?:hace falta|se requiere) (?:responder|respuesta))\b",body,re.I))
-
-
 def visible_branches(db, now, branches):
     """Batch ancestry checks for the same channel and membership boundary."""
     if not branches:
@@ -222,8 +216,6 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
     else:
         targets=_mentions(db,body,people)
     eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
-    if mentions is None and sender!="owner" and informational(body):
-        return []
     tagged = bool(targets)
     # An owner sharing a channel preview may be addressing only the people
     # in the room. Never assign that upload to an agent by implication.

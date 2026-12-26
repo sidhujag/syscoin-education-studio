@@ -646,7 +646,8 @@ def _write(scope, principal, data, *, signed=False):
         result = methods.decide(_contribution_board(scope,data["target"]),_id(data["target"]),_hash(data["stamp"]),value,
                                 cases=data.get("cases"),reason=data.get("reason"))
     elif data.get("action")=="task":
-        _only(data,("action","grant","operation","target","step","stamp","body"),("member",))
+        _only(data,("action","grant","operation","target","step","stamp","body"),
+              ("member","progress") if signed else ("member",))
         result = org_peer_tasks.apply(Board(scope,opportunities=[_id(data["target"])]),data)
     elif signed and data.get("action")=="withdraw":
         from . import org_field_reports

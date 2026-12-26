@@ -255,6 +255,13 @@ class Personal(TestCase):
             with self.subTest(query=query):
                 self.assertEqual([m["id"] for m in reopened.recall(query)], expected)
 
+    def test_explicit_literal_recall_can_find_common_tokens(self):
+        first=self.person.remember("IT handles badges and HTTP service recovery.")
+        second=self.person.remember("DA handles filing.")
+        reopened=Agent(self.file)
+        for query,expected in (("IT",first),("HTTP",first),("DA",second),("recovery",first)):
+            self.assertEqual([m["id"] for m in reopened.recall(query)],[expected])
+
     def test_recall_uses_regular_word_overlap_for_multiword_query(self):
         english = self.person.remember("Explain auxiliary proof of work.")
         spanish = self.person.remember("Explica la prueba de trabajo auxiliar.")

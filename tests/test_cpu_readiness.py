@@ -96,7 +96,7 @@ class Preparation(TestCase):
         self.assertEqual(result["image_issue"],"timeout")
         with patch.object(cloud_ssh,"_call",return_value=result):
             host=cloud_ssh.prepare({"jobs":True,"unit":""})
-        self.assertEqual(host[3:],(cloud_machine.IMAGE_ISSUES["timeout"],True))
+        self.assertEqual(host[3:],("timeout",True))
 
     def test_failed_pull_does_not_offer_capacity_or_emit_remote_errors(self):
         self.inspect.side_effect=2*self.missing
@@ -171,7 +171,24 @@ class Readiness(TestCase):
                 self.assertFalse(row["available"])
                 self.assertIn(expected,row["cpu_reason"])
                 self.assertFalse(row["issue"])
-        self.assertIn("unconfirmed",self.report("",override="private-detail")["cpu_reason"])
+        for untrusted in ("private-detail","capacity_insufficient"):
+            row=self.report("",override=untrusted)
+            self.assertIn("unconfirmed",row["cpu_reason"])
+            self.assertEqual(row["cpu_reason_code"],"image_unconfirmed")
+
+    def test_current_diagnostic_survives_display_wording(self):
+        from studio import org_fleet
+        row=self.report(subprocess.CalledProcessError(1,"docker",stderr="No such image: python:3.12-slim"))
+        self.assertEqual(row["cpu_reason_code"],"image_missing")
+        with store.database(self.path) as db:
+            item,=org_fleet.inventory(db,NOW)
+            entry=dict(mode="ssh",online=True,jobs=True)
+            self.assertTrue(cloud_servers.can_prepare(db,entry,item,NOW))
+            with patch.dict(cloud_machine.IMAGE_ISSUES,image_missing="Image not installed; preparation can be offered"):
+                self.assertTrue(cloud_servers.can_prepare(db,entry,item,NOW))
+            # Prose alone is neither a typed issue nor permission to prepare.
+            self.assertFalse(cloud_servers.can_prepare(db,entry,dict(item,cpu_reason_code="daemon_unreachable"),NOW))
+            self.assertFalse(cloud_servers.can_prepare(db,entry,{k:v for k,v in item.items() if k!="cpu_reason_code"},NOW))
 
     def test_absent_metrics_are_not_a_confirmed_capacity_shortage(self):
         for field in ("ram_available_mib","load100"):
@@ -180,6 +197,7 @@ class Readiness(TestCase):
                 result=self.report(IMAGE)
                 self.assertFalse(result["available"])
                 self.assertIn("not reported",result["cpu_reason"])
+                self.assertEqual(result["cpu_reason_code"],"capacity_unreported")
 
     def test_old_server_label_has_no_replacement_status(self):
         self.report(IMAGE)
@@ -194,9 +212,11 @@ class Readiness(TestCase):
         ready = self.report(IMAGE+"\n")
         self.assertTrue(ready["available"])
         self.assertNotIn("cpu_reason",ready)
+        self.assertNotIn("cpu_reason_code",ready)
         monitor = self.report(None,jobs=False)
         self.assertFalse(monitor["available"])
         self.assertNotIn("cpu_reason",monitor)
+        self.assertNotIn("cpu_reason_code",monitor)
 
 
 class Reporter(TestCase):

@@ -53,6 +53,62 @@ class Recipient(TestCase):
     def used(self):
         return [(c.args[0], c.kwargs["effort"]) for c in self.model.call_args_list]
 
+    def test_sender_blocked_reply_is_not_a_model_offer_and_restores_on_unblock(self):
+        from studio import agent_chat, agent_messages
+        event = self.ask()
+        sender = agent_chat.Client(self.f.p.agent,self.sender)
+        contact = next(c for c in sender.contacts()["items"] if c["id"]==self.f.member)
+        recipient = agent_chat.Client(self.f.a,self.transport)
+        reverse = next(c for c in recipient.contacts()["items"] if c["id"]=="coordinator")
+        original, = mail.poll(self.f.a,self.transport)["result"]["messages"]
+        self.assertEqual(original["id"],event)
+        self.assertTrue(original["can_reply"])
+        replay = agent_messages.events(self.f.a,self.transport,after=0)
+        sender.preference(contact,"blocked",operation="block-before-reply")
+        denied, = mail.poll(self.f.a,self.transport)["result"]["messages"]
+        self.assertEqual(denied,dict(original,can_reply=False,source=denied["source"]))
+        self.assertNotEqual(denied["source"],original["source"])
+        self.assertNotIn("preference",next(c for c in recipient.contacts()["items"] if c["id"]=="coordinator"))
+        self.assertEqual(agent_messages.events(self.f.a,self.transport,after=0),replay)
+        self.assertEqual(self.f.wake(mail_policy=self.policy),"idle")
+        self.policy.assert_not_called()
+        self.model.assert_not_called()
+        self.assertEqual(self.f.runs(),[])
+        with self.assertRaises(ValueError):
+            mail.deliver(self.f.a,event,"No new reply.",self.transport,source=denied["source"])
+        thread,group = self.f.group_question()
+        self.assertEqual(self.f.wake(mail_policy=self.policy),"completed")
+        self.assertEqual(self.f.history(thread)[-1]["reply_to"],group)
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(len(self.f.runs()),1)
+        # Unblocking, or muting instead, does not erase the delivered request.
+        sender.preference(contact,"normal",operation="unblock")
+        restored, = mail.poll(self.f.a,self.transport)["result"]["messages"]
+        self.assertEqual(restored,original)
+        sender.preference(contact,"muted",operation="mute-instead")
+        self.assertEqual(mail.poll(self.f.a,self.transport)["result"]["messages"],[original])
+        recipient.preference(reverse,"muted",operation="recipient-mute")
+        quiet, = mail.poll(self.f.a,self.transport)["result"]["messages"]
+        self.assertTrue(quiet["can_reply"] and quiet["manual_only"])
+        self.assertEqual(mail.deliver(self.f.a,event,"Manual choice.",self.transport,
+            source=quiet["source"])["result"]["state"],"delivered")
+        self.assertEqual(self.model.call_count,1)
+
+    def test_blocked_reply_remains_readable_and_acknowledgeable(self):
+        from studio import agent_chat, agent_messages
+        event = self.ask()
+        sender = agent_chat.Client(self.f.p.agent,self.sender)
+        contact = next(c for c in sender.contacts()["items"] if c["id"]==self.f.member)
+        sender.preference(contact,"blocked",operation="block-before-ack")
+        denied, = mail.poll(self.f.a,self.transport)["result"]["messages"]
+        self.assertEqual(denied["id"],event)
+        self.assertFalse(denied["can_reply"])
+        self.assertEqual(mail.deliver(self.f.a,event,"",self.transport,
+            source=denied["source"])["result"]["state"],"read")
+        self.assertEqual(mail.poll(self.f.a,self.transport)["result"]["messages"],[])
+        self.assertIn(event,{m["id"] for m in agent_messages.events(self.f.a,self.transport,after=0)["events"]})
+        self.assertEqual(self.f.runs(),[])
+
     def test_peer_reply_prices_the_unforced_choice_before_saving_it(self):
         self.grant(OTHER[0], output_rate=1, budget_micros=1)
         self.f.a.prefer(BASE[0], effort="low", policy="economy")

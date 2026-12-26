@@ -5,7 +5,9 @@ log cannot move a member, close the underlying opportunity or award credit.
 """
 from collections import defaultdict
 
-from . import org_peer_access as access, org_store as store
+import json
+
+from . import org_peer_access as access, org_store as store, peer_participation as participation
 from .agent_store import digest
 
 
@@ -26,7 +28,6 @@ def lease_event(board,entry,lease,until):
 
 
 def lease_visible(db,now,applicant,payload,pin,*,scope=None):
-    import json
     from . import org_coord_events
     if not access.installed(db,"org_peer_claims"):
         return False
@@ -56,7 +57,7 @@ def _install(db):
         actor TEXT NOT NULL, seat TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL,
         step TEXT NOT NULL, member TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL,
         through INTEGER NOT NULL, output INTEGER NOT NULL, submission INTEGER NOT NULL,
-        reservation TEXT NOT NULL)""")
+        reservation TEXT NOT NULL, progress TEXT)""")
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_task ON org_peer_task_events(target,id)")
     # Owner standing discovers one member's submitted roots, not another
     # member's retained progress. Older read-only stores keep the same query.
@@ -77,8 +78,11 @@ def release(db, output, now):
 
 
 def _event(row):
-    return {field:row[field] for field in
+    result={field:row[field] for field in
             ("id","target","actor","name","at","step","member","body","output","submission")}
+    if row["progress"] is not None:
+        result["progress"]=json.loads(row["progress"])
+    return result
 
 
 def attach(board, *, opportunities=None, actions=True):
@@ -233,6 +237,27 @@ def _project(board,entry,*,actions=True):
             elif status not in ("working","submitted") or row["step"] not in ("update","submit"):
                 acceptance.clear()
             extra.update(acceptance)
+        if status in ("working","submitted"):
+            prior=work.get(member,{})
+            # A new acceptance is a new commitment, not a continuation of a
+            # declined offer, previous submission, or different worker.
+            if row["step"] in ("accept","volunteer") or prior.get("state") not in ("working","changes","submitted"):
+                prior={}
+            progress=prior.get("progress",participation.unknown_progress())
+            source=prior.get("progress_source")
+            help_id=prior.get("help_id")
+            if "progress" in row.keys() and row["progress"] is not None:
+                report=json.loads(row["progress"])
+                # Repeating the same requested help doesn't create a new
+                # manager notice merely because the actor updated other fields.
+                if participation.reported_help(report)!=participation.reported_help(progress):
+                    help_id=row["id"] if participation.reported_help(report) and scope.oversees(member) else None
+                progress,source=report,dict(id=row["id"],at=row["at"])
+            extra["progress"]=progress
+            if source:
+                extra["progress_source"]=source
+            if help_id and status=="working":
+                extra["help_id"]=help_id
         work[member] = dict(member=member,name=scope.seat(member).name,state=status,
                             body=row["body"],at=row["at"],output=row["output"],**extra)
         touch(member,row)
@@ -302,6 +327,7 @@ def _project(board,entry,*,actions=True):
         elif step in ("offer","transfer"):
             if step=="transfer" and entry["audience"]!="team":
                 work.get(actor,{}).pop("start_id",None)
+                work.get(actor,{}).pop("progress_id",None)
             put(member,"offered",row,offer_id=row["id"],
                 **({"from_member":actor} if step=="transfer" else {}))
         elif step in ("approve","changes"):
@@ -326,10 +352,13 @@ def _project(board,entry,*,actions=True):
                 cancel_transfer(actor)
             volunteer = row["id"] if step=="volunteer" else work.get(actor,{}).get("volunteer_id")
             put(actor,"declined" if step=="decline" else "working",row)
-            # Only the undertaking itself can prompt a follow-up. A progress
-            # update retains volunteer credit but replaces this marker.
-            if actor==scope.actor and step in ("volunteer","accept"):
-                work[actor]["start_id"] = row["id"]
+            # Keep the exact current own event. A progress update replaces
+            # the initial wake; only its own approved continuation can rearm.
+            if actor==scope.actor:
+                if step in ("volunteer","accept"):
+                    work[actor]["start_id"] = row["id"]
+                elif step=="update":
+                    work[actor]["progress_id"] = row["id"]
             if volunteer and step!="decline":
                 work[actor]["volunteer_id"] = volunteer
         last = _event(row)
@@ -394,6 +423,11 @@ def apply(board,data):
             or member not in task["offers"].get(step,())):
         raise store.Conflict("Refresh this opportunity, assignment and current output.")
     body = store.clean(data["body"],300,"task update")
+    progress=None
+    if "progress" in data:
+        if step not in participation.PROGRESS_STEPS or member:
+            raise ValueError("Only your own acceptance or progress can report commitment status.")
+        progress=store.compact(participation.progress(data["progress"]))
     seat = scope.seat(scope.actor)
     item = next((i for i in task["commitments"] if i["member"]==member),{})
     outputs = board.outputs[key]
@@ -401,11 +435,11 @@ def apply(board,data):
         "accept","volunteer","update") else ""
     _install(scope.db)
     event = scope.db.execute("""INSERT INTO org_peer_task_events(
-            target,actor,seat,name,at,step,member,recipient,body,through,output,submission,reservation)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            target,actor,seat,name,at,step,member,recipient,body,through,output,submission,reservation,progress)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (key,scope.actor,seat.key,seat.name,scope.now,step,member,scope.seat(member).key if member else "",
              body,outputs[-1]["id"] if outputs else 0,item.get("output",0),item.get("submission",0),
-             reservation)).lastrowid
+             reservation,progress)).lastrowid
     board.task_log[key].append(scope.db.execute("SELECT * FROM org_peer_task_events WHERE id=?",
                                                 (event,)).fetchone())
     entry = board.records[key]

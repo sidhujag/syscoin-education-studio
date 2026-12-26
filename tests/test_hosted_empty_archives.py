@@ -25,7 +25,7 @@ class ArchiveHTTP(TestCase):
                 g=org_chat.change(db,now,dict(action="create_group",title=f"Example {i}",
                     members=[actor,self.marketing]),actor=actor)["group_id"]
                 org_chat.post(db,now,dict(group_id=g,revision=1,
-                    body=f"For reference only. Example {i}."),actor=actor,opening=True)
+                    body=f"For reference only. Example {i}."),actor=actor,opening=True,passive=True)
             for room in org_groups.groups(db,now).values():
                 org_groups._record(db,now,room,"owner","archived")
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())

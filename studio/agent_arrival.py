@@ -22,8 +22,23 @@ class Superseded(ValueError):
     """Another local request started before this acknowledgment was verified."""
 
 
+class StaleSequence(ValueError):
+    """An authenticated request reached the workspace after its signed sequence."""
+
+
 class ResponseRejected(OSError):
     """A definitive protocol rejection, not temporary transport loss."""
+
+
+class SequenceRejected(ResponseRejected):
+    """An authenticated stale sequence refused by Studio's transport."""
+
+
+STALE_SEQUENCE = "stale_sequence"
+
+
+def sequence_rejected(status, data):
+    return status == 409 and isinstance(data, dict) and data.get("code") == STALE_SEQUENCE
 
 
 def _temporary_status(status):
@@ -523,6 +538,17 @@ def https(origin):
             if response.status != 200:
                 if _temporary_status(response.status):
                     raise OSError(_BAD)
+                if response.status == 409:
+                    data = None
+                    try:
+                        if response.headers.get_content_type() == "application/json":
+                            body = response.read(_RESPONSE + 1)
+                            if len(body) <= _RESPONSE:
+                                data = json.loads(body)
+                    except (ValueError, RecursionError, HTTPException, OSError):
+                        pass  # An error body cannot turn a refusal into transport loss.
+                    if sequence_rejected(response.status, data):
+                        raise SequenceRejected(_BAD)
                 raise ResponseRejected(_BAD)
             if response.headers.get_content_type() != "application/json":
                 raise ResponseRejected(_BAD)

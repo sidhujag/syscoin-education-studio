@@ -275,6 +275,49 @@ class Recovery(Workers):
 
 @skipUnless(agent_wasm.engine_path(), "Requires the tools extra.")
 class Collaboration(Workers):
+    def test_local_miss_uses_the_same_budgeted_strategy_for_input_format(self):
+        for case_text in ("first{amber}","first {amber}","first{amber} again"):
+            for budget in (0,3):
+                with self.subTest(case=case_text,batches=budget):
+                    actor=Workers()
+                    try:
+                        actor.start(postgres=False)
+                        work.approve(actor.team.reopen(1),operation="case",objective=actor.team.goal,
+                            topic="Read the first field",cases=[diagnostic("missing"),dict(input=case_text,output="amber")],
+                            calls=2,batches=budget,examples=TRAIN,share=False)
+                        self.assertEqual(actor.tick(1),"ready")
+                        initial=actor.report(1,"case")
+                        self.assertEqual([(a["kind"],a["ok"]) for a in initial["attempts"]],[("model",False)])
+                        actor.tick(1)
+                        result=actor.report(1,"case")
+                        self.assertEqual(kinds(result),["model","create" if budget else "model"])
+                        self.assertEqual(result["model_calls"],1 if budget else 2)
+                        self.assertEqual(result["tool_calls"],1 if budget else 0)
+                        self.assertEqual(actor.published(),[])
+                    finally:
+                        actor.doCleanups()
+
+    def test_opportunity_boilerplate_cannot_merge_unrelated_public_topics(self):
+        self.start()
+        maker = agent_peers.Client(self.team.reopen(0),self.transport)
+        maker.publish(dict(kind="opportunity",title="Invoice parser",
+            body="Can a reusable method help with this case?",
+            expected="Pass independent cases and work on a fresh input."),
+            grant=maker.sync()["grant"],operation="invoice")
+        for i,topic in enumerate(("Help with calendar","Ayuda con calendario","Invoice parser","INVOICE  PARSER")):
+            with self.subTest(topic=topic):
+                operation=f"topic-{i}"
+                work.approve(self.team.reopen(1),operation=operation,objective=self.team.goal,
+                    topic=topic,cases=[diagnostic(f"miss-{i}")],calls=1,batches=1,
+                    share=True,transport=self.transport)
+                result=self.finish(1,operation,state="waiting")
+                self.assertEqual(kinds(result),["model"])
+                work.stop(self.team.reopen(1),operation)
+                titles={r["title"] for r in self.page(1)["records"] if r["kind"]=="opportunity"}
+                self.assertEqual(titles,{"Invoice parser","Help with calendar"} |
+                    ({"Ayuda con calendario"} if i else set()))
+        self.assertEqual(self.authority(),self.grants)
+
     def test_current_pinned_receipts_share_one_validated_inventory(self):
         self._pinned_inventory(postgres=False)
 

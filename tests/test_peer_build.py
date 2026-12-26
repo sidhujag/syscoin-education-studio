@@ -81,7 +81,7 @@ class PeerBuild(TestCase):
         self.assertEqual(sandbox.call_count, total["tool_calls"] + result["review"]["tool_calls"])
         inputs = [value for c in sandbox.call_args_list for value in c.args[2]]
         self.assertEqual(len(inputs), total["executions"] + result["review"]["executions"])
-        self.assertNotIn(checked["cases"][-1]["input"], inputs)
+        self.assertNotIn(checked["cases"][0]["input"], inputs)
 
     @skipUnless(agent_wasm.engine_path(), "Requires the tools extra.")
     def test_stale_diagnostic_breaks_reuse_and_retires_the_recommendation(self):

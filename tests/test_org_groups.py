@@ -17,12 +17,12 @@ class Groups(TestCase):
     def db(self, write=False):
         return store.database(self.f.path,write=write)
 
-    def room(self,title="Examples",body="For reference only. Ready to ship.",owner=False):
+    def room(self,title="Examples",body="For reference only. Ready to ship.",owner=False,passive=True):
         with self.db(True) as db:
             g=org_chat.change(db,self.f.now,dict(action="create_group",title=title,
                 members=["community-spanish","spanish-examples"]),actor="owner" if owner else "community-spanish")["group_id"]
             org_chat.post(db,self.f.now,dict(group_id=g,revision=1,body=body),
-                          actor="owner" if owner else "community-spanish",opening=True)
+                          actor="owner" if owner else "community-spanish",opening=True,passive=passive and not owner)
             return g
 
     def page(self,g):
@@ -49,7 +49,7 @@ class Groups(TestCase):
     def test_lone_opening_bulk_is_atomic_and_preserves_routes_and_owner_attention(self):
         g,h=self.room(),self.room("More", "For reference only. Already checked.")
         self.room("Owner question","Where did that go?",owner=True)
-        self.room("Needs a reply","@Kiko Who should help?")
+        self.room("Needs a reply","@Kiko Who should help?",passive=False)
         self.room("Owner mention","¿@owner, listo?")
         with self.db() as db:
             self.assertEqual(org_chat_cleanup.preview(db,self.f.now)["quiet"],[])

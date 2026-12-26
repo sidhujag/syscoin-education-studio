@@ -14,7 +14,7 @@ class Decisions(workers.Workers):
         self.prompts = []
 
     def study(self, index=0, key="package", *, calls=8, batches=6, name="Package identifier",
-              public=True, paid=False, allow_paid=False, **options):
+              public=True, paid=False, allow_paid=False, cases=None, **options):
         agent = self.team.reopen(index)
         route = "openai:test-chat" if paid else "llama:offline"
         if paid:
@@ -25,7 +25,8 @@ class Decisions(workers.Workers):
                 agent_inference.grant(db, agent.actor, route=route, private=True, calls=16)
         agent.prefer(route)
         work.approve(agent, operation=key, objective=self.team.goal, topic=name,
-                     cases=[workers.diagnostic(key)], calls=calls, batches=batches, choose=True,
+                     cases=[workers.diagnostic(key)] if cases is None else cases,
+                     calls=calls, batches=batches, choose=True,
                      allow_paid=allow_paid, share=public, transport=self.transport, **options)
 
     def choose(self, *answers, during=None):
@@ -46,6 +47,19 @@ class Decisions(workers.Workers):
         self.choose("learn", "try_own", "ask", "share_1")
         self.assertEqual(self.finish(0, "package")["posted"], 2)
         self.review(2)
+
+    def test_model_can_choose_new_request_even_with_an_exact_open_topic(self):
+        from studio import agent_peers
+        maker=agent_peers.Client(self.team.reopen(0),self.transport)
+        maker.publish(dict(kind="opportunity",title="Package identifier",
+            body="Review the existing public task.",expected="One independent result."),
+            grant=maker.sync()["grant"],operation="existing")
+        self.study(1,name="Package identifier")
+        self.choose("ask","finish")
+        self.assertEqual(self.finish(1,"package")["state"],"completed")
+        self.assertIn("ask",self.prompts[0][1])
+        self.assertEqual(self.prompts[0][0]["open_need"],"Package identifier")
+        self.assertEqual(len([r for r in self.page(1)["records"] if r["kind"]=="opportunity"]),2)
 
     def test_method_published_then_tried_with_unrelated_terms(self):
         self.study(examples=workers.TRAIN)
@@ -69,6 +83,23 @@ class Decisions(workers.Workers):
         for case in workers.TRAIN + workers.BLIND:
             self.assertNotIn(case["input"], str(self.prompts))
         self.assertIsNone(result["cost_micros"])
+
+    def test_choose_direct_answer_after_independent_method_use(self):
+        self.seed()
+        self.study(1, "second", checks=workers.BLIND,
+                   cases=[workers.diagnostic("second"), dict(input="direct",output="direct")])
+        self.choose("try_2", "try_2", "answer:direct")
+        result = self.finish(1,"second")
+        self.assertEqual(result["answers"], {"0":"second","1":"direct"})
+        self.assertEqual((result["model_calls"],result["tool_calls"]), (3,2))
+        self.assertEqual([a["kind"] for a in result["attempts"]],
+                         ["model","check","model","reuse","model"])
+        prompt, choices = self.prompts[-1]
+        self.assertIn("try_2", choices)
+        self.assertTrue(prompt["candidates"]["try_2"]["checked_here"])
+        self.assertEqual(prompt["input"], "direct")
+        row = self.method()
+        self.assertEqual((row["checks"],row["uses"],row["recommended"]), (1,1,True))
 
     def test_ignore_method_and_answer_locally(self):
         self.seed()

@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {mentionDraft} from "./chat.js";
-import {avatarHue,avatarInitials,node,channelDisambiguators,authoredDisplayName,rememberPosition,watchReaderScroll,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {avatarHue,avatarInitials,node,channelDisambiguators,identitySuffixes,authoredDisplayName,rememberPosition,watchReaderScroll,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -464,9 +464,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       head=heading("Task",taskState(item.state),true);
       content.append(node("h3","ph-title",item.title),node("h3","ph-label","Task members"));
       append(item.workers.map(member).filter(Boolean).map(memberButton),noListedMembers);
+      const labels=channelDisambiguators(overview.channels),discussions=[];
       for(const link of item.links||[]){
         const room=overview.channels.find(g=>link.thread==="group:"+g.id);
-        if(room)content.append(button("ph-link","Discussion in #"+room.title,()=>inspect(chat(room.id,link.id)),"reply"));
+        if(room)discussions.push({id:link.id,room,name:channelName(room,labels)});
+      }
+      const markers=identitySuffixes(discussions,d=>d.name,d=>"Message #"+d.id);
+      for(const {id,room,name} of discussions){
+        const label=markers.has(id)?[authoredDisplayName(name),markers.get(id)].filter(Boolean).join(" · "):name;
+        content.append(button("ph-link","Discussion in #"+label,()=>inspect(chat(room.id,id)),"reply"));
       }
     }else if(group){
       head=heading("People","#"+group.title,true);
@@ -963,9 +969,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }catch(error){
         if(!isCurrent(visit)||item!==drafts.get(key))return;
         item.sending=false;
-        if(!retry&&[400,403,404,409,422].includes(error.status)){
+        // The exact committed receipt is checked before this typed refusal.
+        // It establishes that the same threaded operation did not commit.
+        const unavailable=!!request.reply_to&&error.status===409&&error.code==="thread_unavailable";
+        if(unavailable||!retry&&[400,403,404,409,422].includes(error.status)){
           item.request=null;
-          item.standalone=!!panel.thread&&error.status===409&&error.code==="thread_unavailable";
+          item.standalone=unavailable;
           item.review=error.status===409&&!item.standalone;
           item.error=error.message||"Check your message and try again.";
         }

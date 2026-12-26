@@ -50,14 +50,32 @@ def describe(kind, methods, fields, actions):
             " of use:N. Prior tests must still pass. No action has been executed.")
 
 
-def build(db, actor, choices, action, implementation, *, objective, key, now):
+def _proposal(kind, implementation):
     tests = implementation["tests"]
-    contract = dict(input=choices.authoring, output=implementation["output_type"])
+    contract = dict(input=kind, output=implementation["output_type"])
     agent_tools._tests(tests, contract, minimum=2)
-    fresh = len(tests)
-    name = implementation["name"]
-    proposal = dict(name=name, purpose=implementation["purpose"], source=implementation["source"],
-                    contract=contract, tests=tests)
+    return dict(name=implementation["name"], purpose=implementation["purpose"],
+                source=implementation["source"], contract=contract, tests=tests)
+
+
+def receipt(db, actor, kind, implementation, *, objective, key):
+    """Recover the exact already tested private program, never another version."""
+    if not agent_tools.installed(db):
+        return None
+    manifest = agent_tools._manifest(_proposal(kind, implementation))
+    checksum = agent_wasm.digest(manifest)
+    request = agent_tools._request(actor, objective, key, "author", ["authored", checksum])
+    if result := agent_tools._cached(db, request):
+        row, _ = agent_tools._version(db, result["id"], result["version"])
+        if row["author"] != actor or row["digest"] != result["digest"] or row["digest"] != checksum:
+            raise ValueError("The original implementation receipt changed.")
+        return result
+
+
+def build(db, actor, choices, action, implementation, *, objective, key, now):
+    proposal = _proposal(choices.authoring, implementation)
+    fresh = len(proposal["tests"])
+    name = proposal["name"]
     # The completed decision already chose this exact artifact. If no guest
     # could start, leave it at that decision rather than saving a failed plan.
     if action == "author":

@@ -354,31 +354,22 @@ def _pin(card):
     return sha256(store.compact(card).encode()).hexdigest()
 
 
-_TOPICS = {"aida", "antigravity", "anthropic", "astra", "claude", "gemini", "google", "grok", "llama",
-           "openai", "openapi", "persistence", "persistent", "sdk", "startup", "subagent", "webrtc"}
 _ROUTINE = {"agent", "call", "code", "message", "request", "result", "task", "team", "tool"}
 _SYMBOL = re.compile(r"(?<!\w)(?:/[a-z]\w*|[a-z][a-z0-9]*(?:[._][a-z0-9]+)+)\b")
-
-
-def _topics(topic):
-    terms=org_skills._tokens(topic)
-    names=terms & _TOPICS
-    if topic.casefold()=="memory":
-        names.add("memory")
-    return terms,names
-
-
-def _other_topic(heading,names):
-    # A pointer to another named topic is not a chapter of that topic.
-    return names and heading & _TOPICS and not heading & names
 
 
 def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     browse=query in ("@guides","@guides:mine")
     targeted=query.startswith("@guides:")
     topic=query.removeprefix("@guides:").strip()
-    terms,names=_topics(topic)
-    from . import org_agent_library as library, org_knowledge
+    from . import org_agent_library as library, org_knowledge, guide_sources, client_terms
+    terms=org_skills._tokens(" ".join(client_terms._terms(topic)))
+    series=next((name for name,aliases in guide_sources.SERIES if topic.casefold() in aliases),None)
+    # Explicit words include short technical names and symbols. Inflection
+    # is a ranking hint, not an exclusion or a provider-specific vocabulary.
+    def search_words(value):
+        return set(client_terms._words(value)) | org_skills._tokens(value)
+    explicit_words=search_words(topic) if targeted else set()
     literal=set(islice(dict.fromkeys(org_knowledge._terms(topic)),org_knowledge.MAX_TERMS))
     wanted = ""
     if not hosted and not browse and not topic.isdecimal():
@@ -396,29 +387,38 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
         if wanted and library.title_key(card["title"]) == wanted:
             matches.append((1,card))
             continue
-        if not hosted and card["kind"]=="member note":
-            # A member can publish any subject, not just the starter catalog's
-            # named providers. Use the same whole-word public projection as
-            # signed knowledge; an omitted link adds no searchable words.
+        if series:
+            chapter=(re.fullmatch(re.escape(series)+r" ([1-9][0-9]*)\. .+",card["title"])
+                     if card["kind"]=="official link" else None)
+            if chapter:
+                matches.append((-int(chapter[1]),card))
+            continue
+        if targeted and not browse or not hosted and card["kind"]=="member note":
+            # Search only screened current public fields; a redacted link
+            # adds no searchable words.
             fields=[library._search_field(card["title"]),
                     library._search_field(card["summary"]+"\0"+card["example"]),
                     library._search_field(card["url"])]
-            score=library._visible_score(fields,literal)
+            if targeted and not browse:
+                title=explicit_words & search_words(fields[0])
+                details=explicit_words & search_words(fields[1])
+                source=explicit_words & search_words(fields[2])
+                exact=any(key.search(" ".join(fields[:2])) for key in symbols)
+                score=12*len(title)+4*len(details-title)+2*len(source-title-details)+24*exact
+            else:
+                score=library._visible_score(fields,literal)
             if browse or score:
                 matches.append((score,card))
             continue
         heading=org_skills._tokens(card["title"])
-        if _other_topic(heading,names):
-            continue
         title=terms & heading
         details=terms & org_skills._tokens(card["summary"])
-        named=(title | details) & names
         exact=any(key.search(card["title"]+" "+card["summary"]+" "+card["example"]) for key in symbols)
-        score=4*len(title)+len(details-title)+2*len(named)+8*exact
-        # A specific method or provider is useful on its own. Routine questions
-        # about messages, tasks or team members should not trigger provider guides.
+        score=4*len(title)+len(details-title)+8*exact
+        # Ambient context is only a hint: a structured symbol or substantial
+        # title coverage. Explicit searches above are never subject to this.
         if not browse and not targeted and not (hosted and card["kind"]=="member note"):
-            if not (exact or named or (len(title)>=2 and title-_ROUTINE)):
+            if not (exact or title-_ROUTINE and (len(title)>=2 or 2*len(title-_ROUTINE)>=len(terms-_ROUTINE))):
                 continue
         if browse or score:
             matches.append((score,card))
@@ -495,10 +495,9 @@ def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation="",
     selected=_matches(public,query,actor,limit,project=project)
     if catalog and len(selected)<limit:
         from . import org_semantic
-        _,names=_topics(query)
         for position in org_semantic.guides(db,vector,limit):
             card=catalog.get(position)
-            if card and card not in selected and not _other_topic(org_skills._tokens(card["title"]),names):
+            if card and card not in selected:
                 selected.append(card)
                 if len(selected)==limit:
                     break

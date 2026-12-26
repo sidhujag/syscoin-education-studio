@@ -266,6 +266,66 @@ class Reflections(TestCase):
         self.assertIn("check delivery equipment", card["thought"])
         self.turn("What about Riverton?", minimal=True)
 
+    def test_recall_uses_whole_request_not_position_of_common_format(self):
+        for index, (instruction, request, unrelated, related, result) in enumerate((
+            ("Answer in one sentence.", "Which tram reaches Castlemere?", "Who led the choir?",
+             "Which tram reaches Castlemere?", "Tram 4."),
+            ("Responde en una frase.", "¿Qué autobús llega a Valmora?", "¿Quién dirige el coro?",
+             "¿Qué autobús llega a Valmora?", "Autobús 7."),
+        )):
+            for reverse in (False, True):
+                with self.subTest(instruction=instruction, reverse=reverse):
+                    person=self.slot(f"Whole{index}{int(reverse)}")
+                    original=" ".join((request,instruction) if reverse else (instruction,request))
+                    with patch(__name__+".ANSWER",result):
+                        goal=self.turn(original,lesson("Transit","Check the route map."),
+                                       brief="Town service guide.",person=person)
+                    for query in (instruction+" "+unrelated, unrelated+" "+instruction, instruction):
+                        self.turn(query,person=person,brief="Please check.")
+                        self.assertFalse(any("source" in card for card in self.projection["reminders"]))
+                    # A grounded request can reopen its original answer
+                    # even if the current objective also asks another question.
+                    for query in (related+" "+unrelated, unrelated+" "+related):
+                        self.turn(query,person=person,brief="Please check.")
+                        card,=self.projection["reminders"]
+                        self.assertTrue(card["source_id"].startswith("reflection:"))
+                        self.assertEqual(card["source"],result)
+                    for query in (related, instruction+" "+related, related+" "+instruction):
+                        self.turn(query,person=person,brief="Please check.")
+                        card,=self.projection["reminders"]
+                        self.assertEqual((card["source"],card["earlier_request"]),(result,original))
+                    row,=person.reflections()
+                    self.assertEqual(row["work"],[goal])
+                    person.forget_reflection(row["id"])
+                    self.turn(related,person=person,brief="Please check.")
+                    self.assertEqual(self.projection["reminders"],[])
+
+    def test_source_anchor_is_not_a_repeated_auxiliary_instruction(self):
+        for index,(instruction,learned) in enumerate((
+                ("Answer in one sentence.","Check the route map."),
+                ("Respond in French language.","Check the route map."),
+                ("Answer in one sentence.","Answer in one sentence."))):
+            person=self.slot(f"Brief{index}")
+            original="Which tram reaches Castlemere?"
+            with patch(__name__+".ANSWER","Tram 4."):
+                self.turn(original,lesson("Transit",learned),brief=instruction,person=person)
+            self.turn(instruction,brief="Who led the choir?",person=person)
+            card,=self.projection["reminders"]
+            self.assertTrue(card["source_id"].startswith("reflection:"))
+            self.assertNotIn("source",card)
+            # The actual task brief can clarify an otherwise unanchored
+            # objective when it independently names the original evidence.
+            self.turn(instruction,brief=original,person=person)
+            card,=self.projection["reminders"]
+            self.assertEqual(card["source"],"Tram 4.")
+            self.turn("Review",brief=original,person=person)
+            card,=self.projection["reminders"]
+            self.assertTrue(card["source_id"].startswith("reflection:"))
+            self.assertNotIn("source",card)
+            self.turn(original,brief="Please check.",person=person)
+            card,=self.projection["reminders"]
+            self.assertEqual(card["source"],"Tram 4.")
+
     def test_private_question_can_reopen_a_topic_only_named_in_the_earlier_input(self):
         # The worker retained an interpretation but left out the owner's actual constraint.
         evidence = "For Hawthorne market we promised the youth stall a covered table."
@@ -431,7 +491,13 @@ class Reflections(TestCase):
                     self.assertEqual(dump.count("Amber manifest exception."), 10 if stage==0 else 0)
                     self.assertEqual(dump.count(summary), int(stage<2 or level=="high"))
                     if stage==2 and level!="high":
-                        self.assertEqual(self.projection["reminders"][0]["source"], ANSWER)
+                        card=self.projection["reminders"][0]
+                        self.assertNotIn("source",card)
+                        from studio import agent_recall
+                        with person.store() as db:
+                            opened=agent_recall.exact_record(db,card["source_id"],person)
+                            self.assertIn(original,[link["id"] for link in opened["links"]])
+                            self.assertIn(ANSWER,agent_recall.exact_record(db,original,person)["text"])
 
     def test_optional_digest_cannot_erase_a_supported_observation_or_be_cut_short(self):
         for i,summary in enumerate(("é"*80, "é"*80+"!", "A long alternate summary. "*12)):
@@ -445,7 +511,12 @@ class Reflections(TestCase):
                 self.at(DAY*(agent_memory.INTERVALS[1]+1)*(i+1))
                 self.turn("Venue", person=person)
                 reminder, = self.projection["reminders"]
-                self.assertEqual(reminder["earlier_input"], "Use the third floor.")
+                self.assertNotIn("source",reminder)
+                from studio import agent_recall
+                with person.store() as db:
+                    opened=agent_recall.exact_record(db,reminder["source_id"],person)
+                    self.assertIn(original,[link["id"] for link in opened["links"]])
+                    self.assertIn("Use the third floor.",agent_recall.exact_record(db,original,person)["text"])
                 row, = Agent(person.path).reflections()
                 self.assertEqual(row["insight"], summary if i==0 else "")
                 self.assertEqual(person.forget_reflection(row["id"]), 1)

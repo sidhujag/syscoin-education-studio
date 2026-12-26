@@ -1,0 +1,267 @@
+"""Explicit shared commitment status on the real signed task and worker paths."""
+import json
+import os
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import agent_initiative, agent_models, org_worklog, peer_participation as tasks
+from studio.agent import Agent
+from studio.agent_peers import Client
+from studio.agent_store import encode
+from tests import test_peer_tasks as fixture, test_agent_assignment as assigned
+
+
+def report(*, requested=False, blocker="Read permission missing.", next_action="Check the sample."):
+    return dict(next_action=next_action,wake_reason="When the result is available.",
+                evidence_outstanding="Second profile.",blockers=blocker,
+                intervention=dict(when="Help with the missing permission.",requested=requested))
+
+
+class Progress(TestCase):
+    setUp=fixture.Tasks.setUp
+    post=fixture.Tasks.post
+    view=fixture.Tasks.view
+    request=fixture.Tasks.request
+    act=fixture.Tasks.act
+    history=fixture.Tasks.history
+    worker=fixture.Tasks.worker
+
+    def update(self, client, progress):
+        return client.task(**self.request(client,"update"),progress=progress)
+
+    def close_public(self):
+        self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="quiet-public")
+
+    def manager(self):
+        agent_initiative.volunteer(self.p.agent,operation="reviews",objective=fixture.placement.GOAL,
+                                   focus="Review commitments",calls=None,transport=self.p.exchange,oversee=True)
+        self.model=self.enterContext(patch.object(agent_models,"complete",
+            return_value=(json.dumps(dict(action="skip",title="",text="")),(20,10))))
+
+    def wake(self):
+        return agent_initiative.idle(Agent(self.p.agent.path),self.p.exchange)
+
+    def test_signed_status_stays_original_audience_receipt_and_current_seat(self):
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        self.assertEqual(self.worker(self.bob)["progress"],tasks.unknown_progress())
+        self.assertNotIn("progress_source",self.worker(self.bob))
+        initial=self.request(self.bob,"update",body="Work is blocked.")
+        first=report(requested=True)
+        def lost(packet):
+            reply=self.p.exchange(packet)
+            if packet["data"]["action"]=="task":
+                raise TimeoutError
+            return reply
+        with self.assertRaises(TimeoutError):
+            Client(Agent(self.bob.agent.path),lost).task(**initial,progress=first)
+        saved=Client(Agent(self.bob.agent.path),self.p.exchange).reconcile(initial["operation"])
+        current=self.worker(self.bob)
+        self.assertEqual(current["progress"],first)
+        self.assertEqual(current["progress_source"],dict(id=saved["id"],at=self.p.now))
+        for viewer in (self.ada,self.aster):
+            item=next(c for c in self.view(viewer)["commitments"] if c["member"]==self.bob.sync()["actor"])
+            self.assertEqual(item["progress"],first)
+            self.assertEqual(item["help_id"],saved["id"])
+        self.assertNotIn(first["blockers"],encode(self.dan.sync()))
+        with self.assertRaises(ValueError):
+            self.history(self.dan)
+        with self.p.db() as db:
+            owner=org_worklog.View(db,self.p.now,"owner").detail("peer:"+str(self.key))
+        self.assertEqual(owner["commitments"][0]["progress"],first)
+        self.assertEqual(owner["events"][0]["progress"],first)
+        # A current supervisor has an actual question option, but cannot
+        # author a different person's commitment status alongside it.
+        self.assertIn("question",self.view(self.aster)["offers"])
+        with self.assertRaises(ValueError):
+            self.aster.task(**self.request(self.aster,"question"),progress=first)
+        with self.assertRaises(ValueError):
+            self.bob.task(**self.request(self.bob,"update"),progress=dict(first,intervention={"when":"x","requested":1}))
+        with self.assertRaises(ValueError):
+            self.bob.task(**(initial|{"operation":"stale-progress"}),progress=first)
+        second=report(requested=False,blocker="",next_action=None)
+        self.update(self.bob,second)
+        self.assertEqual(self.bob.reconcile(initial["operation"]),saved)
+        self.assertEqual(self.bob.task(**initial,progress=first),saved)
+        with self.assertRaises(ValueError):
+            self.bob.task(**initial,progress=second)
+        self.assertEqual(self.worker(self.bob)["progress"],second)
+        self.assertEqual(sum(e["id"]==saved["id"] for e in self.history(self.bob)["events"]),1)
+        self.act(self.bob,"transfer",self.ada)
+        self.act(self.ada,"accept")
+        self.assertEqual(self.worker(self.ada)["progress"],tasks.unknown_progress())
+        self.assertNotIn("progress",self.worker(self.bob))
+        # A former seat cannot write its stale progress after transfer.
+        stale=self.request(self.ada,"update")
+        with self.p.db() as db:
+            db.execute("UPDATE org_members SET role='New role' WHERE name='Ada'")
+        self.assertRaises(ValueError,self.ada.task,**stale,progress=first)
+        if previous:=fixture.records(self.ada.sync()).get(self.key):
+            self.assertFalse(previous["task"]["offers"])
+            self.assertFalse(previous["task"]["commitments"])
+
+    def test_only_new_explicit_help_consumes_manager_notice(self):
+        self.close_public()
+        self.key=self.post(self.bob,fixture.need(audience="team"))
+        self.act(self.bob,"volunteer")
+        self.manager()
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.update(self.bob,report(requested=False))
+        self.assertEqual(self.wake(),"waiting")
+        asked=self.update(self.bob,report(requested=True))
+        self.assertEqual(self.wake(),"ready")
+        packet=json.loads(self.model.call_args.args[1])
+        self.assertTrue(packet["team_only"])
+        self.assertIn("Help with the missing permission.",str(packet))
+        self.assertEqual(self.wake(),"waiting")
+        # Repeating the same request with a changed next action is a status
+        # update, not another reason to buy a manager decision.
+        self.update(self.bob,report(requested=True,next_action="Compare samples."))
+        self.assertEqual(self.view(self.aster)["commitments"][0]["help_id"],asked["id"])
+        self.assertEqual(self.wake(),"waiting")
+        changed=self.update(self.bob,report(requested=True,blocker="Second permission missing."))
+        self.assertNotEqual(asked["id"],changed["id"])
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(self.worker(self.bob)["state"],"working")
+
+    def test_help_stays_visible_without_paid_skip_only_turn(self):
+        self.close_public()
+        self.key=self.post(self.aster,fixture.need(audience="team"))
+        for peer in (self.ada,self.bob,self.cam,self.dan):
+            self.act(peer,"volunteer")
+        self.manager()
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        requested=self.update(self.bob,report(requested=True))
+        self.assertEqual(self.wake(),"waiting")
+        member=self.bob.sync()["actor"]
+        self.assertEqual(next(c["help_id"] for c in self.view(self.aster)["commitments"]
+                              if c["member"]==member),requested["id"])
+        self.assertEqual(self.model.call_count,1)
+        # The same exact request is eligible when actual review actions open.
+        self.act(self.dan,"submit")
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("Help with the missing permission.",self.model.call_args.args[1])
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,2)
+
+    def test_full_roster_status_remains_within_signed_board_envelope(self):
+        from studio import org_peer_access, org_peer_tasks, org_roster
+        self.key=self.post(self.bob,fixture.need()|dict(title="🎨"*100,body="🎨"*800,expected="🎨"*300))
+        progress=dict(tasks.unknown_progress(),intervention=dict(when="",requested=True))
+        progress["next_action"]=""
+        while len(encode(progress).encode())+4<=tasks.PROGRESS_BYTES:
+            progress["next_action"]+="🎨"
+        progress=tasks.progress(progress)
+        with self.p.db() as db:
+            for n in range(95):
+                actor=f"member-{n:032x}"
+                parent=f"member-{n//16*16:032x}" if n%16 else "coordinator"
+                db.execute(org_roster._INSERT,(actor,parent,"studio","staff" if n%16 else "manager",
+                    "🎨"*58+f"{n:02}","🎨"*100,"Global","Helpful","Art",self.p.now))
+            scope=org_peer_access.Scope(db,self.p.now,"coordinator")
+            org_peer_tasks._install(db)
+            # The scope, immutable event schema and all maximum body/name
+            # values mirror a fully occupied supported roster.
+            db.executemany("""INSERT INTO org_peer_task_events
+                (target,actor,seat,name,at,step,member,recipient,body,through,output,submission,reservation,progress)
+                VALUES(?,?,?,?,?,?,'','',?,?,0,0,'',?)""",
+                [(self.key,a,scope.seat(a).key,scope.seat(a).name,self.p.now,step,"🎨"*300,self.key,
+                  encode(progress) if step=="volunteer" else None)
+                 for a in scope._members if scope.eligible_seat(a) for step in ("interest","volunteer")])
+        page=self.aster.sync()
+        task=fixture.records(page)[self.key]["task"]
+        self.assertEqual(len(task["commitments"]),100)
+        self.assertTrue(all(c["progress"]==progress for c in task["commitments"]))
+        size=len(encode(page).encode())
+        self.assertLessEqual(size,248000)
+        print(f"100-seat signed task with reported status: {size} bytes")
+
+    def postgres(self, test):
+        from studio import pg_workspace
+        from tests.pg_fixture import pg_pool
+        pool=self.enterContext(pg_pool())
+        with patch.object(pg_workspace,"_initial_image",return_value=self.p.path.read_bytes()):
+            self.p.path=self.p.service.swarm.db_path=pg_workspace.Workspace(pool,None)
+        test()
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_status_lifecycle_postgres(self):
+        self.postgres(self.test_signed_status_stays_original_audience_receipt_and_current_seat)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_help_notice_postgres(self):
+        self.postgres(self.test_only_new_explicit_help_consumes_manager_notice)
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
+    def test_no_action_help_postgres(self):
+        self.postgres(self.test_help_stays_visible_without_paid_skip_only_turn)
+
+
+class PersonalProgress(TestCase):
+    setUp=assigned.Assigned.setUp
+    prepare=assigned.Assigned.prepare
+    start=assigned.Assigned.start
+    wake=assigned.Assigned.wake
+    status=assigned.Assigned.status
+    need=assigned.Assigned.need
+    invite=assigned.Assigned.invite
+    offer=assigned.Assigned.offer
+    history=assigned.Assigned.history
+    approve=assigned.Assigned.approve
+
+    def test_iterative_terminal_update_commits_explicit_shared_status_once(self):
+        self.prepare(calls=7,model_calls=7)
+        self.start()
+        self.model.side_effect=None
+        progress=report(requested=True)
+        self.model.return_value=json.dumps(dict(action="answer",text=dict(body="First profile checked.",progress=progress),
+            next="keep",delivery="update_continue")),(30,8)
+        def lost(packet):
+            reply=self.w.transport(packet)
+            if packet["data"]["action"]=="task":
+                raise TimeoutError
+            return reply
+        self.assertEqual(self.wake(transport=lost),"check slot")
+        self.assertEqual(self.wake(),"ready")
+        event=self.history()["events"][0]
+        self.assertEqual(event["progress"],progress)
+        self.assertEqual(event["step"],"update")
+        self.assertEqual(self.model.call_count,3)
+        self.model.return_value=json.dumps(dict(action="skip",title="",text="")),(30,8)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,4)
+        self.assertEqual(sum(x["id"]==event["id"] for x in self.history()["events"]),1)
+        self.assertNotIn("Unrelated private note",encode(self.history()))
+
+
+class BoardProgress(TestCase):
+    setUp=assigned.peers.Personal.setUp
+    grant=assigned.peers.Personal.grant
+    approve=assigned.peers.Personal.approve
+    wake=assigned.peers.Personal.wake
+    answer=assigned.peers.Personal.answer
+    invite=assigned.peers.Personal.invite
+    need=assigned.peers.Personal.need
+    offer=assigned.peers.Personal.offer
+    history=assigned.peers.Personal.history
+    wire=assigned.peers.Personal.wire
+
+    def test_board_choice_can_report_status_without_automatic_continuation(self):
+        self.invite(private=True)
+        self.grant()
+        self.approve(calls=4)
+        progress=report()
+        self.answer(dict(action="accept_1",title="",text=dict(body="I can check.",progress=progress)))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["events"][0]["progress"],progress)
+        self.answer(dict(action="update_1",title="",text=dict(body="I am waiting.",progress=report(blocker=""))))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["events"][0]["progress"]["blockers"],"")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,2)

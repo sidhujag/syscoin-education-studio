@@ -28,6 +28,19 @@ class Board(TypedDict):
     rank: NotRequired[str]
 
 
+class Intervention(TypedDict):
+    when: str
+    requested: bool
+
+
+class CommitmentProgress(TypedDict):
+    next_action: str | None
+    wake_reason: str | None
+    evidence_outstanding: str | None
+    blockers: str | None
+    intervention: Intervention | None
+
+
 class PlacementView(TypedDict):
     goal: str
     grant: str
@@ -249,11 +262,13 @@ class Client(arrival.Connection):
                                **({"knowledge":knowledge} if knowledge is not None else {}),
                                **({"reference":reference} if reference is not None else {})))
 
-    def task(self, target, step, *, grant, operation, stamp, body, member="", reference=None):
-        """Accept only a choice from this opportunity's current task summary."""
+    def task(self, target, step, *, grant, operation, stamp, body, member="", reference=None,
+             progress: CommitmentProgress | None = None):
+        """Accept a current task choice; optionally report your own shared status."""
         return self.write(dict(action="task",target=target,step=step,grant=grant,operation=operation,
                                stamp=stamp,body=body,member=member,
-                               **({"reference":reference} if reference is not None else {})))
+                               **({"reference":reference} if reference is not None else {}),
+                               **({"progress":progress} if progress is not None else {})))
 
     def claim(self, target, *, grant, operation, seconds=900):
         return self.write(dict(action="claim",target=target,grant=grant,operation=operation,seconds=seconds))

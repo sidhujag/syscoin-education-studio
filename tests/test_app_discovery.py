@@ -56,6 +56,24 @@ class Directory(TestCase):
         self.assertEqual(names([dict(name="slow", title="inspect"), dict(name="inspect")], "inspect"),
                          ["inspect", "slow"])
 
+    def test_literal_words_break_alias_ties_without_discarding_alternatives(self):
+        rows = [dict(name="health_tax"),dict(name="state_tax")]
+        for ordered in (rows,rows[::-1]):
+            for query,expected in (("state tax","state_tax"),("health tax","health_tax"),
+                                   ("state_tax","state_tax"),("STATE TAX","state_tax")):
+                with self.subTest(query=query,ordered=ordered):
+                    page=search(ordered,query,limit=1)
+                    self.assertEqual(page["items"][0]["name"],expected)
+                    self.assertEqual(page["next"],1)
+                    self.assertNotEqual(search(ordered,query,page["next"])["items"][0]["name"],expected)
+        self.assertEqual(names(rows[:1],"state tax"),["health_tax"])
+        distinct=[dict(name="A",description="Annual health records. "*40+"tax"),
+                  dict(name="B",description="Annual state records. "*40+"tax")]
+        self.assertEqual(names(distinct,"state tax"),["B","A"])
+        operations=[dict(name="A",_operations=["health_tax"]),dict(name="B",_operations=["state_tax"])]
+        self.assertEqual(names(operations,"state tax"),["B","A"])
+        self.assertEqual(names(operations,"health tax"),["A","B"])
+
     def test_same_tool_different_providers_remains_a_choice(self):
         first = dict(app="river", name="report", title="Service report", provider="West", version="r1")
         second = dict(first, app="peak", provider="East", version="e1")

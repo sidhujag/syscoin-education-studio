@@ -251,9 +251,11 @@ def idle(agent, transport=None, *, distinguish_wait=False):
         return (current(db) and (not run or agent_memory.revision(db)==run["memory"]
                 and agent_memory.pending_context_current(db,run["key"])))
 
-    def finish(result=None):
+    def finish(result=None, *, superseded=False):
         result = result or dict(held=True)
         with agent.store(write=True) as db:
+            if superseded and not current(db):
+                return "held"
             charged = ai.receipt(db, agent.actor, run["key"]) if run else None
             generation=ai.receipt(db,agent.actor,"image-"+run["key"]) if run else None
             if any(r and r["state"]=="unknown" for r in (charged,generation)):
@@ -270,7 +272,7 @@ def idle(agent, transport=None, *, distinguish_wait=False):
                 agent_memory.commit(db,run["key"],agent_local.now(),accepted=False)
             if run and run.get("appearance") and not (result.get("held") or result.get("generation_deferred")):
                 db.execute("INSERT OR IGNORE INTO peer_placement_appearance_seen VALUES(?,?)",(operation,run["stamp"]))
-            if run and run.get("notices") and not result.get("held"):
+            if run and run.get("notices") and not (result.get("held") or superseded):
                 db.executemany("""INSERT INTO peer_placement_seen VALUES(?,?,?)
                     ON CONFLICT(operation,marker) DO UPDATE SET event=max(event,excluded.event)""",
                     ((operation, marker, event) for event, marker in run["notices"]))
@@ -278,6 +280,27 @@ def idle(agent, transport=None, *, distinguish_wait=False):
 
     client = work._worker(agent, transport, before_dispatch=current)
     writer = work._worker(agent, transport, before_dispatch=ready)
+    def changed_chart(preview):
+        return (run and not run.get("appearance") and cfg["calls"] is None
+                and cfg["goal"]==preview["goal"] and cfg["grant"]==preview["grant"]
+                and run["stamp"]!=preview["stamp"])
+
+    def settle_chart(result):
+        # A successful receipt always settles its original decision. A held
+        # chart can be obsolete rather than a revoked ongoing approval.
+        if result.get("held") and cfg["calls"] is None:
+            with agent.store() as db:
+                valid=current(db)
+            if valid:
+                try:
+                    preview=client.placements(standing=cfg.get("standing",False))
+                except (OSError,ValueError):
+                    pass
+                else:
+                    if changed_chart(preview):
+                        return finish(dict(placement_superseded=True),superseded=True)
+        return finish(result)
+
     def generate_appearance(visual_client,body,proposal):
         from . import agent_appearance
         def allowed(db):
@@ -330,7 +353,7 @@ def idle(agent, transport=None, *, distinguish_wait=False):
             return finish()
         saved = client.placement_receipt(run, receipt["proposal"], operation=run["key"])
         if saved is not None:
-            return finish(saved)
+            return settle_chart(saved)
     with agent.store() as db:
         valid = current(db)
     if not valid:
@@ -341,6 +364,8 @@ def idle(agent, transport=None, *, distinguish_wait=False):
         # No fresh chart while sharing is closed. A later wake can still
         # reconcile a prior request, but it must match the original grant.
         return "held"
+    if changed_chart(preview):
+        return finish(dict(placement_superseded=True),superseded=True)
     if (cfg["goal"] != preview["goal"] or cfg["grant"] != preview["grant"]
             or run and not run.get("appearance") and run["stamp"] != preview["stamp"]):
         return finish()
@@ -480,4 +505,4 @@ def idle(agent, transport=None, *, distinguish_wait=False):
     if not valid:
         return finish()
     result = writer.place(run, receipt["proposal"], operation=run["key"])
-    return finish(result)
+    return settle_chart(result)

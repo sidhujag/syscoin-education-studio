@@ -48,7 +48,7 @@ _FILLER = set("""owner owners i m my our we the it that this you your me is was 
 _EXCHANGE = set("""chats messages direct dms stand up hear heard know send type typed write paste pasted
     post posted read ask mention reminded repeating speak spoke verbally over through during across into
     with see access and still now recently most recent hey hi hello ok okay so well then exactly really prior
-    previous thing also want need look have had has been its astra astor esther why does if yes
+    previous thing also want need look have had has been its why does if yes
     ultima reciente ahora mismo sobre directamente directo directos mensajes donde sabes recuerdo dime
     repite repiteme recordar puedes podrias quien fue dijiste diste dio envie escribiste hablado hablada
     oiste escuchaste mencione dicte hola oye entonces ver ves y si privado privados solo ese esa""".split())

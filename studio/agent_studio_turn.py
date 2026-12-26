@@ -567,6 +567,12 @@ def superseded(records,index):
     return False
 
 
+def private_results(records):
+    """Only a verified complete, empty service catalogue carries no private result."""
+    return any(r["kind"]!="services" or set(r["value"])!={"grant","services","after"}
+               or r["value"]["services"]!=[] or r["value"]["after"]!="" for r in records)
+
+
 def projection(records):
     def visible(record):
         value=record["value"]
@@ -688,9 +694,10 @@ def read_current(read,current):
         try:
             return read()
         except (ValueError,OSError) as exc:
-            concurrent=(isinstance(exc,agent_arrival.Superseded)
-                        or str(exc)=="Retry from the original agent with a fresh signature."
-                        or isinstance(exc,OSError) and monotonic()-started<1)
+            concurrent=(isinstance(exc,(agent_arrival.Superseded,agent_arrival.StaleSequence,
+                                         agent_arrival.SequenceRejected))
+                        or isinstance(exc,OSError) and not isinstance(exc,agent_arrival.ResponseRejected)
+                        and monotonic()-started<1)
             if not concurrent or attempt==2 or not current():
                 raise
             sleep(.02*(attempt+1))

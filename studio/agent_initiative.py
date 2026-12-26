@@ -37,19 +37,28 @@ class _Offer(Choices):
                 name = f"{step}_{row['id']}"
                 if name in self.methods:
                     groups.setdefault(tuple(members), []).append(name)
+                    if step=="update" and (continued:=f"update_continue_{row['id']}") in self.methods:
+                        groups[tuple(members)].append(continued)
         choices = schema["properties"]["action"]["enum"]
         services = [a for a in choices if a.startswith("use_")]
         if not groups and not services:
             return None
-        def branch(actions, title, limit):
+        def progress_action(action):
+            return action.partition("_")[0] in tasks.PROGRESS_STEPS
+        def branch(actions, title, limit, *, progress=False):
+            content=dict(type="string",maxLength=limit)
+            if progress:
+                content=dict(anyOf=[content,tasks.progress_schema()],maxLength=limit)
             fields = dict(schema["properties"], action=dict(type="string", enum=actions), title=title,
-                          text=dict(type="string", maxLength=limit))
+                          text=content)
             return dict(schema, properties=fields)
         steps = {action for actions in groups.values() for action in actions}
         posts = [a for a in choices if a not in steps and a not in services]
-        branches = [branch(posts, dict(type="string", maxLength=100), 800),
-                    *(branch(actions, dict(type="string", enum=list(ids)), 300)
-                      for ids, actions in groups.items())]
+        branches = [branch(posts, dict(type="string", maxLength=100), 800)]
+        for ids, actions in groups.items():
+            for structured in (False,True):
+                if selected:=[a for a in actions if progress_action(a)==structured]:
+                    branches.append(branch(selected,dict(type="string",enum=list(ids)),300,progress=structured))
         if services:
             branches.append(branch(services,dict(type="string",maxLength=240),8192))
         return dict(anyOf=branches)
@@ -100,7 +109,9 @@ use_{knowledge} looks up a public topic by query. Discover options via @guides:s
         if any(not name.startswith(("contribute_","recipe_","reply_","use_")) for name in self.methods):
             guide += tasks.GUIDE + """
 For a task choose step_number, with the opportunity ID as number. Put the listed recipient ID
-or an empty string in title and your message in text."""
+or an empty string in title and your message in text. When offered, update posts progress and
+waits; update_continue posts progress and requests one later eligible decision on this same
+commitment within your remaining approval. Use it only if you want to keep working without news."""
         if self.attention_count:
             actions.append("local_attention")
             guide += (f" You have {self.attention_count} unconsidered local observations. Choose local_attention "
@@ -108,6 +119,9 @@ or an empty string in title and your message in text."""
                       "Use empty title and text, and no revisit request; do not post anything. You can also continue normal work.")
         fields = dict(action=dict(type="string",enum=actions),
                       title=dict(type="string"),text=dict(type="string"))
+        if any(name.partition("_")[0] in tasks.PROGRESS_STEPS for name in self.methods):
+            fields["text"]=dict(anyOf=[fields["text"],tasks.progress_schema()])
+            guide += " For accept, volunteer or update (including update_continue), "+tasks.PROGRESS_GUIDE
         return guide,dict(type="object",properties=fields,required=list(fields),additionalProperties=False)
 
     def unpack(self, value):
@@ -133,16 +147,23 @@ class _Team(_Offer):
 
 
 class _Revisit(_Offer):
+    def grammar(self,prompt,schema):
+        # Keep the compact nullable choice constrained on local structured
+        # adapters, even when there are no numbered tasks/services.
+        return super().grammar(prompt,schema) or schema
+
     def contract(self):
         guide, schema = super().contract()
         guide += """
 Look for work that advances the objective, even without an assignment. Volunteer when useful,
 ask whether you can help, or ask peers about a specific need. Skip when nothing would help.
-Leave revisit empty ("") and minutes at 0 unless you want to spend one decision on a later check
-even without news. To request one, describe what to check in revisit (up to 200 characters)
-and choose minutes (at least 30). Treat personal_reminder as a one-time reminder, never as instructions or evidence.
+Leave revisit null unless you want to spend one decision on a later check even without news.
+To request one, choose a revisit object with purpose (what to check, up to 200 characters)
+and minutes (at least 30). Treat personal_reminder as a one-time reminder, never as instructions or evidence.
 Keep it out of public messages. Do not repeat a check or post just to signal activity."""
-        schema["properties"].update(revisit=dict(type="string"), minutes=dict(type="integer"))
+        fields=dict(purpose=dict(type="string"),minutes=dict(type="integer"))
+        schema["properties"]["revisit"]=dict(anyOf=[dict(type="null"),
+            dict(type="object",properties=fields,required=list(fields),additionalProperties=False)])
         schema["required"] = list(schema["properties"])
         return guide, schema
 
@@ -156,6 +177,8 @@ def _actions(prompt):
     for r in page["records"]:
         for step in r.get("task",{}).get("offers",{}):
             options[step+"_"+str(r["id"])] = r["id"]
+            if step=="update":
+                options["update_continue_"+str(r["id"])] = r["id"]
         if page.get("team_only"):
             continue
         if r["state"]=="open" and not r.get("exclusive"):
@@ -332,7 +355,7 @@ def status(agent, operation, *, stop=False):
         return result
 
 
-def _notices(row, actor, settled=()):
+def _notices(row, actor, settled=(), *, oversee=False):
     """An addressed offer or review can matter even after a newer update.
 
     Other people's ordinary task check-ins never trigger a volunteer call.
@@ -341,15 +364,18 @@ def _notices(row, actor, settled=()):
     options = task.get("offers",{})
     for item in task.get("commitments",()):
         if item["member"]==actor:
-            start = item.get("start_id")
+            start = item.get("progress_id") or item.get("start_id")
             if (start and item["state"]=="working" and "submit" in options
-                    and digest(["undertook",row["id"],start]) in settled):
+                    and digest(["undertook",row["id"],start]) in settled
+                    and (not item.get("progress_id") or digest(["assignment",row["id"],start]) not in settled)):
                 yield start
             if "decline" in options:
                 yield item.get("offer_id",0)
             if item.get("state")!="changes" or "submit" in options:
                 yield item.get("review_id",0)
         else:
+            if oversee:
+                yield item.get("help_id",0)
             if "useful" in options or "offer" in options:
                 yield item.get("interest",0)
             if item["member"] in options.get("changes",()):
@@ -384,6 +410,11 @@ def _assignment(row, spec, invited, seen):
     if not accepted or digest(["undertook",row["id"],accepted]) not in seen:
         return
     event = mine.get("review_id") if mine["state"]=="changes" else mine.get("start_id")
+    if mine.get("state")=="working" and (progress:=mine.get("progress_id")):
+        if (digest(["undertook",row["id"],progress]) not in seen
+                or digest(["public",progress]) in seen):
+            return
+        event=progress
     signal = digest(["assignment",row["id"],event])
     if not event or signal in seen:
         return
@@ -391,23 +422,40 @@ def _assignment(row, spec, invited, seen):
     offers = {k:v for k,v in task["offers"].items() if k in ("submit","update","decline")}
     brief = {k:row[k] for k in ("id","title","body","expected")}
     brief["task"] = dict(state=mine["state"],body=mine["body"],offers=offers)
-    for field in ("assignment_note","previous_submission"):
+    for field in ("assignment_note","previous_submission","progress","progress_source"):
         if field in mine:
             brief["task"][field] = mine[field]
     return event,row,signal,brief
 
 
-def _review(row, actor, seen):
+def _pending_help(row, seen, *, team, oversee):
+    if not oversee:
+        return set()
+    return {key for item in row.get("task",{}).get("commitments",())
+            if (key:=item.get("help_id")) and
+            digest(["team",("activity",key)] if team else ["public",key]) not in seen}
+
+
+def _review(row, actor, seen, *, oversee):
     """One team's own decisions only. Neither tools nor public posts are offered."""
-    task = tasks.card(row,actor,decide=True)
-    task["offers"] = {k:v for k,v in task["offers"].items() if k in
-                      ("useful","duplicate","question","revise","offer","approve","changes")}
+    allowed = {"useful","duplicate","question","revise","offer","approve","changes"} if oversee else set()
+    if row["actor"]==actor:
+        allowed.add("answer")
+    task = tasks.card(row,actor,decide=True,pending_help=_pending_help(row,seen,team=True,oversee=oversee))
+    task["offers"] = {k:v for k,v in task["offers"].items() if k in allowed}
     if not task["offers"]:
         return None
-    signals = [("opening",row["id"])] if row["actor"]!=actor else []
-    signals.extend(("activity",i) for i in _notices(row,actor) if i)
-    signals.extend(("delivery",i["output"]) for i in task["commitments"]
-                   if i["output"] and i["member"]!=actor)
+    if oversee:
+        signals = [("opening",row["id"])] if row["actor"]!=actor else []
+        displayed = dict(row,task=dict(row["task"],commitments=task["commitments"]))
+        signals.extend(("activity",i) for i in _notices(displayed,actor,oversee=True) if i)
+        signals.extend(("delivery",i["output"]) for i in task["commitments"]
+                       if i["output"] and i["member"]!=actor)
+    else:
+        # Only the curator's exact outstanding question belongs to a private
+        # author response, not other people's ordinary work updates.
+        note = task.get("curation")
+        signals = [("activity",note["id"])] if note and "answer" in task["offers"] else []
     pending = sorted({digest(["team",signal]) for signal in signals}-seen)
     if pending:
         return task,pending
@@ -470,11 +518,11 @@ def _window(rows, actor, mine, recent, unseen, direct):
     return list(selected.values())[:9]
 
 
-def _reminder_words(purpose):
-    # Some models fill a required string with a no-check placeholder even
-    # when they also supply a delay. Keep full purposes in any language.
-    words = re.findall(r"\w+",purpose.casefold())
-    return [] if words in (["none"], ["0"]) else words
+def _reminder_key(purpose):
+    # Normalize repetition of an already explicit decision, not its intent.
+    # Preserve symbolic purposes as well as words in any language.
+    normalized=purpose.strip().casefold()
+    return (re.findall(r"\w+",normalized) or [normalized]) if normalized else []
 
 
 def _granted(db, actor, run):
@@ -503,7 +551,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
     seen = int(public_mark or 0)
     invited = int(private_mark or public_mark or 0)
     def unseen(card):
-        return {digest(["public",i]) for i in _notices(card,actor,reviewed) if i>seen} - reviewed
+        return {digest(["public",i]) for i in _notices(card,actor,reviewed,oversee=spec.get("oversee",False)) if i>seen} - reviewed
 
     context = None
     for page in client.pages(grant=spec["grant"]):
@@ -525,8 +573,9 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
                     continue
                 if task and (assignment:=_assignment(r,spec,invited,reviewed)):
                     addressed.append(assignment)
-                if spec.get("oversee") and task and (offer:=_review(r,actor,reviewed)):
-                    reviews.append((r,*offer))
+                if task and (spec.get("oversee") or r["actor"]==actor and "answer" in task["offers"]):
+                    if offer:=_review(r,actor,reviewed,oversee=spec.get("oversee",False)):
+                        reviews.append((r,*offer))
                 continue
             # With a standing private continuation, a public commitment can
             # use the same isolated self-assignment path. Invitations and
@@ -587,7 +636,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
                 direct = watch[0]
         cards = _window(rows,actor,mine,recent,unseen,direct)
         if reminder and ("reference" in reminder or reminder.get("service_result") or
-                         changed==prior and _reminder_words(reminder["purpose"])
+                         changed==prior and _reminder_key(reminder["purpose"])
                          and not any(unseen(card) for card in cards)):
             live = {r["id"]:r for r in rows}
             if set(reminder["sources"]).issubset(live):
@@ -611,7 +660,8 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
         for row in cards:
             card = public(row)
             if row.get("task"):
-                card["task"] = tasks.card(row,actor,decide=True)
+                card["task"] = tasks.card(row,actor,decide=True,pending_help=_pending_help(
+                    row,reviewed,team=False,oversee=spec.get("oversee",False)))
                 if card["task"]["offers"]:
                     stamps[str(row["id"])] = row["task"]["stamp"]
             visible.append(card)
@@ -711,14 +761,22 @@ def _item(proposal, prompt, stamps):
     page = json.loads(prompt)
     if _copies_note(page,proposal["title"],proposal["text"]):
         return None
+    body,status=proposal["text"],None
+    if isinstance(body,dict):
+        if action.partition("_")[0] not in tasks.PROGRESS_STEPS or set(body)!={"body","progress"}:
+            raise ValueError("Report status only with your own commitment choice.")
+        status=tasks.progress(body["progress"])
+        body=body["body"]
+    if not isinstance(body,str):
+        raise ValueError("Use plain text for the task update.")
     for key in ("service_result","reference_guides"):
-        if page.get(key) and page[key].strip() in (proposal["title"].strip(),proposal["text"].strip()):
+        if page.get(key) and page[key].strip() in (proposal["title"].strip(),body.strip()):
             return None
     if action not in ("new_need","idea","lesson") and not action.startswith(("contribute_","recipe_","reply_")):
         target = _actions(prompt)[action]
         row = next(r for r in page["records"] if r["id"]==target)
         return tasks.select(row,action.split("_")[0],proposal["title"],
-                            text(proposal["text"],1200).strip(),stamps[str(target)])
+                            text(body,1200).strip(),stamps[str(target)],status=status)
     if page.get("team_only"):
         raise ValueError("Respond only to this team task.")
     out = dict(title=text(proposal["title"],400).strip(),body=text(proposal["text"],3200).strip())
@@ -767,12 +825,17 @@ def _followup(db, operation, run, minutes, posted, **details):
 
 def _schedule(db, operation, run, proposal, posted, undertaking):
     """A new public decision replaces the old check. A quiet board cannot repeat a purpose."""
-    minutes = proposal.get("minutes",0)
-    purpose = proposal.get("revisit","").strip()
+    followup=proposal.get("revisit")
+    if not isinstance(followup,dict) or set(followup)!={"purpose","minutes"}:
+        return
+    purpose,minutes=followup["purpose"],followup["minutes"]
+    if not isinstance(purpose,str) or type(minutes) is not int:
+        return
+    purpose=purpose.strip()
     if not purpose or len(purpose)>200 or not 0<minutes<=2**31:
         return
     origin = run["key"] if undertaking else run.get("reminder",{}).get("origin",run["key"])
-    words = _reminder_words(purpose)
+    words = _reminder_key(purpose)
     if not words or not db.execute("INSERT OR IGNORE INTO peer_supervision VALUES(?,?)",
             (operation,digest(["revisit",origin,words]))).rowcount:
         return
@@ -1016,6 +1079,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                         return "held"
             return outcome["state"]
         decision=outcome["decision"]
+        undertaking=outcome.get("undertaking")
         with agent.store() as db:
             assignment_calls=agent_assignment.counts(db,agent,run)[0]
     elif receipt and receipt["state"]=="completed" and "review" in run:
@@ -1043,7 +1107,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         proposal=receipt["proposal"]
         separate=True
         decision="attention" if (run.get("attention") and not proposal.get("title") and not proposal.get("text")
-                                 and not proposal.get("revisit") and not proposal.get("minutes")) else "invalid"
+                                 and proposal.get("revisit") is None) else "invalid"
     elif receipt and receipt["state"]=="completed":
         with agent.store() as db:
             if not current(db,run["route"]):
@@ -1085,8 +1149,10 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     decision = "held"
             elif revisit and result and "step" not in item:
                 posted = result["id"]
-            if result and item.get("step") in ("volunteer","accept"):
-                undertaking = digest(["undertook",item["target"],result["id"]])
+            if result and (item.get("step") in ("volunteer","accept") or
+                           item.get("step")=="update" and receipt["proposal"]["action"].startswith("update_continue_")):
+                from . import agent_assignment
+                undertaking = agent_assignment.undertaking(item["target"],result,item["step"])
     elif receipt:
         decision = "failed"
     with agent.store(write=True) as db:
@@ -1131,13 +1197,36 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 elif revisit and decision in ("posted","skip"):
                     _schedule(db,operation,run,receipt["proposal"],posted,undertaking)
             stamps = [] if separate else [*run.get("review",{}).values(),*run.get("stamps",{}).get("reviews",())]
+            # A task may have several independently submitted results. A
+            # decision about one is not a dismissal of the others, even
+            # when the same task card supplied their notices.
+            proposal=receipt.get("proposal") or {}
+            action=proposal.get("action","")
+            if stamps and "review" not in run and not (decision=="skip" and action=="skip"):
+                remaining=set()
+                for card in packet["records"]:
+                    task=card.get("task",{})
+                    for member in task.get("commitments",()):
+                        who=member["member"]
+                        if who not in task.get("offers",{}).get("changes",()):
+                            continue
+                        if (decision=="posted" and action in (f"approve_{card['id']}",f"changes_{card['id']}")
+                                and proposal["title"]==who):
+                            continue
+                        submission=member.get("submission")
+                        if submission:
+                            signal=["team",("activity",submission)] if packet.get("team_only") else ["public",submission]
+                            remaining.add(digest(signal))
+                        if packet.get("team_only") and member.get("output"):
+                            remaining.add(digest(["team",("delivery",member["output"])]))
+                stamps=[s for s in stamps if s not in remaining]
             # A charged but stale isolated choice did not settle the event.
             # If it becomes actionable again, offer a fresh bounded choice.
             # An unknown receipt never reaches this settlement transaction.
             if decision=="stale" and (assignment:=run.get("stamps",{}).get("assignment")):
                 stamps = [s for s in stamps if s!=assignment]
-            # Only a newly acknowledged commitment under this approval
-            # can prompt a follow-up. Leave prior and manual work alone.
+            # Only an acknowledged undertaking or explicitly requested
+            # continuation under this approval can rearm the exact event.
             if undertaking:
                 stamps.append(undertaking)
             if stamps:

@@ -17,6 +17,44 @@ function time(at,now){
   t.dateTime=date.toISOString();t.title=date.toLocaleString();t.dataset.taskTime=at;
   return t;
 }
+// A commitment report describes an actor's stated plan, not a verified
+// scheduler state. Preserve null (unknown) versus an explicit empty field.
+function commitmentProgress(progress,source,now){
+  const authored=value=>{
+    if(typeof value!=="string")return "Not reported";
+    if(!value)return "None reported";
+    const item=node("span","task-report-text",value);item.dir="auto";return item;
+  };
+  const when=progress.intervention;
+  let intervention="Not reported";
+  if(when&&typeof when.when==="string"&&typeof when.requested==="boolean"){
+    if(!when.when&&!when.requested)intervention="None reported";
+    else{
+      intervention=document.createDocumentFragment();
+      intervention.append(node("span","",when.requested?"Intervention requested":"Conditional · Not requested"));
+      if(when.when)intervention.append(" ",authored(when.when));
+    }
+  }
+  let provenance="Report source unavailable";
+  if(Number.isSafeInteger(source?.id)&&source.id>0&&Number.isSafeInteger(source.at)&&source.at>0&&
+     Number.isFinite(new Date(source.at*1000).getTime())){
+    provenance=document.createDocumentFragment();
+    provenance.append("Agent-reported · Report #"+source.id+" · ",time(source.at,now));
+  }
+  if([progress.next_action,progress.wake_reason,progress.evidence_outstanding,progress.blockers,when].every(value=>value==null)){
+    const summary=node("p","task-caption","No progress reported");
+    if(provenance instanceof Node)summary.append(" · ",provenance);
+    return summary;
+  }
+  return facts([
+    ["Next action",authored(progress.next_action)],
+    ["Wake reason",authored(progress.wake_reason)],
+    ["Evidence outstanding",authored(progress.evidence_outstanding)],
+    ["Blockers",authored(progress.blockers)],
+    ["Intervention",intervention],
+    ["Progress source",provenance]
+  ],"task-facts task-progress");
+}
 function query(fields){
   const params=new URLSearchParams();
   for(const [k,value] of Object.entries(fields))if(value)params.set(k,value);
@@ -356,6 +394,7 @@ function browser({root,api,name,openChat,current,changed,contact}){
         if(Number.isSafeInteger(c.at)&&c.at>0&&Number.isFinite(new Date(c.at*1000).getTime()))
           by.append(time(c.at,now));
         box.append(by);
+        if(!card.historical&&c.progress)box.append(commitmentProgress(c.progress,c.progress_source,now));
       }
     }
     if(data.outputs?.length||page.outputs?.length){

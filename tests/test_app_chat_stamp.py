@@ -393,10 +393,48 @@ class Refresh:
                     db.execute("RELEASE index_upgrade")
                     self.assertFalse(indexed(db))
                 # This read must not recreate the index or change its hint.
-                legacy, old_work = work()
+                legacy, _ = work()
                 self.assertEqual(legacy,after)
                 with w.db() as db:
                     self.assertFalse(indexed(db))
+                # The structural heads now accelerate this witness even when
+                # the old native form index is absent. Remove that actual
+                # acceleration as well for the same physical negative control.
+                from studio import org_app_heads
+                from tests.native_signed_checks import measured,assert_read_only
+                from tests.app_pg_observe import relation_revision
+                def projected(db):
+                    # Rebuilding may assign fresh internal range IDs. The
+                    # exact source and raw head, not that surrogate, is the
+                    # semantic derived projection.
+                    return sorted(tuple(r) for r in db.execute("""SELECT h.app,h.revision,h.thread,h.actor,h.mode,
+                        h.is_range,h.checksum,coalesce(c.source,''),h.event_head,h.seq,h.seq_event
+                        FROM studio_app_card_heads h LEFT JOIN org_app_cards c
+                            ON h.is_range AND c.event=h.event_head"""))
+                with w.db() as db:
+                    original_heads=projected(db)
+                    original_revision=relation_revision(db)
+                    self.assertFalse(indexed(db))
+                with w.db(write=True) as db:
+                    db.execute("DROP TABLE studio_app_card_heads")
+                try:
+                    with w.db() as db:
+                        steps,sql=[],[]
+                        with measured(db,work=steps,sql=sql):
+                            fallback=org_app_chat.stamp(db,w.now,service.apps.read(),guest_id,rooms[1])
+                        assert_read_only(sql)
+                        self.assertEqual(fallback,after)
+                        self.assertFalse(org_app_heads.installed(db))
+                        self.assertFalse(indexed(db))
+                    old_work=sum(steps)
+                finally:
+                    with w.db(write=True) as db:
+                        org_app_heads.install(db)
+                        self.assertEqual(projected(db),original_heads)
+                        self.assertFalse(indexed(db))
+                with w.db() as db:
+                    self.assertEqual(relation_revision(db),original_revision)
+                self.assertEqual(work()[0],after)
                 self.assertGreater(old_work,large_work+100)
                 previous_event = post(rooms[0],REQ,"snapshot")["event"]
                 with w.db(write=True) as db:

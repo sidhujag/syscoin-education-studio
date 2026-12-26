@@ -170,6 +170,94 @@ class NativeApps(TestCase):
         self.assertEqual(self.api("guest",action="updates",after=0),
                          dict(items=[],after=0,more=False))
 
+    def test_current_form_head_rechecks_invalid_raw_source_and_older_visible_form(self):
+        target=self.enable()
+        self.enable("guest")
+        thread="group:"+str(self.room)
+        destination=dict(thread=thread,root=0)
+        with (patch.object(cloud_apps,"time",SimpleNamespace(time=lambda:100)),
+              patch.object(app_mcp,"discovery",return_value=[self.tool])):
+            described=self.api(action="describe",**target,tool=self.tool["name"],version=self.tool["version"])["item"]
+            source=described.get("form_source",f"form:{self.tool['version']}:{self.tool['name']}")
+            def share(request):
+                preview=self.api(action="preview",**target,source=source,destination=destination)
+                return self.api(action="share",**target,source=source,destination=destination,
+                                mode="form",stamp=preview["stamp"],request_id=request)["item"]["event"]
+            old=share("form_head_source_0001")
+            invalid=[share(f"form_head_source_{i:04d}") for i in range(2,6)]
+            with self.workspace.org_database(write=True) as db:
+                db.execute("UPDATE org_events SET body='Edited public message' WHERE id = ANY(%s::bigint[])",(invalid,))
+            with self.workspace.org_database() as db:
+                hub=self.service.apps.read()
+                current=org_app_chat._View(db,100,hub,self.human)
+                self.assertTrue(org_app_chat._visible_form(current,thread,"owner",target["app"],
+                                                            target["revision"],0,invalid[-1]))
+                self.assertEqual([row["event"] for row in org_app_chat._stamp_rows(
+                    db,org_store.compact({target["app"]:target["revision"]}),thread)],[old])
+                expected=org_app_chat.stamp(db,100,hub,self.human,self.room)
+            with self.workspace.org_database(write=True) as db:
+                db.execute("DROP TABLE studio_app_card_heads")
+            with self.workspace.org_database() as db:
+                self.assertEqual(org_app_chat.stamp(db,100,self.service.apps.read(),self.human,self.room),expected)
+                self.assertFalse(db.table_exists("studio_app_card_heads"))
+            with self.workspace.org_database(write=True) as db:
+                org_app_chat._install(db)
+            with self.workspace.org_database() as db:
+                self.assertEqual(org_app_chat.stamp(db,100,self.service.apps.read(),self.human,self.room),expected)
+        self.assertEqual(self.invocations,[])
+
+    def test_form_range_raw_head_above_rejected_cutoff_keeps_older_exact_source(self):
+        second=dict(self.tool,name="review-other",title="Other review")
+        for grant in self.entry["access"].values():
+            grant["invoke"]=[self.tool["name"],second["name"]]
+            grant["present"]=[self.tool["name"],second["name"]]
+        self.save_config()
+        target=self.enable()
+        self.enable("guest")
+        thread="group:"+str(self.room)
+        destination=dict(thread=thread,root=0)
+        with (patch.object(cloud_apps,"time",SimpleNamespace(time=lambda:100)),
+              patch.object(app_mcp,"discovery",return_value=[self.tool,second])):
+            def source(tool):
+                item=self.api(action="describe",**target,tool=tool["name"],version=tool["version"])["item"]
+                return item.get("form_source",f"form:{tool['version']}:{tool['name']}")
+            a,b=source(self.tool),source(second)
+            self.assertNotEqual(a,b)
+            def share(raw,request):
+                preview=self.api(action="preview",**target,source=raw,destination=destination)
+                return self.api(action="share",**target,source=raw,destination=destination,mode="form",
+                                stamp=preview["stamp"],request_id=request)["item"]["event"]
+            older=share(a,"form_range_first_0001")
+            held=share(b,"form_range_held_0002")
+            newer=share(a,"form_range_invalid_0003")
+            with self.workspace.org_database(write=True) as db:
+                db.execute("UPDATE org_events SET body='Edited public message' WHERE id=%s",(newer,))
+                db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(held,160))
+            with self.workspace.org_database() as db:
+                hub=self.service.apps.read()
+                view=org_app_chat._View(db,100,hub,self.human)
+                ranges=list(org_app_chat.org_app_heads.ranges(db,thread,"owner",target["app"],target["revision"],0))
+                self.assertEqual({row["source"]:row["event_head"] for row in ranges},{a:newer,b:held})
+                # The newest raw A is invalid; the latest proof-valid B is
+                # held. A's head lies above the B cutoff but older A remains.
+                self.assertIsNone(next(org_app_chat._rows(db,"c.event=%s",(newer,)),None))
+                self.assertIsNone(view.card(next(org_app_chat._rows(db,"c.event=%s",(held,)))))
+                self.assertEqual(view.card(next(org_app_chat._rows(db,"c.event=%s",(older,))))["event"],older)
+                self.assertTrue(org_app_chat._visible_form(view,thread,"owner",target["app"],target["revision"],0,newer))
+                expected=org_app_chat.stamp(db,100,hub,self.human,self.room)
+            with self.workspace.org_database(write=True) as db:
+                db.execute("DROP TABLE studio_app_card_heads")
+            with self.workspace.org_database() as db:
+                hub=self.service.apps.read()
+                view=org_app_chat._View(db,100,hub,self.human)
+                self.assertTrue(org_app_chat._visible_form(view,thread,"owner",target["app"],target["revision"],0))
+                self.assertEqual(org_app_chat.stamp(db,100,hub,self.human,self.room),expected)
+            with self.workspace.org_database(write=True) as db:
+                org_app_chat._install(db)
+            with self.workspace.org_database() as db:
+                self.assertEqual(org_app_chat.stamp(db,100,self.service.apps.read(),self.human,self.room),expected)
+        self.assertEqual(self.invocations,[])
+
     def test_eager_native_card_join_and_forms_witness(self):
         target=self.enable()
         with self.workspace.org_database(write=True) as db:

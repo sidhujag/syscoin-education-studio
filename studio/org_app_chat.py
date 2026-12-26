@@ -8,7 +8,7 @@ import re
 from heapq import merge
 
 from . import org_agent_history, org_arrival_mail, org_channel_media, org_chat, org_discussions
-from . import org_founder, org_groups, org_peer_access, org_people, org_people_chat, org_people_view
+from . import org_app_heads, org_founder, org_groups, org_peer_access, org_people, org_people_chat, org_people_view
 from . import org_store as store, org_task_threads
 from .agent_chat import INTERACTIVE_BODY as _INTERACTIVE_BODY
 from .agent_store import digest
@@ -58,6 +58,7 @@ def _install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_app_votes(
         event BIGINT REFERENCES org_app_cards(event) ON DELETE CASCADE, actor TEXT,
         choice INTEGER, seq BIGINT NOT NULL, PRIMARY KEY(event,actor))""")
+    org_app_heads.install(db)
 
 
 def _choices(data):
@@ -703,15 +704,16 @@ def stamp(db, now, hub, actor, room_id):
     policy = hub.policy(db, now, actor)
     installed = org_peer_access.installed(db, "org_app_cards")
     revisions = store.compact(hub.card_revisions(db))
+    heads=installed and org_app_heads.installed(db)
     if room_id is None and actor == "owner":
-        return _stamp(view, policy, revisions, installed=installed,
-                      forms=_forms_possible(db, revisions, installed))
+        return _stamp(view,policy,revisions,installed=installed,heads=heads,
+                      forms=_forms_possible(db,revisions,installed,heads=heads))
     store.integer(room_id, 1, _MAX, "group")
-    return _stamp(view, policy, revisions, f"group:{room_id}", _stay(db, actor, room_id), installed=installed,
-                  forms=_forms_possible(db, revisions, installed))
+    return _stamp(view,policy,revisions,f"group:{room_id}",_stay(db,actor,room_id),installed=installed,
+                  heads=heads,forms=_forms_possible(db,revisions,installed,heads=heads))
 
 
-def _stamp_rows(db, revisions, thread=None, after=0, *, installed=None):
+def _raw_stamp_rows(db, revisions, thread=None, after=0, *, installed=None):
     condition, args = ("c.thread=%s AND c.event>%s", (thread, after)) if thread else ("TRUE", ())
     # Publication checks already require the exact current app revision.
     # Seek the interactive and installed-revision ranges independently; a
@@ -736,6 +738,42 @@ def _stamp_rows(db, revisions, thread=None, after=0, *, installed=None):
     return merge(active,interactive,key=lambda row:(row["seq"],row["event"]),reverse=True)
 
 
+def _stamp_rows(db, revisions, thread=None, after=0, *, installed=None, heads=None):
+    if installed is None:
+        installed=org_peer_access.installed(db,"org_app_cards")
+    if not installed:
+        return ()
+    if heads is None:
+        heads=org_app_heads.installed(db)
+    if not heads:
+        return _raw_stamp_rows(db,revisions,thread,after,installed=True)
+
+    def stream(head):
+        condition,args=org_app_heads.condition(head,after)
+        # The raw structural head establishes order, not evidence. The heap
+        # first compares only raw keys; it doesn't resolve every stream's
+        # hidden or invalid candidate before knowing which one is newest.
+        yield (head["seq"],head["seq_event"],condition,args,None)
+        # An old stay, held source, or invisible branch can reject the head.
+        # Keep exactly the same descending SQL proof stream after it.
+        older=condition+" AND (c.seq,c.event)<(%s,%s)"
+        for row in _row_pages(db,older,(*args,head["seq"],head["seq_event"]),
+                              descending=True,batch=1,installed=True):
+            yield (row["seq"],row["event"],None,None,row)
+
+    def rows():
+        keys=list(org_app_heads.current(db,json.loads(revisions),thread,after))
+        keys.extend(org_app_heads.interactive(db,thread,after))
+        for seq,event,condition,args,row in merge(*(stream(key) for key in keys),
+                                                    key=lambda x:x[:2],reverse=True):
+            if row is None:
+                row=next(_rows(db,condition+" AND c.event=%s AND c.seq=%s",(*args,event,seq),
+                               installed=True),None)
+            if row is not None:
+                yield row
+    return rows()
+
+
 def _form_values(db, column, **prefix):
     """Seek each distinct leading-index key, without passing its duplicates."""
     condition = "c.mode='form'" + "".join(f" AND c.{name}=%s" for name in prefix)
@@ -748,26 +786,61 @@ def _form_values(db, column, **prefix):
         extra = f" AND c.{column}>%s"
 
 
-def _form_keys(db, thread):
+def _form_keys(db, thread, revisions=None, after=0, *, heads=False):
+    if heads:
+        for key in org_app_heads.current(db,revisions,thread,after,forms=True):
+            yield key["thread"],key["actor"],key["app"],key["event_head"]
+        return
     for room in ((thread,) if thread else _form_values(db, "thread")):
         for author in _form_values(db, "actor", thread=room):
             for app in _form_values(db, "app", thread=room, actor=author):
-                yield room, author, app
+                yield room,author,app,None
 
 
-def _visible_form(view, thread, author, app, revision, after):
+def _visible_form(view, thread, author, app, revision, after, head_event=None):
     db = view.db
     condition = "c.mode='form' AND c.thread=%s AND c.actor=%s AND c.app=%s AND c.revision=%s AND c.event>%s"
     args = (thread, author, app, revision, after)
-    head = next(_rows(db, condition, args, "ORDER BY c.event DESC LIMIT 1", installed=True), None)
+    head=None
+    if head_event is not None:
+        head=next(_rows(db,condition+" AND c.event=%s",(*args,head_event),installed=True),None)
+    if head is None:
+        raw_condition=condition if head_event is None else condition+" AND c.event<%s"
+        raw_args=args if head_event is None else (*args,head_event)
+        head=next(_rows(db,raw_condition,raw_args,"ORDER BY c.event DESC LIMIT 1",installed=True),None)
     if not head:
         return False
     if view.card(head):
         return True
-    # The newest form may be in a hidden branch or from an old grant. Check
-    # distinct exact sources first, not every older duplicate's audience.
+    # The newest form may be in a hidden branch or from an old grant. The
+    # exact raw source and checksum, not a card's event, determine the
+    # current source proof. A withdrawn source cannot authorize any of its
+    # duplicate cards; a valid source still needs each selected raw proof,
+    # current audience, hold, and branch check.
     condition += " AND c.event<%s"
     args += (head["event"],)
+    if head_event is not None:
+        ranges=list(org_app_heads.ranges(db,thread,author,app,revision,after))
+        if ranges and all(row["source"] is not None for row in ranges):
+            for source in ranges:
+                if not view.source(source):
+                    continue
+                same=condition+' AND c.source COLLATE "C"=%s AND c.checksum COLLATE "C"=%s'
+                params=(*args,source["source"],source["checksum"])
+                # A range's raw newest event may be above the selected
+                # proof-valid head. Never discard its older candidates.
+                event=source["event_head"]
+                if event<head["event"]:
+                    row=next(_rows(db,same+" AND c.event=%s",(*params,event),installed=True),None)
+                    if row is not None and view.card(row):
+                        return True
+                    same+=" AND c.event<%s"
+                    params+= (event,)
+                if any(view.card(row) for row in _rows(db,same,params,"ORDER BY c.event DESC",installed=True)):
+                    return True
+            return False
+    # The explicit derived-index absence path retains the old exact source
+    # proof and fallback, without read-time repair or source authority cache.
     valid = {row["checksum"] for row in _rows(db, condition, args, installed=True,
                  columns="DISTINCT c.actor,c.app,c.revision,c.source,c.checksum") if view.source(row)}
     if not valid:
@@ -777,19 +850,27 @@ def _visible_form(view, thread, author, app, revision, after):
     return any(view.card(row) for row in _rows(db, condition, args, "ORDER BY c.event DESC", installed=True))
 
 
-def _forms_possible(db, revisions, installed):
+def _forms_possible(db, revisions, installed, *, heads=None):
     # A retained form needs a currently installed external App. The app
     # index can reject archives from other installations without reading
     # their room and author keys.
-    return installed and revisions != "{}" and db.execute("""SELECT 1 FROM org_app_cards
+    if not installed or revisions=="{}":
+        return False
+    if heads is None:
+        heads=org_app_heads.installed(db)
+    if heads:
+        return next(iter(org_app_heads.current(db,json.loads(revisions),forms=True,first=True)),None) is not None
+    return db.execute("""SELECT 1 FROM org_app_cards
         WHERE app IN (SELECT key FROM jsonb_each_text(%s::jsonb)) LIMIT 1""", (revisions,)).fetchone() is not None
 
 
-def _stamp(view, policy, revisions, thread=None, after=0, *, installed, forms):
+def _stamp(view, policy, revisions, thread=None, after=0, *, installed, forms, heads=None):
     if not installed:
         return digest([policy, 0])
     db = view.db
-    latest = next((row["seq"] for row in _stamp_rows(db, revisions, thread, after, installed=True)
+    if heads is None:
+        heads=org_app_heads.installed(db)
+    latest = next((row["seq"] for row in _stamp_rows(db,revisions,thread,after,installed=True,heads=heads)
                    if view.card(row)), 0)
     # Only currently installed external Apps can back a form. Interactive
     # cards are independent and have already been considered above.
@@ -799,12 +880,12 @@ def _stamp(view, policy, revisions, thread=None, after=0, *, installed, forms):
     # made under that grant does not. Witness only currently visible forms,
     # once per author and app, without revisiting ordinary result history.
     visible, enabled = set(), {}
-    for room, author, app in _form_keys(db, thread):
+    for room,author,app,head_event in _form_keys(db,thread,json.loads(revisions),after,heads=heads):
         key = author, app
         if key not in enabled:
             access = view.hub.access(db, view.now, *key)
             enabled[key] = access.install.profile["revision"] if access and access.enabled else None
-        if enabled[key] and key not in visible and _visible_form(view, room, author, app, enabled[key], after):
+        if enabled[key] and key not in visible and _visible_form(view,room,author,app,enabled[key],after,head_event):
             visible.add(key)
     return digest([policy, latest] + ([sorted(visible)] if visible else []))
 
@@ -815,6 +896,7 @@ def channel_stamps(db, now, hub, actor, grants):
     policy = hub.policy(db, now, actor)
     installed = org_peer_access.installed(db, "org_app_cards")
     revisions = store.compact(hub.card_revisions(db))
-    forms = bool(grants) and _forms_possible(db, revisions, installed)
-    return {g["id"]: _stamp(view, policy, revisions, f"group:{g['id']}", g["joined_after"],
-                           installed=installed, forms=forms) for g in grants}
+    heads=installed and org_app_heads.installed(db)
+    forms=bool(grants) and _forms_possible(db,revisions,installed,heads=heads)
+    return {g["id"]:_stamp(view,policy,revisions,f"group:{g['id']}",g["joined_after"],
+                          installed=installed,forms=forms,heads=heads) for g in grants}

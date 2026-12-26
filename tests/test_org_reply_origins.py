@@ -52,5 +52,5 @@ class ReplyOrigins(TestCase):
         self.assertEqual([m["id"] for m in self.client.inbox()["result"]["messages"]],[owner])
         self.client.reply(owner,"Release reviewer.",source=messages[owner]["source"])
         with self.team.db() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_routes WHERE event=? AND answer IS NOT NULL",(question,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_routes WHERE event=%s AND answer IS NOT NULL",(question,)).fetchone()[0],1)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())

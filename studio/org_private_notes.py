@@ -81,8 +81,8 @@ def _live(db,actor,key,now):
         return
     row=db.execute("""SELECT c.*
         FROM org_calls c JOIN org_members m ON m.id=c.actor AND m.sector=c.sector
-        WHERE c.id=? AND c.actor=? AND c.channel='Studio call' AND c.room='' AND c.status='live'
-        AND c.finished IS NULL AND c.start<=? AND c.expires>?""",(key,actor,now,now)).fetchone()
+        WHERE c.id=%s AND c.actor=%s AND c.channel='Studio call' AND c.room='' AND c.status='live'
+        AND c.finished IS NULL AND c.start<=%s AND c.expires>%s""",(key,actor,now,now)).fetchone()
     if row:
         return _call_scope(row)
 
@@ -107,7 +107,7 @@ def summary_current(db,who,context,now,*,records=None):
 
 
 def lookup(db,who,query,inputs,now,context,*,records=None,private_call=None):
-    """The live route passes its verified SQLite call row, never a model-supplied ID."""
+    """The live route passes its verified call row, never a model-supplied ID."""
     empty={"private_notes":[]}
     if records is None or type(query) is not str:
         return empty

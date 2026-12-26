@@ -256,7 +256,7 @@ class Delivery(TestCase):
         self.assertEqual(len(attempts), 1)
         self.assertEqual(held["active"]["member"], "auxpow")
         with org_store.database(self.workspace) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_portable_relay WHERE operation=?",
+            self.assertEqual(db.execute("SELECT count(*) FROM org_portable_relay WHERE operation=%s",
                                         (attempts[0],)).fetchone()[0], int(accepted))
         self.assert_recovered(held)
 

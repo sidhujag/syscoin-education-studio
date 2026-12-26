@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from functools import cached_property
 
-from . import org_expenses, org_grants, org_shared_work, org_store as store, org_roster
+from . import org_arrivals, org_expenses, org_grants, org_shared_work, org_store as store, org_roster
 from .agent_store import digest
 
 
@@ -55,15 +55,15 @@ def _placements(db, actors):
     for current members: a later non-placed row must not revive an old seat.
     Historical root attribution has its own exact receipt path.
     """
-    query = ("LEFT JOIN org_peer_operators o ON o.identity=a.identity"
+    query = ("""LEFT JOIN LATERAL (SELECT operator FROM org_peer_operators
+                 WHERE identity=a.identity LIMIT 1) o ON TRUE"""
              if installed(db, "org_peer_operators") else "LEFT JOIN (SELECT NULL::text operator) o ON TRUE")
     arrivals, operators = {}, {}
     for member, identity, ref, state, sponsor, tag in db.execute(
             f"""SELECT a.member,a.identity,a.reference,a.state,a.sponsor,o.operator
-                FROM org_arrivals a JOIN org_members m ON m.id=a.member AND m.active=1
-                {query} WHERE a.id IN (SELECT max(id) FROM org_arrivals
-                    WHERE member IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb)) GROUP BY member)
-                ORDER BY a.id""", (store.compact(list(actors)),)):
+                {org_arrivals.LATEST_MEMBERS}
+                JOIN LATERAL (SELECT id FROM org_members WHERE id=a.member AND active=1 LIMIT 1) m ON TRUE
+                {query} ORDER BY a.id""", (list(actors),)):
         arrivals[member] = identity,ref,state
         operators[member] = "hosted" if sponsor else tag if tag and tag!="0"*64 else "unattributed"
     return arrivals, operators
@@ -74,7 +74,7 @@ def position_revisions(db, actors=None):
     if not installed(db, "org_peer_positions"):
         return {}
     where, params = ("", ()) if actors is None else (
-        " WHERE actor IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))", (store.compact(list(actors)),))
+        " WHERE actor=ANY(%s::text[])", (list(actors),))
     return dict(db.execute("SELECT actor,revision FROM org_peer_positions"+where,params))
 
 
@@ -132,7 +132,7 @@ class Scope:
         self._arrivals, self._ops = _placements(db, self._members)
         self._changes = position_revisions(db,self._members)
         self._readers = {r[0] for r in db.execute("""SELECT member_id FROM org_reading
-            WHERE member_id IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(self._members)),))}
+            WHERE member_id=ANY(%s::text[])""",(list(self._members),))}
         if not owner:
             # A paused collaboration grant stops work and chat mutations, not
             # passive replay of authored conversations for a current member.

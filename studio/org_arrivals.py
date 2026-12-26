@@ -18,6 +18,14 @@ _DENIED = "Check the invitation, application and original agent."
 _FIELDS = {"action", "data", "identity", "public_key", "workspace", "reference", "invitation", "serial", "nonce"}
 profile = wire.profile
 
+# The caller supplies exact current roster IDs. Choose the latest arrival
+# first, irrespective of state, sponsorship, batch or credential attributes.
+# The existing (member,id) index supports one bounded backward seek per
+# distinct input; filtering before the limit could revive a superseded stay.
+LATEST_MEMBERS = """FROM (SELECT DISTINCT member FROM unnest(%s::text[]) k(member)) requested
+    CROSS JOIN LATERAL (SELECT candidate.* FROM org_arrivals candidate
+        WHERE candidate.member=requested.member ORDER BY candidate.id DESC LIMIT 1) a"""
+
 
 def index_placements(db):
     if db.table_exists("org_arrivals"):

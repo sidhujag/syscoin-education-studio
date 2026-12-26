@@ -6,10 +6,11 @@ audience grants access. No delivery queue, inference or second cursor.
 """
 import json
 
-from . import org_peer_access, org_store as store
+from . import org_arrivals, org_peer_access, org_store as store
 
 
-_PLACED = """FROM org_arrivals a JOIN org_assembly b ON b.batch=a.batch AND b.state='active'
+_PLACED = org_arrivals.LATEST_MEMBERS + """
+    JOIN org_assembly b ON b.batch=a.batch AND b.state='active'
     WHERE a.state='placed' AND a.sponsor=''"""
 
 
@@ -21,10 +22,7 @@ def current_placements(db, actors):
     # First choose the latest application for each requested member. An
     # older placed row must not survive a later non-placed application.
     return {row["member"]:row for row in db.execute("SELECT a.* "+_PLACED+"""
-        AND a.identity!='' AND a.public_key!='' AND a.id IN (
-            SELECT max(id) FROM org_arrivals
-            WHERE member IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb)) GROUP BY member)
-        ORDER BY a.id""", (store.compact(actors),))}
+        AND a.identity!='' AND a.public_key!='' ORDER BY a.id""", (actors,))}
 
 
 def placement(db, actor, scope, *, capture=False):
@@ -121,10 +119,13 @@ def recipients(db, now, event, placed):
     # Seek the existing (applicant,event) key from current placements, not
     # the unrelated recipient archive; keep the exact visibility checks below.
     for row in db.execute("""SELECT a.*,c.payload,p.pin
-        FROM jsonb_array_elements_text(%s::jsonb) live JOIN org_coord_audience p ON p.applicant=live.value::bigint
+        FROM unnest(%s::bigint[]) live(applicant)
+        CROSS JOIN LATERAL (SELECT pin,event FROM org_coord_audience
+            WHERE applicant=live.applicant AND event=%s LIMIT 1) p
         JOIN org_coord_events c ON c.event=p.event
-        JOIN org_arrivals a ON a.id=p.applicant WHERE p.event=%s AND a.state='placed'""",
-        (store.compact(list(placed.values())),event)):
+        CROSS JOIN LATERAL (SELECT * FROM org_arrivals
+            WHERE id=live.applicant AND state='placed' LIMIT 1) a""",
+        (list(placed.values()),event)):
         payload=json.loads(row["payload"])
         if (scope.enabled or payload["type"].startswith("channel.")) and placed.get(row["member"]) == row["id"] and visible(
                 db,now,row,event,payload,row["pin"],scope=scope):

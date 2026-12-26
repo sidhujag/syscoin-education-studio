@@ -280,7 +280,7 @@ class Scenarios:
         return target.chat.accept(invitation,operation=operation+"-accept")
 
     def test_scope_projects_only_current_members_without_reviving_old_placements(self):
-        from studio import org_peer_access as access, org_roster
+        from studio import org_peer_access as access, org_roster, org_coord_events, org_arrival_mail
         before=self.lead.work.sync()
         with self.team.db() as db:
             archived="historical-seat"
@@ -303,6 +303,14 @@ class Scenarios:
             self.assertEqual(scope._arrivals,{k:v for k,v in prior.items() if k in active})
             self.assertEqual(scope._ops,{k:v for k,v in operators.items() if k in active})
             self.assertIsNone(scope.seat(archived))
+            actor=self.ids["Ada"]
+            exact=org_coord_events.current_placements(db,[actor])
+            self.assertEqual(set(exact),{actor})
+            self.assertEqual(org_coord_events.current_placements(db,[actor,actor,"missing-member",archived]),exact)
+            roster,_,siblings,_=org_arrival_mail._contact_roster(db)
+            self.assertIn(actor,siblings)
+            self.assertEqual(roster[actor]["joined_at"],exact[actor]["placed"])
+            self.assertNotIn(archived,roster)
         self.assertEqual(self.lead.work.sync(),before)
         with self.team.db() as db:
             # A more recent non-placed row for a current member must still
@@ -313,6 +321,12 @@ class Scenarios:
             scope=access.Scope(db,self.team.now,"coordinator")
             self.assertEqual(scope._arrivals[actor],("replacement-fixture","later-reference","left"))
             self.assertIsNone(scope.seat(actor))
+            self.assertEqual(org_coord_events.current_placements(db,[actor,actor]),{})
+            roster,_,siblings,_=org_arrival_mail._contact_roster(db)
+            self.assertNotIn(actor,siblings)
+            self.assertNotIn("joined_at",roster[actor])
+            self.assertNotIn(actor,org_arrival_mail._contact_view(
+                org_arrival_mail._contact_roster(db,actor=self.ids["Dan"],ids=[actor]),self.ids["Dan"]))
         with self.assertRaises(ValueError):
             self.ada.work.sync()
 
@@ -373,13 +387,15 @@ class Scenarios:
         self.assertEqual(read()[0],before)
 
     def test_current_work_scope_reads_legacy_indexless_roster_without_upgrading(self):
-        from studio import org_peer_access as access
+        from studio import org_peer_access as access, org_coord_events, org_arrival_mail
         def snapshot(db):
             scope=access.Scope(db,self.team.now,self.ids["Ada"])
             communication=access.Scope(db,self.team.now,self.ids["Ada"],read_only=True)
             return (list(scope._members), scope._arrivals, scope._ops, scope.grant,
                     {actor:scope.seat(actor) for actor in scope._members},
-                    {actor:communication.seat(actor) for actor in communication._members})
+                    {actor:communication.seat(actor) for actor in communication._members},
+                    org_coord_events.current_placements(db,list(scope._members)),
+                    org_arrival_mail._contact_roster(db))
         with self.team.db() as db:
             before=snapshot(db)
             db.execute("DROP INDEX org_active_role")

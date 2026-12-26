@@ -180,14 +180,19 @@ class Discussions:
         keys = set(keys)
         # The indexed parent relation is strictly decreasing. UNION visits
         # each ancestor once even when all page entries share a long path.
-        rows = self.db.execute("""WITH RECURSIVE chain(event) AS (
-            SELECT d.event FROM jsonb_array_elements_text(%s::jsonb) k JOIN org_discussion_posts d ON d.event=k.value::bigint
-              WHERE d.thread=%s AND d.root>%s
+        # Carry the exact parent through the recursive relation. Each
+        # anchor and ancestor is a primary-key seek; don't join the whole
+        # retained event log again to recover a parent already read.
+        rows = self.db.execute("""WITH RECURSIVE chain(event,reply_to) AS (
+            SELECT d.event,e.reply_to FROM unnest(%s::bigint[]) k(event)
+            CROSS JOIN LATERAL (SELECT event FROM org_discussion_posts
+                WHERE event=k.event AND thread=%s AND root>%s LIMIT 1) d
+            CROSS JOIN LATERAL (SELECT reply_to FROM org_events WHERE id=d.event LIMIT 1) e
             UNION
-            SELECT e.reply_to FROM chain c JOIN org_events e ON e.id=c.event
-              WHERE e.reply_to<e.id)
-            SELECT c.event,e.reply_to FROM chain c JOIN org_events e ON e.id=c.event
-              ORDER BY c.event""",(store.compact(list(keys)),self.thread,self.after))
+            SELECT c.reply_to,e.reply_to FROM chain c
+            CROSS JOIN LATERAL (SELECT reply_to FROM org_events WHERE id=c.reply_to LIMIT 1) e
+            WHERE c.reply_to<c.event)
+            SELECT event,reply_to FROM chain ORDER BY event""",(list(keys),self.thread,self.after))
         return {key for key,_ in self._accepted(rows) if key in keys}
 
     def resolve(self, keys):

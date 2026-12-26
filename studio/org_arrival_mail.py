@@ -93,7 +93,7 @@ def _leave(db, now, applicant):
 
 def _contact_roster(db, *, actor=None, ids=None):
     """Current signed directory facts, bounded by active members."""
-    from . import org_founder
+    from . import org_arrivals, org_founder
     head=org_roster.coordinator(db)
     # All currently placed colleagues are discoverable. Restrict the
     # historical arrival/reader probes to active roster IDs, not the archive.
@@ -103,21 +103,19 @@ def _contact_roster(db, *, actor=None, ids=None):
         # their managers needed for the unchanged relationship projection.
         keys={actor,head,*ids}
         keys.update(parent for parent, in db.execute("""SELECT parent_id FROM org_members WHERE active=1
-            AND id IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(keys)),)) if parent)
-        source, where, args = ("org_members m"," AND m.id IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))",
-                               (store.compact(list(keys)),))
+            AND id=ANY(%s::text[])""",(list(keys),)) if parent)
+        source, where, args = ("org_members m"," AND m.id=ANY(%s::text[])",
+                               (list(keys),))
     roster={r["id"]:dict(r) for r in db.execute(f"""SELECT m.id,m.name,m.role,m.rank,m.sector,m.parent_id,
         EXISTS(SELECT 1 FROM org_minds b WHERE b.id=m.id) AS mind
         FROM {source} WHERE m.active=1{where} ORDER BY m.ordinal""",args)}
-    args=(store.compact(list(roster)),)
-    readers={r[0] for r in db.execute("SELECT member_id FROM org_reading WHERE member_id IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))",args)}
+    args=(list(roster),)
+    readers={r[0] for r in db.execute("SELECT member_id FROM org_reading WHERE member_id=ANY(%s::text[])",args)}
     siblings=None
     if org_founder.independent(db):
-        placements=dict(db.execute("""SELECT a.member,a.placed FROM org_arrivals a
+        placements=dict(db.execute(f"""SELECT a.member,a.placed {org_arrivals.LATEST_MEMBERS}
             JOIN org_assembly b ON b.batch=a.batch AND b.state='active'
-            WHERE a.state='placed' AND a.sponsor='' AND a.identity!=''
-            AND a.member IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))
-            AND a.id=(SELECT max(latest.id) FROM org_arrivals latest WHERE latest.member=a.member)""",args))
+            WHERE a.state='placed' AND a.sponsor='' AND a.identity!=''""",args))
         siblings=set(placements)
         for key,at in placements.items():
             roster[key]["joined_at"]=at

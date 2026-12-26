@@ -35,12 +35,12 @@ def _record(db, actor, now, request, phase, inputs, result):
     return response
 
 
-def _log(db, card, actor, now, action, reason, *, evidence=""):
+def _log(db, card, actor, now, action, reason, *, evidence="", fallback=0):
     db.execute("""INSERT INTO agent_tool_decisions
         (tool,version,actor,decision,reason,digest,evidence,fallback,created)
-        VALUES(%s,%s,%s,%s,%s,%s,%s,0,%s)""",
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
         (card["id"],card["version"],actor,action,agent_tools._plain(reason,480),
-         card["digest"],evidence,now))
+         card["digest"],evidence,fallback,now))
 
 
 def submit(db, entry, author, data):
@@ -118,9 +118,10 @@ def _selected(db, actor, now, ident):
 
 
 def reviews(db, actor, now, *, reader_metadata=True):
-    """Current private manager queue for the shared peer submission route."""
+    """Current private manager queue for both supported shared submission routes."""
     from . import org_expenses, org_peer_access, org_peers, org_roster, org_shared_work
-    cards = []
+    from . import org_portable_tools
+    cards = org_portable_tools.versions(db,actor,review=True,now=now,reader_metadata=reader_metadata)
     if not org_peer_access.installed(db):
         return cards
     try:
@@ -156,7 +157,8 @@ def reviews(db, actor, now, *, reader_metadata=True):
 
 def source(db, actor, ident, version, now):
     if not ident.startswith("peer-"):
-        raise store.Conflict("Choose the exact assigned version.")
+        from . import org_portable_tools
+        return org_portable_tools.implementation(db,actor,ident,version,now=now)
     board, entry = _selected(db,actor,now,ident)
     card = board.get(entry,kind="contribution",states=("pending","checked")).get("review")
     if not card or card["id"]!=ident or card["version"]!=version or card["awaiting"]!=actor:

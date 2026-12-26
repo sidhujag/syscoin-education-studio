@@ -5,7 +5,7 @@ must not create schemas, grant access, run a tool, wake a worker or dispatch a c
 """
 import re
 
-from . import agent_tools, cloud_learning, org_decisions, org_dispatch, org_grants
+from . import org_portable_tools as agent_tools, cloud_learning, org_decisions, org_dispatch, org_grants
 from . import org_enrollment_signup, org_expenses, org_outcome_costs, org_pods, org_reviews
 from . import org_peer_methods, org_store
 
@@ -13,8 +13,7 @@ from . import org_peer_methods, org_store
 def _inference(db, actor):
     # Only already recorded hosted receipts, never a reference worker's
     # credentials, private inference history or prospective model choice.
-    tables={row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE name IN
-                          ('org_primary_uses','org_cost_receipts','org_route_uses')""")}
+    tables={name for name in ("org_primary_uses","org_cost_receipts","org_route_uses") if db.table_exists(name)}
     route,joins=[],[]
     if "org_primary_uses" in tables:
         joins.append("LEFT JOIN org_primary_uses p ON p.turn=t.id")
@@ -33,7 +32,7 @@ def _inference(db, actor):
         r.effort,t.status,t.sent_at AS at,t.input_tokens,t.output_tokens,
         (t.finished_at-t.sent_at)*1000 AS elapsed_ms,{cost} AS cost_micros
         FROM org_turns t JOIN org_reasoning r ON r.turn_id=t.id {' '.join(joins)}
-        WHERE t.member_id=? AND t.charged ORDER BY t.id DESC LIMIT 8""",(actor,))]
+        WHERE t.member_id=%s AND t.charged=1 ORDER BY t.id DESC LIMIT 8""",(actor,))]
     return dict(source="agent",route="Agent-managed",
                 reason="Model selection and credentials stay on the worker.",
                 recent=recent,tools=[],choices=[],checks=[])
@@ -42,18 +41,18 @@ def _inference(db, actor):
 def _decisions(db, actor):
     """Only typed choices. Reasons, questions, evidence and answers can be private."""
     decisions = []
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_primary_preferences'").fetchone():
+    if db.table_exists("org_primary_preferences"):
         decisions.extend(dict(row) for row in db.execute("""SELECT at,'model' kind,scope action,route
-            FROM org_primary_preferences WHERE actor=? AND scope IN ('next','objective','measured')
+            FROM org_primary_preferences WHERE actor=%s AND scope IN ('next','objective','measured')
             ORDER BY id DESC LIMIT 6""", (actor,)))
     if agent_tools.installed(db):
         decisions.extend(dict(row) for row in db.execute("""SELECT created at,'tool' kind,decision action,
-            substr(tool,1,8) tool,version FROM agent_tool_decisions WHERE actor=?
+            substr(tool,1,8) tool,version FROM agent_tool_decisions WHERE actor=%s
             AND decision IN ('submit','checked','rejected','reject','endorse','approve','rollback','withdraw')
             ORDER BY id DESC LIMIT 6""", (actor,)))
     if org_reviews.installed(db):
         decisions.extend(dict(row) for row in db.execute("""SELECT at,'assessment' kind,outcome action
-            FROM org_assessments WHERE manager=? AND outcome IN ('continue','waiting','support','escalate','advance')
+            FROM org_assessments WHERE manager=%s AND outcome IN ('continue','waiting','support','escalate','advance')
             ORDER BY at DESC,id DESC LIMIT 6""", (actor,)))
     return sorted(decisions, key=lambda d: d["at"], reverse=True)[:6]
 
@@ -82,7 +81,7 @@ def _tools(db, actor, now):
                 # A later withdrawal can change the set of usable predecessors.
                 # Report the actual rollback decision, not the proposal's fallback.
                 decision = db.execute("""SELECT fallback FROM agent_tool_decisions
-                    WHERE tool=? AND version=? AND digest=? AND decision='rollback'
+                    WHERE tool=%s AND version=%s AND digest=%s AND decision='rollback'
                     ORDER BY id DESC LIMIT 1""", (row["id"], row["version"], row["digest"])).fetchone()
                 if decision:
                     item["restored"] = decision[0]
@@ -91,11 +90,11 @@ def _tools(db, actor, now):
         if row["author"] != actor:
             # discover already checked the exact current approval. Only read
             # counts for that release, never another author's private versions.
-            metrics = db.execute("""SELECT json_extract(v.validation,'$.passed'),
-                json_extract(v.validation,'$.total'),json_extract(r.result,'$.passed'),
-                json_extract(r.result,'$.total') FROM agent_tool_versions v
+            metrics = db.execute("""SELECT (v.validation::jsonb->>'passed')::bigint,
+                (v.validation::jsonb->>'total')::bigint,(r.result::jsonb->>'passed')::bigint,
+                (r.result::jsonb->>'total')::bigint FROM agent_tool_versions v
                 JOIN agent_tool_runs r ON r.ref=v.evidence AND r.tool=v.tool AND r.version=v.version
-                WHERE v.tool=? AND v.version=? AND v.digest=?""",
+                WHERE v.tool=%s AND v.version=%s AND v.digest=%s""",
                 (row["id"], row["version"], row["digest"])).fetchone()
             if metrics:
                 cards.append(dict(id=row["id"], version=row["version"], name=row["name"],
@@ -110,7 +109,7 @@ def _permissions(db, actor, now, *, deployment=""):
         return []
     rows = db.execute("""SELECT g.id,g.action,g.target FROM org_grant_members a
         JOIN org_grants g ON g.id=a.grant_id
-        WHERE a.member=? AND g.status='active' AND g.created_at<=? AND g.expires_at>?
+        WHERE a.member=%s AND g.status='active' AND g.created_at<=%s AND g.expires_at>%s
         ORDER BY g.id DESC""", (actor, now, now)).fetchall()
     if not rows:
         return []
@@ -140,7 +139,7 @@ def _permissions(db, actor, now, *, deployment=""):
             from . import org_initiative
             action = "private_patch"
             if not org_initiative.installed(db) or not db.execute("""SELECT 1 FROM org_patch_scopes
-                    WHERE grant_id=? AND retired=0 AND epoch=(SELECT epoch FROM org_control)""", (key,)).fetchone():
+                    WHERE grant_id=%s AND retired=0 AND epoch=(SELECT epoch FROM org_control)""", (key,)).fetchone():
                 continue
         spent, held, used = org_grants._usage(db, now, key)
         remaining = max(0, grant["limit_micros"] - spent - held)
@@ -181,7 +180,7 @@ def _attention(db, actor, now, view):
             yield f"Turn #{item['turn_id']} is unconfirmed. Check the original provider receipt before repeating."
     if org_grants.installed(db):
         for state, count in db.execute("""SELECT outcome,count(*) FROM org_grant_claims
-                WHERE actor=? AND outcome IN ('pending','unknown') GROUP BY outcome""", (actor,)):
+                WHERE actor=%s AND outcome IN ('pending','unknown') GROUP BY outcome""", (actor,)):
             if state == "unknown":
                 yield f"Unconfirmed operations · {count}. Check provider records before retrying."
             else:
@@ -203,8 +202,8 @@ def _attention(db, actor, now, view):
         yield f"Owner decisions · {requests}. Open Work to review and answer."
     if org_reviews.installed(db) and org_reviews._reassess(db, actor):
         yield "An award needs reassessment. Ask the manager to verify current evidence."
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_sessions'").fetchone() and db.execute("""
-            SELECT 1 FROM org_sessions WHERE actor=? AND state IN ('unknown','unresolved')""", (actor,)).fetchone():
+    if db.table_exists("org_sessions") and db.execute("""
+            SELECT 1 FROM org_sessions WHERE actor=%s AND state IN ('unknown','unresolved')""", (actor,)).fetchone():
         yield "Task status unconfirmed. Check the session receipt before starting a replacement."
 
 

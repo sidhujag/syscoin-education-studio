@@ -148,6 +148,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .initiative .needed{color:var(--mint)}
 .trace{min-width:0;overflow-wrap:anywhere}
 .trace summary{cursor:pointer;color:var(--mint);font-size:14px}
+@media(any-pointer:coarse){.trace>summary{min-height:24px}}
 .trace .answer{white-space:pre-wrap;unicode-bidi:plaintext}
 .trace small,.trace code{display:block;margin-top:10px}
 #managed-card{margin:18px 0}
@@ -543,9 +544,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  width:min(100%,345px);padding:7px;border:1px solid #436556;display:grid;grid-template-columns:repeat(8,1fr);border-radius:18px;z-index:2}
 #emoji-tray button{padding:7px 0;border:0;background:none;font-size:20px}
 #emoji-tray button:hover{background:#375548}
-:is(#mentions,.mention-menu){position:absolute;bottom:calc(100% + 6px);left:0;width:min(100%,320px);max-height:min(200px,28dvh);
- overflow:auto;padding:5px;background:#182e26;border:1px solid #436556;border-radius:16px;box-shadow:0 5px 22px #0813109c;z-index:3}
-:is(#mentions,.mention-menu) button{background:transparent;display:block;width:100%;padding:9px 12px;text-align:left;border:none;border-radius:11px}
+:is(#mentions,.mention-menu){--mention-edge:5px;--mention-row-pad:9px;position:absolute;bottom:calc(100% + 6px);left:0;width:min(100%,320px);max-height:min(200px,28dvh,var(--mention-clip,100dvh));
+ overflow:auto;padding:var(--mention-edge);background:#182e26;border:1px solid #436556;border-radius:16px;box-shadow:0 5px 22px #0813109c;z-index:3}
+:is(#mentions,.mention-menu) button{background:transparent;display:block;width:100%;padding:var(--mention-row-pad) 12px;text-align:left;border:none;border-radius:11px}
 :is(#mentions,.mention-menu) button:is(:hover,[aria-selected=true]){color:#a6f4d3;background:#304f43}
 .membership{color:var(--muted);font-size:12px;text-align:center;margin:10px auto;max-width:90%;line-height:1.45}
 .quote{display:flex;align-items:center;justify-content:space-between;gap:10px;border:none;
@@ -908,7 +909,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
   .task-facts>:is(dt,dd){grid-column:1/-1}
   .task-facts>dd:not(:last-child){margin-bottom:4px}
 }
-.task-copy{white-space:pre-wrap;color:#dcebe3;margin:6px 0 12px;line-height:1.5}
+.task-copy{white-space:pre-wrap;unicode-bidi:plaintext;color:#dcebe3;margin:6px 0 12px;line-height:1.5}
 .task-source{border:1px solid var(--hair);border-radius:10px;background:#0e201b;margin:7px 0}
 .task-conversation{display:block;text-align:left;width:100%;border:0;padding:11px 12px;background:transparent}
 .task-sample{color:var(--muted);font-size:13px;margin-top:5px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
@@ -1304,6 +1305,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail #attachments img{width:34px;height:36px}
  #detail #attachments small{flex:1 1 84px;line-height:1.25}
  #detail :is(#emoji-tray,#mentions){bottom:54px;max-height:clamp(82px,30cqh,144px);overflow:auto}
+ /* Reserve two text lines plus row/menu padding and borders, within the same cap. */
+ #detail #mentions{max-height:min(144px,var(--mention-clip,100dvh),max(82px,30cqh,calc(2lh + 2 * var(--mention-edge) + 2 * var(--mention-row-pad) + 2px)))}
  #detail #emoji-tray{padding-block:4px}
  #detail #emoji-tray button{padding-block:4px}
  /* Keep each thread log readable and let the whole short pane reach its

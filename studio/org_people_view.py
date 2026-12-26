@@ -18,7 +18,7 @@ def _members(db):
         return {}
     return {row["id"]:dict(row) for row in db.execute(f"""SELECT id,name,role FROM {org_roster.active_source(db,"m")}
         WHERE active=1 AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)
-        ORDER BY m.rowid""")}
+        ORDER BY m.ordinal""")}
 
 
 def _names(members):
@@ -29,10 +29,10 @@ def _visible(db, now, ids, rooms, names):
     """Recheck the original events, even when using the index to find candidates."""
     if not ids:
         return {}
-    rows = list(db.execute("""SELECT e.id,e.member_id,l.thread,e.created_at FROM json_each(?) i
-        CROSS JOIN org_chat_log l ON l.event_id=i.value CROSS JOIN org_events e ON e.id=l.event_id
-        WHERE NOT l.inferred AND e.kind='group' AND e.work_id IS NULL AND e.peer_id IS NULL
-          AND e.created_at BETWEEN 1 AND ?
+    rows = list(db.execute("""SELECT e.id,e.member_id,l.thread,e.created_at FROM jsonb_array_elements_text(%s::jsonb) i
+        JOIN org_chat_log l ON l.event_id=i.value::bigint JOIN org_events e ON e.id=l.event_id
+        WHERE l.inferred=0 AND e.kind='group' AND e.work_id IS NULL AND e.peer_id IS NULL
+          AND e.created_at BETWEEN 1 AND %s
           AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_brief_links WHERE family='event' AND ref=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_held_events WHERE event_id=e.id)"""+org_chat.replay_filter(db),
@@ -47,15 +47,15 @@ def _visible(db, now, ids, rooms, names):
 
 def _heads(db, now, rooms, names):
     """Verify standalone latest posts together. Replies still need their whole ancestry."""
-    if len(rooms)<2 or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone():
+    if len(rooms)<2 or not db.table_exists("org_discussion_rooms"):
         return {}
     heads, check = {}, {}
     # One dirty room does not invalidate the clean heads of other stays.
     # Its existing per-room reader will resolve the original posts instead.
-    for thread,last,root in db.execute("""SELECT i.value,r.last,p.root FROM json_each(?) i
+    for thread,last,root in db.execute("""SELECT i.value,r.last,p.root FROM jsonb_array_elements_text(%s::jsonb) i
             LEFT JOIN org_discussion_rooms r ON r.thread=i.value
             LEFT JOIN org_discussion_posts p ON p.event=r.last AND p.thread=r.thread
-            WHERE r.dirty IS NOT 1""",
+            WHERE r.dirty IS DISTINCT FROM 1""",
             (store.compact(list(rooms)),)):
         if not last or last<=rooms[thread].after:
             heads[thread] = (0,0)
@@ -88,14 +88,14 @@ class _Room:
         # the current authority of the remaining candidates and parents.
         source = "org_chat_log l"
         if self.discussion.fast:
-            source += " CROSS JOIN org_discussion_posts p ON p.event=l.event_id AND p.root>:after"
+            source += " JOIN org_discussion_posts p ON p.event=l.event_id AND p.root>%(after)s"
         cursor = before or 2**63-1
         batch = 1 if latest else org_chat.PAGE+1
         select = self.discussion.visible if latest else self.discussion.resolve
         while True:
             keys = [r[0] for r in self.db.execute(f"""SELECT l.event_id FROM {source}
-                WHERE l.thread=:thread AND l.event_id>:after AND l.event_id<:before
-                ORDER BY l.event_id DESC LIMIT :size""",
+                WHERE l.thread=%(thread)s AND l.event_id>%(after)s AND l.event_id<%(before)s
+                ORDER BY l.event_id DESC LIMIT %(size)s""",
                 dict(thread=self.thread,after=self.after,before=cursor,size=batch))]
             if not keys:
                 return
@@ -111,7 +111,7 @@ class _Room:
             key,at = heads[self.thread]
         else:
             key = next(self.recent(latest=True),0)
-            at = self.db.execute("SELECT created_at FROM org_events WHERE id=?",(key,)).fetchone()[0] if key else 0
+            at = self.db.execute("SELECT created_at FROM org_events WHERE id=%s",(key,)).fetchone()[0] if key else 0
         return dict(id=self.grant["id"],title=self.grant["title"],revision=self.grant["revision"],
                     latest=key,updated_at=at)
 
@@ -124,7 +124,7 @@ class _Room:
         more = len(keys)>org_chat.PAGE
         keys = keys[:org_chat.PAGE]
         rows = {r["id"]:dict(r) for r in self.db.execute("""SELECT id,member_id,created_at,kind,body,reply_to
-            FROM org_events WHERE id IN (SELECT value FROM json_each(?))""",
+            FROM org_events WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
             (store.compact(([root] if root else [])+keys),))}
         authors = {item["member_id"] for item in rows.values()}
         previews = self.discussion.attach(list(rows.values()))
@@ -180,7 +180,7 @@ def _tasks(db, now, rooms, members, before):
         floor = min(room.after for room in rooms.values())
         for task in tasks:
             for thread,event in db.execute("""SELECT thread,event FROM org_task_threads
-                    WHERE task=? AND event>? AND thread IN (SELECT value FROM json_each(?)) ORDER BY event DESC""",
+                    WHERE task=%s AND event>%s AND thread IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb)) ORDER BY event DESC""",
                     (task["key"],floor,allowed)):
                 if event>rooms[thread].after and event in rooms[thread].discussion.visible([event]):
                     task["links"].append(dict(thread=thread,id=event))
@@ -242,7 +242,7 @@ def conversation(db, now, actor, group_id, *, before=None, root=None):
     room = _Room(db,now,grant,_names(members))
     result = room.page(before,root)
     agents = [row[0] for row in db.execute("""SELECT member_id FROM org_chat_members
-              WHERE group_id=? ORDER BY rowid""",(group_id,)) if row[0] in members]
+              WHERE group_id=%s ORDER BY ordinal""",(group_id,)) if row[0] in members]
     result["group"] = dict(id=group_id,title=grant["title"],revision=grant["revision"],
                            members=agents,people=org_portraits.people(db,group_id))
     return result

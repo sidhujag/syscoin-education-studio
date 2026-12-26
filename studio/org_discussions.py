@@ -5,10 +5,10 @@ from . import org_store as store
 
 
 def indexed(db, thread=None):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone():
+    if not db.table_exists("org_discussion_rooms"):
         return False
     return not db.execute("SELECT 1 FROM org_discussion_rooms WHERE dirty=1"
-                          + (" AND thread=?" if thread else "") + " LIMIT 1",
+                          + (" AND thread=%s" if thread else "") + " LIMIT 1",
                           (thread,) if thread else ()).fetchone()
 
 
@@ -18,13 +18,12 @@ def upgrade(db):
     from . import org_arrivals, org_spoken
     org_arrivals.index_placements(db)
     org_spoken.index_presence(db)
-    # SQLite adds the rowid (event id) to each index, including for reverse
-    # scans. Match the narrow candidates in cloud_view._SHARED_EVENT. The
-    # overview still checks chat links and private sources on each candidate.
+    # Native indexes include the exact event ID for the original ordered
+    # visible activity scans; the final current source checks remain unchanged.
     shared = """kind IN ('progress','waiting','blocked','work','interruption')
         AND peer_id IS NULL AND reply_to IS NULL AND attention=0"""
-    db.execute(f"CREATE INDEX IF NOT EXISTS org_activity_member ON org_events(member_id) WHERE {shared}")
-    db.execute(f"CREATE INDEX IF NOT EXISTS org_activity_feed ON org_events(peer_id) WHERE {shared}")
+    db.execute(f"CREATE INDEX IF NOT EXISTS org_activity_member ON org_events(member_id,id) WHERE {shared}")
+    db.execute(f"CREATE INDEX IF NOT EXISTS org_activity_feed ON org_events(peer_id,id) WHERE {shared}")
     # The owner roster needs only the latest successful completion per member,
     # rather than aggregating every historical turn on each snapshot poll.
     db.execute("""CREATE INDEX IF NOT EXISTS org_last_member_turn
@@ -32,7 +31,7 @@ def upgrade(db):
                   WHERE status IN ('completed','answered') AND finished_at IS NOT NULL""")
     # Older DM pages check for failed deliveries. Task links can run from
     # an answer to its question (the primary key) or in the other direction.
-    db.execute("CREATE INDEX IF NOT EXISTS org_chat_returned ON org_events(member_id) WHERE kind='returned'")
+    db.execute("CREATE INDEX IF NOT EXISTS org_chat_returned ON org_events(member_id,id) WHERE kind='returned'")
     db.execute("CREATE INDEX IF NOT EXISTS org_chat_question ON org_chat_answers(message)")
     # Worklog detail resolves a direct reply in either direction. The route
     # table is optional and can first appear after this workspace upgrade.
@@ -41,32 +40,36 @@ def upgrade(db):
     from . import org_replies
     org_replies.lookup_indexes(db)
     org_replies.pending_index(db)
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone():
+    if db.table_exists("org_discussion_rooms"):
         dirty = db.execute("SELECT thread FROM org_discussion_rooms WHERE dirty=1").fetchall()
         for thread, in dirty:
-            db.execute("DELETE FROM org_discussion_rooms WHERE thread=?",(thread,))
-            db.execute("DELETE FROM org_discussion_posts WHERE thread=?",(thread,))
+            db.execute("DELETE FROM org_discussion_rooms WHERE thread=%s",(thread,))
+            db.execute("DELETE FROM org_discussion_posts WHERE thread=%s",(thread,))
         for thread, in dirty:
             db.execute("""INSERT INTO org_discussion_posts(event,thread)
-                SELECT event_id,thread FROM org_chat_log WHERE thread=? ORDER BY event_id""",(thread,))
+                SELECT event_id,thread FROM org_chat_log WHERE thread=%s ORDER BY event_id""",(thread,))
         return
     db.execute("""CREATE TABLE org_discussion_rooms(
-        thread TEXT PRIMARY KEY,n INTEGER NOT NULL DEFAULT 0,last INTEGER NOT NULL DEFAULT 0,
-        stamp INTEGER,owner INTEGER NOT NULL DEFAULT 0,dirty INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID""")
+        thread TEXT PRIMARY KEY,n BIGINT NOT NULL DEFAULT 0,last BIGINT NOT NULL DEFAULT 0,
+        stamp BIGINT,owner INTEGER NOT NULL DEFAULT 0,dirty INTEGER NOT NULL DEFAULT 0)""")
     db.execute("CREATE INDEX org_discussion_dirty ON org_discussion_rooms(thread) WHERE dirty=1")
     db.execute("""CREATE TABLE org_discussion_posts(
-        event INTEGER PRIMARY KEY,thread TEXT NOT NULL,root INTEGER,
-        n INTEGER NOT NULL DEFAULT 0,latest INTEGER,a TEXT,b TEXT,c TEXT)""")
+        event BIGINT PRIMARY KEY,thread TEXT NOT NULL,root BIGINT,
+        n BIGINT NOT NULL DEFAULT 0,latest BIGINT,a TEXT,b TEXT,c TEXT)""")
     db.execute("CREATE INDEX org_discussion_history ON org_discussion_posts(thread,root,event)")
     # Backfill and ordinary posts, including human posts, use the same path.
     # Only a real, earlier parent in this room can provide a root. This bounds
     # work per append even for replies nested many thousands of levels deep.
-    db.execute("""CREATE TRIGGER org_discussion_add AFTER INSERT ON org_discussion_posts BEGIN
+    db.execute("""CREATE FUNCTION org_discussion_add_row() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
         INSERT INTO org_discussion_rooms(thread,n,last,stamp,owner)
-          SELECT NEW.thread,1,id,created_at,member_id='owner' FROM org_events WHERE id=NEW.event
-          ON CONFLICT(thread) DO UPDATE SET n=n+1,last=max(last,excluded.last),
-            stamp=max(stamp,excluded.stamp),owner=max(owner,excluded.owner),
-            dirty=dirty OR last>=excluded.last;
+          SELECT NEW.thread,1,id,created_at,(member_id='owner')::integer FROM org_events WHERE id=NEW.event
+          ON CONFLICT(thread) DO UPDATE SET n=org_discussion_rooms.n+1,
+            last=greatest(org_discussion_rooms.last,excluded.last),
+            stamp=CASE WHEN org_discussion_rooms.stamp IS NULL THEN NULL
+                       ELSE greatest(org_discussion_rooms.stamp,excluded.stamp) END,
+            owner=greatest(org_discussion_rooms.owner,excluded.owner),
+            dirty=greatest(org_discussion_rooms.dirty,(org_discussion_rooms.last>=excluded.last)::integer);
         UPDATE org_discussion_posts SET root=(
           SELECT CASE WHEN e.reply_to IS NULL THEN e.id ELSE p.root END
             FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
@@ -79,11 +82,22 @@ def upgrade(db):
             b=CASE WHEN a=(SELECT member_id FROM org_events WHERE id=NEW.event) THEN b ELSE a END,
             c=CASE WHEN (SELECT member_id FROM org_events WHERE id=NEW.event) IN (a,b) THEN c ELSE b END
           WHERE event=(SELECT root FROM org_discussion_posts WHERE event=NEW.event) AND event!=NEW.event;
-        END""")
-    db.execute("""CREATE TRIGGER org_discussion_link AFTER INSERT ON org_chat_log
-        WHEN NEW.thread GLOB 'group:*' BEGIN
-          INSERT OR REPLACE INTO org_discussion_posts(event,thread) VALUES(NEW.event_id,NEW.thread);
-        END""")
+        RETURN NEW;
+      END
+      $$""")
+    db.execute("""CREATE TRIGGER org_discussion_add AFTER INSERT ON org_discussion_posts FOR EACH ROW
+        EXECUTE FUNCTION org_discussion_add_row()""")
+    # Recreating a removed chat link preserves the old dirty-room behavior;
+    # the existing insert trigger reconstructs it and no stale root is used.
+    db.execute("""CREATE FUNCTION org_discussion_link_row() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        DELETE FROM org_discussion_posts WHERE event=NEW.event_id;
+        INSERT INTO org_discussion_posts(event,thread) VALUES(NEW.event_id,NEW.thread);
+        RETURN NEW;
+      END
+      $$""")
+    db.execute("""CREATE TRIGGER org_discussion_link AFTER INSERT ON org_chat_log FOR EACH ROW
+        WHEN (starts_with(NEW.thread,'group:')) EXECUTE FUNCTION org_discussion_link_row()""")
     # Uncommon changes, including Trash and Restore from an older deployment,
     # must never expose stale ancestry. Read the affected room directly until
     # the next write can repair it. Body and source changes need no invalidation.
@@ -97,11 +111,15 @@ def upgrade(db):
     )
     for name, event, *rooms in changes:
         invalidate = "".join(f"""INSERT INTO org_discussion_rooms(thread,dirty)
-            SELECT {room},1 WHERE {room} GLOB 'group:*'
+            SELECT {room},1 WHERE starts_with({room},'group:')
             ON CONFLICT(thread) DO UPDATE SET dirty=1;""" for room in rooms)
-        db.execute(f"CREATE TRIGGER org_discussion_{name} AFTER {event} BEGIN {invalidate} END")
+        db.execute(f"""CREATE FUNCTION org_discussion_{name}_row() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN {invalidate} RETURN NULL; END $$""")
+        db.execute(f"""CREATE TRIGGER org_discussion_{name} AFTER {event} FOR EACH ROW
+          EXECUTE FUNCTION org_discussion_{name}_row()""")
     db.execute("""INSERT INTO org_discussion_posts(event,thread)
-        SELECT event_id,thread FROM org_chat_log WHERE thread GLOB 'group:*' ORDER BY event_id""")
+        SELECT event_id,thread FROM org_chat_log WHERE starts_with(thread,'group:') ORDER BY event_id""")
+
 
 
 class Discussions:
@@ -117,8 +135,8 @@ class Discussions:
         if not self.fast:
             # Old read-only workspaces and invalidated rooms only.
             self._filter(db.execute("""SELECT e.id,e.reply_to,e.member_id,e.created_at
-                FROM org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id
-                WHERE l.thread=? AND l.event_id>? AND l.inferred=0 AND e.kind='group'
+                FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+                WHERE l.thread=%s AND l.event_id>%s AND l.inferred=0 AND e.kind='group'
                 AND NOT EXISTS(SELECT 1 FROM org_simulated_events s WHERE s.id=e.id)
                 ORDER BY l.event_id""", (thread,after)))
 
@@ -163,12 +181,12 @@ class Discussions:
         # The indexed parent relation is strictly decreasing. UNION visits
         # each ancestor once even when all page entries share a long path.
         rows = self.db.execute("""WITH RECURSIVE chain(event) AS (
-            SELECT d.event FROM json_each(?) k CROSS JOIN org_discussion_posts d ON d.event=k.value
-              WHERE d.thread=? AND d.root>?
+            SELECT d.event FROM jsonb_array_elements_text(%s::jsonb) k JOIN org_discussion_posts d ON d.event=k.value::bigint
+              WHERE d.thread=%s AND d.root>%s
             UNION
-            SELECT e.reply_to FROM chain c CROSS JOIN org_events e ON e.id=c.event
+            SELECT e.reply_to FROM chain c JOIN org_events e ON e.id=c.event
               WHERE e.reply_to<e.id)
-            SELECT c.event,e.reply_to FROM chain c CROSS JOIN org_events e ON e.id=c.event
+            SELECT c.event,e.reply_to FROM chain c JOIN org_events e ON e.id=c.event
               ORDER BY c.event""",(store.compact(list(keys)),self.thread,self.after))
         return {key for key,_ in self._accepted(rows) if key in keys}
 
@@ -178,10 +196,10 @@ class Discussions:
         if self.fast and (need := keys - self.roots.keys()):
             # Start at the few requested IDs, never a whole-room index range.
             rows = self.db.execute("""SELECT p.event,p.root,e.member_id,r.n,r.latest,a.created_at,r.a,r.b,r.c
-                FROM json_each(?) k CROSS JOIN org_discussion_posts p ON p.event=k.value
-                CROSS JOIN org_discussion_posts r ON r.event=p.root
-                CROSS JOIN org_events e ON e.id=p.root LEFT JOIN org_events a ON a.id=r.latest
-                WHERE p.thread=? AND p.root>?""",
+                FROM jsonb_array_elements_text(%s::jsonb) k JOIN org_discussion_posts p ON p.event=k.value::bigint
+                JOIN org_discussion_posts r ON r.event=p.root
+                JOIN org_events e ON e.id=p.root LEFT JOIN org_events a ON a.id=r.latest
+                WHERE p.thread=%s AND p.root>%s""",
                 (store.compact(list(need)),self.thread,self.after))
             if self.exclude:
                 # No scan of unrelated posts in this room, even with a custom
@@ -190,8 +208,8 @@ class Discussions:
                 if branches:
                     self.loaded.update(branches)
                     self._filter(self.db.execute("""SELECT e.id,e.reply_to,e.member_id,e.created_at
-                        FROM org_discussion_posts d CROSS JOIN org_events e ON e.id=d.event
-                        WHERE d.thread=? AND d.root IN (SELECT value FROM json_each(?))
+                        FROM org_discussion_posts d JOIN org_events e ON e.id=d.event
+                        WHERE d.thread=%s AND d.root IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
                         ORDER BY d.root,d.event""", (self.thread,store.compact(list(branches)))))
             else:
                 for key,root,sender,n,last,stamp,*people in rows:
@@ -208,7 +226,7 @@ class Discussions:
         root = self.roots[anchor]
         if self.fast and not self.exclude:
             replies = (r[0] for r in self.db.execute("""SELECT event FROM org_discussion_posts
-                WHERE thread=? AND root=? AND event>? AND event<? ORDER BY event DESC LIMIT ?""",
+                WHERE thread=%s AND root=%s AND event>%s AND event<%s ORDER BY event DESC LIMIT %s""",
                 (self.thread,root,root,before or 2**63-1,limit+1)))
         else:
             replies = (key for key in reversed(self.roots)

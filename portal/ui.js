@@ -106,7 +106,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     const y=position();
     // A slow keydown handler can delay native scrolling. Keep a bounded
     // keyboard-only window, but never retain a canceled default action.
-    if(intent&&(intent.keyEvent?.defaultPrevented||performance.now()-intent.at>(intent.keyEvent?1500:500)))intent=null;
+    if(intent&&(intent.input?.defaultPrevented||performance.now()-intent.at>(intent.input?.type==="keydown"?1500:500)))intent=null;
     if(intent&&focused()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
     // Optional consumers can distinguish a native scroll sample delivered
     // before its input event from a raw position changed before that input.
@@ -122,7 +122,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     const y=position(),end=limit();
     if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
     // The compositor may move before delivery of the passive input event.
-    intent={row,dir,y:from,at:performance.now(),keyEvent:e.type==="keydown"?e:null};confirm();
+    intent={row,dir,y:from,at:performance.now(),input:e.type==="keydown"||e.type==="wheel"?e:null};confirm();
   };
   const direction=horizontal?{ArrowLeft:-1,Home:-1,ArrowRight:1,End:1}:{ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
   const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(horizontal?(e.deltaX||(e.shiftKey?e.deltaY:0)):e.deltaY));};
@@ -367,9 +367,14 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
 // and decomposed script text can be meaningful. Omit only a wholly blank
 // visual name when an exact identity is available beside it.
 export const authoredDisplayName=text=>visibleName(text)?text:"";
+export const channelLabel=title=>title&&!title.startsWith("#")?"#"+title:title;
 // Only the currently authorized title list is available, not its hidden or
 // off-page channels. A visible collision gets the exact existing room ID.
-export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>"Channel #"+c.id);
+// The rail displays the title alone. Destinations also add a leading #.
+// Distinguish collisions in either form, even if a name already has one.
+export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>"Channel #"+c.id,{
+  labels:({title},mark)=>[line(visibleName(title),mark),line(channelLabel(authoredDisplayName(title)),mark)]
+});
 // Display labels stay unchanged. Discovery tolerates accent, apostrophe and
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.

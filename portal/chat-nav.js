@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -233,7 +233,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
           if(row.kind==="decision")continue;
           const sender=name(row.sender),direct=row.kind==="dm";
           const room=row.title&&authoredDisplayName(row.title);
-          const title=direct?sender:[room?"#"+room:"",roomKeys.get(row.thread.slice(6))].filter(Boolean).join(" · ");
+          const title=direct?sender:[channelLabel(room),roomKeys.get(row.thread.slice(6))].filter(Boolean).join(" · ");
           const why=direct?"Direct message":sender+(row.kind==="mention"?" mentioned you":" replied to you");
           entry(row,sender,title,why+" · "+row.count+" unread");
         }

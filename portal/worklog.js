@@ -1,4 +1,4 @@
-import { $, node, text, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { messageSize, mentionPicker, messageAction } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -11,7 +11,9 @@ const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Sub
 // projection distinguishes that from progress, a blocker or pending help.
 const workLabels={working:"In progress",offered:"Awaiting acceptance",submitted:"Submitted for review",
   approved:"Contribution approved · Task open",contested:"Evidence disputed"};
-const attention=new Set(["blocked","help_requested","changes","contested","question","revise","paused","needs_decision","needs_assignment"]);
+const projectLabels={owner:"Your review",check_engineering:"Engineering review",check_marketing:"Marketing review"};
+const caseLabels={waiting_release:"Waiting for release",uncertain:"Needs confirmation"};
+const attention=new Set(["blocked","help_requested","changes","contested","question","revise","paused","needs_decision","needs_assignment","waiting_release","uncertain"]);
 const workState=card=>!card.closed&&!card.historical&&typeof card.work_state==="string"&&card.work_state;
 function responsibleMembers(card){
   const state=workState(card);
@@ -300,10 +302,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     return head;
   }
   function status(card){
-    const state=workState(card);
-    const badge=node("span","task-state",state&&Object.hasOwn(workLabels,state)?workLabels[state]:label(state||card.state));
+    const state=workState(card)||card.state;
+    const labels=card.key.startsWith("project:")?projectLabels:card.key.startsWith("case:")?caseLabels:workState(card)?workLabels:{};
+    const badge=node("span","task-state",Object.hasOwn(labels,state)?labels[state]:label(state));
     badge.classList.toggle("closed",card.closed);
-    badge.classList.toggle("attention",!card.historical&&!card.closed&&attention.has(state||card.state));
+    badge.classList.toggle("attention",!card.historical&&!card.closed&&attention.has(state));
     return badge;
   }
   function backCaption(here){
@@ -325,8 +328,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   // destination beside Back to Team while the report scrolls underneath.
   function showTaskList(visible){
     const active=visible&&!!page?.parent;
-    const label=active?backCaption(page):"";
-    const short=active?(page.parent.search?"Results":page.parent.filter?"Member tasks":"All tasks"):"";
+    const {search,filter}=active?page.parent:{};
+    const short=active?(search?"Results":filter?"Member tasks":"All tasks"):"";
+    const detail=search||filter&&contact.label(filter,name(filter));
+    const label=detail?short+" for "+detail:short;
     taskList.hidden=!active;
     taskList.classList.toggle("task-back",active);
     if(taskList.title!==label)taskList.ariaLabel=taskList.title=label;
@@ -462,18 +467,35 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     if(reading?.fullyVisible&&document.activeElement===focused&&!fullyVisible(focused))
       focusReading(focused,reading);
   }
-  function currentProgress(box,{card,names,commitments=[],events,now}){
-    if(card.historical||card.closed||!team&&!workState(card))return;
+  function currentProgress(box,{card,names,commitments=[],events,now,current}){
+    const state=workState(card)||card.state;
+    if(card.historical||card.closed||state==="paused"||!team&&!workState(card)&&!current)return;
     // Submission and review keep the previous progress receipt. Never
     // promote it to a new blocker or next action. Each report has its own
     // author and date, independent of the task's last activity.
     const reports=commitments.filter(c=>c.state==="working"&&c.progress);
-    const latest=!page.events?.length&&events[0];
-    if(workState(card)==="working"&&latest?.kind==="update"&&latest.body&&
-       !reports.some(c=>c.member===latest.actor&&c.progress_source?.id===latest.id)){
-      const by=node("div","task-reporter","Latest update from "+display(names,latest.actor)+" · ");
-      by.append(time(latest.at,now));
-      box.append(by,node("p","task-copy",latest.body));
+    // The latest event could belong to a former contributor. Only the
+    // selected current source can lead this view, including on older pages.
+    const matches=(member,source)=>current&&state==="working"&&validReport(source)&&current.reporter===member&&
+      current.event===source.id&&current.reported_at===source.at;
+    if(current&&!reports.some(c=>matches(c.member,c.progress_source))){
+      const {blocker,next_action:next,reviewer,reporter,reported_at:at,update}=current;
+      const rows=[];
+      if(reviewer)rows.push(["Reviewer",reviewer==="owner"?"You":display(names,reviewer)]);
+      if(blocker)rows.push([state==="needs_decision"?"Decision needed":"Blocked by",blocker]);
+      const showNext=next&&!card.key.startsWith("peer:");
+      if(showNext)rows.push(["Next action",next]);
+      if(rows.length||update){
+        const report=node("section","task-report");
+        if(rows.length)report.append(reportFacts(rows));
+        if(update&&update!==blocker&&(!showNext||update!==next))report.append(node("p","task-copy",update));
+        if(reporter||at){
+          const by=node("div","task-reporter",reporter?"Reported by "+display(names,reporter):"Requested");
+          if(at)by.append(" · ",time(at,now));
+          report.append(by);
+        }
+        box.append(report);
+      }
     }
     reports.sort((a,b)=>Number(!!b.progress.blockers)-Number(!!a.progress.blockers)||
       (b.progress_source?.at||0)-(a.progress_source?.at||0));
@@ -485,18 +507,20 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       // Only the exact timeline receipt can supply accompanying text.
       // A commitment body or a later event might be unrelated.
       const event=sourceKnown&&events.find(e=>e.id===source.id&&e.actor===member&&e.at===source.at&&e.kind==="update");
-      if(!rows.length&&!event?.body)continue;
+      const body=event?.body||(matches(member,source)&&current.update);
+      if(!rows.length&&!body)continue;
       const by=node("div","task-reporter","Reported by "+display(names,member));
       const report=node("section","task-report");
       if(sourceKnown)by.append(" · ",time(source.at,now));
-      if(rows.length){
-        const list=facts(rows,"task-facts task-next");
-        for(const value of list.querySelectorAll("dd"))value.dir="auto";
-        report.append(list);
-      }
-      if(event?.body)report.append(node("p","task-copy",event.body));
+      if(rows.length)report.append(reportFacts(rows));
+      if(body)report.append(node("p","task-copy",body));
       report.append(by);box.append(report);
     }
+  }
+  function reportFacts(rows){
+    const list=facts(rows,"task-facts task-next");
+    for(const value of list.querySelectorAll("dd"))value.dir="auto";
+    return list;
   }
   function detail(box,data){
     const {card,names,now,links}=data;
@@ -515,11 +539,15 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     currentProgress(box,data);
     box.append(...memberFacts(card,names));
     if(card.historical)box.append(node("p","task-caption","Previous coordination · record retained. Start fresh work with a current assignment."));
-    if(data.summary&&(team||workState(card)))box.append(node("strong","task-kicker","Task description"));
-    if(data.summary)box.append(node("p","task-copy",data.summary));
+    let summary=data.summary;
+    // Older case descriptions include the same next step after the criteria.
+    const next=data.current?.next_action;
+    if(card.key.startsWith("case:")&&next&&summary?.endsWith("\n"+next))summary=summary.slice(0,-next.length-1);
+    if(summary&&(team||workState(card)))box.append(node("strong","task-kicker","Task description"));
+    if(summary)box.append(node("p","task-copy",summary));
     if(data.expected)box.append(node("strong","task-kicker","Expected result"),node("p","task-copy",data.expected));
     box.append(node("h4","",team?"Linked discussions":"Discussions"));
-    if(!links.items.length)box.append(node("p","task-caption",card.historical?"No visible messages linked.":"No visible messages linked. Use the link icon on a chat message."));
+    if(!links.items.length)box.append(node("p","task-caption",card.historical?"No visible messages linked.":"No linked messages to show. In a chat, open ••• on a message and choose Link to task."));
     for(const m of links.items){
       const row=node("div","task-source"),go=button(null,()=>{
         if(root.contains(go)&&page?.item===card.key)load({message:m,parent:page,anchor:anchor(go)});
@@ -591,7 +619,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     paginator(box,"events",data.before);
   }
   function discussionTitle(m,title=m.title||"Discussion"){
-    return m.thread.startsWith("group:")&&!title.startsWith("#")?"#"+title:title;
+    return m.thread.startsWith("group:")?channelLabel(title):title;
   }
   function discussion(box,data){
     const m=page.message;

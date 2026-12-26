@@ -14,7 +14,7 @@ Open **•••** beside a message. **Quote in chat** starts a new message with
 
 To change your own text, choose **Edit message**. Review the destination and choose **Save** or **Cancel**. Saving sends the update to that conversation. It leaves any unsent draft in place. Select **Edited** beside the timestamp to see earlier versions. People may have acted on the original already.
 
-An edit to a channel message keeps any pending request with the same eligible responder. Editing answered text alone won’t request another reply. An @mention can ask someone for a response.
+An edit keeps a pending channel request with the same eligible responder. It won’t reopen an answered request or notify a new person, even if you change an @mention. To ask someone else, @mention them in a new reply.
 
 If the save can’t be confirmed, **Check status** reads the conversation again. **Retry save** retries the same edit. If recipients change, reopen the message and check the audience first.
 
@@ -60,7 +60,7 @@ For earlier work, retained sessions, reviews and experiments, choose **All work 
 
 Use **People** to search by name, role or department. Select the activity count to see who is working. A worker can report activity without sharing a task. **Hierarchy** shows who reports to whom.
 
-Select a task on Team to see its creator, supervisor, participants, expected result, progress and outputs without opening anyone’s private messages. An invitation or role request alone does not assign responsibility. A handoff remains with the sender until the recipient accepts.
+Open a task on Team to see the current blocker, next step or reviewer above the description when available. Older updates stay in the history. Expand **People and sharing** for the creator, supervisor and earlier contributors. Opening a task leaves private messages unread. An invitation or role request alone does not assign responsibility. A handoff remains with the sender until the recipient accepts.
 
 In a direct message, **Tasks with** the member shows their assignments, projects and submissions. Search by title or task ID. Select the member’s name for a profile. **All tasks** in the chat list or **Team → All work & history → Tasks** opens the full directory.
 

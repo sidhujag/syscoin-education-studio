@@ -404,61 +404,102 @@ function messageMenu(article){
     if(open())menu.hidePopover();
     trigger.focus({preventScroll:true});
   }
-  function place(){
+  // A top-layer menu escapes the log's clip. When its message scrolls out,
+  // park on the reader before closing so native focus return can't scroll back.
+  function anchorOrClose(){
+    const placement=elementPlacement(trigger);
+    if(placement?.visible)return placement.rect;
+    if(menu.contains(document.activeElement)||document.activeElement===trigger){
+      const log=article.closest("[role=log]");
+      const reader=elementPlacement(log)?.visible?log:article.closest("#chat,#chat-side");
+      if(reader){
+        if(!reader.hasAttribute("tabindex"))reader.tabIndex=-1;
+        reader.focus({preventScroll:true});
+      }
+    }
+    if(open())menu.hidePopover();
+  }
+  function place(event){
     if(!open()){stop();return;}
-    const rect=trigger.getBoundingClientRect(),w=menu.offsetWidth;
+    if(event?.target===menu)return;
+    const rect=anchorOrClose();
+    if(!rect)return;
+    const left=visualViewport.offsetLeft+8,right=left+visualViewport.width-16;
     const top=visualViewport.offsetTop+8,bottom=top+visualViewport.height-16;
+    menu.style.maxWidth=Math.max(0,right-left)+"px";
+    const w=menu.offsetWidth;
     const above=rect.top-top-4,below=bottom-rect.bottom-4;
     const h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,bottom-top);
     // When there isn't room above or below, keep the trigger exposed.
     // A second tap on it must never choose a command.
-    const beside=Math.max(above,below)<h&&rect.left>=w+12;
+    const beside=Math.max(above,below)<h&&rect.left>=left+w+4;
     const up=below<h&&above>below;
     const limit=beside?bottom-top:Math.max(above,below);
     menu.style.maxHeight=Math.max(0,limit)+"px";
-    menu.style.left=Math.max(8,Math.min(innerWidth-w-8,beside?rect.left-w-4:rect.right-w))+"px";
+    menu.style.left=Math.max(left,Math.min(right-w,beside?rect.left-w-4:rect.right-w))+"px";
     menu.style.top=(beside?Math.max(top,Math.min(bottom-h,rect.top-h/2)):
       up?rect.top-Math.min(limit,h)-4:rect.bottom+4)+"px";
+    // A resize or arrow key can leave a command partly clipped. Move only the menu.
+    if(menu.contains(document.activeElement)){
+      const item=document.activeElement.getBoundingClientRect(),box=menu.getBoundingClientRect();
+      // Keep the focus ring inside the border, including when the browser
+      // rounds a fractional scroll offset down to a whole pixel.
+      const start=box.top+menu.clientTop,end=start+menu.clientHeight;
+      if(item.top<start)menu.scrollTop-=Math.ceil(start-item.top);
+      else if(item.bottom>end)menu.scrollTop+=Math.ceil(item.bottom-end);
+    }
+    return true;
   }
   function stop(){
     trigger.ariaExpanded="false";
     listening?.abort();listening=null;
   }
-  function show(last=false){
+  function show(event){
     if(!trigger.isConnected||!menu.childElementCount)return;
+    // Resizing can leave the focused trigger outside its reader. Reveal it
+    // only for a fresh keyboard request, never while the menu is open.
+    if(!event.detail&&document.activeElement===trigger&&!elementPlacement(trigger)?.full)
+      trigger.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    const last=event.key==="ArrowUp";
     menu.showPopover({source:trigger});trigger.ariaExpanded="true";
     listening=new AbortController();
     const {signal}=listening;
-    const resize=new ResizeObserver(place);
-    resize.observe(menu);resize.observe(trigger);
-    signal.addEventListener("abort",()=>resize.disconnect());
+    const resize=new ResizeObserver(place),visibility=new IntersectionObserver(place);
+    resize.observe(menu);resize.observe(trigger);visibility.observe(trigger);
+    signal.addEventListener("abort",()=>{resize.disconnect();visibility.disconnect();});
     addEventListener("resize",place,{signal});
     visualViewport.addEventListener("resize",place,{signal});
     visualViewport.addEventListener("scroll",place,{signal});
     addEventListener("scroll",place,{signal,capture:true});
-    place();
+    if(!place())return;
     menu.scrollTop=last?menu.scrollHeight:0;
     (last?menu.lastElementChild:menu.firstElementChild).focus({preventScroll:true});
   }
-  trigger.onclick=e=>{e.preventDefault();if(open())dismiss();else show();};
+  trigger.onclick=e=>{e.preventDefault();if(open())dismiss();else show(e);};
   trigger.onkeydown=e=>{
     if(["ArrowDown","ArrowUp"].includes(e.key)){
-      e.preventDefault();show(e.key==="ArrowUp");
+      e.preventDefault();show(e);
     }
   };
   menu.onbeforetoggle=e=>{if(e.newState==="closed")stop();};
   menu.onkeydown=e=>{
+    if(!anchorOrClose()){e.preventDefault();e.stopPropagation();return;}
     const item=document.activeElement,first=menu.firstElementChild,last=menu.lastElementChild;
     if(e.key==="Tab"){dismiss();return;}
     if(e.key==="Escape"){e.preventDefault();e.stopPropagation();dismiss();return;}
     const next={ArrowDown:item.nextElementSibling||first,ArrowUp:item.previousElementSibling||last,
       Home:first,End:last}[e.key];
-    if(next){e.preventDefault();next.focus();}
+    if(next){e.preventDefault();next.focus({preventScroll:true});place();}
   };
   menu.addEventListener("click",e=>{
     const command=e.target.closest("button");
     if(!command)return;
-    if(!open()||!article.isConnected){e.stopImmediatePropagation();return;}
+    // Scroll and resize observers may still be pending at activation time.
+    if(!open()||!anchorOrClose()){e.preventDefault();e.stopImmediatePropagation();return;}
+    const r=command.getBoundingClientRect();
+    if(!e.detail&&!command.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))){
+      e.preventDefault();e.stopImmediatePropagation();dismiss();return;
+    }
     dismiss();
   },true);
   return menu;
@@ -724,18 +765,29 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     $("post").title="Send";$("attach").hidden=true;
     hint("");
   }
-  // Keep submitted text visible until confirmation or the next keystroke.
-  // The next message starts with a fresh visit binding, even if identical.
-  function nextDraft(){
+  // Keep the submitted copy until confirmation or the first new edit.
+  // Even identical wording belongs to a separate draft and visit.
+  function nextDraft(inserted){
     if(!sending||sending.edited)return;
-    if(input.value===sending.raw)input.value="";
+    if(inserted!==undefined)input.value=inserted;
+    else if(input.value===sending.raw)input.value="";
     if(sending.files.length)media.park(sending.files);
     if(target&&target===sending.quote)reply(null,false);
     else sending.quote=null;
     sending.edited=true;draftVisit=undefined;cited.clear();mentions.clear();
   }
-  input.onbeforeinput=e=>{nextDraft();mentions.before(e);};
-  input.oninput=()=>{mentions.update();if(cited.size)activeReferences();resize();suggest();};
+  // A composition owns its range. For ordinary edits, wait for the native
+  // insertion. Clearing the field during beforeinput makes WebKit discard
+  // the first keystroke or an entire paste.
+  input.addEventListener("compositionstart",()=>nextDraft());
+  input.onbeforeinput=e=>{
+    if(sending&&!sending.edited)sending.start=input.selectionStart;
+    mentions.before(e);
+  };
+  input.oninput=e=>{
+    if(sending&&!sending.edited)nextDraft(e.data??input.value.slice(sending.start??0,input.selectionEnd));
+    mentions.update();if(cited.size)activeReferences();resize();suggest();
+  };
   input.onclick=suggest;
   input.onselect=()=>{if(input.selectionStart!==input.selectionEnd)dismiss();};
   input.onkeydown=e=>{

@@ -7,7 +7,7 @@ import re
 from itertools import islice
 
 from . import org_activity, org_peer_access as access, org_peer_tasks, org_peers
-from . import org_people, org_projects, org_store as store, org_task_threads as threads, org_work_state
+from . import org_people, org_projects, org_store as store, org_task_threads as threads, org_team_board, org_work_state
 from .peer_participation import summary_commitment
 from .agent_store import digest, encode, identifier
 from .client_dialogue import _KEY, _LIMIT, task_key as _parse
@@ -175,8 +175,10 @@ class View:
             self._board = org_peers.Board(self._scope, task_order=self.owner)
         return self._board
 
-    def _names(self, cards, *, events=(), links=(), commitments=()):
+    def _names(self, cards, *, events=(), links=(), commitments=(), current=None):
         members = {m for c in cards for m in (c["creator"], c["supervisor"], *c["assignees"])}
+        if current:
+            members.update((current.get("reporter"), current.get("reviewer")))
         members.update(e["actor"] for e in events)
         members.update(e.get("member") for e in events)
         authors = {link["member_id"] for link in links}
@@ -409,8 +411,10 @@ class View:
             raise store.Conflict("The task is no longer available to this account.")
         data = self._detail(key, _number(before), _number(outputs_before), board)
         links = threads.linked(self.db, self.now, self.actor, key, _number(linked_before))
+        if self.owner and (current := org_team_board.current(self, card, board)):
+            data["current"] = current
         names = self._names([card], events=data["events"], links=links["items"],
-                            commitments=data.get("commitments", ()))
+                            commitments=data.get("commitments", ()), current=data.get("current"))
         data.update(now=self.now, card=card, names=names, links=links)
         if not self.owner:
             # With many active participants a full copy of each update plus

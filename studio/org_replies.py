@@ -214,6 +214,7 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
         LEFT JOIN org_reading r ON r.member_id=m.id WHERE c.group_id=%s AND m.active=1
         ORDER BY m.rank='staff',m.id!=%s,m.ordinal""",(group["id"],group["creator"])))
     human=sender.startswith("human-")
+    eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
     if mentions is not None:
         # Explicit composer/SDK selection is authority only for current room
         # members, never an instruction to resolve names in prose. Human
@@ -229,6 +230,15 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
         targets=set(mentions)-{p["id"] for p in participants}
         if not targets:
             return []
+    elif owner_edit:
+        # A text edit carries the still-open request, never a new addressee
+        # inferred from prose. A selected short name followed by an ordinary
+        # word can spell someone else's full name. Only explicit recipient IDs
+        # above can redirect or reopen an answered request.
+        targets={r[0] for r in db.execute("""SELECT member FROM org_chat_routes
+            WHERE event=%s AND room=%s AND answer IS NULL""",(reply,group["id"]))} & eligible
+        if not targets:
+            return []
     elif human or "@" in body:
         from . import org_people
         participants=org_people.people(db,group["id"])
@@ -240,16 +250,6 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
             return []
     else:
         targets=_mentions(db,body,people)
-    eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
-    if owner_edit and not targets:
-        # An edit points at the owner's previous wording, so choosing a reply
-        # author again could hand the request to an unrelated channel member.
-        # Carry only still-open assignments. Explicit mentions above keep their
-        # normal meaning, and an answered message stays answered.
-        targets={r[0] for r in db.execute("""SELECT member FROM org_chat_routes
-            WHERE event=%s AND room=%s AND answer IS NULL""",(reply,group["id"]))} & eligible
-        if not targets:
-            return []
     tagged = bool(targets)
     # An owner sharing a channel preview may be addressing only the people
     # in the room. Never assign that upload to an agent by implication.

@@ -9,6 +9,18 @@ _ATTACHMENTS = {"org_app_cards":"event", "studio_media":"event_id", "org_private
                 "org_channel_previews":"event", "org_meet_chat":"message", "org_voice_followups":"message"}
 
 
+def _plain(db, thread, ids):
+    """Use the same durable source markers before the first edit and on every version."""
+    if not ids:
+        return {}
+    tables = org_task_threads._tables(db,_ATTACHMENTS)
+    exclusions = "".join(f" AND NOT EXISTS (SELECT 1 FROM {table} WHERE {key}=e.id)"
+                         for table,key in _ATTACHMENTS.items() if table in tables)
+    return dict(db.execute("""SELECT e.id,e.reply_to FROM org_events e
+        WHERE e.id=ANY(%s::bigint[]) AND e.member_id='owner' AND e.kind=%s AND e.work_id IS NULL"""+exclusions,
+        (list(ids),"message" if thread.startswith("dm:") else "group")))
+
+
 def _discussion_edits(db, discussion, roots):
     """Include edits of off-page replies when counting the selected discussions."""
     if not roots:
@@ -51,12 +63,7 @@ def _chains(db, now, thread, seeds):
     # Reuse the exact owner source checks behind the single-hop annotations.
     # Reject the entire chain for a missing endpoint, even one outside the page.
     readable = org_task_threads._messages(db,now,"owner",ids,history=True)
-    tables = org_task_threads._tables(db,_ATTACHMENTS)
-    exclusions = "".join(f" AND NOT EXISTS (SELECT 1 FROM {table} WHERE {key}=e.id)"
-                         for table,key in _ATTACHMENTS.items() if table in tables)
-    plain = dict(db.execute("""SELECT e.id,e.reply_to FROM org_events e
-        WHERE e.id=ANY(%s::bigint[]) AND e.member_id='owner' AND e.kind=%s AND e.work_id IS NULL"""+exclusions,
-        (list(readable),"message" if thread.startswith("dm:") else "group")))
+    plain = _plain(db,thread,readable)
     for original in following.keys()-previous.keys():
         chain = [original]
         while chain[-1] in following:
@@ -74,6 +81,12 @@ def annotate(db, now, thread, items, discussion):
     """Decorate owner chat pages only. Never change an event or a quoted source."""
     seeds = {r["id"] for r in items if r["member_id"]=="owner" and
              (r.get("supersedes") or r.get("superseded_by"))}
+    # A removed attachment or unavailable card may leave no visible decoration.
+    # Return only a veto, never the hidden source's identity or type.
+    single = {r["id"]:r for r in items if r["member_id"]=="owner" and r["kind"] in ("message","group")
+              and r["id"] not in seeds and not any(r.get(k) for k in ("held","inferred","simulated","superseded"))}
+    for key in single.keys()-_plain(db,thread,single).keys():
+        single[key]["editable"] = False
     roots = {r["discussion"]["root"]:r["discussion"] for r in items if "discussion" in r}
     if not roots and not seeds:
         return

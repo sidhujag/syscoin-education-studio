@@ -75,9 +75,18 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   const stacked=matchMedia("(max-width:819px)");
   let vertical=stacked.matches,reading,carried,focusVisit=0,replacing=null;
   function remember(){
-    const el=document.activeElement;
-    reading=root.contains(el)?{id:marker(el),width:innerWidth,height:innerHeight,
-      full:el!==carried&&!motion.focused()&&elementPlacement(el)?.full}:null;
+    const el=focused();
+    if(!el){reading=null;return;}
+    // Resize runs after CSS has changed the card heights. Keep the old lane's
+    // document positions so even a delayed scroll can identify the visible task.
+    const lane=el.closest("[data-lane]"),rows=[],y=scrollY;
+    for(const item of lane?.querySelectorAll(".team-card,.board-decision")||[]){
+      if(item===el)continue;
+      const r=item.getBoundingClientRect();
+      rows.push({item,top:r.top+y,bottom:r.bottom+y});
+    }
+    reading={id:marker(el),width:innerWidth,height:innerHeight,rows};
+    rememberLayout();
   }
   root.addEventListener("focusin",remember);
   root.addEventListener("focusout",event=>{
@@ -86,15 +95,31 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   });
   function rememberLayout(){
     // The browser can scroll the new layout before dispatching resize.
-    if(reading?.width===innerWidth&&reading.height===innerHeight)remember();
+    if(reading?.width!==innerWidth||reading.height!==innerHeight)return;
+    const el=focused();
+    const moved=el===carried||motion.focused();
+    if(moved)reading.position=scrollY;
+    reading.full=el&&!moved&&elementPlacement(el)?.full;
   }
   window.addEventListener("scroll",rememberLayout,{passive:true});
+  // A passive wheel can arrive after the compositor has moved the page.
+  document.addEventListener("wheel",rememberLayout,{capture:true,passive:true});
+  window.addEventListener("scrollend",rememberLayout,{passive:true});
   // Native Tab can reveal the target after focusin but defer the scroll
   // event until the next layout. Record the result while it is still current.
   root.addEventListener("keyup",event=>{if(event.key==="Tab")rememberLayout();});
+  function align(el,top){
+    const delta=el.getBoundingClientRect().top-top;
+    if(Math.abs(delta)>.5)scrollBy({top:delta,behavior:"instant"});
+  }
   function reflow(){
     // A wheel can move the page before the old layout reports scrolling.
     const before=motion.focused()||carried?null:reading;
+    if(!before&&reading&&reading.width!==innerWidth){
+      const y=reading.position??scrollY;
+      const row=reading.rows.find(r=>r.top>=y&&r.bottom<=y+reading.height&&r.top<y+innerHeight);
+      if(row?.item.isConnected)align(row.item,row.top-y);
+    }
     if(vertical!==stacked.matches){vertical=stacked.matches;draw();}
     const current=document.activeElement;
     if(before?.full&&root.contains(current)&&marker(current)===before.id&&!elementPlacement(current)?.full)
@@ -306,10 +331,6 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     try{draw();}finally{replacing=null;}
     if(!prior&&!anchors.length)return;
     const controls=[...root.querySelectorAll("button")];
-    const align=(el,top)=>{
-      const delta=el.getBoundingClientRect().top-top;
-      if(Math.abs(delta)>.5)scrollBy({top:delta,behavior:"instant"});
-    };
     if(prior){
       const target=(follow&&move&&move())||controls.find(b=>focus&&marker(b)===focus)||
         root.querySelector(".board-retry")||controls.find(b=>b.dataset.boardAction===lane+"-next")||$("team-work");

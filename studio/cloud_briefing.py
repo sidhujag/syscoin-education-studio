@@ -223,7 +223,7 @@ def owner_post(item, *, direct=False):
     """Both owner history endpoints expose the same authorized amendment links."""
     keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject",
           "work","work_unavailable","meet_delivery","tasks","app_card","supersedes","superseded_by","superseded",
-          "edit","unread" if direct else "discussion")
+          "edit","editable","unread" if direct else "discussion")
     result={k:item[k] for k in keys if k in item}
     if item.get("inferred"):
         result["inferred"]=True

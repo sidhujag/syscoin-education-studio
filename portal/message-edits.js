@@ -31,7 +31,7 @@ export function messageAt(log,key){
   return log.querySelector('article[data-message="'+key+'"],article[data-versions~="'+key+'"]');
 }
 export function editable(item){
-  return id(item?.id)&&item.member_id==="owner"&&!item.held&&!item.simulated&&!item.inferred&&
+  return id(item?.id)&&item.member_id==="owner"&&item.editable!==false&&!item.held&&!item.simulated&&!item.inferred&&
     !item.work&&!item.work_unavailable&&!item.app_card&&!item.meet_delivery&&!item.media?.length&&
     (!item.kind||item.kind==="message"||item.kind==="group")&&!!item.body?.trim()&&
     (!item.superseded&&!item.superseded_by&&!item.supersedes||!!revision(item));
@@ -39,7 +39,7 @@ export function editable(item){
 
 // The editor owns only plain text. Neither composer (nor a pending attachment,
 // citation, call, selected mention or quote) participates in an edit.
-export function messageEdits({api,scope,sameAudience,size,validate,refresh}){
+export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
   const dialog=$("message-edit"),field=$("edit-body"),save=$("edit-save"),cancel=$("edit-cancel");
   const history=$("message-history"),versions=$("edit-versions"),more=$("versions-more");
   let active,returning;
@@ -98,14 +98,17 @@ export function messageEdits({api,scope,sameAudience,size,validate,refresh}){
     cancel.textContent=pending&&!s.busy?"Close":"Cancel";
     save.textContent=s.check?"Check status":pending?"Retry save":"Save";
     save.disabled=!!(s.busy||!s.check&&(!body||body===s.initial.trim()||info.over));
-    text("edit-status",status||info.hint);
+    const tag=/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/u;
+    const mention=s.group&&(tag.test(body)||tag.test(s.initial));
+    const cue=status||info.hint||(mention?"To notify someone new, @mention them in a reply.":"");
+    if($("edit-status").textContent!==cue)text("edit-status",cue);
   }
   function open(item,log){
     if(!editable(item))return;
     const s=start(item,log,dialog);
     if(!s)return;
     field.value=s.initial;
-    $("edit-note").replaceChildren("Your edit goes to ",node("bdi","",s.destination),". Earlier versions stay in history.");
+    $("edit-note").replaceChildren(node("bdi","",s.destination)," · Earlier versions stay in history.");
     controls();
     dialog.showModal();field.focus();
     field.setSelectionRange(field.value.length,field.value.length);
@@ -137,6 +140,7 @@ export function messageEdits({api,scope,sameAudience,size,validate,refresh}){
       if(document.hidden){s.busy=false;return;}
       const v=revision(item);
       if(v&&v.previous===s.id&&v.body===s.request?.body&&(!s.receipt||s.receipt===v.current)){
+        confirmed(s.id,v.current,s.responders);
         close(true,v.current);refresh();return;
       }
       if(!editable(item)||(v?.current||item.id)!==s.id||item.body!==s.initial){
@@ -168,7 +172,6 @@ export function messageEdits({api,scope,sameAudience,size,validate,refresh}){
     if(!s.request){
       const body=field.value.trim();
       if(!body||body===s.initial.trim()||size(body).over)return controls();
-      if(s.group&&!validate(body,controls)){field.focus();return;}
       const address=s.group?{group_id:s.group.id,revision:s.group.revision}:{member_id:s.key.slice(3)};
       s.refusal="";
       s.request={...address,body,reply_to:s.id,supersedes:s.id,version:now.version,request_id:crypto.randomUUID()};
@@ -177,7 +180,10 @@ export function messageEdits({api,scope,sameAudience,size,validate,refresh}){
     s.busy=true;controls("Saving…");
     try{
       const result=await api(s.group?"group-message":"message",s.request);
-      if(id(result.event_id))s.receipt=result.event_id;
+      if(id(result.event_id)){
+        s.receipt=result.event_id;
+        s.responders=result.responders;
+      }
     }catch(error){
       if(active!==s)return;
       if(denied(error))return changed(s);
@@ -195,6 +201,8 @@ export function messageEdits({api,scope,sameAudience,size,validate,refresh}){
     }
     if(active===s)await check(s);
   };
+  // Native keyboard focus can reveal just the caret on a short screen.
+  field.onfocus=()=>{if(field.matches(":focus-visible"))field.scrollIntoView({block:"nearest"});};
   field.oninput=()=>{if(active)active.refusal="";controls();};
   cancel.onclick=()=>close();
   dialog.oncancel=e=>{e.preventDefault();if(!active?.busy)close();};
@@ -239,7 +247,7 @@ export function messageEdits({api,scope,sameAudience,size,validate,refresh}){
   $("versions-close").onclick=()=>close();
   history.oncancel=e=>{e.preventDefault();close();};
   function reconcile(s,row){
-    if(!row||row.held||row.superseded||row.simulated||row.inferred||row.member_id!=="owner")return changed(s);
+    if(!row||row.editable===false||row.held||row.superseded||row.simulated||row.inferred||row.member_id!=="owner")return changed(s);
     if(s.busy||s.request)return;
     const v=revision(row);
     if((v?.current||row.id)!==s.id||(v?.body||row.body)!==s.initial||row.superseded_by&&!v)return changed(s);
@@ -282,7 +290,7 @@ export function messageEdits({api,scope,sameAudience,size,validate,refresh}){
     field.value="";field.hidden=$("edit-note").hidden=true;
     save.disabled=true;text("edit-status","Checking message…");
   }
-  return {open,inspect,observe,visibility,handoff,reset(){release();close(false);},unavailable(error){
+  return {open,inspect,observe,visibility,handoff,pending:id=>active?.id===id&&!!active.request,reset(){release();close(false);},unavailable(error){
     release();
     if(active&&denied(error))changed(active);
   }};

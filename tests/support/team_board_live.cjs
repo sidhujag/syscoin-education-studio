@@ -371,7 +371,10 @@ async function run(){
     const discussion=p.locator('#messages .thread-summary[data-root="'+data.root+'"]');
     await discussion.waitFor();
     if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").click();
+    let archiveQuestion;
+    p.once("dialog",dialog=>{archiveQuestion=dialog.message();return dialog.accept();});
     await p.getByRole("button",{name:"Archive channel",exact:true}).click();
+    assert.match(archiveQuestion,/Archive #Workshop captions for everyone\?/);
     await p.getByRole("button",{name:"Restore channel",exact:true}).waitFor();
     await p.locator("#side-close").click();
     await discussion.press("Enter");

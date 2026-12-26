@@ -4042,10 +4042,41 @@ test("A late send receipt preserves newer draft text and sends only to the selec
   await p.fill("#draft","Next note");
   receipt.resolve({ok:true});
   await p.waitForSelector("#receipt:not(:empty)");
+  await p.waitForSelector("#receipt:text-is('Previous message saved.')");
   assert.equal(await p.inputValue("#draft"),"Next note");
+  await p.locator("#draft").press("End");
+  await p.keyboard.type(".");
+  assert.equal(await p.innerText("#receipt"),"");
   assert.equal(posts.length,1);
   assert.match(posts[0].body.request_id,/^[a-f0-9-]{36}$/);
   assert.deepEqual(posts[0],{op:"message",body:{member_id:"eng",body:"First note",version:7,request_id:posts[0].body.request_id}});
+});
+
+for(const [mode,value] of [["key","New note"],["same","First note"],["replace","Élan"],["line","\nSecond line"],["paste","مرحبا! 🌿"],["IME","日本"]])
+test("Owner composer · first input during delivery survives a late receipt · "+mode,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width:390});
+  const receipt=Promise.withResolvers();
+  handlers.message=()=>receipt.promise;
+  await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+  const draft=p.locator("#draft");
+  await draft.fill("First note");await draft.press("Enter");
+  await p.waitForSelector("#receipt:has-text('Sending')");
+  if(mode==="IME"){
+    const session=await p.context().newCDPSession(p);
+    for(const text of ["に","にほん"])
+      await session.send("Input.imeSetComposition",{text,selectionStart:text.length,selectionEnd:text.length});
+    await session.send("Input.insertText",{text:value});
+  }else if(mode==="replace"){
+    await draft.evaluate(el=>el.setSelectionRange(2,5));
+    await p.keyboard.insertText(value);
+  }else if(mode==="paste")await p.keyboard.insertText(value);
+  else if(mode==="line"){await draft.press("Shift+Enter");await p.keyboard.type(value.slice(1));}
+  else await p.keyboard.type(value);
+  assert.equal(await draft.inputValue(),value);
+  receipt.resolve({event_id:77});
+  await p.waitForSelector("#receipt:text-is('Previous message saved.')");
+  assert.equal(await draft.inputValue(),value);
+  assert.deepEqual(posts.map(r=>r.body.body),["First note"]);
 });
 
 test("A delayed failure stays with the original conversation after changing members",async t=>{
@@ -6335,8 +6366,13 @@ for(const width of [320,1180])test("Meet DM · one plain cue and server-only rec
   await p.waitForSelector('#messages [data-message="8"]');
   const label=p.locator("#messages .meet-delivery");
   assert.equal(await label.count(),0);
-  const receipt=await p.innerText("#receipt");
+  assert.equal(await p.innerText("#receipt"),"Message saved.");
+  rows[1].meet_delivery="pending";
+  await p.clock.fastForward(3900);
+  await label.filter({hasText:"Waiting for Live"}).waitFor();
+  assert.equal(await p.innerText("#receipt"),"Message saved.","Live status belongs to the original message");
   await p.fill("#draft","Keep my next thought");
+  assert.equal(await p.innerText("#receipt"),"","The new draft has no save receipt");
   rows[0].meet_delivery="received";
   rows.push({...rows[1],id:9,held:true,meet_delivery:"received"},{...rows[1],id:10,meet_delivery:"spoken"});
   for(const [value,expected] of [["pending","Waiting for Live"],["received","Received by Live"],
@@ -6345,7 +6381,7 @@ for(const width of [320,1180])test("Meet DM · one plain cue and server-only rec
     await p.clock.fastForward(3900);
     await label.filter({hasText:expected}).waitFor();
     assert.equal(await label.innerText(),expected);
-    assert.equal(await p.innerText("#receipt"),receipt);
+    assert.equal(await p.innerText("#receipt"),"","A delivery update must not mark a later draft as saved");
     assert.equal(await p.inputValue("#draft"),"Keep my next thought");
   }
   assert.ok(await p.locator("#messages").evaluate(m=>m.scrollWidth<=m.clientWidth));
@@ -8902,6 +8938,77 @@ test("Archived native channel retains a draft without submitting until restored"
   assert.equal(posts[0].body.action,"restore_group");
 });
 
+for(const width of [320,1180])test("Profile archive · review changed access before confirming at "+width,async t=>{
+  const {p,enter,handlers,posts,config,state:{group}}=await channelFixture(t,width);
+  group.status={archived:false,checkpoint:"shown"};
+  handlers.group=body=>{
+    if(body.checkpoint!==group.status.checkpoint)
+      return {status:409,error:"The discussion changed. Check its latest messages first."};
+    group.people=[];group.revision++;group.status={archived:true,checkpoint:"closed"};
+    return {version:config.version,archived:true};
+  };
+  await enter();
+  const draft="Keep this draft.";
+  await p.fill("#draft",draft);
+  if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
+  const archive=p.locator("#group-status").getByRole("button",{name:"Archive channel",exact:true});
+  const old=await archive.elementHandle(),prompts=[];
+  async function choose(accept){
+    p.once("dialog",dialog=>{
+      prompts.push([dialog.type(),dialog.message()]);
+      return accept?dialog.accept():dialog.dismiss();
+    });
+    if(width===320)await archive.tap();else await archive.press("Enter");
+  }
+  await choose(false);
+  assert.deepEqual(prompts,[["confirm","Archive #Launch for everyone?\nPast messages are kept."]]);
+  assert.equal(posts.length,0);assert.equal(await p.inputValue("#draft"),draft);
+  // A new participant joined after the owner last read the channel.
+  group.people=[{id:"human-"+"a".repeat(32),name:"Ari Chen"}];
+  group.revision++;group.status.checkpoint="joined";
+  await choose(true);
+  await p.waitForSelector("#description:has-text('Ari Chen')");
+  assert.ok(await p.isDisabled("#post"));assert.equal(group.status.archived,false);
+  await old.evaluate(el=>el.click());
+  await choose(false);
+  assert.deepEqual(prompts.at(-1),["confirm","Archive #Launch for everyone?\nOne person will lose access. Restoring the channel won’t add them back."]);
+  assert.equal(posts.length,1);assert.equal(await p.inputValue("#draft"),draft);
+  await choose(true);
+  await p.getByRole("button",{name:"Restore channel",exact:true}).waitFor();
+  assert.deepEqual(posts.map(({body})=>[body.action,body.checkpoint]),[["archive_group","shown"],["archive_group","joined"]]);
+  assert.equal(await p.inputValue("#draft"),draft);
+});
+
+for(const alternate of ["#Launch","Launch","\u200b#Launch"])
+test("Profile archive · the confirmation distinguishes channels with invited people · "+JSON.stringify(alternate),async t=>{
+  const {p,start,handlers,channel,posts}=await chatDesk(t,320);
+  const title="#Launch",people=["Ari","Samira"].map((name,i)=>({id:"human-"+String(i).repeat(32),name}));
+  handlers.conversations=()=>({channels:[{id:7,title,updated_at:now},{id:25,title:alternate,updated_at:now-1}],recent:[],before:null});
+  handlers.conversation=thread=>({thread,group:{id:7,title,revision:2,members:[],people,
+    status:{archived:false,checkpoint:"shown"}},items:[{id:9,member_id:"owner",body:"Ready for review.",created_at:now}]});
+  await start();await p.click(channel);
+  await p.waitForSelector("#description:has-text('Samira')",{state:"attached"});
+  await chooseMessageAction(p,9,"Edit message");
+  assert.match(await p.innerText("#edit-note"),/^#Launch · Channel #7 · /);
+  await p.keyboard.press("Escape");
+  if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
+  let question;
+  p.once("dialog",dialog=>{question=dialog.message();return dialog.dismiss();});
+  await p.getByRole("button",{name:"Archive channel",exact:true}).tap();
+  assert.equal(question,"Archive #Launch · Channel #7 for everyone?\n2 people will lose access. Restoring the channel won’t add them back.");
+  assert.deepEqual(posts,[]);
+});
+
+test("Profile archive · no shared access to confirm when the owner is alone",async t=>{
+  const {p,enter,handlers,posts,config,state:{group}}=await channelFixture(t,320);
+  group.members=[];group.status={archived:false,checkpoint:"empty"};
+  handlers.group=()=>{group.status={archived:true,checkpoint:"closed"};return {version:config.version,archived:true};};
+  await enter();
+  await p.getByRole("button",{name:"Archive channel",exact:true}).press("Enter");
+  await p.getByRole("button",{name:"Restore channel",exact:true}).waitFor();
+  assert.deepEqual(posts.map(r=>r.body.action),["archive_group"]);
+});
+
 test("A new reply clears obsolete group confirmations",async t=>{
   const {p,open,handlers,config}=await inboxFixture(t,320);
   let archived=false;
@@ -8914,6 +9021,7 @@ test("A new reply clears obsolete group confirmations",async t=>{
   await enterHistory(p);await p.locator("#conversations button").click();
   await p.waitForSelector("#manage-group");
   if(!await p.isVisible("#group-status"))await p.click("#profile-toggle");
+  p.once("dialog",dialog=>dialog.accept());
   await p.getByText("Archive channel",{exact:true}).click();
   await p.getByText("Restore channel",{exact:true}).waitFor();
   assert.match(await p.textContent("#receipt"),/Archived/);
@@ -20171,6 +20279,8 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[568,240,2],[1180,340
   const initial=await sample(),samples=[initial];
   assert.match(await p.locator(".discussion-status").innerText(),/Membership changed\. Review who will see your reply\./);
   for(const key of ["ArrowDown","ArrowDown","PageDown","End","ArrowUp","Home"]){await p.keyboard.press(key);await p.waitForTimeout(180);samples.push(await sample());}
+  // At a scroll boundary, End must not move the page behind the modal.
+  assert.ok(samples.every(s=>s.pageY===initial.pageY),JSON.stringify(samples));
   // Small real wheel increments can reveal each line even when enlarged
   // text cannot all fit within the same viewport at once.
   if(scale===2){
@@ -20202,8 +20312,10 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[568,240,2],[1180,340
     assert.ok(initial.warning.every((_,i)=>touch.some(s=>s.warning[i]))&&touch.every(s=>s.pageY===start.pageY),JSON.stringify(touch));
   }
   await close.focus();await p.keyboard.press("Tab");assert.ok(await log.evaluate(el=>el===document.activeElement));
-  const reading=[];for(const key of ["Home","ArrowDown","PageDown","End","ArrowUp","ArrowUp"]){await p.keyboard.press(key);await p.waitForTimeout(180);reading.push(await sample());}
+  // Detaching touch emulation can reflow the page. Measure each keyboard sequence in its own layout.
+  const readingStart=await sample(),reading=[];for(const key of ["Home","ArrowDown","PageDown","End","ArrowUp","ArrowUp"]){await p.keyboard.press(key);await p.waitForTimeout(180);reading.push(await sample());}
   assert.ok(reading.some(s=>s.readable)&&(height>540||new Set(reading.map(s=>s.logY)).size>1),JSON.stringify(reading));
+  assert.ok(reading.every(s=>s.pageY===readingStart.pageY),JSON.stringify(reading));
   await draft.focus();assert.equal(await draft.inputValue(),"Confirm the current device list");assert.deepEqual(posts,[]);
   await draft.fill("");await close.focus();assert.ok(await hit(close));
   await p.keyboard.press("Enter");await p.waitForSelector("#side-discussion",{state:"hidden"});
@@ -21304,6 +21416,24 @@ for(const width of [320,1180])test("Owner chats · a paused coordinator, open in
   let notice;p.once("dialog",d=>{notice=d.message();return d.dismiss();});await p.click("#meet-toggle");
   assert.match(notice,/Agent operator.*shared work is paused.*own approved media provider.*does not save meeting transcripts/);
   assert.deepEqual(posts.map(r=>r.op),["message","message"]);
+});
+
+test("Owner chats · resuming work clears the pause warning without marking a later draft saved",async t=>{
+  const f=await chatDesk(t,320),{p,open,handlers,posts}=f;
+  const work=soloCoordinator(f);
+  handlers.assembly=()=>({...pendingCoordinator(),placed:1,founder_pending:false,access:{...accessView,...work}});
+  handlers.message=()=>({event_id:91});
+  await open();await p.waitForSelector("#work-paused");
+  await p.click("#ask-aster");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Check the build.");await p.click("#post");
+  await p.waitForSelector("#receipt:has-text('Shared work is paused')");
+  await p.fill("#draft","Keep my notes.");
+  assert.match(await p.innerText("#receipt"),/Shared work is paused/);
+  work.enabled=true;await p.clock.fastForward(4100);
+  await p.waitForSelector("#work-paused",{state:"hidden"});
+  assert.equal(await p.innerText("#receipt"),"");
+  assert.equal(await p.inputValue("#draft"),"Keep my notes.");
+  assert.equal(posts.filter(x=>x.op==="message").length,1);
 });
 
 test("Owner chats · the pause reminder is private to the owner",async t=>{
@@ -26494,6 +26624,102 @@ function amendOwnerPost(items,next,body){
   return {event_id:next};
 }
 
+// A text edit carries only unanswered requests on the original post.
+async function waitingChannel(t,width=320){
+  const {p,user,state,handlers,enter,posts}=await channelFixture(t,width);
+  user.channel_previews=true;
+  const rows=state.roots,receipt=()=>p.textContent("#receipt");
+  let next=13;
+  const post=(body,responders)=>{
+    const event_id=next++;
+    if(body.supersedes)amendOwnerPost(rows,event_id,body);
+    else rows.push({id:event_id,body:body.body,member_id:"owner",created_at:now+event_id});
+    return {event_id,responders};
+  };
+  handlers["group-message"]=body=>post(body,["eng"]);
+  await enter();
+  await p.fill("#draft","@Sam Can you check Friday?");await p.press("#draft","Enter");
+  await p.waitForSelector("#messages [data-message='13']");
+  assert.equal(await receipt(),"Waiting for Sam.");
+  const revise=async text=>{
+    await chooseMessageAction(p,13,"Edit message");
+    await p.fill("#edit-body",text);await p.press("#edit-save","Enter");
+  };
+  async function answer(source,member_id){
+    const id=next++;
+    rows.push({id,member_id,body:"Checking "+source,created_at:now+id,answers:[source],
+      reply:{id:source,member_id:"owner",body:rows.find(row=>row.id===source).body}});
+    await p.clock.fastForward(5000);
+    await p.waitForSelector("#messages [data-message='"+id+"']");
+  }
+  return {p,handlers,posts,receipt,post,revise,answer};
+}
+
+for(const mode of ["same responder","typed mention","no responder","lost receipt","return during save","other tab"])
+test("Edit message · channel wait after "+mode,async t=>{
+  const {p,handlers,posts,receipt,post,revise,answer}=await waitingChannel(t);
+  const body=mode==="typed mention"?"@Alex Reed Check Monday instead.":"Check Monday instead.";
+  await p.fill("#draft","Keep this next note.");
+  let release;
+  handlers["group-message"]=data=>{
+    assert.equal(data.mentions,undefined);
+    const saved=post(data,mode==="no responder"?undefined:["eng"]);
+    if(mode==="lost receipt")return {status:503,error:"Connection interrupted."};
+    if(mode==="return during save")return new Promise(done=>{release=()=>done(saved);});
+    return saved;
+  };
+  if(mode==="other tab"){
+    post({supersedes:13,reply_to:13,body},["eng"]);await p.clock.fastForward(5000);
+  }else if(mode==="typed mention"){
+    await chooseMessageAction(p,13,"Edit message");
+    await p.fill("#edit-body",body);
+    assert.match(await p.innerText("#edit-status"),/@mention them in a reply/);
+    await p.press("#edit-save","Enter");
+  }else await revise(body);
+  if(mode==="return during save"){
+    const hide=value=>p.evaluate(value=>{
+      Object.defineProperty(document,"hidden",{value,configurable:true});
+      document.dispatchEvent(new Event("visibilitychange"));
+    },value);
+    await p.waitForSelector("#edit-status:has-text('Saving')");
+    await hide(true);await hide(false);
+    await p.waitForSelector("#messages [data-current='14']");
+    assert.equal(await receipt(),""); // the edit is visible before its assignment receipt
+    release();
+  }
+  await p.waitForSelector("#message-edit",{state:"hidden"});
+  await p.waitForSelector("#messages [data-current='14']");
+  const waiting=["same responder","typed mention","return during save"].includes(mode)?"Waiting for Sam.":"";
+  assert.equal(await receipt(),waiting);
+  if(waiting){
+    await answer(13,"eng");assert.equal(await receipt(),waiting);
+    await answer(14,"eng");assert.equal(await receipt(),"");
+  }
+  assert.equal(await p.inputValue("#draft"),"Keep this next note.");
+  assert.equal(posts.length,mode==="other tab"?1:2);
+});
+
+test("Edit message · an older edit preserves the newer wait, draft and file feedback",async t=>{
+  const {p,handlers,posts,receipt,post,revise,answer}=await waitingChannel(t,1180);
+  handlers["group-message"]=data=>post(data,[data.supersedes?"eng":"dev-1"]);
+  await p.fill("#draft","@Alex Reed Can you review the summary?");await p.press("#draft","Enter");
+  await p.waitForSelector("#messages [data-message='14']");
+  await p.fill("#draft","Next note");
+  await p.setInputFiles("#files",silence());
+  await p.waitForSelector("#receipt:has-text('visual previews only')");
+  const both=await receipt();
+  assert.match(both,/^Waiting for Alex Reed\./);
+  await revise("Check Monday instead.");
+  await p.waitForSelector("#messages [data-current='15']");
+  await answer(15,"eng");assert.equal(await receipt(),both);
+  await answer(14,"dev-1");assert.match(await receipt(),/^\s*Choose a photo or video/);
+  assert.equal(await p.inputValue("#draft"),"Next note");
+  await p.click("#close");await enterHistory(p);await p.click("#conversations button");
+  await p.waitForSelector("#messages [data-current='15']");
+  assert.equal(await p.inputValue("#draft"),"Next note");
+  assert.equal(await receipt(),"");assert.equal(posts.length,3);
+});
+
 async function editDesk(t,width){
   const setup=await streamPortal(t,{width});
   const {p,handlers,open,ready}=setup;
@@ -26506,6 +26732,112 @@ async function editDesk(t,width){
   await row.locator(".message-more").waitFor();
   return {...setup,items,link,row};
 }
+
+for(const surface of ["DM","channel","thread"])for(const [width,height] of [[320,340],[568,240],[1180,340]])
+test("Message menu · reader scroll retires the command in "+surface+" at "+width,async t=>{
+  const dm=surface==="DM",thread=surface==="thread";
+  const desk=dm?await editDesk(t,width):await channelFixture(t,width),{p,items,link,state,posts}=desk;
+  await p.setViewportSize({width,height});
+  const tail=Array.from({length:16},(_,i)=>({id:i+20,member_id:"eng",body:"Followup "+i,created_at:now+i}));
+  if(dm){items.push(...tail);link.changed();}
+  else{
+    if(thread)state.replies[1].member_id="owner";
+    (thread?state.replies:state.roots).push(...tail);
+    await desk.enter();
+    if(thread)await p.locator("#messages .thread-summary").click();
+  }
+  const log=p.locator(thread?".discussion-list":"#messages"),draft=p.locator(thread?"#discussion-draft":"#draft");
+  await log.locator('[data-message="35"]').waitFor();await draft.fill("Keep this draft");
+  const row=log.locator('[data-message="'+(surface==="channel"?5:9)+'"]'),more=row.locator(".message-more");
+  await more.scrollIntoViewIfNeeded();await more.press("Enter");
+  await p.keyboard.press("End");await p.keyboard.press("ArrowUp");
+  await focusedMessageAction(row,"Edit message");
+
+  // Wheel just far enough to clip the button in its own reader while it
+  // is still within the page. A viewport-only check would miss this.
+  const rect=await more.boundingBox(),port=await log.boundingBox();
+  const position=()=>log.evaluate(el=>el.scrollTop),prior=await position();
+  await p.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
+  await p.mouse.wheel(0,Math.ceil(rect.y+rect.height-port.y)+5);
+  await row.locator(".message-actions").waitFor({state:"hidden"});
+  const after=await position(),edge=await more.boundingBox();
+  assert.ok(after>prior&&edge.y+edge.height<=port.y&&edge.y+edge.height>0,JSON.stringify({prior,after,edge,port}));
+  assert.equal(await more.getAttribute("aria-expanded"),"false");
+  assert.ok(await log.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  await p.keyboard.press("Enter");
+  assert.ok(!await p.isVisible("#message-edit"));assert.equal(await position(),after);
+  assert.equal(await draft.inputValue(),"Keep this draft");
+  await more.scrollIntoViewIfNeeded();await more.press("Enter");
+  await p.keyboard.press("Escape");assert.ok(await more.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(dm?desk.requests("message"):posts,[]);
+});
+
+for(const key of ["Enter","ArrowUp"])test("Message menu · a focused trigger clipped by resize reopens with "+key,async t=>{
+  const {p,row,items,link,requests}=await editDesk(t,320);
+  items[1].body="A longer message.\n".repeat(9);
+  link.changed();await p.locator("#messages .bubble").last().getByText(/A longer message/).waitFor();
+  await p.setViewportSize({width:320,height:640});
+  const more=row.locator(".message-more");
+  await more.press("Enter");await focusedMessageAction(row,"Quote in chat");
+  await p.keyboard.press("Escape");
+  const visible=()=>more.evaluate(async el=>el.matches(":focus-visible")&&(await import("/ui.js")).elementPlacement(el)?.full);
+  assert.ok(await visible());
+  await p.setViewportSize({width:320,height:240});
+  // The reader follows the newest message while focus stays with the
+  // earlier button. Use the real key without refocusing the button.
+  await p.waitForFunction(()=>{
+    const log=document.querySelector("#messages");
+    return log.scrollTop+log.clientHeight>=log.scrollHeight-1;
+  });
+  assert.ok(await more.evaluate(async el=>el===document.activeElement&&!(await import("/ui.js")).elementPlacement(el)?.visible));
+  await p.keyboard.press(key);
+  await focusedMessageAction(row,key==="ArrowUp"?"Link to task…":"Quote in chat");
+  await p.keyboard.press("Escape");
+  assert.ok(await visible());
+  assert.deepEqual(requests("message"),[]);
+});
+
+test("Message menu · enlarged resize keeps the focused command visible",async t=>{
+  const {p,row,requests}=await editDesk(t,320);
+  await row.locator(".message-actions button").evaluateAll(buttons=>{
+    for(const b of buttons)b.style.fontSize=2*parseFloat(getComputedStyle(b).fontSize)+"px";
+  });
+  await row.locator(".message-more").press("Enter");await p.keyboard.press("End");
+  for(const [width,height] of [[320,240],[568,300],[1180,760]]){
+    // setViewportSize can return before the browser delivers resize.
+    await p.evaluate(()=>{
+      window.menuResized=false;
+      addEventListener("resize",()=>{window.menuResized=true;},{once:true});
+    });
+    await p.setViewportSize({width,height});
+    await p.waitForFunction(()=>window.menuResized);
+    await focusedMessageAction(row,"Link to task…");
+  }
+  await p.keyboard.press("Escape");assert.ok(await row.locator(".message-more:focus").isVisible());
+  assert.deepEqual(requests("message"),[]);
+});
+
+
+for(const mode of ["same click","newer focus","reflow"])test("Message menu · hidden source during "+mode,async t=>{
+  const {p,row,items,link,requests}=await editDesk(t,320);
+  await p.setViewportSize({width:320,height:340});
+  items[1].body="Another paragraph.\n".repeat(40);
+  link.changed();await p.locator("#messages .bubble").last().getByText(/Another paragraph/).waitFor();
+  const log=p.locator("#messages"),more=row.locator(".message-more"),draft=p.locator("#draft");
+  await more.scrollIntoViewIfNeeded();await more.press("Enter");
+  await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Edit message");
+  if(mode==="same click"){
+    // The source can move before the scroll event or observer runs.
+    await log.evaluate(el=>document.addEventListener("click",()=>{el.scrollTop=200;},{capture:true,once:true}));
+    await p.keyboard.press("Enter");
+  }else if(mode==="newer focus"){
+    await draft.focus();await log.evaluate(el=>el.scrollTop=200);
+  }else await row.evaluate(el=>el.style.setProperty("transform","translateY(400px)"));
+  await row.locator(".message-actions").waitFor({state:"hidden"});
+  assert.ok(await (mode==="newer focus"?draft:log).evaluate(el=>el===document.activeElement));
+  assert.ok(!await p.isVisible("#message-edit"));assert.deepEqual(requests("message"),[]);
+});
+
 
 for(const width of [320,1180])test("Chat controls · task changes keep the open message menu at "+width,async t=>{
   const {p,items,row,link,requests}=await editDesk(t,width);
@@ -26525,6 +26857,26 @@ for(const width of [320,1180])test("Chat controls · task changes keep the open 
   assert.ok(await chip.nth(1).evaluate(el=>el===document.activeElement));
   items[0].tasks.pop();link.changed();await chip.nth(1).waitFor({state:"detached"});
   assert.ok(await p.locator("#messages:focus").isVisible());
+  assert.deepEqual(requests("message"),[]);
+});
+
+for(const width of [320,1180])test("Edit message · retained nontext source keeps quote only at "+width,async t=>{
+  const {p,items,row,link,requests}=await editDesk(t,width);
+  await p.fill("#draft","Separate unsent draft");
+  items[0].editable=false;
+  items.push({...items[0],id:11,created_at:now+2,editable:undefined});
+  link.changed();
+  await p.waitForSelector("#messages [data-message='11'] .message-more");
+  await row.locator(".message-more").press("Enter");
+  await focusedMessageAction(row,"Quote in chat");
+  assert.equal(await row.locator(".edit-action").count(),0);
+  await p.keyboard.press("Escape");
+  await chooseMessageAction(p,11,"Edit message");
+  await p.fill("#edit-body","An unsaved revision");
+  items.at(-1).editable=false;
+  link.changed();
+  await p.waitForSelector("#message-edit",{state:"hidden"});
+  assert.equal(await p.inputValue("#draft"),"Separate unsent draft");
   assert.deepEqual(requests("message"),[]);
 });
 
@@ -26549,6 +26901,38 @@ test("Live chat · Edit message amends only the chosen post while Quote remains 
   assert.equal(requests("message").length,2);
   assert.deepEqual(await p.locator("#draft").evaluate(el=>[el.value,el.selectionStart,el.selectionEnd]),["Unrelated reply",3,7]);
   assert.match(await p.locator("#quote").innerText(),/I have the draft/);
+});
+
+for(const width of [320,568])test("Edit message · mixed paragraph direction and short keyboard return at "+width,async t=>{
+  const {p,row,requests}=await editDesk(t,width),body="Ready!\nمرحبا!\nשלום!";
+  await chooseMessageAction(p,9,"Edit message");
+  await p.setViewportSize({width,height:240});
+  await p.emulateMedia({forcedColors:width===320?"active":"none"});
+  await p.locator("#message-edit,#message-edit *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>el.style.fontSize=sizes[i]*2+"px");
+  });
+  const field=p.locator("#edit-body");
+  await field.fill(body);await field.press("Tab");
+  assert.ok(await p.isVisible("#edit-cancel:focus"));
+  await p.keyboard.press("Shift+Tab");
+  assert.ok(await field.evaluate(el=>{
+    const box=el.closest("dialog").getBoundingClientRect(),r=el.getBoundingClientRect(),style=getComputedStyle(el);
+    const ring=parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset);
+    return el.matches(":focus-visible")&&style.unicodeBidi==="plaintext"&&r.top-ring>=box.top&&r.bottom+ring<=box.bottom;
+  }));
+  await p.locator("#edit-save").press("Enter");await row.locator(".edit-history").waitFor();
+  assert.deepEqual(requests("message").map(r=>r.body.body),[body]);
+  const order=el=>{
+    const text=el.firstChild,range=new Range();
+    const x=i=>{range.setStart(text,i);range.setEnd(text,i+1);return range.getBoundingClientRect().left;};
+    return [...text.data.matchAll(/!/g)].map(({index:i})=>Math.sign(x(i)-x(i-1)));
+  };
+  assert.deepEqual(await row.locator(".bubble .answer").evaluate(order),[1,-1,-1]);
+  await row.locator(".edit-history").press("Enter");
+  const current=p.locator("#edit-versions article:first-child p");
+  assert.equal(await current.textContent(),body);
+  assert.deepEqual(await current.evaluate(order),[1,-1,-1]);
 });
 
 for(const width of [320,390,1180])test("Edit message · keyboard, Cancel, saved text and edit history at "+width,async t=>{
@@ -29735,7 +30119,7 @@ for(const width of [320,1180])test("Team tasks · explicit Message and search re
  handlers.worklog=(member,b,j,q)=>({...log(member,b,j,q),search:q.get("search")||""});
  await open();await p.click("#branches .task-jump");
  const contact=p.locator("#team-task [aria-label='Message Sam']");
- await p.getByRole("button",{name:"Tasks with Sam",exact:true}).click();await p.fill("#team-task input","wallet");
+ await p.getByRole("button",{name:"Member tasks for Sam",exact:true}).click();await p.fill("#team-task input","wallet");
  await p.press("#team-task input","Enter");await p.waitForSelector("#team-task .task-card");
  await p.click("#team-task .task-card");
  await contact.focus();assert.ok(!reads.includes("messages"));
@@ -29751,7 +30135,7 @@ for(const width of [320,1180])test("Team tasks · explicit Message and search re
  p.once("dialog",d=>d.accept());
  await p.click("#close");await p.waitForSelector("#team-task .task-refresh:focus");
  assert.equal(await contact.count(),0);
- await p.getByRole("button",{name:"‹ Back to results",exact:true}).click();await p.waitForSelector("#team-task .task-card:focus");
+ await p.getByRole("button",{name:"Results for wallet",exact:true}).click();await p.waitForSelector("#team-task .task-card:focus");
  assert.equal(await p.inputValue("#team-task input"),"wallet");
  await p.keyboard.press("Escape");await p.waitForSelector("#find:focus");assert.deepEqual(posts,[]);
 });
@@ -29827,6 +30211,89 @@ for(const width of [320,1180])test("Team tasks · live work overrides assignment
    if(receipt!=="working"&&!stage.historical)assert.match(await scope.locator(".task-progress").innerText(),/Missing the final transcript/);
  }
  assert.ok(!reads.includes("messages"));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Team tasks · list destinations begin with the visible label at "+width,async t=>{
+ const {p,open,handlers}=await chatDesk(t,width);
+ const log=handlers.worklog;
+ handlers.worklog=(member,b,j,q)=>({...log(member,b,j,q),search:q.get("search")||""});
+ const back=p.locator("#team-task-list"),card=p.locator("#team-task .task-card");
+ async function destination(caption,name){
+   await back.waitFor();
+   assert.equal(await back.innerText(),caption);
+   assert.equal(await back.getAttribute("aria-label"),name);
+   assert.ok(name.startsWith(caption));
+   await p.getByRole("button",{name,exact:true}).press("Enter");
+   await card.waitFor();
+ }
+ await open();await p.click("#branches .task-jump");
+ await destination("Member tasks","Member tasks for Sam");
+ await card.press("Enter");
+ await destination("Member tasks","Member tasks for Sam");
+ await p.locator("#team-task").getByRole("button",{name:"Everyone",exact:true}).click();
+ await p.waitForSelector("#team-task [data-work-control='filter:'][aria-pressed=true]");
+ await card.press("Enter");
+ await destination("All tasks","All tasks");
+ await p.fill("#team-task input","wallet");await p.press("#team-task input","Enter");
+ await card.press("Enter");
+ await destination("Results","Results for wallet");
+ assert.equal(await p.inputValue("#team-task input"),"wallet");
+});
+for(const width of [320,1180])for(const type of ["peer","case","project"])
+test("Team tasks · current "+type+" report leads its history at "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width);
+ const log=handlers.worklog,key=type+":31",member=handlers.snapshot().members.find(m=>m.id==="eng");
+ member.assignment.key=key;
+ const next_action="Confirm the policy with support.";
+ const first={
+   peer:{state:"working",work_state:"working",current:{event:15,update:"Restored both samples.",reporter:"eng",reported_at:now-120}},
+   case:{state:"open",work_state:"needs_decision",current:{blocker:"Approve the response plan?",next_action,reported_at:now-120}},
+   project:{state:"blocked",current:{blocker:"Waiting on test results.",reporter:"eng",reported_at:now-120}}
+ }[type];
+ let stage=first;
+ handlers.worklog=(...args)=>{
+   const data=log(...args),{current,...properties}=stage;
+   const card={...(data.card||data.items[0]),key,...properties};
+   return !data.card?{...data,items:[card]}:{...data,card,current,names:{...data.names,"dev-1":"Alex Reed"},
+     summary:type==="case"?"Check refund terms.\n"+next_action:"Review both devices.",
+     events:[{kind:"update",id:18,actor:"dev-1",at:now-20,body:"Earlier contributor's update."}]};
+ };
+ await open();await p.click("#branches .task-jump");
+ const scope=p.locator("#team-task"),report=scope.locator(".task-report"),badge=scope.locator(".task-state");
+ await report.waitFor();
+ assert.ok((await report.innerText()).includes(first.current.update||first.current.blocker));
+ assert.doesNotMatch(await report.innerText(),/Earlier contributor/);
+ assert.equal(await report.locator("time").innerText(),"2m ago");
+ assert.ok(await report.evaluate(el=>el.getBoundingClientRect().top<document.querySelector("#team-task .task-kicker").getBoundingClientRect().top));
+ if(type==="case"){
+   assert.equal((await scope.innerText()).split(next_action).length,2);
+   assert.match(await report.innerText(),/Decision needed[\s\S]*Next action/);
+ }else assert.match(await report.innerText(),/Reported by Sam/);
+ const refresh=async(next,expected)=>{
+   stage=next;
+   await scope.locator(".task-refresh").press("Enter");
+   await scope.getByText(expected,{exact:true}).first().waitFor();
+   assert.equal(await badge.innerText(),expected);
+ };
+ if(type==="case"){
+   for(const [state,label] of [["waiting_release","Waiting for release"],["uncertain","Needs confirmation"]]){
+     await refresh({state:"open",work_state:state,current:{next_action}},label);
+     assert.ok(await badge.evaluate(el=>el.classList.contains("attention")));
+     assert.doesNotMatch(await report.innerText(),/Approve|Decision needed/);
+   }
+ }else if(type==="project"){
+   await refresh({state:"check_engineering",current:{reviewer:"coordinator"}},"Engineering review");
+   assert.match(await report.innerText(),/Reviewer\s+Aster/);
+   await refresh({state:"owner",current:{reviewer:"owner"}},"Your review");
+   assert.match(await report.innerText(),/Reviewer\s+You/);
+   await refresh({state:"plan",current:{reporter:"owner",update:"Check both versions."}},"Plan");
+   assert.match(await report.innerText(),/Check both versions/);
+   await refresh({state:"paused"},"Paused");
+   assert.equal(await report.count(),0);
+ }else{
+   await refresh({state:"working",work_state:"submitted"},"Submitted for review");
+   assert.equal(await report.count(),0);
+ }
+ assert.deepEqual(posts,[]);
 });
 test("Team tasks · an inactive case lead is attributed without a current assignment or contact",async t=>{
  const {p,open,posts,reads,handlers}=await chatDesk(t,320);
@@ -34255,9 +34722,15 @@ async function boardDesk(t,width){
   handlers.briefing=(_a,_b,_c,q)=>q.get("item")?{...item,work:{title:question.title,body:"Waiting for the Android result."}}:
     {items:[item],threads:[],retired:[],owner_wait:{open:1,history:[],oldest_at:question.updated_at,answered_30d:0,mean_seconds_30d:null}};
   const original=handlers.worklog;
-  handlers.worklog=(member,b,c,q)=>q.get("item")?{...original(member,b,c,q),card:cards.find(v=>v.key===q.get("item")),names:data.names,
-    summary:"Compare a clean install and an upgrade on the same phone.",expected:"Timings for the same block range."}:
-    {now,names:data.names,member:member||"",items:member?cards.filter(c=>c.assignees.includes(member)):cards};
+  handlers.worklog=(member,b,c,q)=>{
+    if(!q.get("item"))return {now,names:data.names,member:member||"",items:member?cards.filter(c=>c.assignees.includes(member)):cards};
+    const card=cards.find(v=>v.key===q.get("item"));
+    const blocked=card?.state==="blocked"&&card.blocker;
+    const commitments=blocked?[{state:"working",member:card.assignees[0],at:card.updated,progress_source:{id:85,at:card.updated},
+      progress:{blockers:card.blocker,next_action:"Run recovery on a clean Android install."}}]:[];
+    return {...original(member,b,c,q),card:blocked?{...card,state:"working",work_state:"blocked"}:card,names:data.names,commitments,
+      summary:"Compare a clean install and an upgrade on the same phone.",expected:"Timings for the same block range."};
+  };
   handlers["team-board"]=(_m,_c,_j,q)=>{
     const start=+q.get("start"),end=+q.get("end");
     assert.ok(start<=now&&end>now&&end-start===86400);
@@ -34311,6 +34784,11 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
   assert.ok(!reads.some(op=>["worklog","messages","conversation","briefing"].includes(op)));
   await issue.press("Enter");await p.waitForSelector("#team-task .task-title:focus");
   assert.equal(await p.innerText("#team-task .task-title"),cards[1].title);
+  assert.equal(await p.innerText("#team-task-list"),"All tasks");
+  assert.equal(await p.getAttribute("#team-task-list","aria-label"),"All tasks");
+  const report=p.locator("#team-task .task-report");
+  assert.match(await report.innerText(),/Waiting for a fresh test device\.[\s\S]*Run recovery on a clean Android install\.[\s\S]*Mina/);
+  assert.ok(await report.evaluate(el=>el.getBoundingClientRect().top<document.querySelector("#team-task .task-kicker").getBoundingClientRect().top));
   await captureTeam(p,"team-work-detail-"+width);
   await p.keyboard.press("Escape");assert.ok(await issue.evaluate(el=>el===document.activeElement));
   await p.locator("#team-working").press("Enter");
@@ -36528,6 +37006,56 @@ test("Team Work · resize before Next receives the scroll event, "+mode,async t=
   if(mode==="keyboard")assert.ok(focus.shown);
 });
 
+for(const deferred of [false,true])
+test("Team reader · stacking lanes keeps the same task during Next"+(deferred?" before scroll delivery":""),async t=>{
+  const {p,board,screen,hold,wheel,pages}=await teamReaderDesk(t,1180,400,true);
+  const next=board.locator('[data-board-action="ready-next"]');
+  await next.press("Enter");await board.locator('[data-task-key="peer:123"]:focus').waitFor();
+  await next.evaluate((el,deferred)=>{
+    if(deferred)window.addEventListener("scroll",e=>{
+      if(innerWidth===1180)e.stopImmediatePropagation();
+    },true);
+    el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});
+  },deferred);
+  const release=await hold(()=>p.keyboard.press("Enter"));
+  try{
+    const away=await wheel(-360);
+    assert.ok(away.top>400,JSON.stringify(away));
+    const [key,top]=away.visible.find(([,y])=>y>=0);
+    await p.setViewportSize({width:320,height:400});
+    await p.waitForSelector('#board-lanes .team-lane:first-child[data-lane="attention"]');
+    const after=await screen();
+    assert.equal(after.focus,"ready-next");
+    assert.ok(Math.abs(after.visible.find(([id])=>id===key)?.[1]-top)<1,JSON.stringify({away,after}));
+  }finally{await release();}
+  assert.deepEqual(pages,["day:3","day:15"]);
+  assert.equal((await screen()).focus,"ready-next");
+});
+
+test("Team reader · a canceled wheel cannot claim a later layout shift",async t=>{
+  const {p,board,screen,hold}=await teamReaderDesk(t,1180,400,true);
+  const next=board.locator('[data-board-action="ready-next"]');
+  await next.press("Enter");await board.locator('[data-task-key="peer:123"]:focus').waitFor();
+  await next.focus();await next.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+  const release=await hold(()=>p.keyboard.press("Enter"));
+  try{
+    const y=await p.evaluate(()=>{
+      document.addEventListener("wheel",e=>{
+        e.preventDefault();window.canceledWheel=e.isTrusted&&e.defaultPrevented;
+      },{once:true,passive:false});
+      return scrollY;
+    });
+    await p.mouse.move(160,180);await p.mouse.wheel(0,-360);
+    await p.waitForFunction(()=>window.canceledWheel);
+    assert.equal((await screen()).at,y);
+    // The browser can adjust scrollY in the same direction before dispatching resize.
+    await p.evaluate(()=>scrollBy({top:-12,behavior:"instant"}));
+    await p.setViewportSize({width:320,height:400});
+    await p.waitForSelector('#board-lanes .team-lane:first-child[data-lane="attention"]');
+  }finally{await release();}
+  assert.equal((await screen()).focus,"peer:135");
+});
+
 for(const width of [320,1180])for(const reason of ["activity","resize","failure","revisit"])
 test("Team Work · redraw during Next respects the keyboard after "+reason+" at "+width,async t=>{
   const {p,next,retry,press,requests,failures,handlers,entries,visible,zone,settle}=await turningBoard(t,width);
@@ -36985,7 +37513,13 @@ test("Team visibility · enlarged account, task and both clocks are readable at 
 async function archivedThread(t,width,restricted=true){
   const fixture=await channelFixture(t,width),{p,enter,state,handlers,config}=fixture;
   const set=(archived,restore_required=archived)=>state.group.status={archived,restore_required,checkpoint:"shown"};
-  set(restricted);handlers.group=()=>{set(false);return {version:config.version,archived:false};};
+  set(restricted);
+  handlers.group=body=>{
+    assert.ok(body.request_id);
+    if(body.version!==config.version)
+      return {status:409,error:"The organization changed. Review the latest state before trying again."};
+    set(false);return {version:config.version,archived:false};
+  };
   await pauseBeforeOpen(p,2);await enter();await p.locator("#messages .thread-summary").press("Enter");
   await p.locator('.discussion-list [data-message="12"]').waitFor();
   return {...fixture,set,input:p.locator("#discussion-draft"),submit:p.locator("#discussion-send"),
@@ -37222,19 +37756,22 @@ test("Linked archive · a delayed external restore keeps Reply clear of repeated
   assert.deepEqual(posts.map(({op,body})=>[op,body.reply_to,body.body]),[["group-message",4,"Now ready."]]);
 });
 
-for(const width of [320,1180])for(const mode of ["thread","profile","dropped","refused","offline","membership"]){
+for(const width of [320,1180])for(const mode of ["thread","profile","dropped","stale","refused","offline","membership"]){
   test("Archived thread · interrupted restore via "+mode+" at "+width,async t=>{
-    const {p,handlers,config,state,posts,set,input,submit,restore,notice}=await archivedThread(t,width);
+    const {p,handlers,config,state,posts,input,submit,restore,notice}=await archivedThread(t,width);
     const held=Promise.withResolvers(),started=Promise.withResolvers(),read=handlers.conversation;
     t.after(()=>held.resolve());
-    const profile=mode==="profile",retry=mode==="dropped"||mode==="refused";
+    const profile=mode==="profile",stale=mode==="stale",dropped=mode==="dropped"||stale;
+    const retry=dropped||mode==="refused",save=handlers.group;
     let calls=0,commits=0,reads=0;
-    handlers.group=()=>{
+    handlers.group=body=>{
       calls++;
       if(commits||mode==="refused"&&calls===1)return {status:409,error:"Check the latest channel."};
-      if(mode==="dropped"&&calls===1){config.version++;return "drop";}
-      set(false);commits++;
-      return calls===1?"drop":{version:config.version,archived:false};
+      if(dropped&&calls===1){if(stale)config.version++;return "drop";}
+      const result=save(body);
+      if(result.error)return result;
+      commits++;
+      return calls===1?"drop":result;
     };
     handlers.conversation=async(...args)=>{
       if(!args[3].has("root")&&++reads===1){
@@ -37255,6 +37792,7 @@ for(const width of [320,1180])for(const mode of ["thread","profile","dropped","r
     }
     await p.keyboard.press("Enter");await p.waitForTimeout(90);
     assert.equal(reads,1);assert.equal(calls,1);
+    if(profile)await p.locator("#side-close").focus();
     if(mode==="membership"){state.group.members=["eng"];state.group.revision++;}
     held.resolve();
     if(mode==="offline"){
@@ -37265,12 +37803,24 @@ for(const width of [320,1180])for(const mode of ["thread","profile","dropped","r
       await p.locator('.discussion-restore[aria-disabled="false"]').waitFor();
       assert.equal(calls,1);assert.equal(commits,0);
       assert.equal(await input.inputValue(),draft);
-      await restore.press("Enter");await p.waitForSelector("#discussion-send:enabled");
-      if(mode==="dropped")assert.deepEqual(posts[1],posts[0],"Retry must use the same receipt and version");
-      else assert.notEqual(posts[1].body.request_id,posts[0].body.request_id);
+      await restore.press("Enter");
+      if(stale){
+        // Without a stored receipt the exact retry now conflicts. Only a fresh
+        // channel read and another explicit action can start a new request.
+        await notice.getByText(/The organization changed/).waitFor();
+        assert.deepEqual([calls,commits,reads],[2,0,2]);
+        assert.ok(await submit.isDisabled());assert.equal(await input.inputValue(),draft);
+        await restore.press("Enter");
+      }
+      await p.waitForSelector("#discussion-send:enabled");
+      if(dropped)assert.deepEqual(posts[1],posts[0],"Retry must use the same receipt and version");
+      if(stale||mode==="refused")assert.notEqual(posts.at(-1).body.request_id,posts[0].body.request_id);
+      assert.equal(posts.at(-1).body.version,config.version);
     }
-    if(profile)await p.locator("#group-status").getByText("Archive channel",{exact:true}).waitFor();
-    else{
+    if(profile){
+      await p.locator("#group-status").getByText("Archive channel",{exact:true}).waitFor();
+      assert.ok(await p.isVisible("#side-close:focus"),"Leave a later keyboard choice alone");
+    }else{
       await p.waitForSelector("#discussion-send:enabled");
       assert.equal(await input.inputValue(),draft);
       if(mode==="membership"){
@@ -37281,12 +37831,13 @@ for(const width of [320,1180])for(const mode of ["thread","profile","dropped","r
     }
     assert.equal(commits,1);
     assert.deepEqual(posts.map(({op,body})=>[op,body.action,body.checkpoint]),
-      Array.from({length:retry?2:1},()=>["group","restore_group","shown"]));
+      Array.from({length:stale?3:retry?2:1},()=>["group","restore_group","shown"]));
   });
 }
 
 test("Archived thread · a subsequent archive retires the old pending receipt",async t=>{
-  const {p,handlers,config,state,posts,set,input,submit,restore,notice}=await archivedThread(t,320);
+  const {p,handlers,config,state,posts,input,submit,restore,notice}=await archivedThread(t,320);
+  const save=handlers.group;
   handlers.group=()=>{config.version++;return "drop";};
   await input.fill("Review the changed channel.");
   await restore.press("Enter");await notice.getByText(/Channel still archived/).waitFor();
@@ -37295,7 +37846,7 @@ test("Archived thread · a subsequent archive retires the old pending receipt",a
   await pollOpenThread(p);
   await restore.waitFor();assert.ok(await old.evaluate(el=>!el.isConnected));
   await old.evaluate(el=>el.click());assert.equal(posts.length,1);
-  handlers.group=()=>{set(false);return {version:config.version,archived:false};};
+  handlers.group=save;
   await restore.tap();await p.waitForSelector("#discussion-send:enabled");
   assert.equal(await submit.innerText(),"Review");
   assert.deepEqual(posts.map(r=>r.body.checkpoint),["shown","later"]);
@@ -37319,11 +37870,54 @@ test("Archived thread · an interrupted profile restore has a separate read-only
   assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);assert.equal(reads,2);
 });
 
+for(const [width,height] of [[320,760],[1180,760],[320,240],[568,270]])for(const interrupted of [false,true]){
+  const step=interrupted?"checking a thread restore":"Restore channel";
+  test("Archived thread · Profile focus after "+step+" at "+width+"×"+height,async t=>{
+    const {p,handlers,posts,restore,notice}=await archivedThread(t,width);
+    const save=handlers.group,read=handlers.conversation;
+    let reads=0;
+    handlers.conversation=(...args)=>!args[3].has("root")&&++reads===1&&interrupted?
+      {status:503,error:"Unavailable"}:read(...args);
+    if(interrupted){
+      handlers.group=body=>{save(body);return "drop";};
+      await restore.press("Enter");
+      await notice.getByRole("button",{name:"Check latest channel messages"}).waitFor();
+    }
+    await p.locator("#side-close").press("Enter");
+    if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+    const profile=p.locator("#group-status");
+    const name=interrupted?"Check latest channel messages":"Restore channel";
+    const action=profile.getByRole("button",{name,exact:true});
+    await p.setViewportSize({width,height});
+    if(height<300)await p.locator(".chat-head,.chat-head *,.side-head,.side-head *,#person-more,#person-more *").evaluateAll(nodes=>{
+      const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+      nodes.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
+    });
+    const focused=target=>target.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+      return el.matches(":focus-visible")&&elementPlacement(el)?.full&&
+        el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    });
+    await action.focus();assert.ok(await focused(action));
+    await p.keyboard.press("Enter");
+    await profile.getByRole("button",{name:"Archive channel",exact:true}).waitFor();
+    const panel=p.locator("#chat-side");
+    assert.ok(await focused(panel));
+    await p.keyboard.press("Enter");
+    assert.ok(await focused(panel));
+    await p.keyboard.press("Tab");
+    assert.ok(await p.isVisible("#side-close:focus"));
+    assert.deepEqual(posts.map(r=>r.body.action),["restore_group"]);
+    assert.equal(reads,interrupted?2:1);
+  });
+}
+
 test("Archived thread · tab return cannot replay an unresolved restore or a stale receipt",async t=>{
-  const {p,handlers,posts,config,input,restore,submit,set,notice}=await archivedThread(t,320);
+  const {p,handlers,posts,config,input,restore,submit,notice}=await archivedThread(t,320);
   const held=Promise.withResolvers(),started=Promise.withResolvers(),read=handlers.conversation;
   t.after(()=>held.resolve());
   let latest=0;
+  const save=handlers.group;
   handlers.group=()=>{config.version++;return "drop";};
   handlers.conversation=async(...args)=>{
     if(!args[3].has("root")&&++latest===1){started.resolve();await held.promise;}
@@ -37336,8 +37930,12 @@ test("Archived thread · tab return cannot replay an unresolved restore or a sta
   await notice.getByText(/Channel still archived/).waitFor();
   held.resolve();await old.evaluate(el=>el.click());
   assert.equal(posts.length,1);assert.ok(await submit.isDisabled());
-  handlers.group=()=>{set(false);return {version:config.version,archived:false};};
-  await restore.tap();await p.waitForSelector("#discussion-send:enabled");
+  handlers.group=save;
+  await restore.tap();await notice.getByText(/The organization changed/).waitFor();
   assert.equal(posts.length,2);assert.deepEqual(posts[0].body,posts[1].body);
+  assert.ok(await submit.isDisabled());assert.equal(await input.inputValue(),"Keep the original draft.");
+  await restore.tap();await p.waitForSelector("#discussion-send:enabled");
+  assert.equal(posts.length,3);assert.equal(posts[2].body.version,config.version);
+  assert.notEqual(posts[0].body.request_id,posts[2].body.request_id);
   assert.equal(await input.inputValue(),"Keep the original draft.");
 });

@@ -81,6 +81,17 @@ class PeerBoard(TestCase):
         self.assertEqual((item["reporter"], item["reported_at"]), (actor, first + 90))
         self.assertEqual(item["update"], "A new report since the structured step.")
         self.assertEqual(item["next_action"], progress["next_action"])
+        with store.database(self.p.path) as db:
+            owner = org_worklog.View(db, self.p.now, "owner")
+            detail = owner.read(dict(item=item["key"]))
+            current = detail["current"]
+            self.assertEqual((current["reporter"], current["update"], current["event"]),
+                             (actor, item["update"], detail["events"][0]["id"]))
+            older = owner.read(dict(item=item["key"], before=current["event"]))
+            self.assertEqual(older["current"], current)
+            self.assertNotIn("current", owner.read({})["items"][0])
+            reader = org_worklog.View(db, self.p.now, self.dan)
+            self.assertNotIn("current", reader.read(dict(item=item["key"])))
         self.assertNotIn("commitments", item)
         self.assertNotIn("Read this only in Work.", str(result))
         self.assertEqual(set(result["names"]), {actor, *item["assignees"], item["creator"], item["supervisor"]})
@@ -150,6 +161,11 @@ class PeerBoard(TestCase):
         self.assertEqual((item["reporter"], item["reported_at"], item["updated"]),
                          (t.ada.sync()["actor"], self.p.now - 60, self.p.now))
         self.assertEqual(item["update"], "Which architecture failed?")
+        with store.database(self.p.path) as db:
+            detail = org_worklog.View(db, self.p.now, "owner").read(dict(item=item["key"], before=1))
+            self.assertFalse(detail["events"])
+            self.assertEqual(detail["current"], {k:item[k] for k in ("reporter", "reported_at", "update")})
+            self.assertIn(item["reporter"], detail["names"])
         self.assertEqual(item["assignee_count"], 0)
 
     def test_delayed_same_second_release_uses_publication_order(self):
@@ -326,6 +342,8 @@ class PeerBoard(TestCase):
         self.assertEqual((item["assignees"], item["assignee_count"]), ([], 0))
         self.assertFalse(self.commitments())
         self.assertNotIn("First reservation", str(item))
+        with store.database(self.p.path) as db:
+            self.assertNotIn("current", org_worklog.View(db, self.p.now, "owner").read(dict(item=item["key"])))
 
     def test_peer_pages_are_bound_to_the_day_lane_and_current_grant(self):
         t = self.t
@@ -461,6 +479,12 @@ class Assignments(TestCase):
                          ("Sample unavailable.", "protocol", reported, p.now))
         self.assertFalse(item["update"])
 
+        owner = org_worklog.View(p.db, p.now, "owner")
+        detail = owner.read(dict(item=item["key"], before=1))
+        self.assertEqual(detail["current"], dict(blocker="Sample unavailable.", reporter="protocol",
+                                                 reported_at=reported))
+        self.assertIn("protocol", detail["names"])
+
     def test_returned_project_shows_owner_feedback_on_the_current_plan(self):
         p = self.p
         key = archive.brief(p.db, p.now, dict(track="joint", title="Revision", body="Test the brief."))["project_id"]
@@ -474,6 +498,8 @@ class Assignments(TestCase):
         detail = org_activity.detail(p.db, p.now, item["key"])
         self.assertEqual(item["reporter"], detail["events"][0]["actor"])
         self.assertEqual(item["assignees"], detail["card"]["assignees"])
+        current = org_worklog.View(p.db, p.now, "owner").read(dict(item=item["key"], before=1))["current"]
+        self.assertEqual((current["reporter"], current["update"]), ("owner", "Check both versions."))
 
     def test_workflow_changes_pending_reviewer_without_duplicating_handoffs(self):
         p = self.p
@@ -492,9 +518,13 @@ class Assignments(TestCase):
             advance(sector, work=p.work(sector))
             item, = lane(board(p.db, p.now), "review")["items"]
             self.assertEqual((item["reviewer"], item["assignees"]), ("coordinator", [sector]))
+            reader = org_worklog.View(p.db, p.now, "owner")
+            self.assertEqual(reader.read(dict(item=item["key"]))["current"], dict(reviewer="coordinator"))
         advance("coordinator", status="done")
         item, = lane(board(p.db, p.now), "review")["items"]
         self.assertEqual((item["reviewer"], item["closed"]), ("owner", False))
+        reader = org_worklog.View(p.db, p.now, "owner")
+        self.assertEqual(reader.read(dict(item=item["key"]))["current"], dict(reviewer="owner"))
         row = org_coordination.brief(p.db, key)
         p.now += 1
         org_coordination.owner_review(p.db, p.now, dict(project_id=key, revision=row["revision"], decision="accept"))
@@ -540,6 +570,11 @@ class Assignments(TestCase):
                                           note="New evidence.", evidence=cases.EVIDENCE))
         pending = cards(board(p.db, p.now+2))[item["key"]]
         self.assertEqual((pending["reported_at"], pending["updated"]), (p.now+1, p.now+2))
+        reader = org_worklog.View(p.db, p.now+2, "owner")
+        latest = reader.read(dict(item=item["key"], before=1))
+        self.assertEqual(latest["current"], dict(blocker="Approve the response plan?",
+                                                 next_action=cases.BRIEF["next_action"], reported_at=p.now+1))
+        self.assertNotIn("current", reader.read({})["items"][0])
         p.now += 2
         detail = org_worklog.View(p.db, p.now, "owner").read(dict(item=item["key"]))["card"]
         p.db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",
@@ -584,6 +619,9 @@ class AssignmentHistory(TestCase):
             self.assertEqual((item["title"], item["blocker"], item["update"]), ("Project #1", "", ""))
             self.assertNotIn("reporter", item)
             self.assertNotIn("reported_at", item)
+            detail = org_worklog.View(db, f.f.now, "owner").read(dict(item=item["key"]))
+            self.assertNotIn(sources.QUOTE, str(detail.get("current")))
+            self.assertNotIn(sources.FACT, str(detail.get("current")))
 
     def test_hosted_sessions_remain_history_even_when_answered_today(self):
         from tests import historical_session_fixture as sessions, seeded_roster

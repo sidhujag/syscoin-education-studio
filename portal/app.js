@@ -1,4 +1,4 @@
-import { $, node, text, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
+import { $, node, text, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -82,10 +82,9 @@ function workKind(ids){
 }
 let delivery;
 function workReceipt(kind,restored=""){
-  delivery={label:document.createTextNode(""),kind,restored};
+  delivery={label:document.createTextNode(""),kind,restored,late:!!$("draft").value};
   $("receipt").replaceChildren(delivery.label);
   refreshReceipt();
-  if($("draft").value)clearSaved();
 }
 // A plain confirmation belongs to the sent post, never to the next draft.
 // Keep delivery problems and the paused-work warning until resolved.
@@ -95,9 +94,10 @@ function clearSaved(){
 }
 function refreshReceipt(){
   if(!delivery)return;
-  const {label,kind,restored}=delivery;
+  const {label,kind,restored,late}=delivery;
   const warning=kind==="shared"&&sharedPaused()?sharedWarning:"";
-  const status=restored||(warning?"Saved.":"Message saved.");
+  if(!warning&&!restored&&!late&&$("draft").value)return clearSaved();
+  const status=restored||(warning?"Saved.":late?"Previous message saved.":"Message saved.");
   const message=warning?status+" "+warning:status;
   if(!message)label.remove();
   else if(label.data!==message)label.data=message;
@@ -195,12 +195,12 @@ const memberContact={
 const peers=peerPanel({api,contact:memberContact,library:()=>hasRail()?rail.reference:null,owner:()=>!retired&&owner()&&view==="activity"&&
   Date.now()<session.expires_at*1000?session:null});
 const portraits=workspacePortraits({api,refresh,owner,state:()=>state,member:id=>roster.get(id)});
-const edits=messageEdits({api,refresh,sameAudience,size:messageSize,validate:(value,report)=>chat.validTags(value,report),
+const edits=messageEdits({api,refresh,sameAudience,confirmed:editedReply,size:messageSize,
   scope(){
     if(!owner()||retired||!selected||!$("detail").open||Date.now()>=session.expires_at*1000)return null;
     if(thread?!audience||thread!=="group:"+audience.id:!roster.has(selected))return null;
     return {key:conversation(),group:thread?audience:null,version:state.version,
-      destination:thread?(audience.title?"#"+audience.title:"the channel"):memberName(selected),
+      destination:conversationLabel(thread?audience:null),
       writable:!document.hidden&&!busy&&!waitingRoster&&!tools.busy()&&!$("send").hidden&&$("audience").hidden&&
         (!thread||!audience.status?.restore_required&&!checkingDelivery(audience)&&!!(audience.members.length||audience.people?.length))};
   }
@@ -291,8 +291,9 @@ function openMemberContact(id,profile=true,restore,beforeOpen){
   if(!owner()||retired||!roster.has(id)||Date.now()>=session.expires_at*1000)return "This person is no longer available.";
   const reason=switchReason();
   if(reason)return reason;
-  if(tools.hasDraft()||profileEdits()||selected!==id&&chat.hasDraft()&&!parkPlain())
-    return "Finish your draft or save your changes before opening a profile.";
+  if(profileEdits())return "Save or discard your profile changes first.";
+  if(tools.hasDraft()||selected!==id&&chat.hasDraft()&&!parkPlain())
+    return profile?"Finish or clear your draft before opening a profile.":"Finish or clear your draft before opening this chat.";
   const opening=!$("detail").open;
   beforeOpen?.();
   if(selected!==id){
@@ -336,7 +337,8 @@ function createReason(){
   if(busy)return switchingBusy;
   const reason=switchReason();
   if(reason)return reason;
-  if((chat.hasDraft()&&!parkable())||tools.hasDraft()||profileEdits())return "Save or clear your draft before creating a channel.";
+  if(profileEdits())return "Save or discard your profile changes first.";
+  if(chat.hasDraft()&&!parkable()||tools.hasDraft())return "Finish or clear your draft before creating a channel.";
 }
 function hasRail(){
   return owner()&&!retired&&session.conversations===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
@@ -1693,8 +1695,19 @@ function confirmRestore(room,seq,group){
     attempt.phase="ready";
   }else channelRestores.delete(room);
 }
+function conversationLabel(group){
+  const title=authoredDisplayName($("person").textContent);
+  return [group?channelLabel(title):title,$("chat-member-key").textContent].filter(Boolean).join(" · ")||
+    (group?"Channel #"+group.id:memberName(selected));
+}
 function changeGroupStatus(group,action){
   if(busy||retired||!owner()||messageCursor||waitingRoster||selected!=="group:"+group.id)return;
+  if(action==="archive_group"&&(group.members.length||group.people?.length)){
+    const channel=conversationLabel(group),people=group.people?.length;
+    const effect=people?(people===1?"One person":people+" people")+
+      " will lose access. Restoring the channel won’t add them back.":"Past messages are kept.";
+    if(!confirm("Archive "+channel+" for everyone?\n"+effect))return;
+  }
   const restore=action==="restore_group",prior=channelRestores.get(selected);
   if(restore){
     const option=restoreChannel(group);
@@ -1737,6 +1750,12 @@ function groupStatus(group,paused){
     !s.concluded&&s.agreed?s.agreed+" of "+s.total+" agreed to conclude.":""].filter(Boolean).join(" ");
   const signature=JSON.stringify([group.id,group.revision,s,info,!!messageCursor]);
   if(box.dataset.key===signature&&box.childNodes.length)return;
+  // Restore and Archive replace each other. Focus the labelled panel so
+  // Enter cannot reverse the change. Short phones hide its heading.
+  if(box.contains(document.activeElement)){
+    const panel=$("chat-side");
+    panel.tabIndex=-1;panel.focus({preventScroll:true});
+  }
   box.dataset.key=signature;
   const actions=node("div","buttons");
   box.replaceChildren();
@@ -2785,8 +2804,14 @@ function drawMessages(list,auth=session){
   apps?.check();
   inbox.seen();
   if(watching&&!messageCursor&&watching.member===selected){
-    const {id,remaining}=watching;
+    const {id,remaining,label}=watching;
     for(const item of list.items){
+      if(thread&&(item.supersedes===id||item.id===id&&(item.held||item.superseded||item.superseded_by))){
+        // A poll can beat the edit receipt. Hide the obsolete names now.
+        // Only the exact save and its readback can name the new responders.
+        if(edits.pending(id)){if(label)label.data="";return;}
+        remaining.clear();
+      }
       if(item.reply?.id===id||item.answers?.includes(id))remaining.delete(item.member_id);
     }
     if(list.group)for(const id of remaining)if(!list.group.members.includes(id))remaining.delete(id);
@@ -2794,16 +2819,28 @@ function drawMessages(list,auth=session){
     // A busy group may have moved the entire exchange onto an older page.
     // The current window can no longer establish who is still expected to reply.
     if(thread&&list.before&&id<list.before)remaining.clear();
-    if($("receipt").textContent.startsWith("Waiting for ")&&thread){
-      if(remaining.size&&sharedPaused())stoppedReceipt([...remaining]);
-      else text("receipt",remaining.size?"Waiting for "+[...remaining].map(memberName).join(", ")+".":"");
+    if(label?.isConnected&&remaining.size){
+      if(sharedPaused())stoppedReceipt([...remaining]);
+      else showWaiting(watching);
     }
     if(!remaining.size||sharedPaused())stopWatching();
   }
 
 }
 
+function showWaiting({label,remaining}){
+  const copy="Waiting for "+[...remaining].map(memberName).join(", ")+".";
+  if(label.data!==copy)label.data=copy;
+}
+function editedReply(previous,current,responders){
+  if(!thread||watching?.member!==selected||watching.id!==previous)return;
+  if(!watching.label?.isConnected||!responders?.length||sharedPaused()||messageCursor)return stopWatching();
+  watching.id=current;
+  watching.remaining=new Set(responders);
+  showWaiting(watching);
+}
 function stopWatching(){
+  watching?.label?.remove();
   clearTimeout(watching?.timer);watching=null;
 }
 function staleMember(){
@@ -3301,7 +3338,6 @@ $("send").onsubmit=e=>{
     if(!valid())return;
     pendingPost=null;draft.saved();
     if(messageCursor)openPage(null);
-    const queued=saved.responders?.map(memberName).join(", ");
     // A paused mailbox delays signed workers, not people or a current Live session.
     if(sharedPaused()&&!voice.active()&&!request.payload.meet_reference&&
        (thread?saved.responders||[]:[member]).some(id=>roster.get(id)?.independent)){
@@ -3310,7 +3346,11 @@ $("send").onsubmit=e=>{
     }
     if(!sharedPaused())watchReply(member,saved.event_id,thread?saved.responders||[]:[member]);
     if(sharedPaused())workReceipt(null);
-    else if(queued)text("receipt","Waiting for "+queued+".");
+    else if(thread&&watching){
+      watching.label=document.createTextNode("");
+      showWaiting(watching);
+      $("receipt").replaceChildren(watching.label);
+    }
     else workReceipt(null);
   },!draft.fields.media);
 };

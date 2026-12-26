@@ -147,6 +147,48 @@ class Discussion(TestCase):
         redirected = self.owner_post("Please check again.",final,mentions=["engineering"])
         self.assertEqual(responders(redirected),["engineering"])
 
+    def test_owner_edit_preserves_selected_identity_and_never_reopens_a_tag(self):
+        from studio import org_lineage, org_replies
+
+        def pending():
+            with store.database(self.path) as db:
+                return sorted((r["event"],r["member"]) for r in org_replies.pending(
+                    db,self.now,rooms={self.room},include_waiting=True))
+
+        with store.database(self.path,write=True) as db:
+            for key,name in (("engineering","Sam"),("protocol","Sam May"),("community","Sam Reed")):
+                db.execute("UPDATE org_members SET name=%s WHERE id=%s",(name,key))
+        # Both a selected short name followed by a verb, and an explicit
+        # selection of the full name, have the same text on the wire.
+        body="@Sam May I see the Friday draft?"
+        first=self.owner_post(body,mentions=["engineering"])
+        second=self.owner_post(body,mentions=["protocol"])
+        short=self.owner_post(body.replace("Friday","Saturday"),first)
+        long=self.owner_post(body.replace("Friday","Sunday"),second)
+        self.assertEqual(pending(),[(short,"engineering"),(long,"protocol")])
+        reply=self.post("protocol","Ready.",reply=long)
+        with store.database(self.path,write=True) as db:
+            org_replies.settle_group(db,self.now,"protocol",{"group_request":{"posts":[long]}},reply)
+        with patch.object(org_lineage,"remember_wake",wraps=org_lineage.remember_wake) as wake:
+            fixed=self.owner_post("@Sam May I see the Sunday drafts?",long)
+            self.assertEqual(pending(),[(short,"engineering")])
+            wake.assert_not_called()
+        # An explicit, current selection still works, including after an answer.
+        chosen=self.owner_post("@Sam Reed Please verify the notes.",fixed,mentions=["community"])
+        self.assertEqual(pending(),[(short,"engineering"),(chosen,"community")])
+
+    def test_owner_edit_retains_only_the_unanswered_part_of_a_request(self):
+        from studio import org_replies
+
+        first=self.owner_post("Can you check?",mentions=["engineering","protocol"])
+        answer=self.post("engineering","Yes.",reply=first)
+        with store.database(self.path,write=True) as db:
+            org_replies.settle_group(db,self.now,"engineering",{"group_request":{"posts":[first]}},answer)
+        current=self.owner_post("Can you check the @community report?",first)
+        with store.database(self.path) as db:
+            routes=org_replies.pending(db,self.now,rooms={self.room},include_waiting=True)
+            self.assertEqual([(r["event"],r["member"]) for r in routes],[(current,"protocol")])
+
     def test_owner_edit_incomplete_or_unrelated_source_stays_separate(self):
         ordinary = self.owner_post("Separate original.")
         self.owner_post("Unthreaded amendment.",supersedes=ordinary)
@@ -202,6 +244,44 @@ class Discussion(TestCase):
         self.assertNotIn("inferred",rows[other])
         self.assertIn("media",rows[file])
         self.assertFalse(any("edit" in r for r in rows.values()))
+
+    def test_owner_edit_removing_last_attachment_keeps_original_nontext(self):
+        root = self.owner_post("Caption.")
+        reply = self.owner_post("Follow-up.",reply_to=root)
+        key = uuid4()
+        with self.service.pool.connection() as pg:
+            pg.execute("""INSERT INTO studio_media(id,mime,size,preview,event_id,position)
+                VALUES(%s,'image/png',45,%s,%s,0)""",(key,b"private",root))
+        self.assertTrue(self.read(root=root)["root"]["media"])
+        removed = self.client.post("/api/studio?op=remove-media",headers=self.headers,
+                                   json=dict(id=str(key),event_id=root,confirm=True))
+        self.assertEqual(removed.status_code,200,removed.text)
+        for row in (self.read()["items"][0],self.read(root=reply)["root"]):
+            self.assertNotIn("media",row)
+            self.assertNotIn(str(key),str(row))
+            self.assertIs(row.get("editable"),False)
+        self.assertNotIn("editable",self.read(root=root)["items"][0])
+
+    def test_owner_edit_historical_source_marker_is_not_inferred_from_text(self):
+        from studio import org_knowledge, org_voice_followup
+        with store.database(self.path,write=True) as db:
+            note = org_knowledge.remember(db,sector="engineering",member_id="protocol",kind="note",
+                title="Earlier call",body="An archived question.",source="Call",now=self.now)
+            old,plain = [store.event(db,self.now,"owner","message",org_voice_followup.SUBJECT,
+                                     "Same question.",peer="protocol") for _ in range(2)]
+            db.execute("""CREATE TABLE org_voice_followups(note BIGINT PRIMARY KEY REFERENCES org_notes(id),
+                       message BIGINT NOT NULL REFERENCES org_events(id), "grant" TEXT NOT NULL,
+                       answer BIGINT REFERENCES org_events(id))""")
+            db.execute("INSERT INTO org_voice_followups VALUES(%s,%s,'past',NULL)",(note,old))
+        for op,member in (("messages","protocol"),("conversation","dm:protocol")):
+            response = self.client.get("/api/studio",params=dict(op=op,member=member),headers=self.headers)
+            self.assertEqual(response.status_code,200,response.text)
+            rows = {row["id"]:row for row in response.json()["items"]}
+            self.assertIs(rows[old].get("editable"),False)
+            self.assertNotIn("editable",rows[plain])
+        with store.database(self.path) as db:
+            raw = org_chat.history(db,self.now,"dm:protocol",owner=True)
+            self.assertTrue(all("editable" not in row for row in raw["items"]))
 
     def test_owner_edit_bounds_do_not_present_a_partial_chain_as_current(self):
         first = self.owner_post("One.",dm=True)

@@ -8,8 +8,9 @@ import heapq
 import re
 
 from . import org_activity, org_coordination, org_decisions, org_lineage, org_peers
-from . import org_project_sources, org_work_state, org_worklog
+from . import org_project_sources, org_work_state
 from .agent_store import digest
+from .client_dialogue import task_key
 from .peer_participation import reported_help
 
 
@@ -62,11 +63,17 @@ class _Page:
         ordered = sorted(self.items, reverse=True)
         shown = ordered[:self.limit]
         before = self.cursor(*shown[-1][:2]) if len(ordered) > len(shown) else ""
-        page = dict(count=self.count, items=[row[2] for row in shown], before=before)
+        items = [row[2] for row in shown]
+        if self.name != "decisions":
+            items = [dict(item, **{key: _short(item[key]) for key in _PREVIEW}) for item in items]
+        page = dict(count=self.count, items=items, before=before)
         if self.boundary:
             # The count before the cursor can change while the owner browses.
             page["offset"] = self.offset
         return page
+
+
+_PREVIEW = ("update", "blocker", "next_action", "help_when")
 
 
 def _short(text):
@@ -80,9 +87,9 @@ def _card(card, *, update="", blocker="", next_action="", reviewer="", help_requ
     # two responsible IDs, the full count and one selected report per task.
     assignees = card["assignees"]
     return dict(card, assignees=assignees[:2], assignee_count=len(assignees),
-                update=_short(update), blocker=_short(blocker), next_action=_short(next_action),
+                update=update or "", blocker=blocker or "", next_action=next_action or "",
                 reviewer=reviewer or "", help_requested=help_request is not None,
-                help_when=_short(help_request[0]) if help_request else "")
+                help_when=(help_request[0] or "") if help_request else "")
 
 
 def _peer(view, board, entry):
@@ -148,12 +155,13 @@ def _peers(view, start, end, lane):
                     yield item
 
 
-def _projects(db, now, start, end, requested):
+def _projects(db, now, start, end, requested, *, ref=None):
     # Batch the predicates of org_activity._project, Inputs.projects and
     # org_coordination.evidence_issue. Preserve all original child-project
     # inputs. A workflow checks the exact review update and both work pins.
     # A reassignment of an old completion cannot move it into today.
     states = [state for state, lane in _PROJECT_LANE.items() if lane == requested] if requested else None
+    exact = " AND p.id=%s" if ref is not None else ""
     with db.stream("""SELECT p.id,p.title,current_state.status,p.updated_at,p.proposer_id,p.manager_id,
             p.lead_id,p.work_id,p.blocker,CASE WHEN u.kind='update' THEN u.body END AS latest,
             u.member_id AS latest_by,u.created_at AS latest_at,
@@ -191,7 +199,8 @@ def _projects(db, now, start, end, requested):
           AND NOT EXISTS (SELECT 1 FROM org_project_updates h WHERE h.project_id=p.id
                           AND h.member_id IS NULL AND h.kind='reassign' AND h.body LIKE 'Simulated reading · %%')
           AND NOT EXISTS (SELECT 1 FROM org_work w JOIN org_work n ON w.root=n.root AND n.version>w.version
-                          WHERE w.id IN (b.engineering_work,b.marketing_work))""", (start, end, states, states)) as rows:
+                          WHERE w.id IN (b.engineering_work,b.marketing_work))""" + exact,
+                   (start, end, states, states) + ((ref,) if exact else ())) as rows:
         while batch := rows.fetchmany(_BATCH):
             inputs = org_lineage.Inputs()
             held = inputs.filter(db, now, "update", (ref for row in batch for ref in row["sources"]))
@@ -220,7 +229,7 @@ def _projects(db, now, start, end, requested):
                 yield lane, _card(item, update=row["latest"], blocker=row["blocker"], reviewer=reviewer)
 
 
-def _cases(db, start, end, requested):
+def _cases(db, start, end, requested, *, ref=None):
     # Only support cases, under the same held-brief and public-question
     # boundaries as org_activity._case. Never surface the answer or conversation.
     if requested == "working":
@@ -230,6 +239,7 @@ def _cases(db, start, end, requested):
         held = "AND NOT EXISTS (SELECT 1 FROM org_public_briefs WHERE case_id=c.id AND held=1)"
     automatic = ("EXISTS (SELECT 1 FROM org_public_questions WHERE case_id=c.id)"
                  if db.table_exists("org_public_questions") else "FALSE")
+    exact = " AND c.id=%s" if ref is not None else ""
     with db.stream(f"""SELECT c.id,c.title,c.status,c.updated_at,c.lead_id,c.next_action,c.answered_at,
             {automatic} AS automatic,h.note,c.decision,m.active,
             CASE WHEN c.decision!='' THEN (SELECT at FROM org_case_history
@@ -240,8 +250,8 @@ def _cases(db, start, end, requested):
         WHERE ((c.status!='answered' AND %s) OR (c.status='answered' AND %s AND c.answered_at>=%s AND c.answered_at<%s))
           AND c.lead_id NOT IN (SELECT member_id FROM org_reading)
           AND EXISTS (SELECT 1 FROM org_case_threads WHERE case_id=c.id)
-          AND NOT EXISTS (SELECT 1 FROM org_coding WHERE case_id=c.id) {held}""",
-          (requested != "done", requested in ("", "done"), start, end)) as rows:
+          AND NOT EXISTS (SELECT 1 FROM org_coding WHERE case_id=c.id) {held}{exact}""",
+          (requested != "done", requested in ("", "done"), start, end) + ((ref,) if exact else ())) as rows:
         for row in rows:
             lane, state = org_work_state.case(row["status"], row["active"], row["decision"])
             card = org_activity._result(f'case:{row["id"]}', row["title"], state, lane == "done",
@@ -255,8 +265,54 @@ def _cases(db, start, end, requested):
                               next_action=row["next_action"] if lane != "done" else "")
 
 
+def current(view, card, board):
+    """One authorized owner detail, independent of timeline pagination and link receipts."""
+    if not view.owner or card["closed"] or card.get("historical"):
+        return
+    kind, ref = task_key(card["key"])
+    if kind == "peer":
+        selected = _peer(view, board, board.records.get(ref)) if board else None
+    elif kind == "project":
+        selected = next(_projects(view.db, view.now, 0, 0, "", ref=ref), None)
+    elif kind == "case":
+        selected = next(_cases(view.db, 0, 0, "", ref=ref), None)
+    else:
+        return
+    if not selected:
+        return
+    lane, item = selected
+    if lane == "done" or item["state"] == "paused" or item["key"] != card["key"]:
+        return
+    fields = (*_PREVIEW, "reporter", "reported_at", "reviewer")
+    report = {key:item[key] for key in fields if item.get(key)}
+    if kind == "peer":
+        # A plain later update may carry a previous structured progress report.
+        # Give the client the source ID so it cannot marry two distinct texts.
+        if item["state"] == "working":
+            receipt = board.task_receipts.get((ref, item.get("reporter")))
+            if receipt and receipt[0] == "task":
+                report["event"] = receipt[1]
+        elif item["state"] not in ("changes", "question", "revise"):
+            # Active blockers and next actions already have a full, attributed
+            # copy in commitments. Never repeat a submitted or accepted body.
+            return
+    elif kind == "project":
+        if item["state"] != "blocked":
+            report.pop("blocker", None)
+        if item["reviewer"] or item["state"] == "blocked" and item["blocker"]:
+            report.pop("update", None)
+    elif kind == "case":
+        if item["state"] != "needs_decision":
+            report.pop("blocker", None)
+        if item["state"] in ("needs_assignment", "needs_decision"):
+            report.pop("update", None)
+    return report or None
+
+
 def read(db, now, *, day_start, day_end, lane="", before="", expanded=None):
     """Refresh the overview and its visible pages, or continue a single lane."""
+    from . import org_worklog
+
     if expanded is None:
         expanded = {}
     if (type(day_start) is not int or type(day_end) is not int or not 0 <= day_start < day_end <= 2**63 - 1

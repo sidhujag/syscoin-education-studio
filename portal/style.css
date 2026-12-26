@@ -555,7 +555,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #edit-status,#versions-status{font-size:14px;color:var(--mint)}
 #edit-status:empty,#versions-status:empty{display:none}
 #edit-versions article{padding:13px 0;border-top:1px solid var(--hair);overflow-wrap:anywhere}
-#edit-versions p{color:var(--fg);font-size:16px;white-space:pre-wrap;margin-top:4px}
+#edit-versions p{color:var(--fg);font-size:16px;white-space:pre-wrap;unicode-bidi:plaintext;margin-top:4px}
 #edit-versions small{display:flex;flex-wrap:wrap;justify-content:space-between;gap:3px 12px}
 #edit-versions strong{color:var(--mint)}
 #message-history>.row{margin-bottom:10px;flex-wrap:nowrap}
@@ -889,8 +889,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  border-bottom:1px solid var(--hair)}
 .side-head h3{font-size:16px}
 #detail #side-close{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:10px;padding:0}
-/* The short heading has only 2px of padding above the scrolling reader. */
-#detail #side-close:focus-visible{outline-offset:-2px}
+/* Keep focus rings inside the edges of the panel and its scrolling reader. */
+#detail #side-close:focus-visible,#detail #chat-side:focus-visible,#group-status button:focus-visible{outline-offset:-2px}
 #side-title{overflow-wrap:anywhere}
 #chat-side :is(#person-more,#side-work,#side-shared){max-height:none;overflow:auto;min-height:0;
  flex:1 1 auto;padding:14px 18px 22px;scrollbar-width:thin;overscroll-behavior:contain;overflow-wrap:anywhere}
@@ -1090,6 +1090,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .mine .thread-summary{margin-left:auto}
 .thread-origin{border-left:2px solid #54796a;padding:4px 12px}
 .thread-excerpt{font-size:15px;line-height:1.45}
+/* At a thread scroll boundary, keyboard scrolling can reach the inert page
+   and leave the launcher offscreen when the dialog closes. */
+body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #side-discussion{display:grid;grid-template-rows:minmax(0,1fr) auto auto;min-height:0;flex:1}
 .discussion-list{overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin;
  padding:4px 16px 10px;overflow-wrap:anywhere}
@@ -1542,6 +1545,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail[data-side=profile] #chat-side:has(#profile-work:not([hidden])) #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;margin:-1px}
 }
 @container chat (max-height:540px) and (max-width:500px){
+ /* Allow a two-line channel check while the restore receipt is unresolved. */
+ #detail:not(.view-only)[data-side=profile] #chat-side:has([data-restore]+button:not([hidden])){flex-basis:min(148px,44cqh)}
  /* Let the transcript shrink before Earlier and Send have to scroll. */
  #detail[data-side=profile]:has(#profile-work:not([hidden])) #chat:has(#pages:not([hidden])) #messages{min-height:min(1lh,36px)}
 }
@@ -1550,6 +1555,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail:not(.view-only)[data-side=profile] #chat-side{
   order:2;flex:0 0 clamp(188px,34cqw,342px);max-height:none;border-left:1px solid var(--hair);border-bottom:0}
  #detail[data-side=profile] #chat-side .side-head{flex-wrap:wrap;padding-inline:4px;gap:0 2px}
+ /* Leave room for enlarged channel actions beside the transcript. */
+ #detail:not(.view-only)[data-side=profile] #chat-side:has(#group-status:not([hidden])){flex-basis:min(50cqw,342px)}
 }
 
 /* Fine adjustments stay local to the open page. Full screen keeps its own size. */

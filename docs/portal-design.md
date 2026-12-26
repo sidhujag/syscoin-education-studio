@@ -32,7 +32,7 @@ git rev-parse HEAD 'HEAD^{tree}'
 board='Team Work ·|Team visibility ·|Team return ·|Team masthead ·|Team activity ·|Team reader ·|Team projections ·|Team tasks ·|Owner decision reading|Chats landing ·'
 links='Linked channel retry ·|Channel thread reload ·|Channel thread polling ·|Channel threads ·|Thread continuity ·|Archived thread ·|Linked archive ·|Linked plain draft ·|Plain draft sizing ·|Profile task shortcut ·|Profile assignment ·|Chats profile ·'
 media='Recording attachment and local playback|A group recording does not request|Channel composer · native|Chat media ·|Chat Send ·|Shared Media pager · native resize ownership'
-chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Live chat · Edit message|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·'
+chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner history pager · compact reader|Chats exits ·|Chat controls ·|Message menu ·|Profile archive ·|Live chat · Edit message|Edit message ·|Correction qualification ·|Correction ACL ·|Short channel thread ·|Owner composer · (first input|blocked restore)|A late send receipt|Meet DM · one plain cue'
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
@@ -64,7 +64,9 @@ During **Next**, let member activity change or switch between a narrow and a wid
 
 Leave a browser tab while reading a linked reply. Verify that private rows disappear until the conversation is checked again. Return with unchanged access, then repeat with a different audience. Only the unchanged audience should restore the selected reply. Link a task to the focused reply during a refresh. Check that the action stays usable and that a different task cannot inherit its keyboard focus.
 
-Archive a member-created channel with an open thread. Draft a reply, try Enter and check that neither composer sends. Choose **Restore to reply**. A refused restoration should keep the draft and offer a way to try again. A successful restoration should keep the draft for a separate press of the send arrow. Reopen the conversation and verify a single reply to the intended message. Change membership and check that the owner must review the new audience first.
+Try **Archive channel** with two rooms of the same name. Check the room identifier and the effect on invited people. Cancel and verify the draft remains. Archive a member-created channel with an open thread. Draft a reply, try Enter and check that neither composer sends. Choose **Restore to reply**. A refused restoration should keep the draft and offer a way to try again. A successful restoration should keep the draft for a separate press of the send arrow. Reopen the conversation and verify a single reply to the intended message. Change membership and check that the owner must review the new audience first.
+
+Repeat after a dropped restore response. Check from **Channel details** and press Enter twice. Focus should stay visible, with **Close details** next in the tab order. If the operation never committed and the workspace changed, the exact retry should be refused. Check for a fresh read before another explicit restore. Repeat with the first request committed and verify that the original receipt resolves it.
 
 Repeat at 320 pixels from **Team → Work** using an older linked reply with newer replies in the same thread. Try **Back to latest** in the thread and leave the main channel in history. Use **Check latest channel messages** without closing the thread. Simulate a failed check, retry and verify the draft and selection survive. Repeated Enter or a double tap on the check must never reopen the channel. Restore explicitly, send once, and verify the reply and its parent in a fresh session.
 
@@ -73,6 +75,12 @@ In **Media, files and links**, delay a page turn and resize while the pager has 
 Tab to the **×** in Profile, Shared and a thread. Verify the accessible name identifies the panel, the icon is centered in a 44-pixel target and the focus outline remains visible at three times normal text size and in forced colors. Keep older measurements for the smaller icon and the text-labelled button separate.
 
 Use **••• → Edit message** on an ordinary private message and a channel post. Park a selected draft in the composer first. Check the prefilled text, audience, Cancel, Escape, Save, keyboard focus and **Edited** history. The signed test drops the private save response after commit. Verify one update on readback, with the draft and selection intact. Repeat in a thread and change membership while editing. Preserve older **Correct** and **Send correction** diagnostics separately.
+
+Select a name that is the first word of another member’s name. Complete a sentence that could spell either name. Edit only the date. Check the actual recipient in PostgreSQL, then answer the request and fix another typo. The answer should stand without waking another worker. For a request to two people with one answer, only the remaining person should be waiting. Preserve any old client-only checks of the outgoing mentions separately.
+
+With a slow send, start typing in the same conversation. Check the first character, a paste, a line break and text identical to the message in flight. Convert Japanese input while the previous message is sending. Check that the draft contains the conversion exactly once.
+
+In the menu, move to **Edit message** with the keyboard and scroll that post away. Pressing Enter should leave the hidden command inactive. In a short window check that a fresh keypress on a focused **More actions** button reveals it. Verify punctuation in mixed right-to-left and left-to-right paragraphs through Save and history.
 
 For an agent card containing an ordered series, check that the chart fills the reading column, the exact values remain readable and displaying the card makes no provider call.
 

@@ -10,7 +10,7 @@ class HistoricalBudgets(History):
     def setUp(self):
         super().setUp()
         with store.database(self.path,write=True) as db:
-            historical_sessions.install(db)
+            historical_sessions.install(db,include_workflow=False)
             db.execute("UPDATE org_session_policy SET revision=1,key_revision=1,model='historical-fixture',daily=100")
 
     def seed(self, key=1, *, actor="rpc", sector="engineering", state="completed", cents=20, spent=7,
@@ -18,28 +18,31 @@ class HistoricalBudgets(History):
         with store.database(self.path,write=True) as db:
             now=self.now
             turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(?,1,?,?,'historical-fixture','completed')""",(actor,now,now+60)).lastrowid
+                VALUES(%s,1,%s,%s,'historical-fixture','completed') RETURNING id""",(actor,now,now+60)).fetchone()[0]
             db.execute("""INSERT INTO org_sessions(id,turn,actor,sector,model,nonce,epoch,revision,title,kind,brief,
                 helpers,cents,created,updated,state,event_id,session,started,spent,peak_cents)
-                VALUES(?,?,?,?,'historical-fixture',?,1,1,'Prior review','review','Historical review',?,?,
-                ?,?,?,0,?,?,?,?)""",(key,turn,actor,sector,"nonce-"+str(key),0,cents,now,
+                VALUES(%s,%s,%s,%s,'historical-fixture',%s,1,1,'Prior review','review','Historical review',%s,%s,
+                %s,%s,%s,0,%s,%s,%s,%s)""",(key,turn,actor,sector,"nonce-"+str(key),0,cents,now,
                 now if updated is None else updated,state,"provider-"+str(key),now if started is None else started,spent,peak))
 
     def overview(self, now=None):
         with store.database(self.path) as db:
-            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             return historical_sessions.overview(db,self.now if now is None else now)
 
-    def test_legacy_plan_upgrade_is_idempotent_and_old_rows_remain_charged(self):
+    def test_archived_native_plan_cold_reads_leave_original_charges_intact(self):
         self.seed()
-        self.update("ALTER TABLE org_session_policy DROP COLUMN team_caps")
-        with store.database(self.path,write=True) as db:
-            self.assertEqual(historical_sessions.overview(db,self.now)["team_caps"],{})
-            for _ in range(2):
-                historical_sessions.install(db)
+        before=self.overview()
+        revision=self.path.revision()
+        self.assertEqual(before["team_caps"],{})
+        for _ in range(2):
+            self.restart()
+            with store.database(self.path) as db:
                 self.assertEqual(tasks.policy(db)["revision"],1)
                 self.assertEqual(historical_sessions.reserved(db,self.now),20)
-            self.assertEqual(historical_sessions.overview(db,self.now)["teams"]["engineering"]["reported"],7)
+                self.assertEqual(historical_sessions.overview(db,self.now)["teams"]["engineering"]["reported"],7)
+            self.assertEqual(self.overview(),before)
+            self.assertEqual(self.path.revision(),revision)
 
     def test_late_peak_survives_stop_restart_without_moving_answer_or_extending_on_echo(self):
         self.seed(state="failed",updated=self.now+20)

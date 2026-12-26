@@ -77,10 +77,11 @@ def authorities(db, events):
     # UNION deduplicates each root's own links, including cycles.
     for start in range(0,len(keys),256):
         for root,link in db.execute("""WITH RECURSIVE origins(root,id) AS (
-            SELECT value::bigint,value::bigint FROM jsonb_array_elements_text(%s::jsonb) UNION
-            SELECT o.root,r.question FROM origins o JOIN org_chat_routes r ON r.event=o.id
-            WHERE r.question IS NOT NULL) SELECT root,id FROM origins""",
-            (store.compact(keys[start:start+256]),)):
+            SELECT value,value FROM unnest(%s::bigint[]) k(value) UNION
+            SELECT o.root,r.question FROM origins o CROSS JOIN LATERAL (
+                SELECT question FROM org_chat_routes WHERE event=o.id AND question IS NOT NULL OFFSET 0
+            ) r) SELECT root,id FROM origins""",
+            (keys[start:start+256],)):
             result[root].add(link)
     return result
 

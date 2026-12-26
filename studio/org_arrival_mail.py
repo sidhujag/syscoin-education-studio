@@ -70,8 +70,8 @@ def external(db, actors=None):
     if not query:
         return set()
     if actors is not None:
-        return {r[0] for r in db.execute(f"SELECT actor FROM ({query}) AS external_members WHERE actor IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))",
-                                         (store.compact(list(actors)),))}
+        return {r[0] for r in db.execute(f"SELECT actor FROM ({query}) AS external_members WHERE actor=ANY(%s::text[])",
+                                         (list(actors),))}
     return {r[0] for r in db.execute(query)}
 
 
@@ -195,7 +195,7 @@ def _current(db, now, event, *related):
             WHERE event_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(sorted(ids)),)).fetchone():
         return False
     for key, sender, recipient in db.execute("""SELECT e.id,e.member_id,e.peer_id FROM org_events e
-            WHERE e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(sorted(ids)),)):
+            WHERE e.id=ANY(%s::bigint[])""", (sorted(ids),)):
         if sender.startswith("human-"):
             from . import org_people_chat
             if not org_people_chat.current(db, sender, key):

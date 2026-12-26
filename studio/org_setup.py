@@ -71,9 +71,9 @@ def recipients(db,who,context,inputs,now):
 def _page(db,actor,after,member):
     # An older workspace still has a useful directory. Only an accepted placement
     # supplies consent to new direct messages outside the usual contact list.
-    placed=("""SELECT member,max(id) AS receipt,placed,sponsor='' AS external FROM org_arrivals
+    placed=("""SELECT member,max(id) AS receipt,max(placed) AS placed,bool_and(sponsor='') AS external FROM org_arrivals
                WHERE state='placed' GROUP BY member HAVING count(*)=1""" if _installed(db)
-            else "SELECT '' AS member,NULL AS receipt,NULL AS placed,0 AS external WHERE 0")
+            else "SELECT '' AS member,NULL AS receipt,NULL::bigint AS placed,false AS external WHERE false")
     cursor=db.execute(f"""WITH RECURSIVE branch(id,rank) AS (
             SELECT id,rank FROM org_members WHERE id=%s AND active=1
             UNION SELECT m.id,m.rank FROM org_members m JOIN branch b ON m.parent_id=b.id
@@ -82,7 +82,7 @@ def _page(db,actor,after,member):
         FROM branch JOIN org_members m USING(id) LEFT JOIN ({placed}) p ON p.member=m.id
         WHERE NOT EXISTS(SELECT 1 FROM org_reading r WHERE r.member_id=m.id)
           AND (%s::text IS NULL OR m.id=%s)
-        ORDER BY coalesce(nullif(p.placed,0),m.created_at) DESC,p.receipt DESC,m.id""",
+        ORDER BY coalesce(nullif(p.placed,0),m.created_at) DESC,p.receipt DESC NULLS LAST,m.id""",
         (actor,None if after else member,member))
     if after and not any(row["id"]==member for row in cursor):
         return []

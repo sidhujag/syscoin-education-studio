@@ -1,4 +1,5 @@
 """Shared knowledge lookup and historical recall withdrawal, offline deterministic index."""
+import os
 import struct
 from unittest import TestCase
 from unittest.mock import patch
@@ -17,21 +18,21 @@ class SampleEncoder:
     def encode(self, texts, *, query=False):
         def sample(text):
             related = any(word in text.casefold() for word in ("amethyst", "crystalline"))
-            return self.tag, struct.pack("ff", related, not related)
+            return self.tag, struct.pack("ff", related, not related).ljust(1536,b"\0")
         return [sample(text) for text in texts]
 
 
 class RecallTests(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ,STUDIO_PGVECTOR="1"))
         self.f = scripted.History()
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
 
     def restart(self):
-        from studio import pg_workspace
-        if isinstance(self.f.path,pg_workspace.Workspace):
-            self.f.path=pg_workspace.Workspace(self.f.path.pool,None)
+        previous=self.f.path
         self.f.restart()
+        previous.pool.close()
 
     def team_lesson(self):
         # A match is needed to bring this lesson back beyond the two most recent.
@@ -82,9 +83,5 @@ class RecallTests(TestCase):
 
 class PostgresRecallTests(RecallTests):
     def setUp(self):
-        from tests.pg_fixture import pg_pool
-        from studio import pg_workspace
-        pool=self.enterContext(pg_pool())
         super().setUp()
-        with patch.object(pg_workspace,"_initial_image",return_value=self.f.path.read_bytes()):
-            self.f.path=self.f.swarm.db_path=pg_workspace.Workspace(pool,None)
+        self.restart()

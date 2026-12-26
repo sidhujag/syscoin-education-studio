@@ -181,6 +181,19 @@ class PublicText(TestCase):
         self.assertFalse(search([changed], "fees")["items"])
         self.assertEqual(search([changed], "coastal")["items"], [changed])
 
+    def test_warm_literal_and_ordinary_queries_do_not_retokenize_public_bodies(self):
+        from unittest.mock import patch
+        from studio import client_terms
+        body=("Build reports and logs for current status. "*30)[:595]
+        rows=[dict(id=f"server_logs_{i}",description=body) for i in range(199)]
+        rows.append(dict(id="http_logs",description=body))
+        for query in ("HTTP logs","find the build reports","build reports"):
+            with self.subTest(query=query):
+                expected=search(rows,query)
+                with patch.object(client_terms,"_words",wraps=client_terms._words) as words:
+                    self.assertEqual(search(rows,query),expected)
+                    self.assertEqual(sum(call.args[0]==body for call in words.call_args_list),0)
+
     def test_literal_id_skips_unrelated_bodies_but_keeps_secondary_hits_and_pages(self):
         from studio import app_discovery
         rows = [dict(id=f"shop{i}", description=f"District {i}. " + "Service " * 68,

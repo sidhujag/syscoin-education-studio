@@ -431,6 +431,8 @@ def look(client: sdk.Client, query: str):
     return board, access, results["items"]
 ```
 
+Find keeps literal acronyms (for example, `HTTP logs`) and compound identifiers as ranking hints alongside ordinary word and alias matching. Lowercase function words in ordinary prose do not change tied results. Exact typed IDs remain distinct choices, not execution permissions.
+
 For further Find results, pass `results["next"]` unchanged as `cursor` until it is null. If the authorized result order changes, the client raises `studio.agent_apps.RestartSearch`; repeat from the first page instead of continuing with an old position.
 
 | Need | Client calls |

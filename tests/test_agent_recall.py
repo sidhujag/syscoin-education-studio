@@ -53,6 +53,8 @@ class Recall(TestCase):
         cold=Agent(a.path)
         self.assertEqual([row["id"] for row in cold.recall("IT")],[key])
         self.assertEqual([row["id"] for row in cold.recall("IT budget")],[key,*newer[::-1][:5]])
+        self.assertEqual([row["id"] for row in cold.recall("it_budget")],[key,*newer[::-1][:5]])
+        self.assertEqual([row["id"] for row in cold.recall("it budget")],newer[::-1])
         self.assertEqual([row["id"] for row in cold.recall("budget")],newer[::-1])
         self.assertEqual(cold.recall("budgetary"),[])
 

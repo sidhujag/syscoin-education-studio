@@ -177,15 +177,14 @@ class Agent:
 
     def recall(self, query):
         """Search one's own notes locally. Selecting them for a turn is a separate action."""
-        from .client_terms import _terms, _words
+        from .client_terms import _identifier_words, _terms, _words
         query=plain(query, 2000)
         terms=set(_terms(query))
-        literal={word for word in _words(query) if len(word)<=64}
         if not terms:
             # Explicit search can name a literal token even when it is
             # normally a low-value word in a conversational query.
-            terms=literal
-        omitted=literal-terms
+            terms={word for word in _words(query) if len(word)<=64}
+        omitted=set(_identifier_words(query))-terms
         with self.store() as db:
             profile = agent_store.preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0])
             limit = profile.get("recall", 6)

@@ -62,24 +62,32 @@ _EXPANSIONS = frozenset(_CANONICAL.values())
 # keeping a second copy of every indexed public word in the text cache.
 _ALIAS_BITS = {word: 1 << i for i, word in enumerate(sorted(_EXPANSIONS | _CANONICAL.keys()))}
 _REQUEST_BITS = sum(bit for word, bit in _ALIAS_BITS.items() if _CANONICAL.get(word, word) in _REQUEST)
+# Preserve a compact literal witness for the words already omitted by our
+# shared tokenizer, in the same bounded public-text cache.
+_OMITTED_BITS = {word:1 << i for i,word in enumerate(sorted(client_terms._STOP))}
+
+
+def _omitted_mask(words):
+    return sum(_OMITTED_BITS.get(word,0) for word in set(words))
 
 
 def _terms(value):
-    concepts, literal = set(), 0
-    for term in client_terms._terms(_BOUNDARY.sub(" ", value)):
+    concepts, literal, omitted = set(), 0, set()
+    for term in client_terms._terms(_BOUNDARY.sub(" ", value),omitted=omitted):
         word = _stem(term)
         concepts.add(_CANONICAL.get(word, word))
         literal |= _ALIAS_BITS.get(word, 0)
-    return frozenset(concepts), literal
+    return frozenset(concepts), literal, _omitted_mask(omitted)
 
 
 def _analyse(ident="", name="", title="", provider="", description=""):
     headings = (ident.casefold(), name.casefold(), title.casefold(), provider.casefold(),
                 text_rules.canonical_casefold(title or name))
-    empty = (frozenset(), 0)
-    labels, literal_labels = _terms(" ".join((ident, name, title, provider))) if any(headings) else empty
-    body, literal_body = _terms(description) if description else empty
-    return headings, labels, labels | body, literal_labels, literal_labels | literal_body
+    empty = (frozenset(), 0, 0)
+    labels, literal_labels, omitted_labels = _terms(" ".join((ident, name, title, provider))) if any(headings) else empty
+    body, literal_body, omitted_body = _terms(description) if description else empty
+    return (headings, labels, labels | body, literal_labels, literal_labels | literal_body,
+            omitted_labels, omitted_labels | omitted_body)
 
 
 # Cache only bounded public text, never queries, grants, versions or rows.
@@ -104,12 +112,13 @@ def _long_terms(fields, size):
     # repeated bodies across different labels under the same entry limit.
     body = fields[-1]
     analyse = _index if size - len(body) <= 512 else _analyse
-    headings, labels, _, literal_labels, _ = analyse(*fields[:-1])
+    headings, labels, _, literal_labels, _, omitted_labels, _ = analyse(*fields[:-1])
     if len(body) <= 600:
-        _, _, terms, _, literal_body = _index(description=body)
+        _, _, terms, _, literal_body, _, omitted_body = _index(description=body)
     else:
-        terms, literal_body = _terms(body)
-    return headings, labels, labels | terms, literal_labels, literal_labels | literal_body
+        terms, literal_body, omitted_body = _terms(body)
+    return (headings, labels, labels | terms, literal_labels, literal_labels | literal_body,
+            omitted_labels, omitted_labels | omitted_body)
 
 
 def exact(items, query):
@@ -139,15 +148,10 @@ def _literal_key(value):
     return " ".join(text_rules.canonical_casefold(_BOUNDARY.sub(" ",value)).replace("_"," ").split())
 
 
-def _literal_words(value):
-    return set(client_terms._words(_BOUNDARY.sub(" ",value)))
-
-
-
 def _scores(items, query, semantic, inputs):
     lower = query.casefold()
     display = text_rules.canonical_casefold(query)
-    concepts, literal = _terms(query)
+    concepts, literal, omitted = _terms(query)
     subjects = concepts - _REQUEST or concepts
     if subjects != concepts:
         literal &= ~_REQUEST_BITS
@@ -155,8 +159,8 @@ def _scores(items, query, semantic, inputs):
     tail = words[-1] if words and len(words[-1]) >= 2 else ""
     # A technical name can contain ordinary function words. Retain this
     # literal evidence without rewriting the existing softer concept rank.
-    omitted = {word for word in _literal_words(query) if len(word)<=64} - set(client_terms._terms(_BOUNDARY.sub(" ",query)))
-    phrase = (_literal_key(query) if omitted or any(not (c.isalnum() or c.isspace() or c=="_") for c in query)
+    omitted &= _omitted_mask(client_terms._identifier_words(_BOUNDARY.sub(" ",query)))
+    phrase = (_literal_key(query) if any(not (c.isalnum() or c.isspace() or c=="_") for c in query)
               else "")
     if semantic:
         from .app_semantics import key
@@ -176,11 +180,11 @@ def _scores(items, query, semantic, inputs):
         # that text local to this request.
         public = item.get("kind") in (None, "app", "operation")
         if not public:
-            headings, labels, all_terms, literal_labels, literal_terms = _analyse(*fields)
+            headings, labels, all_terms, literal_labels, literal_terms, omitted_labels, omitted_terms = _analyse(*fields)
         elif (size := sum(map(len, fields))) <= 512:
-            headings, labels, all_terms, literal_labels, literal_terms = _index(*fields)
+            headings, labels, all_terms, literal_labels, literal_terms, omitted_labels, omitted_terms = _index(*fields)
         else:
-            headings, labels, all_terms, literal_labels, literal_terms = _long_terms(fields, size)
+            headings, labels, all_terms, literal_labels, literal_terms, omitted_labels, omitted_terms = _long_terms(fields, size)
         # A literal operation name beats another operation using it as a
         # display title. Keep case-sensitive MCP identifiers intact.
         exact = 3 if query == ident else 2 if query == name else int(query == title)
@@ -200,9 +204,11 @@ def _scores(items, query, semantic, inputs):
             exact = max(exact, int(query == operation))
             folded = max(folded, int(lower == operation.casefold()))
             prefix = prefix or operation.casefold().startswith(lower)
-            terms, literal_operation = _operation_terms(operation) if public and len(operation) <= 128 else _terms(operation)
+            terms, literal_operation, omitted_operation = _operation_terms(operation) if public and len(operation) <= 128 else _terms(operation)
             found = found | (subjects & terms)
             literal_terms |= literal_operation
+            omitted_labels |= omitted_operation
+            omitted_terms |= omitted_operation
         # While typing a final word, prefer a partial label over a match
         # on unrelated boilerplate. Never infer a match from a verb alone.
         partial = bool(tail and tail not in found and tail in subjects and
@@ -213,20 +219,16 @@ def _scores(items, query, semantic, inputs):
             continue
         literal_only, literal_rank = False, ()
         if omitted or phrase:
-            literal_names = (*fields[:4],*operations)
-            omitted_labels = omitted & _literal_words(" ".join(literal_names)) if omitted else set()
-            literal_only = bool(not subjects and omitted and omitted_labels==omitted)
+            literal_only = bool(not subjects and omitted and (omitted & omitted_labels)==omitted)
             if not matched and not literal_only:
                 continue
-            omitted_body = (omitted_labels | (omitted & _literal_words(fields[-1]))
-                            if omitted_labels!=omitted else omitted_labels)
-            literal_phrase = bool(phrase and any(_literal_key(label)==phrase for label in literal_names if label))
-            literal_rank = (literal_phrase,len(omitted_labels),len(omitted_body))
+            literal_phrase = bool(phrase and any(_literal_key(label)==phrase for label in (*fields[:4],*operations) if label))
+            literal_rank = (literal_phrase,(omitted & omitted_labels).bit_count(),(omitted & omitted_terms).bit_count())
         # Keep exact and complete label matches first. A confident semantic
         # match can beat a single incidental word in a longer question.
         # At equal concept and label coverage, prefer the actual words the
         # caller used over an alias expansion (not a different permission).
-        coverage = len(found) + partial + (len(omitted) if literal_only else 0)
+        coverage = len(found) + partial + (omitted.bit_count() if literal_only else 0)
         full = bool(subjects and coverage == len(subjects)) or literal_only
         score = (exact, folded, full, coverage + 2 * similarity, len(found), prefix,
                  len(subjects & labels), (literal & literal_labels).bit_count(),

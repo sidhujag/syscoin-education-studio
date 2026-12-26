@@ -10,6 +10,9 @@ from studio import agent_synthesis, agent_tools, cloud_inspection, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio
 from tests import seeded_roster
+from tests.native_pg_fixture import reopen_workspace
+from tests.native_pg_metrics import trace_statements
+from tests.native_signed_checks import assert_read_only, schema, stored_text
 from tests.tool_signatures import sign_release
 
 
@@ -20,16 +23,9 @@ OBJECTIVE = "Which component failed?"
 class InspectionReaders(TestCase):
     def exercise(self, postgres=False):
         root = Path(self.enterContext(TemporaryDirectory()))
-        path = root / "studio.db"
-        seeded_roster.init(path, NOW)
+        path = seeded_roster.init(self, NOW)
         with org_store.database(path, write=True) as db:
-            db.execute("UPDATE org_control SET goal=?", (OBJECTIVE,))
-        if postgres:
-            from studio import pg_workspace
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            self.enterContext(patch.object(pg_workspace, "_initial_image", return_value=path.read_bytes()))
-            path = pg_workspace.Workspace(pool, None)
+            db.execute("UPDATE org_control SET goal=%s", (OBJECTIVE,))
         author = Agent.create(root / "author.db", "Synthetic contributor", actor="auxpow")
         host = Studio(path, "auxpow", clock=lambda: NOW)
         host.authorize(author, kinds=["tool"], expires=NOW+3600)
@@ -45,26 +41,29 @@ class InspectionReaders(TestCase):
             return original
 
         def paired():
+            revision=path.revision()
             with org_store.database(path) as db:
-                db.execute("PRAGMA query_only=ON")
-                schema = db.execute("PRAGMA schema_version").fetchone()[0]
-                original_changes = db.total_changes
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                original_schema,original_rows=schema(db),stored_text(db)
                 def read():
                     return [cloud_inspection.view(db, swarm, member, NOW)
                             for member in ("auxpow", "protocol", "marketing")]
-                with patch.object(agent_tools, "versions", side_effect=detailed(versions)), \
+                with trace_statements() as statements, \
+                        patch.object(agent_tools, "versions", side_effect=detailed(versions)), \
                         patch.object(agent_tools, "discover", side_effect=detailed(discover)), \
                         patch.object(agent_synthesis, "reader", wraps=agent_synthesis.reader) as reader:
                     expected = read()
                     self.assertGreater(reader.call_count, 0)
-                with patch.object(agent_synthesis, "reader", wraps=agent_synthesis.reader) as reader:
+                with trace_statements() as reduced, \
+                        patch.object(agent_synthesis, "reader", wraps=agent_synthesis.reader) as reader:
                     self.assertEqual(read(), expected)
                     self.assertEqual(reader.call_count, 0)
-                self.assertEqual(db.total_changes, original_changes)
-                self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0], schema)
+                assert_read_only(statements+reduced)
+                self.assertEqual((schema(db),stored_text(db)),(original_schema,original_rows))
                 self.assertFalse(any("reader" in card or "tests" in card or "manifest" in card
                                      for item in expected for card in item["tools"]))
-                return expected
+            self.assertEqual(path.revision(),revision)
+            return expected
 
         ids = []
         for n in range(16):
@@ -95,6 +94,14 @@ class InspectionReaders(TestCase):
                 self.assertEqual(len(small[0]["tools"]), 1)
                 self.assertEqual(small[2]["tools"][0]["scope"], "shared")
 
+        if postgres:
+            # The second native variant uses a new pool against the exact
+            # same organization after all committed transfer/review rows.
+            previous=path
+            revision=previous.revision()
+            path=host.workspace=reopen_workspace(self,previous)
+            previous.pool.close()
+            self.assertEqual(path.revision(),revision)
         large = paired()
         self.assertEqual(len(large[0]["tools"]), 16)
         self.assertEqual({r["state"] for r in large[0]["tools"]}, {"approved","rejected","checked","pending"})

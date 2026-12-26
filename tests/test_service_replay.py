@@ -1,84 +1,74 @@
-"""An owner-visible service answer must not become fresh authority for a model."""
-from tests import historical_delivery_fixture as historical_delivery
+"""The exact signed service receipt is private; ordinary conversation is separate."""
 from unittest import TestCase
 
-from studio import cloud_voice, org_chat, org_coordination, org_delivery, org_requests
+from studio import agent_messages, cloud_learning, cloud_voice, org_chat, org_coordination
 from studio import org_dialogue, org_spoken, org_store as store
-from tests import test_org_requests as fixture
-from tests import seeded_roster
+from tests.test_peer_services import SignedServices
 
 
 class ServiceReplay(TestCase):
     def setUp(self):
-        self.f=f=fixture.Requests()
+        self.f=f=SignedServices()
         self.addCleanup(f.doCleanups)
-        f.setUp()
-        f.permit()
-        q=f.ask()
-        self.assertIn("queued",f.seed(question=q["id"]))
-        # Explicitly settle a prior persisted receipt; never revive the old
-        # hosted queue or perform a provider call to reconstruct it.
-        with store.database(f.path,write=True) as db:
-            db.execute("UPDATE org_service_requests SET state='dispatch',deadline=?",(f.now+300,))
-            row=db.execute("SELECT * FROM org_service_requests").fetchone()
-            org_requests.report(db,row,f.now,"succeeded",spent=25,receipt="a"*64,
-                response=store.compact({"state":"private-result"}))
-            db.execute("UPDATE org_control SET enabled=0")
-        self.report=f.rows("SELECT report FROM org_service_requests")[0][0]
-        self.actor=fixture.ACTOR
+        f.setUp(postgres=True)
+        f.prepare()
+        self.request=f.call(f.request)
+        self.assertTrue(f.tick())
+        self.result=f.call(f.lookup)
+        self.assertEqual(self.result["response"],{"state":"worker-only"})
+        f.transport.assert_called_once()
+        self.actor=f.actor
         self.thread="dm:"+self.actor
-        f.now+=3
-        seeded_roster.init(f.path,f.now)
-        with store.database(f.path,write=True) as db:
-            org_spoken.install(db)
-            # A matching title does not make another event a service result.
-            ordinary=store.event(db,f.now,self.actor,"owner","Service request #1","Blue orchid.")
-            self.normal=store.event(db,f.now,"owner","message","Question","How tall is it?",
+        f.w.now+=3
+        with f.w.db(write=True) as db:
+            # An independent ordinary answer can have a similar title without
+            # becoming the private service's result.
+            ordinary=store.event(db,f.w.now,self.actor,"owner","Service request","Blue orchid.")
+            self.normal=store.event(db,f.w.now,"owner","message","Question","How tall is it?",
                                     peer=self.actor,notify=True,reply_to=ordinary)
-            self.follow=store.event(db,f.now,"owner","message","Question","Can I read it?",
-                                    peer=self.actor,notify=True,reply_to=self.report)
 
-    def test_chat_keeps_original_and_quote_while_worker_replays_only_ordinary_events(self):
+    def test_exact_receipt_is_private_to_current_actor_not_chat_replay(self):
         f=self.f
-        f.revoke()
-        with store.database(f.path) as db:
-            page=org_chat.history(db,f.now,self.thread,owner=True)
+        f.denied(f.lookup,index=1)
+        self.assertEqual(f.call(f.request),self.result)
+        with f.w.db() as db:
+            page=org_chat.history(db,f.w.now,self.thread,owner=True)
             items={m["id"]:m for m in page["items"]}
-            self.assertIn("private-result",items[self.report]["body"])
-            self.assertIn("private-result",items[self.follow]["reply"]["body"])
-            messages,_,_=historical_delivery.packet(db,self.actor,now=f.now)
-            incoming={m["id"]:m for m in messages}
-            self.assertEqual(incoming[self.normal]["answers"]["body"],"Blue orchid.")
-            self.assertEqual(incoming[self.follow]["body"],"Can I read it?")
-            self.assertNotIn("answers",incoming[self.follow])
-            context=dict(messages=messages,contacts=[])
-            org_chat.prepare(db,store.member(db,self.actor),context,now=f.now)
-            for field in (context,org_coordination.recent(db,self.actor),
+            self.assertEqual(items[self.normal]["reply"]["body"],"Blue orchid.")
+            owner=cloud_learning.view(db,f.w.now,deployment=f.deployment)
+            for value in (page,owner,org_coordination.recent(db,self.actor),
                           org_coordination.recent(db,self.actor,standup=True),
-                          org_dialogue.rows(db,self.actor,f.now,direct=True)):
-                self.assertNotIn("private-result",str(field))
-                self.assertIn("Blue orchid.",str(field))
-        self.assertEqual(f.calls,0)
+                          org_dialogue.rows(db,self.actor,f.w.now,direct=True)):
+                self.assertNotIn("worker-only",str(value))
+                self.assertNotIn("private-input",str(value))
+        messages=agent_messages.poll(f.w.reopen(0),f.w.transport)["result"]["messages"]
+        self.assertIn("How tall is it?",str(messages))
+        self.assertNotIn("worker-only",str(messages))
+        page=agent_messages.events(f.w.reopen(0),f.w.transport,after=self.normal-1)
+        self.assertIn("How tall is it?",str(page))
+        self.assertNotIn("worker-only",str(page))
+        f.revoke()
+        self.assertNotIn("response",f.call(f.lookup))
+        self.assertEqual(f.usage(),(25,0,1))
+        f.transport.assert_called_once()
 
-    def test_private_voice_and_historical_read_do_not_rebroadcast_service_results(self):
+    def test_private_voice_and_shared_search_do_not_rebroadcast_service_results(self):
         f=self.f
         # Even with the original grant, voice and general history are not result channels.
-        call=dict(id=1,actor=self.actor,room="",dm_cursor=self.report-1)
-        with store.database(f.path) as db:
-            updates,through=org_spoken.incoming(db,call,f.now)
-            self.assertEqual(through,self.follow)
-            self.assertNotIn("private-result",str(updates))
+        call=dict(id=1,actor=self.actor,room="",dm_cursor=self.normal-1)
+        with f.w.db() as db:
+            updates,through=org_spoken.incoming(db,call,f.w.now)
+            self.assertEqual(through,self.normal)
+            self.assertNotIn("worker-only",str(updates))
             self.assertIn("Blue orchid.",str(updates))
-            self.assertIn("Can I read it?",str(updates))
+            self.assertIn("How tall is it?",str(updates))
         f.revoke()
-        f.update("UPDATE org_control SET enabled=0")
-        with store.database(f.path) as db:
+        f.share(False)
+        with f.w.db() as db:
             who=store.member(db,self.actor)
-            live=cloud_voice.setup(db,who,f.now,cloud_voice.MODEL)
-            # A new private call may receive explicitly addressed updates via
-            # its own current channel, not a central transcript reconstruction.
-            for text in ("private-result","Blue orchid.","Can I read it?"):
+            live=cloud_voice.setup(db,who,f.w.now,cloud_voice.MODEL)
+            for text in ("worker-only","Blue orchid.","How tall is it?"):
                 self.assertNotIn(text,str(live))
-            lookup=cloud_voice._shared_search(db,who,"private-result",f.now,None)
-            self.assertNotIn("private-result",str(lookup))
-        self.assertEqual(f.calls,0)
+            lookup=cloud_voice._shared_search(db,who,"worker-only",f.w.now,None)
+            self.assertNotIn("worker-only",str(lookup))
+        f.transport.assert_called_once()

@@ -1,24 +1,18 @@
-"""Current owner permissions and private historical context; no hosted turn."""
+"""Current owner permissions and private context; no hosted turn."""
 from unittest import TestCase
 from unittest.mock import patch
 import json
 import os
 from studio import cloud_learning, org_access, org_grants, org_store as store
-from tests.historical_workspace_fixture import History
+from tests.native_pg_fixture import native_workspace
 from tests import test_org_requests as regular
 
 
 class MemberAccess(TestCase):
     def setUp(self):
-        f=History()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        self.f=f
-        self.path,self.now=f.path,f.now
+        self.now=regular.NOW
+        self.path=self.enterContext(native_workspace("demo",now=self.now))
         self.enterContext(patch.dict(os.environ,{},clear=True))
-        # Reconstruct the read-only prior work-on projection without
-        # enabling an actual Service, route, or provider.
-        f.update("UPDATE org_control SET enabled=1")
 
     def db(self):
         return store.database(self.path,write=True)
@@ -76,30 +70,25 @@ class MemberAccess(TestCase):
             self.assertFalse(grant["available"])
             self.assertEqual((grant["spent_micros"],grant["held_micros"]),(0,80))
 
-    def test_historical_pause_metadata_survives_current_owner_review_and_revoke(self):
+    def test_current_pause_and_revoke_keep_original_revision_and_accounting(self):
         old=self.grant()
         with self.db() as db:
-            paused=cloud_learning.decide(db,self.now,dict(action="pause",id=old["id"],
-                revision=old["revision"],request_id="owner-pause"))["result"]
-            # Explicit historical pause evidence, not a current actor decision route.
-            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES('coordinator',1,?,?,'fixture','completed')""",(self.now,self.now+60)).lastrowid
-            db.execute("""CREATE TABLE org_grant_pauses(
-                grant_id INTEGER PRIMARY KEY REFERENCES org_grants(id),revision INTEGER NOT NULL,
-                actor TEXT NOT NULL REFERENCES org_members(id),turn INTEGER UNIQUE NOT NULL REFERENCES org_turns(id),
-                cause TEXT NOT NULL,at INTEGER NOT NULL)""")
-            db.execute("INSERT INTO org_grant_pauses VALUES(?,?,?,?,?,?)",
-                       (old["id"],paused["revision"],"coordinator",turn,"a safety review",self.now))
+            pause=dict(action="pause",id=old["id"],revision=old["revision"],request_id="owner-pause")
+            paused=cloud_learning.decide(db,self.now,pause)["result"]
+            self.assertEqual(cloud_learning.decide(db,self.now,pause)["result"],paused)
+            self.assertEqual(paused["revision"],old["revision"]+1)
         with store.database(self.path) as db:
             grant,=cloud_learning.view(db,self.now)["grants"]
-            self.assertEqual(grant["pause"],dict(actor="coordinator",at=self.now,cause="a safety review"))
             self.assertEqual(grant["status"],"paused")
+            self.assertEqual(grant["revision"],paused["revision"])
+            self.assertNotIn("pause",grant)
         with self.db() as db:
-            cloud_learning.decide(db,self.now,dict(action="revoke",id=old["id"],
-                revision=paused["revision"],request_id="owner-revoke"))
+            revoked=cloud_learning.decide(db,self.now,dict(action="revoke",id=old["id"],
+                revision=paused["revision"],request_id="owner-revoke"))["result"]
         grant,=self.grants()
-        self.assertEqual(grant["status"],"revoked")
-        self.assertEqual(grant["pause"]["cause"],"a safety review")
+        self.assertEqual((grant["status"],grant["revision"]),("revoked",revoked["revision"]))
+        self.assertEqual((grant["spent_micros"],grant["held_micros"]),(0,0))
+        self.assertNotIn("pause",grant)
 
     def test_only_visible_grant_revision_can_be_paused_in_owner_control(self):
         first=self.grant()
@@ -111,13 +100,3 @@ class MemberAccess(TestCase):
             with self.assertRaises(store.Conflict):
                 cloud_learning.decide(db,self.now,dict(action="revoke",id=first["id"],revision=first["revision"],request_id="again"))
         self.assertEqual({g["id"]:g["status"] for g in self.grants()},{first["id"]:"revoked",second["id"]:"active"})
-
-
-class PostgresMemberAccess(MemberAccess):
-    def setUp(self):
-        from tests.pg_fixture import pg_pool
-        from studio import pg_workspace
-        pool=self.enterContext(pg_pool())
-        super().setUp()
-        with patch.object(pg_workspace,"_initial_image",return_value=self.path.read_bytes()):
-            self.path=self.f.path=self.f.swarm.db_path=pg_workspace.Workspace(pool,None)

@@ -25,7 +25,7 @@ def _members(db):
             (SELECT e.created_at FROM org_events e
                 WHERE e.member_id=m.id AND {_SHARED_EVENT}
                 ORDER BY e.id DESC LIMIT 1) AS last_at
-        FROM {org_roster.active_source(db,"m")} WHERE m.active=1 ORDER BY m.rowid""")
+        FROM {org_roster.active_source(db,"m")} WHERE m.active=1 ORDER BY m.ordinal""")
     return [dict(row, working=False) for row in rows]
 
 
@@ -33,13 +33,10 @@ def snapshot(swarm, now=None, *, owner=False):
     """Return only roster and operational metadata from one integrated Studio snapshot."""
     now = int(time.time() if now is None else now)
     app_revision = None
-    if not hasattr(swarm.db_path, "org_database") and not swarm.db_path.is_file():
-        raise FileNotFoundError("Studio has not been initialized.")
     with org_store.database(swarm.db_path) as db:
-        db.execute("PRAGMA query_only=ON")
         control = db.execute("SELECT enabled,version,budget,reserve FROM org_control WHERE id=1").fetchone()
         # Match the rolling allowance, without loading token counts or turn details.
-        calls = db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>?",
+        calls = db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>%s",
                            (now - org_store.DAY,)).fetchone()[0]
         pending = org_founder.pending(db)
         members = _members(db) if owner or not pending else []

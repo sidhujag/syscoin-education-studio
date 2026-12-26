@@ -133,6 +133,7 @@ def install(db, now=None):
     from . import org_groups, org_coord_events, org_agent_chat, org_arrival_mail, org_arrival_media
     from . import org_chat_cleanup, org_chat_sources, org_arrival_context, org_people_chat, org_replies
     from . import org_presence, org_email_invites, org_team_plan, org_appearance, org_appearance_render, org_recruitment
+    from . import org_portraits, cloud_presence, org_compute, org_fleet, cloud_servers, org_economy
     install_core(db)
     # Each native SCHEMA is executed as DDL in the same transaction (never
     # executescript, which previously committed a SQLite transaction).
@@ -160,6 +161,7 @@ def install(db, now=None):
     org_email_invites.install(db)
     org_team_plan.install(db)
     org_expenses.install(db)
+    org_economy.install(db)
     org_learning.install(db)
     org_study_expenses.install(db)
     org_peer_access.install(db)
@@ -178,11 +180,16 @@ def install(db, now=None):
     org_peer_services.install(db)
     org_peer_resources.install(db)
     org_peer_compute.install(db)
+    org_compute.install(db)
+    org_fleet.install(db)
+    cloud_servers.install(db)
     org_peer_cpu_alerts.install(db)
     org_peer_hosts.install(db)
     org_peer_placement.install(db)
     org_people._install(db)
     org_spoken.install(db)
+    cloud_presence.install(db)
+    org_portraits.install(db)
     org_people_chat.install(db)
     org_replies.install(db)
     org_appearance.install(db)

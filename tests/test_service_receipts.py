@@ -2,50 +2,73 @@
 from hashlib import sha256
 from unittest import TestCase
 
-from studio import cloud_learning, org_grants, org_requests
+from studio import cloud_learning, org_requests
 from studio import org_store as store
-from tests import test_org_requests as fixture
-
-ACTOR=fixture.ACTOR
+from tests.test_org_requests import PowerLoss
+from tests.test_peer_services import SignedServices
 FINGERPRINT=sha256(b"synthetic-service-record-19").hexdigest()
 
 
 class Receipts(TestCase):
     def setUp(self):
-        self.f=fixture.Requests()
-        self.addCleanup(self.f.doCleanups)
-        self.f.setUp()
+        self.f=f=SignedServices()
+        self.addCleanup(f.doCleanups)
+        f.setUp(postgres=True)
+        self.number=0
 
+    def permit(self, action="service_read", **change):
+        f=self.f
+        f.connection(action)
+        f.share()
+        f.approve(dict(f.permission(), **change))
+
+    def queue(self, args="private-input"):
+        f=self.f
+        menu=f.menu()
+        service,=menu["services"]
+        fields=dict(action="preview",grant=menu["grant"],grant_id=service["grant_id"],
+                    revision=service["revision"],target=service["target"],method="check",
+                    arguments=dict(id=args),purpose="Verify the release candidate.")
+        self.number+=1
+        f.lookup=dict(action="result",grant=menu["grant"],operation=f"attempt-{self.number}")
+        f.request=dict(fields,action="request",digest=f.call(fields)["digest"],operation=f.lookup["operation"])
+        queued=f.call(f.request)
+        self.assertEqual(queued["state"],"queued")
+        return queued
 
     def read(self):
-        with store.database(self.f.path) as db:
-            db.execute("PRAGMA query_only=ON")
-            return cloud_learning.view(db,self.f.now)["service_reviews"]
+        with self.f.w.db() as db:
+            return cloud_learning.view(db,self.f.w.now,deployment=self.f.deployment)["service_reviews"]
 
     def record(self,data):
-        with store.database(self.f.path,write=True) as db:
-            return cloud_learning.decide(db,self.f.now,data)
+        with self.f.w.db(write=True) as db:
+            return cloud_learning.decide(db,self.f.w.now,data,deployment=self.f.deployment)
 
-    def prior_receipt(self,state="succeeded",*,spent=25,receipt=True):
-        """Seed a previously committed service receipt, never dispatch old epoch work."""
-        with store.database(self.f.path,write=True) as db:
+    def rows(self,sql):
+        with self.f.w.db() as db:
+            return [tuple(r) for r in db.execute(sql)]
+
+    def prior_receipt(self,state,*,spent=None,receipt=False):
+        """Record a cumulative receipt on an exact current signed leased attempt."""
+        f=self.f
+        with f.w.db(write=True) as db:
             row=db.execute("SELECT * FROM org_service_requests ORDER BY id DESC LIMIT 1").fetchone()
-            self.assertIsNotNone(row)
-            if row["state"]=="queued":
-                db.execute("UPDATE org_service_requests SET state='dispatch',deadline=? WHERE id=?",
-                           (self.f.now+120,row["id"]))
-                row=db.execute("SELECT * FROM org_service_requests WHERE id=?",(row["id"],)).fetchone()
-            digest=sha256(f"historical-receipt:{row['id']}:{state}".encode()).hexdigest() if receipt else ""
-            org_requests.report(db,row,self.f.now,state,spent=spent,receipt=digest,
-                response=store.compact({"state":"private-result"}) if state=="succeeded" else None)
-        self.assertEqual(self.f.calls,0)
+            self.assertIn(row["state"], ("dispatch","unknown"))
+            digest=sha256(f"receipt:{row['id']}:{state}".encode()).hexdigest() if receipt else ""
+            org_requests.report(db,row,f.w.now,state,spent=spent,receipt=digest)
 
-    def lost(self,*,args='{"id":"private-input"}'):
-        self.assertIn("queued",self.f.seed(arguments=args))
-        self.f.now+=121
-        self.prior_receipt("unknown",spent=None,receipt=False)
-        self.f.restart()
-        self.assertFalse(self.f.tick())
+    def lost(self,args="private-input",*,expire=True):
+        f=self.f
+        queued=self.queue(args)
+        f.transport.side_effect=PowerLoss
+        with self.assertRaises(PowerLoss):
+            f.tick()
+        if expire:
+            f.w.now+=121
+            self.assertTrue(f.tick())
+            self.assertFalse(f.tick())
+            self.assertEqual(f.call(f.lookup)["state"],"unknown")
+        return queued
 
     def review(self,index=0,**fields):
         row=self.read()[index]
@@ -53,26 +76,24 @@ class Receipts(TestCase):
             evidence=FINGERPRINT,observation="recorded",confirm=True,request_id="owner-review"),**fields)
 
     def accounting(self):
-        with store.database(self.f.path) as db:
-            return tuple(org_grants._usage(db,self.f.now,self.f.grant["id"]))
+        return self.f.usage()
 
-    def test_lost_write_review_cannot_settle_refund_retry_or_create_work(self):
+    def test_lost_read_review_cannot_settle_refund_retry_or_create_work(self):
         f=self.f
-        f.permit(action="service_write",limit_micros=500)
+        self.permit(limit_micros=500)
         self.lost()
         self.assertEqual(self.accounting(),(0,80,1))
-        self.assertEqual(f.rows("SELECT plan,state,receipt,response FROM org_service_requests"),
+        self.assertEqual(self.rows("SELECT plan,state,receipt,response FROM org_service_requests"),
                          [("","unknown","",None)])
-        f.update("UPDATE org_events SET unread=0 WHERE kind='service'")
         row,=self.read()
         self.assertEqual((row["actor"],row["grant_id"],row["connection"],row["operation"]),
-                         (ACTOR,f.grant["id"],"sample","check"))
+                         (f.actor,f.approved["id"],"sample","check"))
         for value in ("private-input","synthetic-offline-example","api.example.invalid"):
             self.assertNotIn(value,str(row))
         request=self.review()
         receipt=self.record(request)
         self.assertEqual(self.accounting(),(0,80,1))
-        f.restart(f.now+5)
+        f.w.now+=5
         self.assertEqual(self.record(request),receipt)
         self.assertEqual(receipt["result"]["status"],"reviewed")
         self.assertNotIn("binding",self.read()[0])
@@ -80,64 +101,59 @@ class Receipts(TestCase):
         self.assertEqual(self.read()[0]["observation"],"recorded")
         with self.assertRaises(store.Conflict):self.record(dict(request,observation="declined"))
         with self.assertRaises(store.Conflict):self.record(dict(request,request_id="new"))
-        f.update("UPDATE org_minds SET turns=turns+1 WHERE id=?",ACTOR)
-        self.assertIn("held",f.seed())
+        self.assertEqual(f.call(f.request)["state"],"unknown")
         self.assertEqual(self.accounting(),(0,80,1))
         f.revoke()
-        f.permit(action="service_write",limit_micros=500,expires_at=f.now+3600)
-        self.assertIn("held",f.seed())
-        self.assertEqual(self.accounting(),(0,0,0))
+        self.assertNotIn("response",f.call(f.lookup))
         self.assertFalse(f.tick())
-        self.assertEqual(f.calls,0)
-        self.assertEqual(f.rows("SELECT outcome,spent_micros FROM org_grant_claims"),[("unknown",None)])
-        self.assertFalse(f.rows("SELECT id FROM org_work"))
-        self.assertFalse(f.rows("SELECT message FROM org_chat_answers"))
+        f.transport.assert_called_once()
+        self.assertEqual(self.rows("SELECT outcome,spent_micros FROM org_grant_claims"),[("unknown",None)])
+        self.assertFalse(self.rows("SELECT id FROM org_work"))
 
     def test_partial_cost_late_signed_worker_receipt_remains_authoritative(self):
         f=self.f
-        f.permit(action="service_compute")
-        self.assertIn("queued",f.seed())
-        self.prior_receipt("unknown",spent=None,receipt=False)
+        self.permit(action="service_compute")
+        self.lost()
         self.assertEqual(self.read()[0]["state"],"unknown")
         self.record(self.review(observation="declined"))
         self.assertEqual(self.accounting(),(0,80,1))
         # An earlier authenticated late receipt settles cost even after the
         # owner reviewed an unknown outcome; it cannot become new delivery.
-        self.prior_receipt("withheld",spent=25)
+        self.prior_receipt("withheld",spent=25,receipt=True)
         self.assertEqual(self.accounting(),(25,0,1))
-        self.assertEqual(f.calls,0)
+        f.transport.assert_called_once()
         row,=self.read()
         self.assertEqual((row["state"],row["spent_micros"],row["observation"]),("withheld",25,"declined"))
         self.assertNotIn("binding",row)
         self.assertNotIn("response",row)
-        self.assertFalse(f.rows("SELECT id FROM org_work"))
+        self.assertFalse(self.rows("SELECT id FROM org_work"))
 
     def test_owner_cannot_inject_results_or_reuse_another_file(self):
         f=self.f
         self.assertEqual(self.read(),[])
-        f.permit(limit_micros=500)
+        self.permit(limit_micros=500)
         self.lost()
         original=self.review()
-        for fields in ({"id":2},{"id":True},{"confirm":1},{"binding":"old"},{"observation":"succeeded"},
+        before=self.rows("SELECT count(*) FROM org_receipts")
+        for fields in ({"id":original["id"]+100},{"id":True},{"confirm":1},{"binding":"old"},{"observation":"succeeded"},
                        {"evidence":"raw provider details"},{"evidence":"0"*64},{"evidence":sha256(b"").hexdigest()},
                        {"evidence":original["binding"]},{"spent_micros":0},{"response":{"ok":True}}):
             with self.subTest(fields=fields),self.assertRaises(ValueError):
                 self.record(dict(original,**fields))
-        self.assertEqual(f.rows("SELECT count(*) FROM org_receipts"),[(0,)])
-        f.update("UPDATE org_minds SET turns=turns+1 WHERE id=?",ACTOR)
-        self.lost(args='{"id":"second"}')
+        self.assertEqual(self.rows("SELECT count(*) FROM org_receipts"),before)
+        second=self.lost("second")
         self.record(original)
-        self.assertEqual(self.read()[0]["id"],2)
+        self.assertEqual(self.read()[0]["id"],second["id"])
         with self.assertRaises(store.Conflict):
             self.record(self.review(request_id="second"))
         self.assertEqual(self.accounting(),(0,160,2))
-        self.assertEqual(f.calls,0)
+        self.assertEqual(f.transport.call_count,2)
 
     def test_partial_known_charge_and_unknown_delivery_stay_held(self):
         f=self.f
-        f.permit()
-        self.assertIn("queued",f.seed())
-        self.prior_receipt("unknown",spent=23)
+        self.permit()
+        self.lost(expire=False)
+        self.prior_receipt("unknown",spent=23,receipt=True)
         self.assertEqual(self.accounting(),(23,57,1))
         self.record(self.review(observation="declined"))
         self.assertEqual(self.accounting(),(23,57,1))
@@ -148,14 +164,22 @@ class Receipts(TestCase):
         from tests import test_cloud_learning
         if getattr(test_cloud_learning.OwnerRoute,"__unittest_skip__",False):
             self.skipTest("Requires the hosted HTTP dependencies.")
-        self.f.permit(action="service_write")
+        self.permit()
         self.lost()
         decision=self.review()
         route=test_cloud_learning.OwnerRoute()
         self.addCleanup(route.doCleanups)
+        import os
+        service_config={k:os.environ[k] for k in ("CLOUD_SERVICE_CONNECTIONS","STUDIO_CONNECTION_SAMPLE_KEY")}
         route.setUp()
-        route.swarm.db_path=self.f.path
-        route.now=self.f.now
+        os.environ.update(service_config)
+        route.swarm.db_path=self.f.w.workspace
+        route.swarm.org_deployment=self.f.deployment
+        route.now=self.f.w.now
+        from dataclasses import replace
+        for role, principal in route.people.items():
+            route.people[role]=replace(principal,expires_at=route.now+3600,
+                fresh_until=route.now if role=="old" else route.now+300)
         route.http(decision,session="anonymous",status=401)
         route.http(session="viewer",status=403)
         route.http(decision,session="viewer",status=403)
@@ -169,34 +193,24 @@ class Receipts(TestCase):
         self.assertEqual(current["result"],result["result"])
         self.assertEqual(current["service_reviews"][0]["state"],"unknown")
         self.assertEqual(current["grants"][0]["held_micros"],80)
-        self.assertEqual(self.f.calls,0)
+        self.f.transport.assert_called_once()
 
 
     def test_review_after_revoke_is_audit_only_and_a_late_receipt_blocks_stale_review(self):
         f=self.f
-        f.permit()
-        self.assertIn("queued",f.seed())
-        self.prior_receipt("unknown",spent=None,receipt=False)
+        self.permit()
+        self.lost()
         old=self.review()
-        self.prior_receipt("withheld",spent=25)
+        self.prior_receipt("withheld",spent=25,receipt=True)
         with self.assertRaises(store.Conflict):self.record(old)
         self.assertEqual(self.accounting(),(25,0,1))
-        f.update("UPDATE org_minds SET turns=turns+1 WHERE id=?",ACTOR)
-        self.lost(args='{"id":"second"}')
+        self.lost("second")
         f.revoke()
-        f.update("UPDATE org_control SET enabled=0")
+        f.share(False)
         signal=self.record(self.review(request_id="audit-only"))
         self.assertEqual(signal["result"]["status"],"reviewed")
         self.assertEqual(self.accounting(),(25,80,2))
-        f.now+=store.DAY+1
+        f.w.now+=store.DAY+1
         self.assertEqual(self.accounting(),(25,80,1))
         self.assertFalse(f.tick())
-        self.assertEqual(f.calls,0)
-
-
-class PostgresReceipts(Receipts):
-    def setUp(self):
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        super().setUp()
-        self.f.use_workspace(pool)
+        self.assertEqual(f.transport.call_count,2)

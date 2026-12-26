@@ -589,7 +589,7 @@ def _operator(agent, args):
         return voice(agent, send, args.enabled, worker=args.worker, meet=args.meet)
     if args.action == "history":
         return agent.history(args.topic, transport=send, person=args.person, group=args.group,
-                             direction=args.direction, limit=args.limit, before=args.before)
+                             direction=args.direction, limit=args.limit, before=args.before, speakers=args.speaker)
     if args.action=="resource":
         from .agent_resources import Client
         return Client(agent,send).resource(json.loads(_read(args.file)))
@@ -685,6 +685,7 @@ def main(argv=None):
     history.add_argument("--before", type=int, default=0)
     history.add_argument("--person", default="", help="Member ID, owner or unambiguous name")
     history.add_argument("--group", default="", help="Group number or unambiguous title")
+    history.add_argument("--speaker", action="append", help="Recorded archived speech label (repeat for labels; not a member ID)")
     history.add_argument("--direction", choices=("sent","received","both"), default="both")
     deliver = commands.add_parser("deliver", help="Answer or acknowledge one event from the last poll")
     deliver.add_argument("event", type=int)

@@ -283,7 +283,7 @@ def _adjacent_speech(db, row, candidates):
             return other
 
 
-def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, visit_call=None):
+def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, visit_call=None, speakers=None):
     """Earlier speech, privately, after the participant history gate.
 
     Calls belong to the signing placement that opened them. A reused seat
@@ -292,6 +292,8 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     from . import client_terms, org_conversation, org_episodes, org_knowledge, org_voice_recall
     channel = org_conversation.reference_source(query)
     scope = org_episodes.scope(query)
+    if speakers:
+        labels={agent_history.speaker_label(label) for label in speakers}
     if (not org_peer_access.installed(db, "org_voice_call_grants")
             or channel == "Studio" or scope == "current"):
         return []
@@ -340,6 +342,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
         if (row["room_id"] not in calls or visit_call is not None and row["room_id"]!=visit_call
                 or row["at"] < placed or key in original
                 or channel and row["via"] != channel
+                or speakers and agent_history.speaker_label(name) not in labels
                 or not dialogue.reference_safe(row["text"]) or name and not dialogue.reference_safe(name)):
             continue
         if question:
@@ -382,9 +385,9 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             item["display_name"] = name
         return item
 
-    def include(row, reserve=()):
+    def include(row):
         item=projection(row)
-        if len(encode([*result, item, *reserve]).encode()) <= 3600:
+        if len(encode([*result, item]).encode()) <= 3600:
             result.append(item)
             if live_refs is not None and row["room_id"] == live:
                 live_refs.append(item["ref"])
@@ -392,17 +395,42 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
         return False
 
     ordered=sorted(ranked or literal, key=lambda pair: pair[0], reverse=True)
-    # Reserve one real topical remark by an exact named speaker, not every
-    # mention of a name. Keep the original relevance order and byte bound.
-    preferred=next((row for rank,row in ordered if rank[0] and rank[1]
-                    and len(encode([projection(row)]).encode())<=3600),None) if ranked else None
-    reserve=[projection(preferred)] if preferred else []
+    if speakers:
+        # A deliberate label selector, not natural-language words, requests
+        # distinct speakers. Reserve the smallest complete excerpt per label
+        # where possible, then choose the best fitting evidence. Never clip.
+        projected=[projection(row) for _,row in ordered]
+        names=[agent_history.speaker_label(item["display_name"]) for item in projected]
+        sizes=[len(encode(item).encode())+1 for item in projected]
+        minimum={}
+        for label,size in zip(names,sizes):
+            minimum[label]=min(size,minimum.get(label,size))
+        # For a JSON array, sum each complete item with its separator, plus
+        # one byte for the surrounding brackets (for nonempty arrays).
+        spare=3599
+        reserved={}
+        for label,size in sorted(minimum.items(),key=lambda entry:entry[1]):
+            if size<=spare and len(reserved)<limit:
+                reserved[label]=size
+                spare-=size
+        chosen=set()
+        for i,(label,size) in enumerate(zip(names,sizes)):
+            if label in reserved and size<=spare+reserved[label]:
+                spare+=reserved.pop(label)-size
+                chosen.add(i)
+        for i,size in enumerate(sizes):
+            if len(chosen)>=limit:
+                break
+            if i not in chosen and size<=spare:
+                chosen.add(i)
+                spare-=size
+        # Selection does not change relevance order or source provenance.
+        for i,(_,row) in enumerate(ordered):
+            if i in chosen:
+                include(row)
+        return result
     for _, row in ordered:
-        if row is preferred:
-            reserve=[]
-        elif reserve and len(result)+1>=limit:
-            continue
-        if include(row,reserve):
+        if include(row):
             if len(result) >= limit:
                 return result
             if adjacent and row["via"] == "Studio call":

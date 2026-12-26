@@ -51,12 +51,16 @@ class _Mail(Choices):
                           "Explore @guides:startup, @guides:AiDA or @guides:topic. For requested filters "
                           "use an object with query, person (DM name, ID or owner), group (title or ID, "
                           "then person is author), direction relative to you, limit 1-20 and before cursor. "
-                          "Defaults are empty strings, both, 10 and 0. Never search for private material.")
+                          "Defaults are empty strings, both, 10 and 0. For an explicit archived speech lookup, "
+                          "use the same object with speakers (distinct recorded display labels); leave person, group "
+                          "and before empty/default, direction both. Labels are recorded attribution, not verified identities. "
+                          "Never search for private material.")
                 fields = dict(query=field, person=field, group=field, direction=dict(
                     type="string", enum=list(agent_history.DIRECTIONS)), limit=dict(type="integer"),
                     before=dict(type="integer"))
-                field = dict(anyOf=[field, dict(type="object", properties=fields, required=list(fields),
-                                               additionalProperties=False)])
+                field = dict(anyOf=[field, *[dict(type="object", properties=shape, required=list(shape),
+                                               additionalProperties=False) for shape in (fields, dict(fields,
+                            speakers=dict(type="array", items=dict(type="string"))))]])
             task_list = dict(member={"type":"string"},before={"type":"string"})
             task_detail = dict(item={"type":"string"},**{k:{"type":"integer"} for k in
                                        ("before","linked_before","outputs_before")})

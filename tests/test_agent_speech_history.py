@@ -113,12 +113,14 @@ class Speech(TestCase):
         self.assertIn(("Nia",topic),[(r["display_name"],r["text"]) for r in rows])
         self.assertNotIn("speech",self.history("Will the orchid timetable change?",agent=self.p.agent))
 
-    def test_positive_named_speaker_keeps_one_bounded_subject_result(self):
+    def test_natural_topic_and_deliberate_archived_speaker_selection(self):
         topic="The orchid timetable moves to May."
+        alternate="The orchid timetable moves to June."
         self.say(("user",topic),meeting=True,label="Nia")
-        self.say(("user","Collect the roof samples."),meeting=True,label="Will")
+        self.say(("user",alternate),meeting=True,label="Ipek")
+        self.say(("user","The orchid is lovely."),meeting=True,label="Will")
         competitors=(("Ruth","The orchid timetable postponement moves to June."),
-                     ("Ipek","The orchid timetable postponement needs review."),
+                     ("Omar","The orchid timetable postponement needs review."),
                      ("Noor","The orchid timetable postponement was confirmed."))
         for name,text in competitors:
             self.say(("user",text),meeting=True,label=name)
@@ -127,17 +129,65 @@ class Speech(TestCase):
             with self.subTest(limit=limit):
                 rows=self.history(query,limit=limit)["speech"]
                 self.assertEqual(len(rows),limit)
-                self.assertIn(("Nia",topic),[(r["display_name"],r["text"]) for r in rows])
-                if limit>1:
-                    self.assertNotEqual(rows[0]["display_name"],"Nia")
-        rows=self.history("Will the orchid timetable postponement change?")["speech"]
+                self.assertTrue({r["display_name"] for r in rows}<={name for name,_ in competitors})
+                selected=self.history(query,limit=limit,speakers=["Nia"])
+                self.assertEqual(set(selected),{"items","before","speech"})
+                self.assertEqual(selected["items"],[])
+                self.assertEqual([(r["display_name"],r["text"]) for r in selected["speech"]],[("Nia",topic)])
+        for limit in (1,3):
+            rows=self.history("Will the orchid timetable postponement change?",limit=limit)["speech"]
+            self.assertTrue({r["display_name"] for r in rows}<={name for name,_ in competitors})
+        natural="What did Nia and Ipek say about the orchid timetable postponement?"
+        rows=self.history(natural)["speech"]
         self.assertEqual({r["display_name"] for r in rows},{name for name,_ in competitors})
-        rows=self.history("What did Nia and Will say about the orchid timetable postponement?")["speech"]
-        self.assertIn(("Nia",topic),[(r["display_name"],r["text"]) for r in rows])
-        self.assertNotIn("Will",{r["display_name"] for r in rows})
+        selected=self.history(natural,speakers=["Nia","Ipek"])["speech"]
+        self.assertEqual({(r["display_name"],r["text"]) for r in selected},{("Nia",topic),("Ipek",alternate)})
+        self.assertEqual(len({r["ref"] for r in selected}),2)
+        local=self.f.a.history(natural,transport=self.p.exchange,speakers=["Nia","Ipek"])
+        self.assertEqual(set(local),{"studio"})
+        self.assertEqual(local["studio"]["speech"],selected)
+        self.assertEqual(agent_history.selector(natural),dict(action="history",query=natural,person="",group="",
+                                                             direction="both",limit=10,before=0))
+        self.assertEqual(self.history(speakers=["Unknown"]),{"items":[],"before":0})
         rows=self.history("What did Nia say?")["speech"]
         self.assertEqual((rows[0]["display_name"],rows[0]["text"]),("Nia",topic))
-        self.assertNotIn("speech",self.history(query,agent=self.p.agent))
+        self.assertNotIn("speech",self.history(query,speakers=["Nia"],agent=self.p.agent))
+        for args in (dict(speakers=[]),dict(speakers=["Nia","nia"]),dict(speakers=["Nia","Ipek"],limit=1),
+                     dict(speakers=["Nia"],person="owner"),dict(speakers=["Nia"],before=1),
+                     dict(speakers=["Nia"],group="1"),dict(speakers=["Nia"],direction="sent")):
+            with self.assertRaises(ValueError):
+                agent_history.selector(**args)
+
+    def test_same_display_label_keeps_distinct_archived_sources(self):
+        older="The orchid timetable moves to May."
+        later="The orchid timetable moves to June."
+        self.say(("user",older),meeting=True,label="İpek")
+        self.say(("user",later),meeting=True,label="İpek")
+        self.say(("user","Other orchid remarks."),meeting=True,label="Ipek")
+        rows=self.history("orchid",speakers=["İPEK"])["speech"]
+        self.assertEqual([(r["display_name"],r["text"]) for r in rows],[("İpek",later),("İpek",older)])
+        self.assertEqual(len({r["ref"] for r in rows}),2)
+        self.assertNotIn("speech",self.history("orchid",speakers=["İpek"],agent=self.p.agent))
+
+    def test_worker_can_choose_the_same_explicit_archived_speaker_lookup(self):
+        from studio import model
+        from tests import strict_schema
+        self.say(("user","The orchid timetable moves to May."),meeting=True,label="Nia")
+        self.say(("user","The orchid timetable moves to June."),meeting=True,label="Ipek")
+        self.worker.ask("Can you check their remarks?")
+        fields=agent_history.selector("orchid timetable",speakers=["Nia","Ipek"])
+        options={k:v for k,v in fields.items() if k!="action"}
+        self.model.side_effect=[mail.offer(options,action="history"),decision("answer","They described May and June.")]
+        self.worker.wake("ready")
+        schema=self.model.call_args.kwargs["schema"]
+        strict_schema.check(schema)
+        self.assertTrue(model._matches(options,schema["properties"]["text"]))
+        self.assertFalse(model._matches(dict(options,actor="coordinator"),schema["properties"]["text"]))
+        self.worker.wake()
+        page=self.worker.packet()["page"]
+        self.assertEqual({r["display_name"] for r in page["speech"]},{"Nia","Ipek"})
+        self.assertEqual(page["items"],[])
+        self.assertEqual(self.worker.c.requests("deliver")[-1]["lookup"],fields)
 
     def test_oversized_named_speaker_does_not_exclude_fitting_subject_results(self):
         from studio import org_peer_dialogue, org_voice_recall
@@ -154,8 +204,10 @@ class Speech(TestCase):
             self.assertGreater(len(row["text"].encode()),3600)
         rows=self.history("What did Nia say about the orchid timetable postponement?")["speech"]
         self.assertEqual({r["display_name"] for r in rows},{name for name,_ in competitors})
+        selected=self.history("orchid timetable postponement",speakers=["Nia","Ruth","Ipek"])["speech"]
+        self.assertEqual({r["display_name"] for r in selected},{"Ruth","Ipek"})
 
-    def test_positive_named_speaker_reserves_exact_byte_capacity(self):
+    def test_explicit_speakers_reserve_exact_byte_capacity(self):
         from studio.agent_store import encode
         named="The orchid timetable moves to May. "+"日本語確認事項 "*75
         short="The orchid timetable postponement needs review."
@@ -163,7 +215,7 @@ class Speech(TestCase):
         self.assertGreater(len((named+large).encode()),3600)
         for name,text in (("Nia",named),("Ruth",short),("Noor",large)):
             self.say(("user",text),meeting=True,label=name)
-        rows=self.history("What did Nia say about the orchid timetable postponement?")["speech"]
+        rows=self.history("orchid timetable postponement",speakers=["Nia","Ruth","Noor"])["speech"]
         self.assertEqual([(r["display_name"],r["text"]) for r in rows],
                          [("Ruth",short),("Nia",named.strip())])
         self.assertLessEqual(len(encode(rows).encode()),3600)

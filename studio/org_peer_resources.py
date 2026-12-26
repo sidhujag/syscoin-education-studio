@@ -46,11 +46,12 @@ def _limit(db, actor, resource, *, current=None):
     return row if row else dict(revision=0,blocked=False,event=0)
 
 
-def _scope(db, now, actor):
+def _scope(db, now, actor, *, actor_only=False):
     if not seats.active(db):
         return None
     try:
-        return seats.Scope(db, now, actor)
+        return (seats.Scope.current_actors(db,now,actor) if actor_only
+                else seats.Scope(db,now,actor))
     except store.Conflict:
         return None
 
@@ -393,7 +394,8 @@ def restrict(db, actor, now, id, operation, reason, *, restore=False):
 
 def _catalog(db, scope):
     rights={r:key for r in _RESOURCES if (key:=_token(db,scope,r))}
-    return dict(grant=scope.grant,goal=scope.goal,direction=scope.direction,resources=rights,rank=scope.seat(scope.actor).rank)
+    who=scope.seat(scope.actor)
+    return dict(grant=who.grant,goal=scope.goal,direction=scope.direction,resources=rights,rank=who.rank)
 
 
 def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
@@ -408,7 +410,10 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
     if action in ("host_offer","hosts","host_request","host_result","host_idle","host_pull","host_check","host_finish"):
         from . import org_peer_hosts
         return org_peer_hosts.exchange(db,now,row,data,signed)
-    if not (scope:=_scope(db,now,actor)) or not scope.direction:
+    # Catalog and public knowledge need only the signer's eligible seat and
+    # its reporting ancestry. Do not give this narrow view a board grant;
+    # review, cross-actor resources and other routes still use the full scope.
+    if not (scope:=_scope(db,now,actor,actor_only=action in ("catalog","knowledge"))) or not scope.direction:
         if action=="guide_check" and set(data)=={"action","reference"}:
             return dict(current=False)
         raise store.Conflict(_CHANGED)

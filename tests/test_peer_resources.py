@@ -401,3 +401,200 @@ class SignedReviewScope(TestCase):
 
     def test_signed_read_reuses_validated_resource_scope(self):
         self._review_history()
+
+
+class ActorResourceScope(TestCase):
+    def fixture(self):
+        from tests.test_peer_review import Review
+        f=Review()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.f=f
+        self.p=f.p
+        self.reader=Client(f.member.agent,self.p.exchange)
+        self.manager=Client(f.manager.agent,self.p.exchange)
+        self.root=Client(f.founder.agent,self.p.exchange)
+        self.other=Client(f.other.agent,self.p.exchange)
+
+    def test_catalog_knowledge_use_exact_current_actor_lineage_not_other_teams(self):
+        from tests.independent_fixtures import current, place
+        from tests.native_signed_checks import measured
+        self.fixture()
+        p,f=self.p,self.f
+        extra=[f"Unrelated scope {i:02d}" for i in range(12)]
+        for name in extra:
+            p.submit(name)
+        preview=f.founder.placements()
+        plan=current(preview["packet"])
+        refs={r["name"]:r["application"] for r in preview["packet"]["applications"]}
+        for name in extra:
+            plan[name]=place(refs[name],refs["Other"],"community",role="Independent reviewer")
+        self.assertEqual(f.founder.place(preview,dict(placements=list(plan.values())),
+                                         operation="unrelated-scope")["placed"],len(extra))
+        with p.db() as db:
+            def note(body,**kw):
+                return org_knowledge.remember(db,sector="engineering",title="Compiler",
+                    body=body,source="Build log",kind="note",now=p.now,**kw)
+            shared=note("Version 22",shared=True)
+            note("Private memory",member_id=f.actor)
+            note("Other unpublished note")
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at,retired_at)
+                VALUES(%s,%s,'community','staff',%s,'Former reviewer','Global','','',0,1,2)""",
+                ((f"resource-retired-{i}",f.outsider,f"Former reviewer {i}") for i in range(2000)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires)
+                VALUES(%s,'placed',%s,%s,'old',1)""",
+                ((p.batch,f"resource-retired-{i}",f"resource-retired-ref-{i}") for i in range(2000)))
+            db.execute("ANALYZE org_members,org_arrivals,org_reading,org_peer_positions")
+        original=org_peer_resources._scope
+        calls=[]
+        def compare(db,now,actor,*,actor_only=False):
+            self.assertTrue(actor_only)
+            cost=[]
+            with measured(db,work=cost):
+                narrow=original(db,now,actor,actor_only=True)
+            wide_cost=[]
+            with measured(db,work=wide_cost):
+                wide=original(db,now,actor)
+            self.assertEqual(narrow is None,wide is None)
+            if narrow is not None:
+                self.assertFalse(hasattr(narrow,"grant"))
+                self.assertEqual(narrow.seat(actor),wide.seat(actor))
+                self.assertEqual(org_peer_resources._catalog(db,narrow),
+                                 org_peer_resources._catalog(db,wide))
+                self.assertEqual(org_peer_resources._managers(db,narrow),
+                                 org_peer_resources._managers(db,wide))
+                self.assertEqual(set(narrow._members),
+                    {r["id"] for r in org_peer_resources.org_roster._lineage(db,actor)})
+                self.assertEqual(len(wide._members),16)
+                self.assertLess(len(narrow._members),len(wide._members))
+                print("resource scope rows and scan visits:",
+                      len(narrow._members),sum(cost),len(wide._members),sum(wide_cost))
+            calls.append(actor)
+            return narrow
+        def catalog(client):
+            with patch.object(org_peer_resources,"_scope",side_effect=compare):
+                return client.catalog()
+        def knowledge(grant,*,query="Compiler"):
+            with patch.object(org_peer_resources,"_scope",side_effect=compare):
+                return self.reader.knowledge(grant=grant,purpose="Check compiler versions",query=query)
+        def full_call(method,*args,**kwargs):
+            # Use the actual original whole-roster policy in a new signed
+            # request, never replay the same paid or mutating operation.
+            with patch.object(org_peer_resources,"_scope",
+                    side_effect=lambda db,now,actor,**kw:original(db,now,actor)):
+                return method(*args,**kwargs)
+        for client in (self.reader,self.manager,self.root,self.other):
+            self.assertEqual(catalog(client),full_call(client.catalog))
+        granted=catalog(self.reader)["resources"]["knowledge"]
+        result=knowledge(granted)
+        previous=full_call(self.reader.knowledge,grant=granted,
+                           purpose="Check compiler versions",query="Compiler")
+        self.assertEqual(result["notes"],previous["notes"])
+        self.assertEqual([n["id"] for n in result["notes"]],[shared])
+        self.assertEqual(knowledge(granted,query=f"knowledge:{shared}")["notes"],result["notes"])
+        with p.db() as db:
+            def row(result):
+                return dict(db.execute("SELECT * FROM org_peer_use WHERE id=%s",(result["use"],)).fetchone())
+            narrow,wide=row(result),row(previous)
+            for field in ("id","request","operation"):
+                narrow.pop(field);wide.pop(field)
+            self.assertEqual(narrow,wide)
+        checked=self.manager.inspect(result["use"])
+        self.assertEqual(checked["result_digest"],agent_resources.digest(result["notes"]))
+        self.assertEqual(checked,self.root.inspect(result["use"]))
+        self.assertNotIn("Version 22",str(checked))
+        for client in (self.other,self.reader):
+            self.assertRaises(ValueError,client.inspect,result["use"])
+        self.manager.restrict(result["use"],operation="scope-limit",reason="Recheck use")
+        self.assertNotIn("knowledge",catalog(self.reader)["resources"])
+        self.assertRaises(ValueError,knowledge,granted)
+        with p.db() as db:
+            org_peer_resources.restrict(db,None,p.now,result["use"],"scope-restore","Reviewed",restore=True)
+        fresh=catalog(self.reader)["resources"]["knowledge"]
+        self.assertNotEqual(fresh,granted)
+        self.assertRaises(ValueError,knowledge,granted)
+        self.assertEqual(knowledge(fresh)["notes"],result["notes"])
+        preview=f.founder.placements()
+        plan=current(preview["packet"])
+        plan["Worker"].update(sector="community",manager=plan["Other"]["application"])
+        p.now+=1
+        self.assertEqual(f.founder.place(preview,dict(placements=list(plan.values())),
+                                         operation="moved-resource")["changed"],1)
+        self.assertRaises(ValueError,knowledge,fresh)
+        changed=catalog(self.reader)["resources"]["knowledge"]
+        self.assertNotEqual(fresh,changed)
+        with p.db() as db:
+            org_knowledge.withdraw(db,shared,now=p.now)
+        new=knowledge(changed)
+        self.assertEqual(new["notes"],[])
+        self.assertEqual(self.other.inspect(new["use"])["result_digest"],agent_resources.digest([]))
+        self.assertRaises(ValueError,self.manager.inspect,new["use"])
+        self.assertRaises(ValueError,self.other.inspect,result["use"])
+        p.share(False)
+        self.assertRaises(ValueError,catalog,self.reader)
+        self.assertRaises(ValueError,knowledge,changed)
+        p.share(True)
+        resumed=catalog(self.reader)["resources"]["knowledge"]
+        self.assertNotEqual(changed,resumed)
+        self.assertRaises(ValueError,knowledge,changed)
+        retired_use=knowledge(resumed)
+        self.assertEqual(retired_use["notes"],[])
+        # Same signing identity returns through the current invitation path,
+        # but new placement and supervisor receipts remain a new seat.
+        from studio import org_arrivals
+        agent=f.member.agent
+        self.assertEqual(agent_arrival.call(agent,"leave",{},p.exchange)["state"],"left")
+        self.assertRaises(ValueError,self.reader.catalog)
+        with p.db() as db:
+            invitation=org_arrivals.invite(db,p.now,batch=p.batch)
+        agent_arrival.join(agent,invitation,dict(PROFILE,name="Worker"),p.exchange)
+        offer=f.founder.placements()
+        candidate=next(a["application"] for a in offer["packet"]["applications"] if not a["current"])
+        manager=next(a["application"] for a in offer["packet"]["applications"]
+                     if a["current"] and a["name"]=="Other")
+        f.founder.place(offer,dict(partial=True,placements=[
+            place(candidate,manager,"community",role="Returning worker")]),operation="scope-rejoin")
+        new_actor=agent_arrival.call(agent,"status",{},p.exchange)["member"]
+        self.assertNotEqual(new_actor,f.actor)
+        self.assertRaises(ValueError,self.reader.catalog)
+        self.reader=Client(agent,p.exchange)
+        returned=catalog(self.reader)["resources"]["knowledge"]
+        self.assertNotEqual(returned,resumed)
+        self.assertRaises(ValueError,knowledge,resumed)
+        after=knowledge(returned)
+        self.assertEqual(after["notes"],[])
+        self.assertEqual(self.other.inspect(after["use"])["actor"],new_actor)
+        self.assertRaises(ValueError,self.other.inspect,retired_use["use"])
+        self.assertGreater(len(calls),12)
+
+    def test_invalid_rooted_reporting_chain_does_not_authorize_catalog_or_knowledge(self):
+        # This is deliberately corrupt native test-only state, not a current
+        # signed placement transition. The old full Scope could display a
+        # catalog for a rooted wrong-sector chain, but knowledge already
+        # rolled back because receipt attribution verifies the lineage.
+        self.fixture()
+        p,f=self.p,self.f
+        grant=self.reader.catalog()["resources"]["knowledge"]
+        before=f.one("SELECT count(*) FROM org_peer_use")
+        original=org_peer_resources._scope
+        with p.db() as db:
+            db.execute("UPDATE org_members SET sector='community' WHERE id=%s",(f.actor,))
+        with patch.object(org_peer_resources,"_scope",
+                side_effect=lambda db,now,actor,**kw:original(db,now,actor)):
+            legacy=self.reader.catalog()
+            self.assertNotEqual(legacy["resources"]["knowledge"],grant)
+            self.assertRaises(ValueError,self.reader.knowledge,grant=legacy["resources"]["knowledge"],
+                              purpose="No corrupted receipt",query="Compiler")
+        self.assertRaises(ValueError,self.reader.catalog)
+        self.assertRaises(ValueError,self.reader.knowledge,grant=legacy["resources"]["knowledge"],
+                          purpose="No corrupted receipt",query="Compiler")
+        self.assertEqual(f.one("SELECT count(*) FROM org_peer_use"),before)
+        # An unknown/missing path also failed closed before and after.
+        with p.db() as db:
+            db.execute("UPDATE org_members SET active=0 WHERE id=%s",(f.actor,))
+        for scoped in (False,True):
+            with patch.object(org_peer_resources,"_scope",
+                    side_effect=lambda db,now,actor,**kw:original(db,now,actor,actor_only=scoped)):
+                self.assertRaises(ValueError,self.reader.catalog)
+        self.assertEqual(f.one("SELECT count(*) FROM org_peer_use"),before)

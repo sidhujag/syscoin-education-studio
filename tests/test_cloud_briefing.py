@@ -151,7 +151,7 @@ class Briefing(TestCase):
         self.login()
         path=self.service.swarm.db_path
         with org_store.database(path,write=True) as db:
-            members=[r[0] for r in db.execute("SELECT id FROM org_members WHERE active LIMIT 3")]
+            members=[r[0] for r in db.execute("SELECT id FROM org_members WHERE active=1 LIMIT 3")]
             org_chat.change(db,int(time.time()),dict(action="create_group",members=members[:2],title="Engineering review"))
         url=web.API+"conversation&member=group:1"
         first=self.client.get(url)

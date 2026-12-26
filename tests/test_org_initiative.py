@@ -12,22 +12,23 @@ class PriorProposal(PriorEngineering):
         with store.database(self.path,write=True) as db:
             grant=org_grants.manage(db,self.now,payload(actor="rpc",team=False,target=self.target),
                                     [dict(action="draft_pr",target=self.target)])
-            db.execute("""CREATE TABLE org_patch_scopes(grant_id INTEGER PRIMARY KEY,repo,base,registration,
-                epoch,category,goal,proposals,attempts,terms,retired INTEGER DEFAULT 0)""")
-            db.execute("INSERT INTO org_patch_scopes VALUES(?,?,?,?,?,'Correctness','Exact amount',2,2,'Prior permission',0)",
+            db.execute("""CREATE TABLE org_patch_scopes(grant_id BIGINT PRIMARY KEY,repo TEXT,base TEXT,registration TEXT,
+                epoch BIGINT,category TEXT,goal TEXT,proposals BIGINT,attempts BIGINT,terms TEXT,retired INTEGER DEFAULT 0)""")
+            db.execute("INSERT INTO org_patch_scopes VALUES(%s,%s,%s,%s,%s,'Correctness','Exact amount',2,2,'Prior permission',0)",
                        (grant["id"],REPO,BASE,self.repo["registration"],store.settings(db)["epoch"]))
-            db.execute("""CREATE TABLE org_patch_proposals(id INTEGER PRIMARY KEY,grant_id,actor,reviewer,issue,evidence,
-                regression,digest,proposed,decision DEFAULT '',reason DEFAULT '',reviewed,job,case_id,predecessor)""")
+            db.execute("""CREATE TABLE org_patch_proposals(id BIGINT PRIMARY KEY,grant_id BIGINT,actor TEXT,reviewer TEXT,issue TEXT,evidence TEXT,
+                regression TEXT,digest TEXT,proposed BIGINT,decision TEXT DEFAULT '',reason TEXT DEFAULT '',
+                reviewed BIGINT,job BIGINT,case_id BIGINT,predecessor BIGINT)""")
 
     def proposal(self,key=1,*,decision="decline",job=None,case=None,predecessor=None):
         with store.database(self.path,write=True) as db:
             db.execute("""INSERT INTO org_turns(id,member_id,epoch,started_at,deadline,model,status,finished_at,charged)
-                VALUES(?,'rpc',?,?,?,'historical','completed',?,0)""",
+                VALUES(%s,'rpc',%s,%s,%s,'historical','completed',%s,0)""",
                        (key,store.settings(db)["epoch"],self.now-2,self.now,self.now-1))
             db.execute("""INSERT INTO org_patch_proposals(id,grant_id,actor,reviewer,issue,evidence,regression,digest,
                 proposed,decision,reason,job,case_id,predecessor)
-                VALUES(?,1,'rpc','engineering','Retained issue','Private observation','Private regression',?,?,?,
-                       'Earlier review',?,?,?)""",
+                VALUES(%s,1,'rpc','engineering','Retained issue','Private observation','Private regression',%s,%s,%s,
+                       'Earlier review',%s,%s,%s)""",
                        (key,patches._key(key),key,decision,job,case,predecessor))
 
 

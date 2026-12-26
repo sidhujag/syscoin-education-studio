@@ -66,7 +66,9 @@ class Revisit(TestCase):
             self.assertEqual(self.wake(),"waiting")
         self.local.request.assert_called_once()
         self.now = due
-        self.answer(choice(base.NEED,PURPOSE.upper()+"!",30))
+        # Only the same literal purpose (ignoring existing outer trim)
+        # is a repeat; punctuation and case may identify distinct subjects.
+        self.answer(choice(base.NEED,"  "+PURPOSE+"  ",30))
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.wire()[0]["personal_reminder"],PURPOSE)
         self.assertEqual(self.status()["revisit_at"],0)
@@ -90,6 +92,49 @@ class Revisit(TestCase):
         self.now += 1800
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.local.request.call_count,3)
+
+    def test_literal_followup_subjects_and_exact_repeat(self):
+        self.grant()
+        self.approve(revisit=True,calls=5)
+        purposes=("Check C++ build","Check C# build","Check Rust build","  Check C++ build  ")
+        for n,purpose in enumerate(purposes,1):
+            self.answer(choice(purpose=purpose,minutes=30))
+            self.assertEqual(self.wake(),"ready")
+            self.assertEqual(self.status()["calls"],n)
+            self.assertEqual(self.local.request.call_count,n)
+            if n>1:
+                self.assertEqual(self.wire()[0]["personal_reminder"],purposes[n-2])
+            if n<len(purposes):
+                self.assertEqual(self.status()["revisit_at"],self.now+1800)
+                self.now+=1799
+                self.assertEqual(self.wake(),"waiting")
+                self.now+=1
+            else:
+                self.assertEqual(self.status()["revisit_at"],0)
+        self.now+=86400
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,4)
+        self.assertEqual(self.b.sync()["records"],[])
+
+    def test_literal_case_and_internal_spacing_preserved(self):
+        self.grant()
+        self.approve(revisit=True,calls=5)
+        purposes=("Check Foo","Check foo","Check  foo","Check foo")
+        for n,purpose in enumerate(purposes,1):
+            self.answer(choice(purpose=purpose,minutes=30))
+            self.assertEqual(self.wake(),"ready")
+            if n>1:
+                self.assertEqual(self.wire()[0]["personal_reminder"],purposes[n-2])
+            if n<len(purposes):
+                self.assertEqual(self.status()["revisit_at"],self.now+1800)
+                self.now+=1800
+            else:
+                self.assertEqual(self.status()["revisit_at"],0)
+        self.now+=86400
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],4)
+        self.assertEqual(self.local.request.call_count,4)
+        self.assertEqual(self.b.sync()["records"],[])
 
     def _due_post(self, proposal, expected="skip"):
         self.schedule()

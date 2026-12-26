@@ -528,13 +528,6 @@ def _window(rows, actor, mine, recent, unseen, direct):
     return list(selected.values())[:9]
 
 
-def _reminder_key(purpose):
-    # Normalize repetition of an already explicit decision, not its intent.
-    # Preserve symbolic purposes as well as words in any language.
-    normalized=purpose.strip().casefold()
-    return (re.findall(r"\w+",normalized) or [normalized]) if normalized else []
-
-
 def _granted(db, actor, run):
     return db.execute("""SELECT 1 FROM agent_model_grants
         WHERE actor=? AND route=? AND generation=?""",
@@ -646,7 +639,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
                 direct = watch[0]
         cards = _window(rows,actor,mine,recent,unseen,direct)
         if reminder and ("reference" in reminder or reminder.get("service_result") or
-                         changed==prior and _reminder_key(reminder["purpose"])
+                         changed==prior and reminder["purpose"].strip()
                          and not any(unseen(card) for card in cards)):
             live = {r["id"]:r for r in rows}
             if set(reminder["sources"]).issubset(live):
@@ -846,9 +839,10 @@ def _schedule(db, operation, run, proposal, posted, undertaking):
     if not purpose or len(purpose)>200 or not 0<minutes<=2**31:
         return
     origin = run["key"] if undertaking else run.get("reminder",{}).get("origin",run["key"])
-    words = _reminder_key(purpose)
-    if not words or not db.execute("INSERT OR IGNORE INTO peer_supervision VALUES(?,?)",
-            (operation,digest(["revisit",origin,words]))).rowcount:
+    # Literal actor-selected purposes may differ only by symbols or case.
+    # The existing outer trim is the entire normalization for deduplication.
+    if not db.execute("INSERT OR IGNORE INTO peer_supervision VALUES(?,?)",
+            (operation,digest(["revisit",origin,purpose]))).rowcount:
         return
     _followup(db,operation,run,max(30,minutes),posted,purpose=purpose,origin=origin)
 

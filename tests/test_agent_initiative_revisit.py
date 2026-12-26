@@ -14,7 +14,7 @@ PURPOSE = "Check whether the build evidence is still missing."
 
 
 def choice(action=base.SKIP, purpose="", minutes=0):
-    return dict(action, revisit=purpose, minutes=minutes)
+    return dict(action,revisit=dict(purpose=purpose,minutes=minutes) if purpose else None)
 
 
 class Revisit(TestCase):
@@ -66,7 +66,9 @@ class Revisit(TestCase):
             self.assertEqual(self.wake(),"waiting")
         self.local.request.assert_called_once()
         self.now = due
-        self.answer(choice(base.NEED,PURPOSE.upper()+"!",30))
+        # Only the same literal purpose (ignoring existing outer trim)
+        # is a repeat; punctuation and case may identify distinct subjects.
+        self.answer(choice(base.NEED,"  "+PURPOSE+"  ",30))
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.wire()[0]["personal_reminder"],PURPOSE)
         self.assertEqual(self.status()["revisit_at"],0)
@@ -90,6 +92,49 @@ class Revisit(TestCase):
         self.now += 1800
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.local.request.call_count,3)
+
+    def test_literal_followup_subjects_and_exact_repeat(self):
+        self.grant()
+        self.approve(revisit=True,calls=5)
+        purposes=("Check C++ build","Check C# build","Check Rust build","  Check C++ build  ")
+        for n,purpose in enumerate(purposes,1):
+            self.answer(choice(purpose=purpose,minutes=30))
+            self.assertEqual(self.wake(),"ready")
+            self.assertEqual(self.status()["calls"],n)
+            self.assertEqual(self.local.request.call_count,n)
+            if n>1:
+                self.assertEqual(self.wire()[0]["personal_reminder"],purposes[n-2])
+            if n<len(purposes):
+                self.assertEqual(self.status()["revisit_at"],self.now+1800)
+                self.now+=1799
+                self.assertEqual(self.wake(),"waiting")
+                self.now+=1
+            else:
+                self.assertEqual(self.status()["revisit_at"],0)
+        self.now+=86400
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,4)
+        self.assertEqual(self.b.sync()["records"],[])
+
+    def test_literal_case_and_internal_spacing_preserved(self):
+        self.grant()
+        self.approve(revisit=True,calls=5)
+        purposes=("Check Foo","Check foo","Check  foo","Check foo")
+        for n,purpose in enumerate(purposes,1):
+            self.answer(choice(purpose=purpose,minutes=30))
+            self.assertEqual(self.wake(),"ready")
+            if n>1:
+                self.assertEqual(self.wire()[0]["personal_reminder"],purposes[n-2])
+            if n<len(purposes):
+                self.assertEqual(self.status()["revisit_at"],self.now+1800)
+                self.now+=1800
+            else:
+                self.assertEqual(self.status()["revisit_at"],0)
+        self.now+=86400
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],4)
+        self.assertEqual(self.local.request.call_count,4)
+        self.assertEqual(self.b.sync()["records"],[])
 
     def _due_post(self, proposal, expected="skip"):
         self.schedule()
@@ -142,7 +187,7 @@ class Revisit(TestCase):
         self.grant(paid=True)
         self.approve(revisit=True,allow_paid=True,calls=3)
         self.remote.getresponse.return_value = base.http.reply(base.http.response(
-            choice(base.NEED,"none",30)))
+            choice(base.NEED)))
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.status()["revisit_at"],0)
         for delay in (29,2,31,31):
@@ -153,10 +198,10 @@ class Revisit(TestCase):
         row, = self.b.sync()["records"]
         self.assertEqual(row["body"],base.NEED["text"])
 
-    def test_zero_placeholder_is_quiet_but_real_purpose_is_respected(self):
+    def test_null_is_quiet_but_real_purpose_is_respected(self):
         self.grant()
         self.approve(revisit=True,calls=3)
-        self.answer(choice(purpose="0",minutes=30))
+        self.answer(choice())
         self.assertEqual(self.wake(),"ready")
         self.now += 1860
         self.assertEqual(self.wake(),"waiting")
@@ -172,10 +217,43 @@ class Revisit(TestCase):
         self.assertEqual(self.wire()[0]["personal_reminder"],purpose)
         self.assertEqual(self.local.request.call_count,3)
 
-    def test_placeholder_already_saved_before_upgrade_expires_without_inference(self):
+    def test_explicit_followup_intent_not_the_languages_in_its_purpose(self):
+        self.grant(paid=True)
+        self.approve(revisit=True,allow_paid=True,calls=5)
+        # Each string was formerly treated differently by incidental English
+        # parsing. They now all require the same explicit object.
+        for count,purpose in enumerate(("none","N/A","No follow-up","ไม่มีการติดตาม"),1):
+            self.remote.getresponse.return_value=base.http.reply(base.http.response(choice(purpose=purpose,minutes=30)))
+            self.assertEqual(self.wake(),"ready")
+            self.assertEqual(self.status()["revisit_at"],self.now+1800)
+            self.assertEqual(self.remote.request.call_count,count)
+            self.now+=1799
+            self.assertEqual(self.wake(),"waiting")
+            self.now+=1
+        self.remote.getresponse.return_value=base.http.reply(base.http.response(choice()))
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.status()["revisit_at"],0)
+        self.now+=86400
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.remote.request.call_count,5)
+        self.assertEqual(self.b.sync()["records"],[])
+
+    def test_invalid_structural_followup_keeps_the_real_post_without_timer(self):
+        self.grant()
+        self.approve(revisit=True,calls=3)
+        self.answer(choice(base.NEED,purpose="Check tomorrow",minutes=0))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["revisit_at"],0)
+        row,=self.b.sync()["records"]
+        self.assertEqual(row["body"],base.NEED["text"])
+        self.now+=86400
+        self.assertEqual(self.wake(),"waiting")
+        self.local.request.assert_called_once()
+
+    def test_empty_saved_purpose_expires_without_inference(self):
         self.schedule()
         with self.w.reopen(0).store(write=True) as db:
-            db.execute("""UPDATE peer_revisit SET reminder=json_set(reminder,'$.purpose',' NONE. ')
+            db.execute("""UPDATE peer_revisit SET reminder=json_set(reminder,'$.purpose','   ')
                           WHERE operation='build'""")
         self.now += 1800
         self.assertEqual(self.wake(),"waiting")
@@ -212,8 +290,10 @@ class Revisit(TestCase):
         schema = json.loads(self.local.request.call_args.kwargs["body"])["response_format"]["schema"]
         for branch in schema["anyOf"]:
             self.assertEqual(set(branch["required"]),set(branch["properties"]))
-            self.assertEqual(branch["properties"]["minutes"],{"type":"integer"})
-            self.assertEqual(branch["properties"]["revisit"],{"type":"string"})
+            null,followup=branch["properties"]["revisit"]["anyOf"]
+            self.assertEqual(null,{"type":"null"})
+            self.assertEqual(followup,dict(type="object",properties=dict(purpose=dict(type="string"),
+                minutes=dict(type="integer")),required=["purpose","minutes"],additionalProperties=False))
         self.answer(choice(peers.decision("submit","Only the debug build fails.")))
         self.assertEqual(self.wake(),"ready")
         self.assertIn("submit_1",self.wire()[1])

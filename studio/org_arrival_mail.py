@@ -394,15 +394,27 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             limit=2
         extra += " AND e.id IN (SELECT value FROM json_each(?))"
         args += (store.compact(sorted(candidates)),)
-    quiet="0"
+    quiet=blocked="0"
     if _installed(db,"org_contact_preferences"):
+        peer_identity="(SELECT a.identity FROM org_arrivals a WHERE a.member=e.member_id ORDER BY a.id DESC LIMIT 1)"
         boundary=" OR e.id<=p.quiet_through" if _quiet_column(db) else ""
         quiet=f"""EXISTS(SELECT 1 FROM org_contact_preferences p WHERE p.recipient=?
-            AND (p.mode!='normal'{boundary})
-            AND p.sender=(SELECT a.identity FROM org_arrivals a WHERE a.member=e.member_id ORDER BY a.id DESC LIMIT 1))"""
-        args=(applicant["identity"],*args)
+            AND (p.mode!='normal'{boundary}) AND p.sender={peer_identity})"""
+        preference_args=(applicant["identity"],)
+        from . import org_founder
+        if replay_after is None and org_founder.independent(db):
+            # The sender's current inbox may no longer accept our reply.
+            # Only move newly ineligible replies after other requests, not
+            # ordinary FYIs or acknowledgements; expose no preference reason.
+            wants=requested if requested!="0" else "FALSE"
+            explicit=posted if posted!="0" else "FALSE"
+            blocked=f"""e.kind='handoff' AND e.reply_to IS NULL AND
+                ({wants} OR NOT({explicit})) AND {_mode_sql(peer_identity,'?')}='blocked'"""
+            preference_args+=(applicant["identity"],)
+        args=(*preference_args,*args)
     rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
-               e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted, {quiet} AS quiet
+               e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted,
+               {quiet} AS quiet, {blocked} AS blocked
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
           WHERE e.peer_id=? AND e.unread=1 AND e.created_at<=?
           AND e.work_id IS NULL AND NOT l.inferred
@@ -414,7 +426,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
           AND NOT EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.message=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_events a WHERE a.reply_to=e.id
               AND a.kind='handoff' AND a.member_id=e.peer_id AND a.peer_id=e.member_id)
-          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,requested DESC,e.id"}""", args)
+          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,blocked,requested DESC,e.id"}""", args)
     direct = []
     private = False
     for row in rows:
@@ -439,7 +451,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         # A signed FYI explicitly declines a reply. A hosted handoff without
         # a request route (e.g. onboarding) can still be answered by hand.
         needs_reply, signed,quiet = item.pop("requested"), item.pop("posted"),item.pop("quiet")
-        item["can_reply"] = owner or bool(not row["reply_to"] and (needs_reply or not signed))
+        blocked = item.pop("blocked")
+        item["can_reply"] = owner or bool(not blocked and not row["reply_to"] and (needs_reply or not signed))
         if not owner and item["can_reply"] and (not needs_reply or quiet):
             item["manual_only"] = True
         direct.append(item)
@@ -588,12 +601,14 @@ def _pair_placements(db, now, actor, recipient):
     return placed[actor],placed[recipient]
 
 
+def _mode_sql(recipient, sender):
+    # Both callers supply fixed SQL expressions, never a peer's input.
+    return f"coalesce((SELECT mode FROM org_contact_preferences WHERE recipient={recipient} AND sender={sender}),'normal')"
+
+
 def _mode(db, recipient, sender):
     if _installed(db,"org_contact_preferences"):
-        row=db.execute("SELECT mode FROM org_contact_preferences WHERE recipient=? AND sender=?",
-                       (recipient,sender)).fetchone()
-        if row:
-            return row[0]
+        return db.execute(f"SELECT {_mode_sql('?','?')}",(recipient,sender)).fetchone()[0]
     return "normal"
 
 

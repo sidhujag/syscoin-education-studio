@@ -885,6 +885,7 @@ class Scenarios:
         dan.chat.preference(self.contact(dan,bob),"blocked",operation="block-original")
         dan.post(old,"A question from the recipient.",operation="question",needs_reply=True)
         question=next(m for m in bob.inbox()["result"]["messages"] if m["body"]=="A question from the recipient.")
+        self.assertFalse(question["can_reply"])
         with self.assertRaises(ValueError):
             bob.reply(question["id"],"Blocked reply.",source=question["source"])
         bob.leave()
@@ -908,6 +909,9 @@ class Scenarios:
         with self.assertRaises(ValueError):
             bob.post(self.ids["Dan"],"Same signer still blocked.",operation="rejoined-message")
         self.assertNotIn("A question from the recipient.",[m["text"] for m in bob.events(after=0)["events"]])
+        current=dan.post(new,"New question, same blocked identity.",operation="rejoined-question",needs_reply=True)["result"]["event"]
+        question=next(m for m in bob.inbox()["result"]["messages"] if m["id"]==current)
+        self.assertFalse(question["can_reply"])
         with self.team.db() as db:
             invitation=org_arrivals.invite(db,self.team.now,batch=self.team.batch)
         stranger=sdk.Client.create(self.team.root/"stranger",self.team.exchange)
@@ -917,6 +921,9 @@ class Scenarios:
         manager=next(a["application"] for a in offer["packet"]["applications"] if a["name"]=="Ada" and a["current"])
         self.lead.work.place(offer,dict(partial=True,placements=[place(candidate,manager,"engineering",role="Different signer")]),operation="new-signer")
         self.assertNotIn("preference",self.contact(dan,stranger))
+        current=dan.post(stranger.status()["member"],"Question to a different identity.",operation="new-signer-question",needs_reply=True)["result"]["event"]
+        question=next(m for m in stranger.inbox()["result"]["messages"] if m["id"]==current)
+        self.assertTrue(question["can_reply"])
         stranger.post(self.ids["Dan"],"Different signer welcome.",operation="new-signer")
         self.assertIn("Different signer welcome.",[m["text"] for m in dan.events(after=0)["events"]])
 

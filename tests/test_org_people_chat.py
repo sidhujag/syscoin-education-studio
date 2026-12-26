@@ -9,11 +9,11 @@ from tests import seeded_roster
 
 
 class HumanChat(TestCase):
-    def setUp(self):
+    def setUp(self, name="Leo Grey"):
         t = self.t = worker.IndependentMail()
         self.addCleanup(t.doCleanups)
         t.setUp()
-        t.place()
+        t.place(name=name)
         self.p = t.p
         self.room = self.create("Release review")
         self.thread = f"group:{self.room}"
@@ -101,7 +101,7 @@ class HumanChat(TestCase):
 
     def test_passive_and_human_tags_never_assign_an_agent(self):
         self.t.private_model()
-        bodies = ["Leo Grey did the review.", "Who checked?", "@Leo Grey no reply needed.",
+        bodies = ["Leo Grey did the review.", "Who checked?", "Leo Grey — no reply needed.",
                   "@Sam Miller Is it ready?", "@owner Seen?"]
         for index, body in enumerate(bodies):
             self.assertEqual(self.post(body, str(index))["responders"], [])
@@ -111,6 +111,33 @@ class HumanChat(TestCase):
             model.assert_not_called()
         self.assertEqual(self.poll(), [])
         self.assertEqual(len(self.t.history(self.thread)), len(bodies)+1)
+
+    def test_current_agent_tag_attention_does_not_depend_on_message_words_or_selection(self):
+        bodies = (
+            'The old email says “no reply needed”. Can you confirm the new date?',
+            'No reply needed.',
+            'No hace falta responder, según el correo. ¿Puedes comprobar la fecha?',
+            'For reference only. Please check the cited document.',
+            'Please confirm the new date.',
+        )
+        expected=[]
+        for index, body in enumerate(bodies):
+            for selected in (False, True):
+                fields={"mentions": [self.t.member]} if selected else {}
+                text="@Leo Grey "+body
+                request=f"attention-{index}-{selected}"
+                receipt=self.post(text, request, **fields)
+                self.assertEqual(receipt["responders"], [self.t.member])
+                self.assertEqual(self.post(text, request, **fields), receipt)
+                expected.append(receipt["event_id"])
+        self.assertEqual([m["id"] for m in self.poll()], expected)
+        for msg in self.poll():
+            self.assertTrue(msg["can_acknowledge"])
+            mail.deliver(self.t.a,msg["id"],"",self.p.exchange,source=msg["source"])
+        self.assertEqual(self.poll(), [])
+        self.assertEqual(len(self.t.history(self.thread)), len(expected))
+        self.assertEqual(self.post('No reply needed. Can anyone confirm?', 'no-tag')["responders"], [])
+        self.assertEqual(self.poll(), [])
 
     def test_lost_receipt_after_join_and_actor_scoped_retry(self):
         first = self.post("@Leo Grey Please check.")
@@ -261,7 +288,7 @@ class HumanChat(TestCase):
             room = org_chat.change(db, self.p.now, dict(action="create_group", title="News",
                                    members=[self.t.member]), actor="coordinator")["group_id"]
             org_chat.post(db, self.p.now, dict(group_id=room, revision=1, body="For reference only."),
-                          actor="coordinator", opening=True)
+                          actor="coordinator", opening=True, passive=True)
             self.p.now += org_groups.STALE_AFTER
             old, = org_groups.quiet(db, self.p.now)
         guest = self.add(room, 1)
@@ -326,3 +353,33 @@ class HumanChat(TestCase):
                 self.post(actor=actor)
         self.assertEqual(self.t.history(self.thread), [])
         self.assertEqual(self.post("x"*1200)["responders"], [])
+
+
+class LongerNameTag(TestCase):
+    def test_removed_longer_name_does_not_assign_current_single_word_name(self):
+        self._removed_longer_name("Leo", "Leo Stone")
+
+    def test_removed_longer_name_does_not_assign_current_full_name(self):
+        self._removed_longer_name("Leo Stone", "Leo Stone Jr.")
+
+    def _removed_longer_name(self, name, former):
+        f=HumanChat()
+        self.addCleanup(f.doCleanups)
+        f.setUp(name=name)
+        person=f.add(f.room,2,former,"former@example.org")
+        body=f"@{former} Can you check?"
+        self.assertEqual(f.post(body,revision=3)["responders"],[])
+        f.change(f.room,3,action="remove",id=person)
+        with self.assertRaisesRegex(ValueError,"Tag a current member"):
+            f.post(body,"stale",revision=4)
+        self.assertEqual(f.poll(),[])
+        self.assertEqual(len(f.t.history(f.thread)),1)
+        with self.assertRaises(ValueError):
+            f.post(body,"removed-id",revision=4,mentions=[person])
+        self.assertEqual(f.poll(),[])
+        direct=f.post(f"@{name} Can you check?","current",revision=4)
+        self.assertEqual(direct["responders"],[f.t.member])
+        selected=f.post(body,"selected",revision=4,mentions=[f.t.member])
+        self.assertEqual(selected["responders"],[f.t.member])
+        self.assertEqual(f.post(body,"selected",revision=4,mentions=[f.t.member]),selected)
+        self.assertEqual([m["id"] for m in f.poll()],[direct["event_id"],selected["event_id"]])

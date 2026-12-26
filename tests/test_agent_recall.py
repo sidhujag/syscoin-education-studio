@@ -46,6 +46,18 @@ class Recall(TestCase):
         self.assertEqual(self.lookup("minin"), {"items": [], "truncated": False})
         self.assertFalse(self.lookup("the")["items"])
 
+    def test_explicit_note_recall_keeps_literal_terms_alongside_soft_words(self):
+        a=self.agent
+        key=a.remember("IT budget")
+        newer=[a.remember(f"Budget update {i}") for i in range(6)]
+        cold=Agent(a.path)
+        self.assertEqual([row["id"] for row in cold.recall("IT")],[key])
+        self.assertEqual([row["id"] for row in cold.recall("IT budget")],[key,*newer[::-1][:5]])
+        self.assertEqual([row["id"] for row in cold.recall("it_budget")],[key,*newer[::-1][:5]])
+        self.assertEqual([row["id"] for row in cold.recall("it budget")],newer[::-1])
+        self.assertEqual([row["id"] for row in cold.recall("budget")],newer[::-1])
+        self.assertEqual(cold.recall("budgetary"),[])
+
     def test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens(self):
         import base64,json
         a=self.agent

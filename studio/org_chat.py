@@ -758,9 +758,6 @@ def dispatch(db, now, who, mail, context):
             raise ValueError("Reply to a visible message in this group.")
         return post(db,now,data,actor=actor,question=org_replies.origin(db,context,mail))
     else:
-        if action=="create_group" and (key:=org_groups.updates_room(db,now,actor,data,allowed)):
-            return post(db,now,dict(group_id=key,revision=1,body=data["body"]),actor=actor,
-                        opening=True,subject=store.clean(data["title"],72,"group name"))
         receipt = change(db,now,data,actor=actor,allowed=allowed)
         if action=="create_group":
             opening=post(db,now,dict(group_id=receipt["group_id"],revision=1,body=data["body"]),

@@ -286,7 +286,7 @@ def application(db, request):
     if fields["action"] not in ("welcome", "join", "status", "presence"):
         probe = wire.host_probe(fields["action"], fields["data"])
         if fields["serial"] < row["serial"] or not probe and fields["serial"] == row["serial"]:
-            raise ValueError("Retry from the original agent with a fresh signature.")
+            raise wire.StaleSequence("Retry from the original agent with a fresh signature.")
     return row, fields, request_id, signer
 
 

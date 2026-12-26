@@ -189,21 +189,21 @@ class Parting(IsolatedAsyncioTestCase):
         from tests.test_private_meet import Privacy
         from studio import cloud_voice, org_spoken, org_store
         from unittest.mock import patch
-        fixture=Privacy()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
+        # Register the shared setup on the running test; a nested async
+        # TestCase has no runner to execute its own cleanup callbacks.
+        Privacy.setUp(self)
         speech=dict(id="last",role="assistant",text="Last already played words",**{"from":10,"to":20})
         with patch.object(org_spoken,"write",side_effect=AssertionError("No central transcript")):
-            result=cloud_voice.process(fixture.service,fixture.ticket,
+            result=cloud_voice.process(self.service,self.ticket,
                         {"lines":[speech],"tools":[{"name":"leave_call","call_id":"self-leave","arguments":"{}"}]},
                         meeting=True)
             self.assertTrue(result["leaving"])
             self.assertEqual(result["saved"],0)
             self.assertGreaterEqual(result["relay_until"],speech["to"])
-            late=cloud_voice.process(fixture.service,fixture.ticket,{"lines":[speech],"seconds":1},meeting=True)
+            late=cloud_voice.process(self.service,self.ticket,{"lines":[speech],"seconds":1},meeting=True)
             self.assertTrue(late["leaving"])
             self.assertNotIn("relay_until",late)
-        with org_store.database(fixture.path) as db:
+        with org_store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
 
     async def test_eof_accepts_delayed_caption_for_played_audio_only(self):

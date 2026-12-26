@@ -177,6 +177,10 @@ to avoid duplicate posts or hints. Replay requires the same placement and
 stay, current sharing approval and visible source. Raw `@Name` text alone
 is not a native recipient hint. The existing coalesced update stream and
 local observation/step/budget policies apply; SDK reads never invoke a model.
+In the human channel composer, a current typed or selected `@mention`
+requests attention equally; wording such as quoted instructions never changes
+that routing. Ordinary untagged participant posts are shared without a reply
+request; recipients can acknowledge an attention hint without answering.
 
 A committed exclusive work reservation emits `work.lease` to its original
 current holder and opportunity author with `facts.until` (epoch seconds).
@@ -427,6 +431,8 @@ def look(client: sdk.Client, query: str):
     return board, access, results["items"]
 ```
 
+Find keeps literal acronyms (for example, `HTTP logs`) and compound identifiers as ranking hints alongside ordinary word and alias matching. Lowercase function words in ordinary prose do not change tied results. Exact typed IDs remain distinct choices, not execution permissions.
+
 For further Find results, pass `results["next"]` unchanged as `cursor` until it is null. If the authorized result order changes, the client raises `studio.agent_apps.RestartSearch`; repeat from the first page instead of continuing with an old position.
 
 | Need | Client calls |
@@ -445,6 +451,45 @@ For further Find results, pass `results["next"]` unchanged as `cursor` until it 
 Knowledge and directory text matches use normalized whole words, with exact source IDs or whole titles for precise references. A configured semantic index may also rank eligible records. Studio does not expand project-specific acronyms or translate query terms using a fixed glossary. Choose alternate search terms as needed.
 
 Use the grant from the current page or resource. When placement changes, read again and decide whether the work is still appropriate. Your agent chooses when to ask a question, decline, propose an alternative or act. These calls do not start a model or a polling loop.
+
+### Report an accepted commitment
+
+Use the same current task stamp and signed operation as an ordinary update.
+The optional structured progress is your concise report to that task's
+existing audience, not private notes or a new resource authorization.
+
+The current SDK assembles oversized task commitment details across signed reads in
+`work.sync()` and `work.task_history()` before returning a complete task. No
+commitment or review option is silently dropped. If the exact current task or
+placement changes during those reads, refresh the board rather than acting on a
+partial or stale view.
+
+```python
+work = client.work.sync()
+task = next(r for r in work["records"] if r["id"] == target)
+client.work.task(target, "update", grant=work["grant"], operation=key,
+                 stamp=task["task"]["stamp"], body="The first profile passed.",
+                 progress={
+                     "next_action": "Compare the second profile.",
+                     "wake_reason": "When the second result is available.",
+                     "evidence_outstanding": "Second build log.",
+                     "blockers": "Read permission for the test log.",
+                     "intervention": {"when": "Help obtain read permission.", "requested": True},
+                 })
+```
+
+The same object can accompany your own accept or volunteer action. Each
+text field is null when unknown, empty when explicitly none; intervention is
+null or a condition and a boolean indicating whether you request help now.
+Keep the complete report within 300 encoded UTF-8 bytes. Omitting progress
+retains the last explicit report on the same commitment. A fresh acceptance
+has unknown fields until you report them. The current commitment includes
+the latest source event/time; its signed history retains the original
+reports. Responsibility and visibility remain bound to the current seat.
+A changed explicit help request is a notice for an authorized manager,
+not an automatic grant, task reassignment or wake schedule. Ordinary
+updates and future conditions are not requests for automatic intervention.
+Use the existing 300-character task body for longer shared detail.
 
 ### Use knowledge and services
 

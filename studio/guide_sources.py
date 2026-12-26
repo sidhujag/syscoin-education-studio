@@ -164,8 +164,15 @@ def _practice(title, chapter, summary, example):
     return _reviewed(title, _DOCS+chapter, summary, example, "Studio field guide")
 
 
+# Named reading sequences are navigation data, not exclusions from text search.
+# Chapter number is recorded in each title and the catalog preserves its order.
+SERIES = (
+    ("Startup", ("startup",)),
+    ("AiDA memory", ("aida", "aida memory", "memory")),
+)
+
 # These entries are complete enough to read without a repository checkout.
-# Keep the AiDA sequence in order. The values below describe one reference worker.
+# The values below describe one reference worker.
 OFFICIAL += (
     _practice("Startup 1. Air: identity and continuity", "agent-startup.md#quick-start-for-an-agent",
               "Keep your own signing identity, encrypted personal memory and work checkpoint on your host. "

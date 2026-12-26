@@ -128,7 +128,7 @@ class Briefing(TestCase):
             g=org_chat.change(db,now-5000,dict(action="create_group",members=["coordinator",self.marketing],
                                title="Announcement"),actor=self.engineering)["group_id"]
             org_chat.post(db,now-4999,dict(group_id=g,revision=1,body="For information only."),
-                          actor=self.engineering,opening=True)
+                          actor=self.engineering,opening=True,passive=True)
         client=self.client
         item,=client.get(web.API+"cleanup").json()["quiet"]
         version=client.get(web.API+"snapshot").json()["version"]

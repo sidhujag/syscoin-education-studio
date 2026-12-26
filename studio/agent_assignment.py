@@ -261,6 +261,13 @@ def _terminal(db,agent,offer,goal):
     return value
 
 
+def undertaking(target,result,step):
+    """Only the exact committed own task event can rearm its approval."""
+    if (result.get("step")==step and result.get("target")==target
+            and type(result.get("id")) is int and result["id"]>0):
+        return digest(["undertook",target,result["id"]])
+
+
 def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
     """Advance exactly one reserved checkpoint, or deliver the chosen result.
 
@@ -270,8 +277,11 @@ def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
     """
     proposed=run["work_offer"]
     delivery_key=proposed["operation"]+"-output"
-    def done(decision):
-        return dict(state="done",decision=decision)
+    def done(decision, result=None, terminal=None):
+        outcome=dict(state="done",decision=decision)
+        if result and terminal and terminal.get("delivery")=="update_continue":
+            outcome["undertaking"]=undertaking(proposed["target"],result,"update")
+        return outcome
     with agent.store() as db:
         goal=_goal(db,proposed)
         if goal and not _bound(db,proposed,goal):
@@ -282,8 +292,11 @@ def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
     # A committed output necessarily changes the task stamp. Reconcile its
     # exact original receipt before reading that changed view or running again.
     if pending:
-        if client.reconcile(delivery_key) is not None:
-            return done("posted")
+        result=client.reconcile(delivery_key)
+        if result is not None:
+            with agent.store() as db:
+                terminal=_terminal(db,agent,proposed,goal)
+            return done("posted",result,terminal)
     if unknown:
         return dict(state="unknown")
     with agent.store() as db:
@@ -329,11 +342,13 @@ def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
     action=terminal.get("delivery")
     if action=="retain":
         return done("work-retained")
+    if action=="update_continue":
+        action="update"
     if action not in proposed["config"]["assignment"]["deliveries"]:
         return done("work-held")
     card=json.loads(proposed["brief"])
     try:
-        item=tasks.select(card,action,"",terminal["text"],proposed["stamp"])
+        item=tasks.select(card,action,"",terminal["text"],proposed["stamp"],status=terminal.get("progress"))
     except (ValueError,KeyError):
         return done("work-held")
     if not source_current():
@@ -347,4 +362,4 @@ def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
     from . import agent_peer_work as work
     writer=work._worker(agent,client.transport,before_dispatch=before_write)
     result=writer.task(**item,grant=cfg["grant"],operation=delivery_key)
-    return done("posted" if result else "stale")
+    return done("posted" if result else "stale",result,terminal)

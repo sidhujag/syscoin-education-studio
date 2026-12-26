@@ -3,6 +3,7 @@
 const {before,after,test}=require("node:test");
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium}=require("playwright-core");
+const {rasterChange}=require("./support/static_raster.cjs");
 const css=fs.readFileSync(path.resolve(__dirname,"../portal/style.css"),"utf8");
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 const labels=["Sep 1","Sep 2"],accessible=s=>"Fictional date "+s;
@@ -26,6 +27,8 @@ for(const {width,coarse,scale} of [
     range.selectNodeContents(e);
     const parts=[...range.getClientRects()].filter(x=>x.width&&x.height);
     return {text:e.textContent,label:e.getAttribute("aria-label"),title:e.title,box:r.toJSON(),sibling:sib.toJSON(),tile:e.closest(".shelf-entry").getBoundingClientRect().toJSON(),lines:parts.length,
+      glyphRegion:{left:Math.floor(Math.min(...parts.map(q=>q.left-r.left)))-1,right:Math.ceil(Math.max(...parts.map(q=>q.right-r.left)))+1,
+        top:Math.floor(Math.min(...parts.map(q=>q.top-r.top)))-1,bottom:Math.ceil(Math.max(...parts.map(q=>q.bottom-r.top)))+1},
       glyphsVisible:parts.length>0&&parts.every(q=>q.left>=r.left-.5&&q.right<=r.right+.5&&q.top>=r.top-.5&&q.bottom<=r.bottom+.5&&e.contains(document.elementFromPoint(q.left+q.width/2,q.top+q.height/2))),
       hit:e===document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)};
   });
@@ -45,10 +48,17 @@ for(const {width,coarse,scale} of [
   const b=await image(one),mutated=await measure(one);
   assert.deepEqual(mutated.box,original.box);assert.equal(mutated.label,accessible(labels[1]));
   assert.ok((await one.ariaSnapshot()).includes(accessible(labels[1])));
-  assert.notDeepEqual(a,b,"Different fictional dates must be visibly distinguishable");
+  // Native gradient dithering may change RGB by one, even on a restored
+  // label. Require a real changed glyph instead of different PNG bytes.
+  const region={};for(const edge of ["left","top","right","bottom"])
+    region[edge]=(edge==="left"||edge==="top"?Math.min:Math.max)(original.glyphRegion[edge],mutated.glyphRegion[edge]);
+  const changed=await rasterChange(page,a,b,region);
+  assert.ok(changed.sameSize&&!changed.alphaChanged&&changed.insideMaxRGB>1&&changed.outsideMaxRGB<=1,JSON.stringify(changed));
   assert.ok(original.glyphsVisible&&other.glyphsVisible&&mutated.glyphsVisible,"Full date glyphs remain visible");
   await one.evaluate((e,{label,name})=>{e.textContent=label;e.setAttribute("aria-label",name);e.title=name;},{label:labels[0],name:accessible(labels[0])});
-  assert.deepEqual(await image(one),a,"Restored label must produce identical pixels");
+  assert.deepEqual(await measure(one),original);
+  const restored=await rasterChange(page,a,await image(one));
+  assert.ok(restored.sameSize&&!restored.alphaChanged&&restored.maxRGB<=1,JSON.stringify(restored));
   // Inert fixture verifies natural focus without activating either label.
   await page.keyboard.press("Tab");assert.ok(await one.evaluate(e=>document.activeElement===e));
   await page.keyboard.press("Tab");assert.ok(await two.evaluate(e=>document.activeElement===e));

@@ -11,6 +11,9 @@ from . import org_peer_access as access, org_peer_methods as methods, org_peer_t
 from .agent_store import digest, encode, identifier
 
 
+_BOARD_BYTES = 240_000
+
+
 def install(db):
     access.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_entries(
@@ -339,7 +342,7 @@ class Board:
             people = self.people(page)
             if people:
                 data["people"] = people
-            while not _all and len(page)>1 and len(encode(data).encode())>240_000:
+            while not _all and len(page)>1 and len(encode(data).encode())>_BOARD_BYTES:
                 del page[(len(page)+1)//2:]
                 data.update(before=page[-1]["id"],people=self.people(page))
         return data
@@ -646,7 +649,8 @@ def _write(scope, principal, data, *, signed=False):
         result = methods.decide(_contribution_board(scope,data["target"]),_id(data["target"]),_hash(data["stamp"]),value,
                                 cases=data.get("cases"),reason=data.get("reason"))
     elif data.get("action")=="task":
-        _only(data,("action","grant","operation","target","step","stamp","body"),("member",))
+        _only(data,("action","grant","operation","target","step","stamp","body"),
+              ("member","progress") if signed else ("member",))
         result = org_peer_tasks.apply(Board(scope,opportunities=[_id(data["target"])]),data)
     elif signed and data.get("action")=="withdraw":
         from . import org_field_reports
@@ -706,12 +710,25 @@ def exchange(db, now, row, request, state, *, signed=None):
     scope = _current(db,row["member"],now)
     if action=="sync":
         _only(data,("action",),("before",))
-        return Board(scope, defer_tasks=True).page(data.get("before",0))
+        packet=Board(scope, defer_tasks=True).page(data.get("before",0))
+        records=packet["records"]
+        if len(records)==1 and "task" in records[0]:
+            org_peer_tasks.bound_task(packet,records[0]["task"],_BOARD_BYTES)
+        return packet
     if action=="task_history":
-        _only(data,("action","grant","target"),("before",))
+        _only(data,("action","grant","target"),("before","commitments"))
         if data["grant"]!=scope.grant:
             raise store.Conflict("Check the current seat before reading.")
-        return org_peer_tasks.history(Board(scope,opportunities=[_id(data["target"])]),data["target"],data.get("before",0))
+        key=_id(data["target"])
+        board=Board(scope,opportunities=[key])
+        if "commitments" in data:
+            if "before" in data:
+                raise ValueError("Choose a history page or a current commitment page.")
+            part=data["commitments"]
+            _only(part,("version","start"))
+            return org_peer_tasks.commitment_page(board,key,_hash(part["version"]),part["start"],_BOARD_BYTES)
+        packet=org_peer_tasks.history(board,key,data.get("before",0))
+        return org_peer_tasks.bound_task(packet,packet["task"],_BOARD_BYTES)
     if action in ("review_source","review_tool"):
         if data.get("grant")!=scope.grant or not signed or signed["data"]!=request:
             raise store.Conflict("Refresh your signed review request.")

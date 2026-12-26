@@ -99,6 +99,188 @@ class Loops(TestCase):
             self.assertFalse(attempt.eligible)
             self.assertEqual(len(attempt.costs),5)
 
+    def test_private_authoring_is_a_separate_resumable_choice(self):
+        from studio import agent_wasm
+        from tests.test_agent_authoring import program
+        goal = self.goal(args=4,steps=5)
+        seen=[]
+        def model(route,prompt,**kw):
+            body=json.loads(prompt)
+            actions=kw["schema"]["properties"]["action"]["enum"]
+            seen.append(actions)
+            if len(seen)==1:
+                self.assertIn("author",actions)
+                self.assertFalse(body["methods"])
+                return self.response("author",program())
+            if len(seen)==2:
+                self.assertEqual(body["observations"],[dict(source="result:1",tool="seats",authored=True,
+                    name="seats",version=1,ok=True,passed=2,total=2)])
+                self.assertNotIn(DOUBLE,prompt)
+                use,=[k for k,v in body["methods"].items() if v["name"]=="seats"]
+                return self.response(use)
+            self.assertEqual(body["observations"][-1]["value"],8)
+            return self.response("answer","8")
+        self.provider.side_effect=model
+        start=self.a.run(goal=goal,steps=1)
+        self.assertIn("author",seen[0])
+        self.assertEqual(start["state"],"ready")
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs").fetchone()[0],0)
+            self.assertNotIn(DOUBLE,db.execute("SELECT value FROM checkpoints WHERE goal=?",(goal,)).fetchone()[0])
+        with patch.object(agent_wasm,"run",wraps=agent_wasm.run) as sandbox:
+            with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("lost checkpoint")):
+                with self.assertRaises(RuntimeError):
+                    Agent(self.path).run(goal=goal,steps=1)
+            self.assertEqual(sandbox.call_count,1)
+            self.assertEqual(Agent(self.path).run(goal=goal,steps=1)["state"],"ready")
+            self.assertEqual(sandbox.call_count,1)
+            self.assertEqual(Agent(self.path).run(goal=goal,steps=4)["text"],"8")
+            self.assertEqual(sandbox.call_count,2)
+        self.assertEqual(self.provider.call_count,3)
+        with self.a.store() as db:
+            self.assertEqual(list(db.execute("SELECT phase FROM agent_tool_runs ORDER BY rowid"))[0][0],"author")
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_steps WHERE goal=? AND task='tool'",(goal,)).fetchone()[0],2)
+
+    def _incumbent_tally_methods(self):
+        for i in range(6):
+            tool=self.a.author(dict(name=f"add{i}",purpose="Compute a tally increment.",
+                contract=dict(input="integer",output="integer"),
+                source=module(f"(i32.store8 (i32.const 32768) (i32.add (i32.load8_u (i32.const 0)) (i32.const {i}))) (i32.const 1)"),
+                tests=[dict(input=1,output=1+i),dict(input=2,output=2+i)]),objective="Tally")
+            self.assertTrue(tool["ok"])
+
+    def test_goal_authored_version_stays_in_bounded_menu_across_reconsideration(self):
+        from tests.test_agent_authoring import program
+        self._incumbent_tally_methods()
+        goal=self.a.goal("Compute twice the tally.",text="Measure the provided value.",args=4,
+                         loop=dict(route=A,effort="low",steps=7,budget_micros=0))
+        offered=[]
+        def model(route,prompt,**kw):
+            body=json.loads(prompt)
+            if not body["observations"]:
+                return self.response("author",program(name="multiply",purpose="Double one digit."))
+            if "value" in body["observations"][-1]:
+                return self.response("answer",str(body["observations"][-1]["value"]))
+            offered.append([v["name"] for v in body["methods"].values()])
+            if len(offered)==1:
+                return self.response("reconsider")
+            action=next((k for k,v in body["methods"].items() if v["name"]=="multiply"),None)
+            return self.response(action) if action else self.response("clarify","Cannot find the method.")
+        self.provider.side_effect=model
+        self.assertEqual(self.a.run(goal=goal,steps=2)["state"],"ready")
+        self.assertEqual(Agent(self.path).run(goal=goal,steps=1)["state"],"ready")
+        result=Agent(self.path).run(goal=goal,steps=4)
+        self.assertEqual(len(offered),2)
+        self.assertTrue(all(len(menu)==6 and "multiply" in menu for menu in offered),offered)
+        self.assertEqual(result["text"],"8")
+        self.assertEqual(self.provider.call_count,4)
+        with self.a.store() as db:
+            rows=[tuple(r) for r in db.execute("SELECT phase,name FROM agent_tool_runs r JOIN agent_tools t ON t.id=r.tool ORDER BY r.rowid")]
+            self.assertEqual(rows.count(("author","multiply")),1)
+            self.assertEqual([r for r in rows if r[0]=="run"],[("run","multiply")])
+
+    def test_goal_authorship_does_not_elevate_a_replaced_version(self):
+        from tests.test_agent_authoring import program
+        self._incumbent_tally_methods()
+        goal=self.a.goal("Compute twice the tally.",args=4,
+                         loop=dict(route=A,effort="low",steps=5,budget_micros=0))
+        self.provider.return_value=self.response("author",program(name="multiply",purpose="Double one digit."))
+        self.assertEqual(self.a.run(goal=goal,steps=2)["state"],"ready")
+        replacement=self.a.author(dict(name="multiply",purpose="Double one digit.",
+            contract=dict(input="integer",output="integer"),source=DOUBLE+" ",
+            tests=[dict(input=2,output=4),dict(input=4,output=8)]),objective="Other work")
+        self.assertTrue(replacement["ok"])
+        self.assertEqual(replacement["version"],2)
+        offered=[]
+        def finish(route,prompt,**kw):
+            body=json.loads(prompt)
+            self.assertEqual(body["observations"][0]["version"],1)
+            offered.extend(v["name"] for v in body["methods"].values())
+            return self.response("answer","Keep the result private.")
+        self.provider.side_effect=finish
+        self.assertEqual(Agent(self.path).run(goal=goal)["text"],"Keep the result private.")
+        self.assertEqual(set(offered),{f"add{i}" for i in range(6)})
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],0)
+
+    def test_private_revision_does_not_run_or_replace_an_observed_tool(self):
+        from tests.test_agent_authoring import program
+        _,double=self.tools()
+        goal=self.goal(args=4,steps=3)
+        revised=program(name="double",purpose="Double one digit.",tests=[dict(input=2,output=4),dict(input=4,output=8)])
+        def model(route,prompt,**kw):
+            body=json.loads(prompt)
+            actions=kw["schema"]["properties"]["action"]["enum"]
+            if not body["observations"]:
+                use,=[k for k,v in body["methods"].items() if v["name"]=="double"]
+                self.assertIn(use.replace("use:","revise:"),actions)
+                return self.response(use.replace("use:","revise:"),revised)
+            self.assertTrue(body["observations"][0]["ok"])
+            self.assertEqual(body["observations"][0]["version"],2)
+            self.assertNotIn("author",actions)
+            return self.response("answer","Revision tested.")
+        self.provider.side_effect=model
+        self.assertEqual(self.a.run(goal=goal,steps=4)["text"],"Revision tested.")
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT personal FROM agent_tools WHERE id=?",(double["id"],)).fetchone()[0],2)
+
+        goal=self.goal(args=4,steps=5)
+        def observe(route,prompt,**kw):
+            body=json.loads(prompt)
+            use,=[k for k,v in body["methods"].items() if v["name"]=="double" and v["source"]=="input"]
+            actions=kw["schema"]["properties"]["action"]["enum"]
+            if not body["observations"]:
+                return self.response(use)
+            self.assertIn("author",actions)
+            self.assertNotIn(use.replace("use:","revise:"),actions)
+            self.assertEqual(body["observations"][0]["value"],8)
+            return self.response("answer","8")
+        self.provider.side_effect=observe
+        self.assertEqual(self.a.run(goal=goal,steps=5)["text"],"8")
+
+    def test_authoring_obeys_loop_grant_and_remaining_steps(self):
+        from tests.test_agent_authoring import program
+        from studio import agent_wasm
+        goal=self.goal(args=4,steps=2)
+        def short(route,prompt,**kw):
+            self.assertNotIn("author",kw["schema"]["properties"]["action"]["enum"])
+            return self.response("answer","Proceed without authoring.")
+        self.provider.side_effect=short
+        self.assertEqual(self.a.run(goal=goal)["text"],"Proceed without authoring.")
+        self.provider.side_effect=None
+        self.provider.return_value=self.response("author",program())
+        goal=self.goal(args=4,steps=3)
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        with self.a.store(write=True) as db:
+            ai.revoke(db,self.a.actor,A)
+            ai.grant(db,self.a.actor,route=A,payer="own",calls=12,private=True)
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No stale authorization.")) as sandbox:
+            self.assertEqual(Agent(self.path).run(goal=goal)["state"],"held")
+        sandbox.assert_not_called()
+        self.assertEqual(self.provider.call_count,2)
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs").fetchone()[0],0)
+
+    def test_failed_authoring_reports_tests_without_a_callable_method(self):
+        from tests.test_agent_authoring import program
+        goal=self.goal(args=4,steps=3)
+        def model(route,prompt,**kw):
+            body=json.loads(prompt)
+            if not body["observations"]:
+                return self.response("author",program(tests=[dict(input=1,output=3),dict(input=2,output=4)]))
+            self.assertFalse(body["observations"][0]["ok"])
+            self.assertEqual(body["observations"][0]["passed"],1)
+            self.assertFalse(body["methods"])
+            return self.response("answer","No tested tool.")
+        self.provider.side_effect=model
+        self.assertEqual(self.a.run(goal=goal,steps=3)["text"],"No tested tool.")
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT state FROM agent_tool_versions").fetchone()[0],"failed")
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_steps WHERE goal=? AND task='tool'",(goal,)).fetchone()[0],1)
+
     def test_budget_and_terminal_step(self):
         route = "openai:local-stub"
         self.enterContext(patch.dict(os.environ, {"ITERATE_TEST_MODEL":"synthetic-private-key-12345"}))

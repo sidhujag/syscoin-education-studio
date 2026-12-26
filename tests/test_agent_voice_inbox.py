@@ -145,6 +145,30 @@ class Inbox(TestCase):
         self.assertEqual(self.speech(), [])
         self.assertEqual(self.recalls(event), [[event],[event]])
 
+    def test_explicit_current_visit_quote_does_not_admit_older_dm(self):
+        self.teach()
+        self.open(True)
+        text="The current visit quoted source is the violet ticket."
+        quoted=self.v.dm(text)
+        self.v.pump()
+        self.v.reply("Noted.")
+        self.v.dm("Unrelated later visit message.")
+        self.v.pump()
+        self.v.reply("Noted.")
+        self.v.dm("What did I say in this call?",reply_to=quoted)
+        self.v.pump()
+        self.v.reply("Please clarify.")
+        rows=self.w.packet()["your_memory"].get("recent_dialogue",[])
+        self.assertEqual([(r["id"],r["text"],r.get("quoted")) for r in rows],[(quoted,text,True)])
+        self.assertNotIn(LESSON,str(self.w.packet()["your_memory"]))
+        from studio import agent_arrival, agent_arrival_mail
+        event=self.v.dm("What did I say in this call?",reply_to=self.original)
+        self.v.pump()
+        msg=next(m for m in agent_arrival_mail.poll(self.v.f.a,self.p.exchange)["result"]["messages"] if m["id"]==event)
+        page=agent_arrival.call(self.v.f.a,"poll",dict(event=event,source=msg["source"],recall=[event]),self.p.exchange)["result"]
+        self.assertFalse(page["items"][0].get("earlier"))
+        self.assertNotIn(LESSON,str(page))
+
     def test_no_memory_no_automatic_read(self):
         self.teach()
         self.open()

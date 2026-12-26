@@ -161,10 +161,10 @@ def _exchange(config, job, timeout, *, prepare_cpu=False, before_send=None):
             issue = result.get("image_issue")
             if prepare_cpu and result.get("attempted") is True:
                 # A failed final check cannot tell us if the daemon finished.
-                diagnostic = cloud_machine.IMAGE_ISSUES.get(issue) if isinstance(issue,str) else None
-                return sample,status,"",diagnostic or "Image unavailable for verification",True
+                diagnostic=issue if isinstance(issue,str) and issue in cloud_machine.IMAGE_ISSUES else "image_verification_unavailable"
+                return sample,status,"",diagnostic,True
             if isinstance(issue,str) and issue in cloud_machine.IMAGE_ISSUES:
-                return sample, status, "", cloud_machine.IMAGE_ISSUES[issue]
+                return sample,status,"",issue
         return sample, status, result["image"] if config["jobs"] else ""
     except Exception as e:
         if type(e).__name__=="HostKeyNotVerifiable":

@@ -283,15 +283,17 @@ def _adjacent_speech(db, row, candidates):
             return other
 
 
-def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, visit_call=None):
+def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, visit_call=None, speakers=None):
     """Earlier speech, privately, after the participant history gate.
 
     Calls belong to the signing placement that opened them. A reused seat
     cannot inherit another person's calls, even if it has the same name.
     """
-    from . import org_conversation, org_episodes, org_knowledge, org_voice_recall
+    from . import client_terms, org_conversation, org_episodes, org_knowledge, org_voice_recall
     channel = org_conversation.reference_source(query)
     scope = org_episodes.scope(query)
+    if speakers:
+        labels={agent_history.speaker_label(label) for label in speakers}
     if (not org_peer_access.installed(db, "org_voice_call_grants")
             or channel == "Studio" or scope == "current"):
         return []
@@ -301,6 +303,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
         return []
     # The private call archive supplies only exact, presently visible fragments.
     topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
+    words=client_terms._words(query)
     ids=set()
     if topics:
         sector = store.member(db, actor)["sector"]
@@ -333,11 +336,13 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     # literally. A named conversation can use exact terms as a fallback.
     direct = org_conversation._terms(query) if scope in ("previous", "studio") or channel else set()
     ranked, literal, adjacent = [], [], {}
+    speaker_terms = set()
     for row in rows:
         key, name = row["id"], row.get("sender_name", "")
         if (row["room_id"] not in calls or visit_call is not None and row["room_id"]!=visit_call
                 or row["at"] < placed or key in original
                 or channel and row["via"] != channel
+                or speakers and agent_history.speaker_label(name) not in labels
                 or not dialogue.reference_safe(row["text"]) or name and not dialogue.reference_safe(name)):
             continue
         if question:
@@ -347,24 +352,41 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             if row["at"] > question["at"] or row["after_event"] >= question["id"] and not delayed:
                 continue
         score = len(topics & org_episodes._topics(row["text"] + " " + name))
-        if topics and not score and row["room_id"] != live:
+        # Treat the actual displayed speaker's name as literal text, even
+        # if a word elsewhere would have little lexical weight.
+        label=client_terms._words(name)
+        exact=bool(label and any(words[i:i+len(label)]==label for i in range(len(words))))
+        name_topics=org_episodes._topics(name)
+        if exact:
+            speaker_terms.update(name_topics)
+        speaker=(int(exact),len(topics & name_topics))
+        if topics and not score and not exact and row["room_id"] != live:
             if (direct and (scope != "studio" or row["via"] == "Studio call")
                     and (overlap := direct & org_conversation._terms(row["text"]))):
                 literal.append((len(overlap),row))
             if question and row["via"] == "Studio call":
                 adjacent[key] = row
             continue
-        ranked.append((score, row))
+        ranked.append(((*speaker,score), row, org_episodes._topics(row["text"])))
 
+    # A displayed name can also be a subject word. Do not erase literal
+    # body evidence because an eligible label happens to contain that word.
+    # Only an all-label query retains the names-only fallback.
+    subject=topics if topics-speaker_terms else set()
+    ranked=[((len(subject & body),*rank),row) for rank,row,body in ranked]
     result, private = [], []
 
-    def include(row):
+    def projection(row):
         key, name = row["id"], row.get("sender_name", "")
         source = "meet" if row["via"] == "Meet" else "voice"
         item = dict(ref=f"{source}:{key}", at=row["at"], via=row["via"],
                     sender=row["sender"], text=row["text"])
         if name:
             item["display_name"] = name
+        return item
+
+    def include(row):
+        item=projection(row)
         if len(encode([*result, item]).encode()) <= 3600:
             result.append(item)
             if live_refs is not None and row["room_id"] == live:
@@ -372,7 +394,42 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             return True
         return False
 
-    for _, row in sorted(ranked or literal, key=lambda pair: -pair[0]):
+    ordered=sorted(ranked or literal, key=lambda pair: pair[0], reverse=True)
+    if speakers:
+        # A deliberate label selector, not natural-language words, requests
+        # distinct speakers. Reserve the smallest complete excerpt per label
+        # where possible, then choose the best fitting evidence. Never clip.
+        projected=[projection(row) for _,row in ordered]
+        names=[agent_history.speaker_label(item["display_name"]) for item in projected]
+        sizes=[len(encode(item).encode())+1 for item in projected]
+        minimum={}
+        for label,size in zip(names,sizes):
+            minimum[label]=min(size,minimum.get(label,size))
+        # For a JSON array, sum each complete item with its separator, plus
+        # one byte for the surrounding brackets (for nonempty arrays).
+        spare=3599
+        reserved={}
+        for label,size in sorted(minimum.items(),key=lambda entry:entry[1]):
+            if size<=spare and len(reserved)<limit:
+                reserved[label]=size
+                spare-=size
+        chosen=set()
+        for i,(label,size) in enumerate(zip(names,sizes)):
+            if label in reserved and size<=spare+reserved[label]:
+                spare+=reserved.pop(label)-size
+                chosen.add(i)
+        for i,size in enumerate(sizes):
+            if len(chosen)>=limit:
+                break
+            if i not in chosen and size<=spare:
+                chosen.add(i)
+                spare-=size
+        # Selection does not change relevance order or source provenance.
+        for i,(_,row) in enumerate(ordered):
+            if i in chosen:
+                include(row)
+        return result
+    for _, row in ordered:
         if include(row):
             if len(result) >= limit:
                 return result
@@ -394,18 +451,23 @@ def _earlier(db, now, params, names, question):
     """
     from . import org_conversation, org_episodes
     text = question["text"]
-    if (org_episodes.scope(text) in ("current", "previous")
-            or org_conversation.reference_source(text) == "Studio call"):
-        return []
+    restricted = (org_episodes.scope(text) in ("current", "previous")
+                  or org_conversation.reference_source(text) == "Studio call")
     parent = db.execute("SELECT reply_to FROM org_events WHERE id=? AND kind='message'",
                         (question["id"],)).fetchone()
     if not parent:
         return []
     quote = parent[0]
+    if restricted and not quote:
+        return []
     direct = dict(params, thread=params["direct"], before=question["id"], now=question["at"], ambient=True)
     direct.pop("ids")
-    rows = _items(db, now, dict(direct, recent=True), names, ())
-    selected = {row["id"]: row for row in islice(rows, 4)}
+    # Wording can narrow ambient recall, but not erase an explicit quote.
+    # Reopen only its exact authorized source within the original visit.
+    selected = {}
+    if not restricted:
+        rows = _items(db, now, dict(direct, recent=True), names, ())
+        selected = {row["id"]: row for row in islice(rows, 4)}
     if quote and quote not in selected:
         exact = dict(direct, ids=store.compact([quote]))
         cited = next(_items(db, now, exact, names, ()), None)

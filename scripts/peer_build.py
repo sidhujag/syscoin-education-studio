@@ -73,9 +73,9 @@ def _arm(team, worker, operation, cases, *, share, examples=None, checks=None):
                    state=state, verified=sum(passed), cases=len(cases))
     if not worker:
         summary["first_answer_missed"] = attempts[0]["kind"] == "model" and not attempts[0]["ok"]
-    elif cases[-1]["input"] == cases[-1]["output"]:
-        direct = _cost([a for a in attempts if a["case"] == len(cases) - 1])
-        summary["direct"] = dict(verified=passed[-1], model_calls=direct["model_calls"],
+    elif cases[0]["input"] == cases[0]["output"]:
+        direct = _cost([a for a in attempts if a["case"] == 0])
+        summary["direct"] = dict(verified=passed[0], model_calls=direct["model_calls"],
                                  tool_calls=direct["tool_calls"])
     return summary, attempts
 
@@ -128,7 +128,10 @@ def run(*, postgres=True):
     blind = [_sample(), _sample(compound=True)]
     author_case = [_sample(compound=True)]
     known = _sample()["output"]
-    cases = [_sample(), _sample(compound=True), _sample(), dict(input=known, output=known)]
+    # The built-in policy starts with a cheap local read before trying a
+    # method after a miss. Keep that genuine direct case first in every arm,
+    # rather than relying on a special input-format rule after adoption.
+    cases = [dict(input=known, output=known), _sample(), _sample(compound=True), _sample()]
     all_cases = examples + blind + author_case + cases
     if len({c["output"] for c in all_cases}) != len(all_cases):
         raise RuntimeError("Use fresh packages for calibration, checking and work.")

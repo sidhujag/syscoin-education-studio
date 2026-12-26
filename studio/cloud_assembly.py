@@ -4,7 +4,7 @@ import hmac
 import json
 import time
 
-from . import cloud_vault, org_arrivals, org_shared_work, org_store as store
+from . import agent_arrival as wire, cloud_vault, org_arrivals, org_shared_work, org_store as store
 from .pg_store import controls
 
 _CHANGED = "The roster, worker or approval changed. Refresh the team before trying again."
@@ -272,6 +272,9 @@ async def endpoint(request,get_service):
         if "https://"+header["host"].lower() not in (service.config.origin,service.config.alias):
             return error(403,"Use the original Studio address.")
         return response(await run_in_threadpool(exchange,service,packet))
+    except wire.StaleSequence:
+        return response({"error":"Check the signed request and original application.",
+                         "code":wire.STALE_SEQUENCE},409)
     except store.Conflict:
         return error(409,"Check your current Studio placement.")
     except (ValueError,RecursionError,PermissionError,TypeError):

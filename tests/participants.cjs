@@ -101,6 +101,7 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false}={}){
       }
       if(op!=="channel-post")throw Error("Unexpected action");
       if(saved.has(body.request_id))return saved.get(body.request_id);
+      if(f.timeoutBeforePost){f.timeoutBeforePost=false;throw Error("Connection interrupted before commit");}
       const g=channels.find(c=>c.id===body.group_id);
       if(f.newAgent&&body.reply_to&&body.body.includes("@Ana Cruz")){
         throw Object.assign(Error("Start a new channel post to reach the tagged agents. This thread is unavailable to one or more of them."),
@@ -2048,3 +2049,78 @@ for(const width of [320,1180])test("Participant channel labels · marked authore
  }
  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
 });
+
+for(const width of [320,1180])test(`Task discussion labels identify exact current channel and thread at ${width}`,async t=>{
+  const p=await mount(t,width);
+  await p.evaluate(async()=>{
+    fixture.info.channels[1].title=fixture.info.channels[0].title;
+    fixture.add(2,45,"owner","Different channel discussion");
+    fixture.info.tasks[0].links.push({id:45,thread:"group:2"},{id:39,thread:"group:1"});
+    await home.refresh("work");
+  });
+  await menu(p,width);
+  await p.locator('[data-anchor="tasks"]').click();
+  await p.locator(".ph-main .ph-task").first().click();
+  const labels=["Discussion in #Release planning · Channel #1 · Message #40",
+    "Discussion in #Release planning · Channel #2",
+    "Discussion in #Release planning · Channel #1 · Message #39"];
+  const links=p.getByRole("button",{name:/Discussion in #/});
+  assert.deepEqual(await links.allInnerTexts(),labels);
+  const destinations=[[1,40],[2,45],[1,39]];
+  for(const [i,label] of labels.entries()){
+    const action=button(p,label);
+    if(i===1){await action.focus();await action.press("Enter");}else await action.click();
+    const draft=typed(p,"Reply in thread");await draft.waitFor();
+    const [room,id]=destinations[i];
+    const target=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read").at(-1).query);
+    const q=new URLSearchParams(target);assert.equal(q.get("member"),`group:${room}`);assert.equal(q.get("root"),String(id));
+    await draft.fill(`Unsent draft ${id}`);await fits(p);
+    await button(p,"Back").click();await links.first().waitFor();
+    assert.deepEqual(await links.allInnerTexts(),labels);
+  }
+  await button(p,labels[0]).click();await typed(p,"Reply in thread").waitFor();
+  assert.equal(await typed(p,"Reply in thread").inputValue(),"Unsent draft 40");
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
+});
+
+for(const width of [320,1180])for(const state of ["refused","unknown-conflict","committed"])
+  test(`Participant exact threaded receipt retry ${state} at ${width}`,async t=>{
+    const p=await mount(t,width),message="@Ana Cruz could you share the new date?";
+    const side=p.locator(".ph-side");
+    await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+    const draft=typed(p,"Reply in thread");await draft.fill(message);
+    await p.evaluate(state=>{
+      if(state==="committed")fixture.lost=true;
+      else fixture.timeoutBeforePost=true;
+    },state);
+    await button(side,"Send message").click();await button(side,"Retry same message").waitFor();
+    await p.evaluate(state=>{
+      if(state==="unknown-conflict")fixture.conflict=true;
+      else fixture.newAgent=true;
+    },state);
+    await button(side,"Retry same message").click();
+    if(state==="refused"){
+      await button(side,"Review as channel post").waitFor();
+      assert.ok(await draft.isEditable());assert.equal(await draft.inputValue(),message);
+      assert.equal(await p.evaluate(()=>fixture.saved.size),0);
+      await button(side,"Review as channel post").click();
+      const next=typed(p,"Message #Release planning");await next.waitFor();assert.equal(await next.inputValue(),message);
+      assert.equal(await p.evaluate(()=>fixture.saved.size),0);
+      await button(p,"Send message").click();await p.locator(".ph-body").filter({hasText:message}).waitFor();
+    }else if(state==="unknown-conflict"){
+      await button(side,"Retry same message").waitFor();assert.ok(await draft.isDisabled());
+      assert.equal(await button(side,"Review as channel post").count(),0);
+      assert.equal(await p.evaluate(()=>fixture.saved.size),0);
+    }else{
+      await p.waitForFunction(()=>!document.querySelector(".ph-side textarea").value);
+      assert.equal(await button(side,"Review as channel post").count(),0);
+    }
+    const result=await p.evaluate(()=>({posts:fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body),saved:fixture.saved.size}));
+    assert.deepEqual(result.posts[0],result.posts[1]);
+    assert.equal(result.posts.length,state==="refused"?3:2);
+    assert.equal(result.saved,state==="unknown-conflict"?0:1);
+    if(state==="refused"){
+      assert.equal(result.posts[2].reply_to,undefined);assert.notEqual(result.posts[2].request_id,result.posts[0].request_id);
+      assert.equal(result.posts[2].body,message);
+    }
+  });

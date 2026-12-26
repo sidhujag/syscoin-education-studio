@@ -62,7 +62,7 @@ def _menu(study, remaining, budget):
             offers.append((f"try_{key}",row))
     priority={r["id"]:i for i,r in enumerate(([need] if need else [])+ranked)}
     offers.sort(key=lambda pair:priority.get(pair[1]["id"],len(priority)))
-    if study.client and not p.get("asked") and not need:
+    if study.client and not p.get("asked"):
         actions["ask"]=None
     index=p.get("offset",0)
     if index>=len(offers):

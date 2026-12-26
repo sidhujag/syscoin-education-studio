@@ -315,6 +315,79 @@ class Placement(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_placement_receipts").fetchone()[0], 1)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
+    def stale_intake(self, *, lost=False, revoked=False):
+        self.approve(calls=None,review=True)
+        self.submit("Ada")
+        prompts=[]
+        def choose(route,prompt,**kwargs):
+            packet=json.loads(prompt)
+            prompts.append([p["name"] for p in packet["applications"]])
+            if len(prompts)==1:
+                self.submit("Bob")
+                if revoked:
+                    self.share(False)
+                    self.share(True)
+            return json.dumps(chart(packet)),(22,31)
+        def timeout(request):
+            answer=self.exchange(request)
+            if request["data"]["action"]=="apply":
+                raise TimeoutError("Retained held receipt without acknowledgement.")
+            return answer
+        def wake(transport=None):
+            return placement.idle(Agent(self.agent.path),transport or self.exchange)
+        with patch.object(agent_models,"complete",side_effect=choose) as model:
+            if lost:
+                self.assertRaises(TimeoutError,wake,timeout)
+                self.assertEqual(wake(),"ready")
+            else:
+                self.assertEqual(wake(),"held" if revoked else "ready")
+            self.assertEqual(model.call_count,1)
+            status=placement.status(self.agent,"review")
+            self.assertEqual((status["state"],status["calls"],status["pending"]),
+                             ("held" if revoked else "active",1,""))
+            self.assertEqual(status["last"],dict(held=True) if revoked else dict(placement_superseded=True))
+            with self.agent.store() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM peer_placement_seen").fetchone())
+            with self.db() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],2)
+                self.assertEqual(db.execute("SELECT count(*) FROM org_placement_receipts").fetchone()[0],1)
+            if revoked:
+                self.assertEqual(wake(),"idle")
+                model.assert_called_once()
+            else:
+                self.assertEqual(wake(),"ready")
+                self.assertEqual(wake(),"idle")
+                self.assertEqual(model.call_count,2)
+                self.assertEqual([sorted(p) for p in prompts],[["Ada"],["Ada","Bob"]])
+                status=placement.status(self.agent,"review")
+                self.assertEqual((status["state"],status["calls"],status["last"]["placed"]),("active",2,2))
+                with self.db() as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM org_placement_receipts").fetchone()[0],2)
+                    self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE title='Team review'").fetchone()[0],1)
+
+    def test_ongoing_intake_refreshes_changed_chart(self):
+        self.stale_intake()
+
+    def test_ongoing_intake_refreshes_after_lost_held_receipt(self):
+        self.stale_intake(lost=True)
+
+    def test_ongoing_intake_does_not_refresh_revoked_authority(self):
+        self.stale_intake(revoked=True)
+
+    def test_ongoing_intake_holds_invalid_plan_on_unchanged_chart(self):
+        self.approve(calls=None)
+        self.submit("Ada")
+        self.submit("Bob")
+        def choose(route,prompt,**kwargs):
+            ids={r["name"]:r["application"] for r in json.loads(prompt)["applications"]}
+            return json.dumps(dict(placements=[place(ids["Ada"],ids["Bob"],"engineering",rank="manager"),
+                                               place(ids["Bob"],ids["Ada"],"engineering",rank="manager")])),(22,31)
+        with patch.object(agent_models,"complete",side_effect=choose) as model:
+            self.assertEqual(placement.idle(self.agent,self.exchange),"held")
+            self.assertEqual(placement.idle(self.agent,self.exchange),"idle")
+            model.assert_called_once()
+        self.assertEqual(placement.status(self.agent,"review")["state"],"held")
+
     def test_manual_review_then_automatic_only_for_new_applications(self):
         self.submit("Ada")
         self.call(self.decision())

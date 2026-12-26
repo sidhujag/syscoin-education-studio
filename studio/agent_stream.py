@@ -310,7 +310,8 @@ class _Session:
             raise ValueError
         self.pending.pop(number)
         if frame["status"]!=200 and not wire._temporary_status(frame["status"]):
-            pending.set_exception(wire.ResponseRejected(wire._BAD))
+            rejected = wire.SequenceRejected if wire.sequence_rejected(frame["status"],frame["data"]) else wire.ResponseRejected
+            pending.set_exception(rejected(wire._BAD))
         else:
             pending.set_result(frame["data"] if frame["status"]==200 else None)
 

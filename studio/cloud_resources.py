@@ -141,7 +141,7 @@ def _report(service, db, cipher):
             if item["slot"] in result["servers"]:
                 entry=result["servers"][item["slot"]]
                 entry.update({k:item[k] for k in
-                    ("available","issue","service","cpu_reason") if k in item})
+                    ("available","issue","service","cpu_reason","cpu_reason_code") if k in item})
                 if hosts.can_prepare(org,entry,item,now):
                     entry["prepare_cpu"]=True
     return result
@@ -174,7 +174,7 @@ def capacity(service):
         for item in items:
             state=latest.get(item["slot"],{})
             if item["recent"]:
-                item.update({k:state[k] for k in ("available","issue","service","cpu_reason") if k in state})
+                item.update({k:state[k] for k in ("available","issue","service","cpu_reason","cpu_reason_code") if k in state})
     except (PermissionError, VaultError, ValueError):
         items = []
     return {"title":"Server capacity reports", "items":items, "sources":[],

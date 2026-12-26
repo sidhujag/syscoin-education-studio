@@ -215,7 +215,7 @@
 .ap-audience .ap-title{margin-top:4px;font-size:17px}
 .ap-result .ap-answer,.ap-card .ap-summary{
   color:var(--ap-ink);font-size:17px;line-height:1.4;font-weight:550;
-  letter-spacing:-.015em;white-space:pre-wrap;margin:0;
+  letter-spacing:-.015em;white-space:pre-wrap;unicode-bidi:plaintext;margin:0;
 }
 .ap-result>:is(.ap-values,.ap-records,.ap-items,.ap-series,.ap-empty,.ap-article,.ap-table-wrap){
   margin-top:12px;padding-top:12px;border-top:1px solid var(--ap-line);
@@ -248,6 +248,8 @@
 .ap-table tr:nth-child(even) td{background:#192a24}
 .ap-table:focus-visible{outline:2px solid var(--ap-accent);outline-offset:2px}
 .ap-items,.ap-records{margin:0;padding:0 0 0 16px;font-size:14px}
+/* Native ordered markers grow with text; reserve a logical reading gutter. */
+ol.ap-items{padding-inline:max(16px,1.5em) 0}
 .ap-plot{display:flex;align-items:stretch;gap:8px;margin-block:8px}
 .ap-range{
   display:flex;flex-direction:column;justify-content:space-between;

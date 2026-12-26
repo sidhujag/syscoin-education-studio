@@ -1033,6 +1033,87 @@ class ContactPreference(TestCase):
 
 
 class AssignedStudio(TestCase):
+    def test_only_complete_empty_service_catalog_is_content_free(self):
+        empty=dict(kind="services",value=dict(grant="signed",services=[],after=""))
+        self.assertFalse(agent_studio_turn.private_results([empty]))
+        for record in (dict(kind="call",value={}), dict(kind="catalog",value={"items":[]}),
+                       dict(kind="services",value=dict(empty["value"],after="more")),
+                       dict(kind="services",value=dict(empty["value"],extra="private"))):
+            self.assertTrue(agent_studio_turn.private_results([record,empty]))
+
+    def test_empty_current_signed_service_catalog_allows_exact_task_completion(self):
+        self._service_assignment("empty")
+
+    def test_nonempty_current_signed_service_catalog_stays_private(self):
+        self._service_assignment("nonempty")
+
+    def test_withdrawn_assignment_after_empty_catalog_cannot_complete(self):
+        self._service_assignment("withdrawn")
+
+    def _service_assignment(self, mode):
+        from studio import cloud_services
+        provider=self.enterContext(patch.object(cloud_services,"_exchange",side_effect=AssertionError("Metadata only.")))
+        self.addCleanup(provider.assert_not_called)
+        from tests import test_agent_assignment as assignments, test_agent_initiative as base, test_peer_participation as peers
+        from tests.peer_workspace import PeerWorkspace
+        self.enterContext(patch.object(PeerWorkspace.transport,"studio_origin",ORIGIN,create=True))
+        assigned=assignments.Assigned()
+        assigned.setUp()
+        self.addCleanup(assigned.doCleanups)
+        assigned.prepare(calls=7,model_calls=7)
+        assigned.agent.continuation(dict(route=base.LOCAL,effort="low",steps=5,budget_micros=0,
+                                          studio_actions=["services"]))
+        self.enterContext(patch.object(agent_studio_turn,"transport",return_value=assigned.w.transport))
+        if mode=="nonempty":
+            from tests import test_peer_services as services
+            f=services.SignedServices()
+            f.w,f.actor,f.deployment,f.number=assigned.w,assigned.w.members[0],assigned.w.service.config.deployment,0
+            self.enterContext(patch.dict(os.environ, {"STUDIO_CONNECTION_SAMPLE_KEY": services._KEY}))
+            f.connection()
+            f.approve()
+        def choose(route,prompt,**kw):
+            packet=json.loads(prompt)
+            fields=kw["schema"]["properties"]
+            actions=fields["action"]["enum"]
+            if "accept_1" in actions:
+                value=peers.decision("accept","I can investigate.")
+            elif "work_1" in actions:
+                value=dict(action="work_1",title="",text="Consider current services.")
+            elif not packet.get("studio_observations"):
+                key=next(k for k,v in packet["methods"].items() if v["name"]=="services")
+                value=dict(action=key,text="",next="keep",delivery="retain")
+            else:
+                observed=packet["studio_observations"][-1]
+                self.assertEqual(observed["kind"],"services")
+                self.assertNotIn("grant",observed["result"])
+                if mode=="nonempty":
+                    self.assertTrue(observed["result"]["services"])
+                    self.assertEqual(fields["delivery"]["enum"],["retain"])
+                    value=dict(action="answer",text="Private service details retained.",next="keep",delivery="retain")
+                else:
+                    self.assertEqual(observed,dict(kind="services",result=dict(services=[],after="")))
+                    self.assertIn("submit",fields["delivery"]["enum"])
+                    value=dict(action="answer",text="Local result verified.",next="keep",delivery="submit")
+            return json.dumps(value),(30,8)
+        assigned.model.side_effect=choose
+        assigned.start()
+        self.assertEqual(assigned.wake(),"ready")
+        self.assertEqual(assigned.wake(),"ready")
+        if mode=="withdrawn":
+            assigned.w.share(False)
+            state=assigned.wake()
+            self.assertEqual(state,"check slot")
+            self.assertEqual(assigned.model.call_count,3)
+            with assigned.w.db() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM org_peer_task_events WHERE step='submit'").fetchone())
+            return
+        self.assertEqual(assigned.wake(),"ready")
+        self.assertEqual(assigned.history()["task"]["state"],"working" if mode=="nonempty" else "submitted")
+        self.assertEqual(assigned.wake(),"waiting")
+        self.assertEqual(assigned.model.call_count,4)
+        self.assertNotIn("Private service details",str(assigned.history()))
+        self.assertNotIn("services",assigned.history()["events"][0]["body"])
+
     def test_accepted_team_assignment_can_discover_a_signed_native_capability(self):
         from tests import test_agent_assignment as assignments, test_agent_initiative as base, test_peer_participation as peers
         from tests.peer_workspace import PeerWorkspace

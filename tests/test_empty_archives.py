@@ -67,7 +67,7 @@ class EmptyArchives(TestCase):
                 g=org_chat.change(db,self.f.now,dict(action="create_group",title=f"Room {i}",
                     members=[actor,"spanish-examples"]),actor=actor)["group_id"]
                 org_chat.post(db,self.f.now,dict(group_id=g,revision=1,
-                    body=f"For reference only. Example {i}."),actor=actor,opening=True)
+                    body=f"For reference only. Example {i}."),actor=actor,opening=True,passive=True)
             for record in org_groups.groups(db,self.f.now).values():
                 org_groups._record(db,self.f.now,record,"owner","archived")
         self.f.stop()
@@ -95,7 +95,7 @@ class EmptyArchives(TestCase):
     def test_owner_work_and_pending_are_never_empty(self):
         good=self.empty()
         self.empty(title="Owner group",body="No action needed.",owner=True)
-        self.empty(title="Question",body="@Kiko Can you check this?")
+        self.empty(title="Question",body="@Kiko Can you check this?",passive=False)
         self.empty(title="Alert",body="For reference only. @owner here is the outline.")
         work=self.empty(title="Attached",body="For reference only. See the brief.")
         cited=self.empty(title="Evidence",body="For reference only. See source.")

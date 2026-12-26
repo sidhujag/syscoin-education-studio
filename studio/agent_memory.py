@@ -12,7 +12,7 @@ import re
 import time
 
 from . import agent_history, agent_recall, client_dialogue, client_terms
-from .agent_store import digest, encode, identifier, placement, text, task_title
+from .agent_store import digest, encode, identifier, placement, text
 
 DAY = 86400
 CAPACITY = 128
@@ -536,10 +536,11 @@ def _literal_tags(db, row, indexed):
     tags = _terms(" ".join(row[k] for k in ("topic","insight","summary")))
     origins=json.loads(row["origins"])
     work = origins.get("work",[])
+    source=set()
     if row["scope"]=="personal" and work and (prior:=_work(db,work[0])):
-        tags.update(_terms(_subject(prior[0])) | _labels(prior[1][:1000]))
+        source=_terms(" ".join(prior)) | _labels(prior[1][:1000])
     hints = _opaque_source_tags(row,indexed,origins)
-    return _merge_tags(tags,hints)
+    return _merge_tags(source,_merge_tags(tags,hints))
 
 
 def _merge_tags(tags,hints):
@@ -559,7 +560,7 @@ def _refresh_terms(db):
     db.execute("PRAGMA user_version=1")
 
 
-def _ranked(db, scope, query, now, *, explicit=False, subject=""):
+def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
     terms = _terms(query)
     if scope != "personal":
         labels=_labels(query)
@@ -595,9 +596,17 @@ def _ranked(db, scope, query, now, *, explicit=False, subject=""):
         # filling the signed source window even when the model never used it.
         if not overlap and (query or not explicit):
             continue
-        # An auxiliary brief may contain the actual topic, or just repeat
-        # the same instruction on every job. A single match there should
-        # identify a topic, not a stray word in another lesson's prose.
+        # A source index can match boilerplate. Keep learned lessons
+        # independently relevant and use actual current objective matches
+        # for source pointers. The raw text has a separate stricter check.
+        if scope=="personal" and subject and not explicit:
+            learned=" ".join(row[k] for k in ("topic","insight","summary"))
+            work=json.loads(row["origins"]).get("work",())
+            if (work and not focus.intersection(_terms(learned))
+                    and not terms.intersection(_terms(row["topic"]))):
+                prior=_work(db,work[0])
+                if not prior or not _source_relevance(subject,prior,auxiliary)[0]:
+                    continue
         if focus and overlap == 1 and matches.isdisjoint(focus) and matches.isdisjoint(_terms(row["topic"])):
             continue
         score = overlap * 4 + _strength(row, now)
@@ -724,10 +733,10 @@ def _origin(card):
         return "observations",next(iter(observations))
 
 
-def _experience(*items):
-    # Compare presentation-independent text only here. Keep original sources,
-    # signatures and request identities byte for byte.
-    return digest(["\n".join(x.splitlines()).strip() if isinstance(x, str) else x for x in items])
+def _prose(value):
+    # Conservative equivalence for untyped prose as identity evidence only.
+    # Keep original source bytes, signatures and typed values unchanged.
+    return " ".join(value.split()) if isinstance(value,str) else value
 
 
 def _observed(card, reports, contents, kind):
@@ -742,7 +751,7 @@ def _observed(card, reports, contents, kind):
 
 def _substance(value):
     """Presentation-only equivalence, not a semantic judgment."""
-    return digest(" ".join(value.split())) if isinstance(value,str) and value.strip() else ""
+    return digest(_prose(value)) if isinstance(value,str) and value.strip() else ""
 
 
 def _work_substance(objective, brief):
@@ -765,7 +774,8 @@ def _observation_witnesses(db, card):
             content=_substance(body.get("text"))
         elif item["source"]=="studio_callbacks" and body.get("direction")=="observed":
             values=body.get("coordination",{}).get("facts",{}).get("values",{})
-            content=_substance(encode(values)) if values else ""
+            # Actual typed form values can assign meaning to whitespace.
+            content=digest(encode(values)) if values else ""
         else:
             return None
         if not content:
@@ -1160,9 +1170,71 @@ def _card(db, row):
     return dict(view=view, key=row["id"], scope=row["scope"], origins=origins)
 
 
-def _subject(objective):
-    """Use the leading topic so a common response-format suffix cannot recall unrelated work."""
-    return next((s.strip() for s in client_terms._sentences(objective) if s.strip()), objective)
+def _source_relevance(query, prior, auxiliary=""):
+    """Rank a source pointer separately from reopening its original text."""
+    original,brief,result=prior
+    record=" ".join(prior)
+    words=agent_recall._terms(record)
+    # A named or structured reference can anchor a literal match. Repeating
+    # an entire earlier input segment, however, is not itself evidence of
+    # the result's relevance (for example a shared formatting instruction).
+    named=_labels(record,writing=True)
+    def literal(text):
+        return " ".join(client_terms._words(text))
+    inputs=[]
+    by_clause={}
+    for value in (original,brief):
+        for sentence in client_terms._sentences(value):
+            focus=agent_recall._terms(sentence)
+            inputs.append(focus)
+            if span:=literal(sentence):
+                by_clause.setdefault(span,set()).update(focus)
+    # A copied input clause contributes only once, even across both fields.
+    # Require genuinely distinct clause contributions for corroboration.
+    seen=set()
+    supported=set()
+    for focus in by_clause.values():
+        supported.update(seen & focus)
+        seen.update(focus)
+    evidence=agent_recall._terms(result)
+    corroborated=evidence & agent_recall._terms(original) & agent_recall._terms(brief) & supported
+    source_spans=[" "+literal(value)+" " for value in (original,brief)]
+    def clauses(*values):
+        return {span for value in values for sentence in client_terms._sentences(value)
+                if (span:=literal(sentence))}
+    covers_request=bool(by_clause) and by_clause.keys() <= clauses(query,auxiliary)
+    def match(text):
+        related=anchored=False
+        complete=True
+        spans=[(sentence,focus,literal(sentence)) for sentence in client_terms._sentences(text)
+               if (focus:=agent_recall._terms(sentence))]
+        # A whole literal input request is stronger than one echoed word in a
+        # partial match. The source spans need not be in the same order.
+        whole=bool(spans) and all(any(" "+span+" " in source for source in source_spans)
+                                  for _,_,span in spans)
+        for sentence,focus,span in spans:
+            reference=_labels(sentence)&named
+            matches=bool(focus<=words or reference)
+            related |= matches
+            complete &= matches
+            # A lone overlap in a partial earlier request may be formatting,
+            # not its subject. Preserve the source pointer in ambiguous cases
+            # instead of guessing the meaning of an unrelated new clause,
+            # including one supplied separately in the current task brief.
+            anchored |= matches and bool(focus&corroborated
+                                         or focus<=evidence and focus not in inputs
+                                         or (covers_request or whole and focus not in inputs) and focus&evidence
+                                         or reference and focus not in inputs)
+        return related,complete,anchored
+    related,complete,anchored=match(query)
+    # A real task brief can clarify an otherwise unanchored objective.
+    # An unrelated brief never grants raw access from repeated wording.
+    auxiliary_anchor=auxiliary_candidate=False
+    if not anchored and auxiliary:
+        _,qualified,anchor=match(auxiliary)
+        auxiliary_anchor=qualified and anchor
+        auxiliary_candidate=qualified and bool(agent_recall._terms(auxiliary)&evidence)
+    return related or auxiliary_candidate or auxiliary_anchor, anchored or (complete and related and auxiliary_anchor)
 
 
 def _work(db, key):
@@ -1265,14 +1337,14 @@ def _retained_sources(db, query, focus, links, terms, origins, count):
     return tuple(cards)
 
 
-def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_seeds=True):
+def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_seeds=True, auxiliary=""):
     """One private personal mind across original work and retained observation sources."""
     cards = _seeds(db, cfg, "personal", query) if include_seeds else []
     terms = agent_recall._terms(query)
     focus = agent_recall._terms(subject)
     links = _labels(subject)
     origins = dict(observations=dict(observations)) if observations else {}
-    for previous in _ranked(db, "personal", query, now, subject=subject):
+    for previous in _ranked(db, "personal", query, now, subject=subject,auxiliary=auxiliary):
         if len(cards) >= 7:
             break
         card = _card(db, previous)
@@ -1290,8 +1362,7 @@ def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_
             original, brief, result = prior
             # Use the current subject for opening a source. A general
             # preference may help even when its original facts do not.
-            record = original + " " + brief
-            if focus and (focus <= agent_recall._terms(record) or links.intersection(_labels(record))):
+            if _source_relevance(subject,prior,auxiliary)[1]:
                 card["view"]["earlier_request"] = agent_recall._snippet(original, terms)
                 if brief and brief != result:
                     card["view"]["earlier_input"] = agent_recall._snippet(brief, terms)
@@ -1309,7 +1380,7 @@ def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_
     if keys:
         rows=list(db.execute("SELECT id,objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",
                              (encode(sorted(keys)),)))
-        reports={k:_experience(task_title(request),body) for k,request,body in rows}
+        reports={k:digest([_prose(request),_prose(body)]) for k,request,body in rows}
         contents={k:_work_substance(request,body) for k,request,body in rows}
         mixed={c["origins"]["work"][0] for c in cards
                if c["origins"].get("observations") and c["origins"].get("work")}
@@ -1366,7 +1437,7 @@ def conversation(db, prompt, now, *, opportunities=""):
         labels.extend(value for item in prompt.get(opportunities,()) if isinstance(item,dict)
                       for value in item.values() if isinstance(value,str))
     query="\n".join(labels)
-    cards=_personal_cards(db,cfg,query,_subject(query),now) if query else ()
+    cards=_personal_cards(db,cfg,query,query,now) if query else ()
     return Context(cfg["revision"],"personal",_base(db,cfg),cards,draft_context=True)
 
 
@@ -1409,7 +1480,7 @@ def personal(db, goal, now):
             "SELECT 1 FROM agent_model_trials WHERE goal=?", (goal,)).fetchone():
         return None
     query = row["objective"] + " " + row["brief"][:1000]
-    cards = _personal_cards(db,cfg,query,_subject(row["objective"]),now)
+    cards = _personal_cards(db,cfg,query,row["objective"],now,auxiliary=row["brief"][:1000])
     return Context(cfg["revision"], "personal", _base(db, cfg), tuple(cards), encode(dict(work=[goal])))
 
 
@@ -1467,7 +1538,7 @@ def owner_plan(db, msg, now, *, speech=""):
             ids.extend(extra)
             choices.append(card)
     if len(choices)<7:
-        personal_cards=_personal_cards(db,cfg,query,_subject(msg["body"]),now,include_seeds=False)
+        personal_cards=_personal_cards(db,cfg,query,msg["body"],now,include_seeds=False)
         choices.extend(personal_cards[:7-len(choices)])
     return Context(cfg["revision"], scope, _base(db, cfg), tuple(choices),
                    event=msg["id"], recall=tuple(ids))
@@ -1498,8 +1569,8 @@ def opened(plan, items, check):
     sources = {}
     # Delivery IDs and quoted context change on a resend. Keep the original
     # substance private and use it only to distinguish independent experiences.
-    reports = {k:_experience(item.get("thread"), item.get("sender"), item.get("text"),
-                              item.get("media_check"), item.get("speech")) for k, item in live.items()}
+    reports = {k:digest([item.get("thread"),item.get("sender"),_prose(item.get("text")),
+                         item.get("media_check"),item.get("speech")]) for k,item in live.items()}
     contents={k:_substance(item.get("text")) for k,item in live.items()}
     for card in plan.cards:
         origins = card["origins"].get("events", {})
@@ -1771,9 +1842,9 @@ def _remember(db, key, scope, draft, now):
     if scope == "personal" and work and (prior := _work(db, work[0])):
         # Keep local references to named topics even if the lesson is abstract.
         # Only the current question can match pairs from an earlier input.
-        subject = _terms(_subject(prior[0]))
+        subject = _terms(" ".join(prior))
         if len(subject) > 1:
-            terms = _merge_tags(set(terms) | subject,[])
+            terms = _merge_tags(subject,terms)
         links = _labels(prior[1][:1000]) - set(terms)
         terms = _merge_tags(links,terms)
     # A concurrent answer can already have changed this view. Keep the

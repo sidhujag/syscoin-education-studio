@@ -120,6 +120,12 @@ class Reflections(TestCase):
     def test_line_endings_do_not_make_a_report_new_evidence(self):
         self._assert_replayed_experience_ignored("Check.\r\nReport.", original="Check.\nReport.")
 
+    def test_internal_prose_spacing_does_not_make_a_report_new_evidence(self):
+        self._assert_replayed_experience_ignored("Inspect  the logs.")
+
+    def test_unicode_prose_spacing_does_not_make_a_report_new_evidence(self):
+        self._assert_replayed_experience_ignored("Inspect the\u00a0logs.")
+
     def _assert_replayed_experience_ignored(self, brief, title="Reed", original="Inspect the logs."):
         self.worker.memory(profile=PROFILE)
         for topic in (" ".join(title.split()), "Rush"):
@@ -265,6 +271,220 @@ class Reflections(TestCase):
         self.assertEqual(card["source"], ANSWER)
         self.assertIn("check delivery equipment", card["thought"])
         self.turn("What about Riverton?", minimal=True)
+
+    def test_recall_uses_whole_request_not_position_of_common_format(self):
+        for index, (instruction, request, unrelated, related, result) in enumerate((
+            ("Answer in one sentence.", "Which tram reaches Castlemere?", "Who led the choir?",
+             "Which tram reaches Castlemere?", "Tram 4."),
+            ("Responde en una frase.", "¿Qué autobús llega a Valmora?", "¿Quién dirige el coro?",
+             "¿Qué autobús llega a Valmora?", "Autobús 7."),
+        )):
+            for reverse in (False, True):
+                with self.subTest(instruction=instruction, reverse=reverse):
+                    person=self.slot(f"Whole{index}{int(reverse)}")
+                    original=" ".join((request,instruction) if reverse else (instruction,request))
+                    with patch(__name__+".ANSWER",result):
+                        goal=self.turn(original,lesson("Transit","Check the route map."),
+                                       brief="Town service guide.",person=person)
+                    for query in (instruction+" "+unrelated, unrelated+" "+instruction, instruction):
+                        self.turn(query,person=person,brief="Please check.")
+                        self.assertFalse(any("source" in card for card in self.projection["reminders"]))
+                    # A partial multi-topic match with only one shared
+                    # answer word keeps the exact source pointer, rather
+                    # than assuming the old answer addresses the whole task.
+                    for query in (related+" "+unrelated, unrelated+" "+related):
+                        self.turn(query,person=person,brief="Please check.")
+                        card,=self.projection["reminders"]
+                        self.assertTrue(card["source_id"].startswith("reflection:"))
+                        self.assertNotIn("source",card)
+                        from studio import agent_recall
+                        with person.store() as db:
+                            opened=agent_recall.exact_record(db,card["source_id"],person)
+                            self.assertIn(goal,[link["id"] for link in opened["links"]])
+                            self.assertIn(result,agent_recall.exact_record(db,goal,person)["text"])
+                    self.turn(related,person=person,brief="Please check.")
+                    card,=self.projection["reminders"]
+                    self.assertNotIn("source",card)
+                    self.turn(related,person=person,brief="")
+                    card,=self.projection["reminders"]
+                    self.assertNotIn("source",card)
+                    for query in (instruction+" "+related, related+" "+instruction):
+                        self.turn(query,person=person,brief="Town service guide.")
+                        card,=self.projection["reminders"]
+                        self.assertEqual((card["source"],card["earlier_request"]),(result,original))
+                    row,=person.reflections()
+                    self.assertEqual(row["work"],[goal])
+                    person.forget_reflection(row["id"])
+                    self.turn(related,person=person,brief="Please check.")
+                    self.assertEqual(self.projection["reminders"],[])
+
+    def test_partial_format_echo_does_not_automatically_open_unrelated_answer(self):
+        for index,prefix in enumerate(("Start with Summary.","Summary.")):
+            original=prefix+" When is registration?"
+            for n,result in enumerate(("Friday.","Summary: Friday.","Registration starts Friday.")):
+                person=self.slot(f"Registration{index}{n}")
+                with patch(__name__+".ANSWER",result):
+                    source=self.turn(original,lesson("Timing","Use the admissions office."),
+                                     brief="Town service guide.",person=person)
+                for query in (prefix+" Which choir performs today?",
+                              "Which choir performs today? "+prefix):
+                    self.turn(query,person=person,brief="Please check.")
+                    self.assertFalse(any("source" in c for c in self.projection["reminders"]))
+                self.turn("Which choir performs today?",person=person,brief="Please check.")
+                self.assertEqual(self.projection["reminders"],[])
+                self.turn("When is registration?",person=person,brief="Please check.")
+                card,=self.projection["reminders"]
+                self.assertEqual(card["thought"],"Use the admissions office.")
+                self.assertNotIn("source",card)
+                if n==2:
+                    self.turn("When is registration?",person=person,brief="")
+                    card,=self.projection["reminders"]
+                    self.assertNotIn("source",card)
+                    self.turn(original,person=person,brief="Town service guide.")
+                    card,=self.projection["reminders"]
+                    self.assertEqual(card["source"],result)
+                from studio import agent_recall
+                with person.store() as db:
+                    reflection=agent_recall.exact_record(db,card["source_id"],person)
+                    self.assertIn(source,[link["id"] for link in reflection["links"]])
+                    self.assertIn(result,agent_recall.exact_record(db,source,person)["text"])
+
+    def test_repeated_partial_objective_considers_the_actual_current_brief(self):
+        for index,prefix in enumerate(("Start with Summary.","Summary.")):
+            for reverse in (False,True):
+                person=self.slot(f"BriefSubject{index}{int(reverse)}")
+                original=" ".join(("When is registration?",prefix) if reverse else (prefix,"When is registration?"))
+                with patch(__name__+".ANSWER","Summary: Friday."):
+                    source=self.turn(original,lesson("Timing","Use the admissions office."),
+                                     brief="Town service guide.",person=person)
+                for brief in ("Which choir performs today?","Please check."):
+                    self.turn(prefix,brief=brief,person=person)
+                    card,=self.projection["reminders"]
+                    self.assertNotIn("source",card)
+                    from studio import agent_recall
+                    with person.store() as db:
+                        reflection=agent_recall.exact_record(db,card["source_id"],person)
+                        self.assertIn(source,[link["id"] for link in reflection["links"]])
+                        self.assertIn("Summary: Friday.",agent_recall.exact_record(db,source,person)["text"])
+                self.turn(original,brief="Please check.",person=person)
+                card,=self.projection["reminders"]
+                self.assertNotIn("source",card)
+                self.turn(original,brief="Town service guide.",person=person)
+                card,=self.projection["reminders"]
+                self.assertEqual(card["source"],"Summary: Friday.")
+
+    def test_repeated_objective_does_not_bypass_a_different_current_brief(self):
+        for index,prefix in enumerate(("Start with Summary.","Summary.")):
+            for joined in (False,True):
+                person=self.slot(f"Pair{index}{int(joined)}")
+                original=prefix+" When is registration?" if joined else prefix
+                brief="Town service guide." if joined else "When is registration?"
+                with patch(__name__+".ANSWER","Summary: Friday."):
+                    source=self.turn(original,lesson("Timing","Use the admissions office."),
+                                     brief=brief,person=person)
+                for later in ("Which choir performs today?","What is IT?","What is WHO?",""):
+                    self.turn(prefix,brief=later,person=person)
+                    card,=self.projection["reminders"]
+                    self.assertNotIn("source",card)
+                    from studio import agent_recall
+                    with person.store() as db:
+                        reflection=agent_recall.exact_record(db,card["source_id"],person)
+                        self.assertIn(source,[link["id"] for link in reflection["links"]])
+                        self.assertIn("Summary: Friday.",agent_recall.exact_record(db,source,person)["text"])
+                self.turn(original,brief=brief,person=person)
+                card,=self.projection["reminders"]
+                self.assertEqual(card["source"],"Summary: Friday.")
+
+    def test_copied_input_clause_is_not_independent_source_corroboration(self):
+        for index,(prefix,later,reverse) in enumerate((
+                ("Start with Summary.","Which choir performs today?",False),
+                ("Summary.","What is IT?",True),
+                ("Start with Summary.","What is WHO?",False))):
+            person=self.slot(f"CopiedClause{index}")
+            original=" ".join(("When is registration?",prefix) if reverse else (prefix,"When is registration?"))
+            brief=" ".join(("Town service guide.",prefix) if reverse else (prefix,"Town service guide."))
+            with patch(__name__+".ANSWER","Summary: Friday."):
+                source=self.turn(original,lesson("Timing","Use the admissions office."),
+                                 brief=brief,person=person)
+            self.turn(prefix,brief=later,person=person)
+            card,=self.projection["reminders"]
+            self.assertNotIn("source",card)
+            from studio import agent_recall
+            with person.store() as db:
+                reflection=agent_recall.exact_record(db,card["source_id"],person)
+                self.assertIn(source,[link["id"] for link in reflection["links"]])
+                self.assertIn("Summary: Friday.",agent_recall.exact_record(db,source,person)["text"])
+            self.turn(original,brief=brief,person=person)
+            card,=self.projection["reminders"]
+            self.assertEqual(card["source"],"Summary: Friday.")
+        person=self.slot("IndependentClauses")
+        with patch(__name__+".ANSWER","Registration Friday."):
+            self.turn("When is registration?",lesson("Timing","Use the admissions office."),
+                      brief="Registration details.",person=person)
+        self.turn("When is registration?",brief="Please check.",person=person)
+        card,=self.projection["reminders"]
+        self.assertEqual(card["source"],"Registration Friday.")
+
+    def test_ambiguous_terse_answer_can_be_opened_by_agent_from_its_pointer(self):
+        with patch(__name__+".ANSWER","Friday."):
+            source=self.turn("Start with Summary. When is registration?",
+                             lesson("Timing","Use the admissions office."),brief="Town service guide.")
+        fresh=Agent(self.worker.path)
+        goal=fresh.goal("When is registration?",text="Please check.",
+                        loop=dict(route=LLAMA,effort="low",steps=3,budget_micros=0))
+        seen=[]
+        def choose(route,prompt,**kw):
+            packet=json.loads(prompt)
+            seen.append(packet)
+            if len(seen)==1:
+                card,=packet["your_memory"]["reminders"]
+                self.assertEqual(card["thought"],"Use the admissions office.")
+                self.assertNotIn("source",card)
+                action,body="reconsider",dict(query="",cursor="",open=[card["source_id"]])
+            elif len(seen)==2:
+                card,=(r["record"] for r in packet["your_memory"]["reminders"] if r["kind"]=="history")
+                self.assertIn(source,[link["id"] for link in card["links"]])
+                action,body="reconsider",dict(query="",cursor="",open=[source])
+            else:
+                item,=(r["record"] for r in packet["your_memory"]["reminders"] if r["kind"]=="history")
+                self.assertEqual(item["id"],source)
+                self.assertIn("Friday.",item["text"])
+                action,body="answer","Registration is Friday."
+            return json.dumps(dict(action=action,text=body,next="keep",reflection=lesson("",""))),(20,10)
+        with patch.object(agent_models,"complete",side_effect=choose) as model:
+            self.assertEqual(fresh.run(goal=goal,steps=1)["state"],"ready")
+            self.assertEqual(Agent(fresh.path).run(goal=goal,steps=1)["state"],"ready")
+            self.assertEqual(Agent(fresh.path).run(goal=goal)["text"],"Registration is Friday.")
+            self.assertEqual(model.call_count,3)
+
+    def test_source_anchor_is_not_a_repeated_auxiliary_instruction(self):
+        for index,(instruction,learned) in enumerate((
+                ("Answer in one sentence.","Check the route map."),
+                ("Respond in French language.","Check the route map."),
+                ("Answer in one sentence.","Answer in one sentence."))):
+            person=self.slot(f"Brief{index}")
+            original="Which tram reaches Castlemere?"
+            with patch(__name__+".ANSWER","Tram 4."):
+                self.turn(original,lesson("Transit",learned),brief=instruction,person=person)
+            self.turn(instruction,brief="Who led the choir?",person=person)
+            card,=self.projection["reminders"]
+            self.assertTrue(card["source_id"].startswith("reflection:"))
+            self.assertNotIn("source",card)
+            # The actual task brief can clarify an otherwise unanchored
+            # objective when it independently names the original evidence.
+            self.turn(instruction,brief=original,person=person)
+            card,=self.projection["reminders"]
+            self.assertEqual(card["source"],"Tram 4.")
+            self.turn("Review",brief=original,person=person)
+            card,=self.projection["reminders"]
+            self.assertTrue(card["source_id"].startswith("reflection:"))
+            self.assertNotIn("source",card)
+            self.turn(original,brief="Please check.",person=person)
+            card,=self.projection["reminders"]
+            self.assertNotIn("source",card)
+            self.turn("tram",brief="Please check.",person=person)
+            card,=self.projection["reminders"]
+            self.assertEqual(card["source"],"Tram 4.")
 
     def test_private_question_can_reopen_a_topic_only_named_in_the_earlier_input(self):
         # The worker retained an interpretation but left out the owner's actual constraint.
@@ -431,7 +651,13 @@ class Reflections(TestCase):
                     self.assertEqual(dump.count("Amber manifest exception."), 10 if stage==0 else 0)
                     self.assertEqual(dump.count(summary), int(stage<2 or level=="high"))
                     if stage==2 and level!="high":
-                        self.assertEqual(self.projection["reminders"][0]["source"], ANSWER)
+                        card=self.projection["reminders"][0]
+                        self.assertNotIn("source",card)
+                        from studio import agent_recall
+                        with person.store() as db:
+                            opened=agent_recall.exact_record(db,card["source_id"],person)
+                            self.assertIn(original,[link["id"] for link in opened["links"]])
+                            self.assertIn(ANSWER,agent_recall.exact_record(db,original,person)["text"])
 
     def test_optional_digest_cannot_erase_a_supported_observation_or_be_cut_short(self):
         for i,summary in enumerate(("é"*80, "é"*80+"!", "A long alternate summary. "*12)):
@@ -445,7 +671,12 @@ class Reflections(TestCase):
                 self.at(DAY*(agent_memory.INTERVALS[1]+1)*(i+1))
                 self.turn("Venue", person=person)
                 reminder, = self.projection["reminders"]
-                self.assertEqual(reminder["earlier_input"], "Use the third floor.")
+                self.assertNotIn("source",reminder)
+                from studio import agent_recall
+                with person.store() as db:
+                    opened=agent_recall.exact_record(db,reminder["source_id"],person)
+                    self.assertIn(original,[link["id"] for link in opened["links"]])
+                    self.assertIn("Use the third floor.",agent_recall.exact_record(db,original,person)["text"])
                 row, = Agent(person.path).reflections()
                 self.assertEqual(row["insight"], summary if i==0 else "")
                 self.assertEqual(person.forget_reflection(row["id"]), 1)

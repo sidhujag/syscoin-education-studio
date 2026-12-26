@@ -74,7 +74,13 @@ class Routes(TestCase):
             audit, = db.execute("SELECT request FROM org_peer_use WHERE resource='knowledge'").fetchall()
             self.assertEqual(audit["request"],agent_store.encode(intent))
             self.assertNotIn("Falcon", audit["request"])
-        self.assertEqual(self.post(packet).status_code, 403)
+        from studio import agent_arrival
+        stale = self.post(packet)
+        self.assertEqual(stale.status_code,409)
+        self.assertEqual(stale.json()["code"],agent_arrival.STALE_SEQUENCE)
+        forged = self.post(dict(packet,signature="0"*128))
+        self.assertEqual(forged.status_code,403)
+        self.assertNotIn("code",forged.json())
         seeded_roster.init(self.p.path,self.p.now)
         self.assertEqual(self.client.discover("Falcon"),page)
         with self.p.db() as db:

@@ -163,7 +163,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
             except ValueError as exc:
                 # The actor-local or Studio side can reject a stale sequence
                 # when the concurrent signed observer wins. Re-read only.
-                if not isinstance(exc,agent_arrival.Superseded) and str(exc)!="Retry from the original agent with a fresh signature.":
+                if not isinstance(exc,(agent_arrival.Superseded,agent_arrival.StaleSequence)):
                     raise
                 time.sleep(.02)
         self.fail("Local event replay did not regain its signed sequence.")

@@ -206,6 +206,97 @@ class Connections(TestCase):
         self.assertTrue(self.ready().requests.empty())
         self.http.assert_not_called()
 
+    def test_verified_stale_sequence_recovers_over_stream_only_for_read(self):
+        from studio.agent_studio_turn import read_current
+        peer = self.start()
+        stale = wire._request(self.agent,"poll",{},"",self.origin)
+        wire.call(self.agent,"poll",{},self.send)
+        with self.assertRaises(wire.ResponseRejected) as rejected:
+            self.send(stale)  # A normal call does not resubmit automatically.
+        self.assertIs(type(rejected.exception),wire.SequenceRejected)
+        self.assertEqual(peer.requests.qsize(),2)
+        reads = []
+        def read():
+            reads.append(True)
+            return self.send(stale) if len(reads)==1 else wire.call(self.agent,"poll",{},self.send)
+        self.assertEqual(read_current(read,lambda:True)["state"],"placed")
+        self.assertEqual((len(reads),peer.requests.qsize()),(2,4))
+        with self.assertRaises(wire.ResponseRejected) as denied:
+            read_current(lambda:self.send(dict(stale,signature="0"*128)),lambda:True)
+        self.assertIs(type(denied.exception),wire.ResponseRejected)
+        peer.mode = "refuse"
+        with self.assertRaises(wire.ResponseRejected) as denied:
+            read_current(lambda:wire.call(self.agent,"poll",{},self.send),lambda:True)
+        self.assertIs(type(denied.exception),wire.ResponseRejected)
+        self.assertEqual(peer.requests.qsize(),6)
+        self.assertFalse(peer.closed.is_set())
+        self.http.assert_not_called()
+
+    def test_verified_stale_sequence_recovers_over_https_only_for_read(self):
+        import json
+        from email.message import Message
+        from starlette.requests import Request
+        from studio import cloud_assembly
+        from studio.agent_studio_turn import read_current
+
+        self.service.config.origin = hiring.ORIGIN
+        self.service.config.alias = ""
+        self.http.side_effect = None
+        connection = self.http.return_value
+        statuses=[]
+        forced=[]
+        def exchange(method,path,*,body,headers):
+            self.assertEqual((method,path),("POST","/api/studio?op=arrival"))
+            async def receive():
+                return dict(type="http.request",body=body,more_body=False)
+            request = Request(dict(type="http",method="POST",query_string=b"op=arrival",
+                headers=[(b"host",hiring.ORIGIN.removeprefix("https://").encode()),
+                         (b"content-type",b"application/json")]),receive)
+            response = asyncio.run(cloud_assembly.endpoint(request,lambda:self.service))
+            result=connection.getresponse.return_value
+            result.status=response.status_code
+            payload=response.body
+            if forced:
+                result.status,payload=forced.pop()
+            result.headers=Message()
+            result.headers["Content-Type"]="application/json"
+            result.read.return_value=payload
+            statuses.append((result.status,json.loads(payload) if payload.startswith(b"{") else None))
+        connection.request.side_effect=exchange
+        stale = wire._request(self.agent,"poll",{},"",self.origin)
+        self.assertEqual(wire.call(self.agent,"poll",{},self.send)["state"],"placed")
+        with self.assertRaises(wire.ResponseRejected) as rejected:
+            self.send(stale)
+        self.assertIs(type(rejected.exception),wire.SequenceRejected)
+        self.assertEqual(statuses[-1][0],409)
+        self.assertEqual(statuses[-1][1]["code"],wire.STALE_SEQUENCE)
+        reads=[]
+        def read():
+            reads.append(True)
+            return self.send(stale) if len(reads)==1 else wire.call(self.agent,"poll",{},self.send)
+        self.assertEqual(read_current(read,lambda:True)["state"],"placed")
+        self.assertEqual((len(reads),connection.request.call_count),(2,4))
+        with self.assertRaises(wire.ResponseRejected) as denied:
+            read_current(lambda:self.send(dict(stale,signature="0"*128)),lambda:True)
+        self.assertIs(type(denied.exception),wire.ResponseRejected)
+        self.assertEqual(statuses[-1][0],403)
+        self.assertNotIn("code",statuses[-1][1])
+        for status,data in ((409,{"error":"Busy"}),(409,{"code":"other"}),
+                            (403,{"code":wire.STALE_SEQUENCE})):
+            forced.append((status,json.dumps(data).encode()))
+            before=connection.request.call_count
+            with self.assertRaises(wire.ResponseRejected) as denied:
+                read_current(lambda:self.send(stale),lambda:True)
+            self.assertIs(type(denied.exception),wire.ResponseRejected)
+            self.assertEqual(connection.request.call_count,before+1)
+        self.assertEqual(connection.request.call_count,8)
+        forced.append((409,b'{"error":"Busy"}'))
+        with patch.object(connection.getresponse.return_value,"read",side_effect=OSError("Lost error body")):
+            with self.assertRaises(wire.ResponseRejected) as denied:
+                read_current(lambda:self.send(stale),lambda:True)
+            self.assertIs(type(denied.exception),wire.ResponseRejected)
+        self.assertEqual(connection.request.call_count,9)
+
     def test_complete_stream_status_keeps_definitive_rejection_distinct_from_transport_loss(self):
         peer=self.start()
         peer.mode="hold"

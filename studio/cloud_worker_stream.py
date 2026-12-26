@@ -126,6 +126,9 @@ def _exchange(service, link, message):
             raise ValueError
         wire._packet(message)
         return 200, cloud_assembly.exchange(service, message)
+    except wire.StaleSequence:
+        return 409, {"error": "Check the signed request and original application.",
+                     "code": wire.STALE_SEQUENCE}
     except store.Conflict:
         return 409, {"error": "Check your current Studio placement."}
     except (ValueError, RecursionError, PermissionError, TypeError):

@@ -33,10 +33,17 @@ class GroupSources(TestCase):
         context=self.t.reviewed(self.job)
         with store.database(self.f.path,write=True) as db:
             who=store.member(db,self.boss)
-            for post in posts:
+            for index,post in enumerate(posts):
                 packet=self._context(db,self.boss)
                 packet.update({k:v for k,v in context.items() if k not in ("contacts","group_chats")})
-                receipt=org_chat.dispatch(db,self.f.now,who,post,packet)
+                # Seed retained historical subjects explicitly. Current signed
+                # speech chooses an exact channel and has no body classifier.
+                if index == 0:
+                    room_id=org_chat.change(db,self.f.now,post,actor=self.boss)["group_id"]
+                receipt=org_chat.post(db,self.f.now,dict(group_id=room_id,revision=1,body=post["body"]),
+                                      actor=self.boss,passive=True,subject=post["title"])
+                if index == 0:
+                    receipt["created_room"]=room_id
                 org_group_sources.bind(db,packet,receipt,post)
             store.event(db,self.f.now,self.boss,"handoff","Agenda",AGENDA,peer=PEER)
 

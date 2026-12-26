@@ -56,6 +56,55 @@ class Directory(TestCase):
         self.assertEqual(names([dict(name="slow", title="inspect"), dict(name="inspect")], "inspect"),
                          ["inspect", "slow"])
 
+    def test_literal_words_break_alias_ties_without_discarding_alternatives(self):
+        rows = [dict(name="health_tax"),dict(name="state_tax")]
+        for ordered in (rows,rows[::-1]):
+            for query,expected in (("state tax","state_tax"),("health tax","health_tax"),
+                                   ("state_tax","state_tax"),("STATE TAX","state_tax")):
+                with self.subTest(query=query,ordered=ordered):
+                    page=search(ordered,query,limit=1)
+                    self.assertEqual(page["items"][0]["name"],expected)
+                    self.assertEqual(page["next"],1)
+                    self.assertNotEqual(search(ordered,query,page["next"])["items"][0]["name"],expected)
+        self.assertEqual(names(rows[:1],"state tax"),["health_tax"])
+        distinct=[dict(name="A",description="Annual health records. "*40+"tax"),
+                  dict(name="B",description="Annual state records. "*40+"tax")]
+        self.assertEqual(names(distinct,"state tax"),["B","A"])
+        operations=[dict(name="A",_operations=["health_tax"]),dict(name="B",_operations=["state_tax"])]
+        self.assertEqual(names(operations,"state tax"),["B","A"])
+        self.assertEqual(names(operations,"health tax"),["A","B"])
+
+    def test_literal_identifier_terms_survive_soft_stopword_filter(self):
+        for query,good,bad in (("HTTP logs","http_logs","server_logs"),
+                              ("IT contacts","it_contacts","sales_contacts"),
+                              ("US states","us_states","canada_states"),
+                              ("branch IN","branch_in","branch_out"),
+                              ("C++ build","c++_build","c#_build")):
+            rows=[dict(name=bad),dict(name=good)]
+            for ordered in (rows,rows[::-1]):
+                with self.subTest(query=query,ordered=ordered):
+                    first=search(ordered,query,limit=1)
+                    self.assertEqual(first["items"],[dict(name=good)])
+                    self.assertEqual(first["next"],1)
+                    self.assertEqual(search(ordered,query,1,limit=1)["items"],[dict(name=bad)])
+                    self.assertEqual(search(ordered,good,limit=1)["items"],[dict(name=good)])
+        self.assertEqual(names([dict(name="read_http_history"),dict(name="server_history")],"HTTP"),
+                         ["read_http_history"])
+        self.assertEqual(names([dict(name="provider",_operations=["read_it_contacts"]),
+                                dict(name="other",_operations=["read_sales_contacts"])],"IT contacts")[0],"provider")
+
+    def test_explicit_identifier_phrase_order_beats_equal_literal_word_coverage(self):
+        rows=[dict(name="logs_http"),dict(name="http_logs")]
+        operations=[dict(name="A",_operations=["logs_http"]),dict(name="B",_operations=["http_logs"])]
+        for ordered in (rows,rows[::-1]):
+            with self.subTest(ordered=ordered):
+                self.assertEqual(names(ordered,"HTTP logs"),["http_logs","logs_http"])
+                self.assertEqual(names(ordered,"http_logs"),["http_logs","logs_http"])
+                self.assertEqual(names(ordered,"find the logs"),[row["name"] for row in ordered])
+        for ordered in (operations,operations[::-1]):
+            with self.subTest(ordered=ordered):
+                self.assertEqual(names(ordered,"HTTP logs"),["B","A"])
+
     def test_same_tool_different_providers_remains_a_choice(self):
         first = dict(app="river", name="report", title="Service report", provider="West", version="r1")
         second = dict(first, app="peak", provider="East", version="e1")
@@ -143,6 +192,19 @@ class PublicText(TestCase):
         changed = dict(rows[0], description=body[:-4] + "coastal")
         self.assertFalse(search([changed], "fees")["items"])
         self.assertEqual(search([changed], "coastal")["items"], [changed])
+
+    def test_warm_literal_and_ordinary_queries_do_not_retokenize_public_bodies(self):
+        from unittest.mock import patch
+        from studio import client_terms
+        body=("Build reports and logs for current status. "*30)[:595]
+        rows=[dict(id=f"server_logs_{i}",description=body) for i in range(199)]
+        rows.append(dict(id="http_logs",description=body))
+        for query in ("HTTP logs","find the build reports","build reports"):
+            with self.subTest(query=query):
+                expected=search(rows,query)
+                with patch.object(client_terms,"_words",wraps=client_terms._words) as words:
+                    self.assertEqual(search(rows,query),expected)
+                    self.assertEqual(sum(call.args[0]==body for call in words.call_args_list),0)
 
     def test_literal_id_skips_unrelated_bodies_but_keeps_secondary_hits_and_pages(self):
         from studio import app_discovery

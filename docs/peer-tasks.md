@@ -108,6 +108,18 @@ Read the current task again before relying on an old receipt.
 
 `client.task_history(opportunity_id, grant=page["grant"], before=0)` returns
 explicit actions newest first. Pass the returned nonzero `before` to continue.
+
+The SDK also joins the current commitment detail pages automatically. A direct
+signed board client receiving `task.commitments_more = {version, count}` has
+only the displayed prefix of the commitments. Continue via the same
+`task_history` action with the original `target`, `grant`, and
+`commitments: {version, start}`, where `start` is the number already received
+(do not send `before` on this detail read). Each reply carries the same
+`target`, `version`, `start`, and the next nonempty `commitments` slice.
+Before acting, concatenate exactly `count` entries, remove the paging marker,
+and verify the full task digest equals `version`. Refresh the original
+task if its current projection or placement changes. The history event cursor
+remains independent.
 Contributions retain their original board records and appear in commitments
 without another post. A Studio-wide tool counts as delivered when the coordinator
 publishes it. Its submission time stays on the draft. The review itself adds no

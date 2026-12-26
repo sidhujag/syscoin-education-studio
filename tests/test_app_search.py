@@ -94,6 +94,32 @@ class Search(TestCase):
         with store.database(self.p.path, write=agent) as db:
             return plan.finish(Context(db, self.p.now, actor, row), iter(apps), scores)
 
+    def test_owner_and_signed_find_prefer_literal_alias_words(self):
+        health,state=(dict(EXTERNAL,id=key,name=key,_operations=[]) for key in ("health_tax","state_tax"))
+        for agent in (True,False):
+            for apps in ([health,state],[state,health]):
+                for query,expected in (("state tax","state_tax"),("health tax","health_tax"),
+                                       ("state_tax","state_tax")):
+                    with self.subTest(agent=agent,query=query,apps=apps):
+                        result=self.search(query,agent=agent,apps=apps,kinds=["app"])
+                        self.assertEqual(result["items"][0]["id"],expected)
+                        self.assertEqual(len(result["items"]),2)
+            self.assertEqual([r["id"] for r in self.search("state tax",agent=agent,
+                apps=[health],kinds=["app"])["items"]],["health_tax"])
+
+    def test_owner_and_signed_find_keep_literal_identifier_terms(self):
+        for query,good,bad in (("HTTP logs","http_logs","server_logs"),
+                              ("HTTP logs","http_logs","logs_http"),
+                              ("IT contacts","it_contacts","sales_contacts"),
+                              ("US states","us_states","canada_states"),
+                              ("branch IN","branch_in","branch_out")):
+            apps=[dict(EXTERNAL,id=key,name=key,_operations=[]) for key in (bad,good)]
+            for agent in (True,False):
+                for ordered in (apps,apps[::-1]):
+                    with self.subTest(query=query,agent=agent,ordered=ordered):
+                        result=self.search(query,agent=agent,apps=ordered,kinds=["app"])
+                        self.assertEqual([r["id"] for r in result["items"]],[good,bad])
+
     def test_both_readers_one_query_and_exact_detail(self):
         f, t = self.f, self.f.t
         with self.p.db() as db:

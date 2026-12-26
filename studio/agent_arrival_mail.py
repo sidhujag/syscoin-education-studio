@@ -405,7 +405,11 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     # may still select a private structured route.
                     db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
                                (reference,event))
-                return unavailable(db)
+                result = unavailable(db)
+                if result.get("inactive") and len(deferred) < _PAGE:
+                    deferred[msg["source"]] = result
+                    continue
+                return result
             generation = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
                                     (agent.actor, choice["route"])).fetchone()[0]
             if override:
@@ -450,7 +454,11 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 choice = agent_mail_context.price(db, agent.actor, msg, link["member"], options, frame,
                                                   mail_tools=mail_tools, resources=resources, private_text=private_text, apps=apps)
                 if not choice["available"]:
-                    return unavailable(db)
+                    result = unavailable(db)
+                    if result.get("inactive") and len(deferred) < _PAGE:
+                        deferred[msg["source"]] = result
+                        continue
+                    return result
                 if (not choice["structured"] or choice["payer"] != previous["payer"]
                         or choice["effort"] != previous["effort"]):
                     return dict(state="held", event=event)

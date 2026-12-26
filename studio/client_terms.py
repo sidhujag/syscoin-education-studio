@@ -22,9 +22,19 @@ def _words(text):
     return re.findall(r"[^\W_]+", _normalized(text))
 
 
-def _terms(text):
+def _terms(text, *, omitted=None):
     """Literal normalized whole words, independent of the workspace's domain."""
-    return (word for word in _words(text) if word not in _STOP and len(word) <= 64)
+    words = _words(text)
+    if omitted is not None:
+        omitted.update(word for word in words if word in _STOP)
+    return (word for word in words if word not in _STOP and len(word) <= 64)
+
+
+def _identifier_words(text):
+    """Explicit acronym and compound identifier typography, before case folding."""
+    for token in re.findall(r"[^\W_]+(?:[_.:/][^\W_]+)*",unicodedata.normalize("NFC",text)):
+        if any(c in token for c in "_.:/") or token.isupper() and sum(c.isalpha() for c in token)>=2:
+            yield from (word for word in _words(token) if len(word)<=64)
 
 
 _JOIN = re.compile(r"\b(?:correction[.!]|correcci[oó]n[.!]|(?:mr|mrs|ms|dr|prof|sr|sra|dra|e\.g|i\.e)\.)$",re.I)

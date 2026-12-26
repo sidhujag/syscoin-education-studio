@@ -92,6 +92,7 @@ class UnifiedExperience(TestCase):
         key=receiver.interactive(receiver.get(room),card,operation="experience-card")["event_id"]
         responder.respond(responder.card(key),"status",dict(status=CALLBACK),operation="experience-reply")
         self.catch()
+        return receiver,responder,room,card
 
     def seed_call(self):
         call=self.live.reserve()
@@ -1291,6 +1292,59 @@ class UnifiedExperience(TestCase):
                 item,=attention.observations(db,self.agent,["studio_calls"])
             self.agent.consume_observations([item["id"]],retain=False)
             self.assertFalse(any(r.get("aspect")=="identity" for r in Agent(self.slot).reflections(limit=10)))
+
+    def _identity_typed_callback_pair(self, second, distinct):
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=3,budget_micros=0,
+            observation_sources=["studio_callbacks"],observation_wake=True))
+        receiver,responder,room,card=self.seed_callback()
+        self._consider_identity_experience("Cedar primary","studio_callbacks")
+        key=receiver.interactive(receiver.get(room),card,operation="experience-second-card")["event_id"]
+        responder.respond(responder.card(key),"status",dict(status=second),operation="experience-second-reply")
+        self.catch()
+        self._consider_identity_experience("Cedar secondary","studio_callbacks")
+        from studio import agent_memory, agent_store
+        with self.agent.store() as db:
+            items=list(attention.iter_observations(db,self.agent,["studio_callbacks"],retained=True))
+            proofs=[]
+            for item in items:
+                page={"items":[attention.pin_item(item)]}
+                card=dict(origins=dict(observations={agent_store.digest(page):page}))
+                support,exposed=agent_memory._observation_witnesses(db,card)
+                proof,=support
+                self.assertEqual(support,exposed)
+                self.assertEqual(proof[0],item["id"])
+                proofs.append(proof)
+        self.assertEqual(sorted(i["body"]["coordination"]["facts"]["values"]["status"] for i in items),
+                         sorted([CALLBACK,second]))
+        self.assertEqual(len({p[0] for p in proofs}),2)
+        # These are exact current retained typed sources. The actual second
+        # reflection can also inherit the first; no change to that stricter
+        # independence condition is needed to distinguish their values here.
+        self.assertEqual(len({p[2] for p in proofs})==2,distinct)
+        goal=self.agent.goal("Cedar primary secondary",text="Compare the two retained observations.")
+        offered=[]
+        def model(route,prompt,**kw):
+            cards=json.loads(prompt)["your_memory"]["reminders"]
+            fields=kw["schema"]["properties"]["reflection"]["properties"]
+            refs=[c["number"] for c in cards if c.get("topic") in ("Cedar primary","Cedar secondary")]
+            self.assertEqual(len(refs),2)
+            offered.append("identity" in fields["aspect"]["enum"])
+            draft=dict(topic="Outlook",insight="I changed after these experiences.",summary="",importance="high",
+                       aspect="identity" if offered[-1] else "lesson",feeling="",performance=None,
+                       parents=refs,used=[],replaces=0)
+            return json.dumps(dict(action="answer",text="Reviewed.",next="keep",
+                                    reflection={k:draft[k] for k in fields})),(25,8)
+        with patch.object(agent_models,"complete",side_effect=model) as provider:
+            self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
+            provider.assert_called_once()
+        learned=any(r.get("aspect")=="identity" for r in Agent(self.slot).reflections(limit=10))
+        self.assertEqual((offered,learned),([False],False))
+
+    def test_identity_cannot_count_exact_duplicate_typed_callback_twice(self):
+        self._identity_typed_callback_pair(CALLBACK,False)
+
+    def test_typed_callback_value_whitespace_is_distinct_evidence(self):
+        self._identity_typed_callback_pair(CALLBACK.replace(" ","  ",1),True)
 
     def test_identity_can_learn_from_two_genuine_retained_observation_sources(self):
         self._identity_observation_pair()

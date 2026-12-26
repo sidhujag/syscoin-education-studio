@@ -194,11 +194,18 @@ class Stream(TestCase):
                 for n, invalid in enumerate((welcome, dict(request, action="welcome"),
                                              dict(request, identity="3"*32)), 1):
                     ws.send_json(dict(type="request", id=n, message=invalid))
-                    self.assertEqual(ws.receive_json()["status"], 403)
+                    reply = ws.receive_json()
+                    self.assertEqual(reply["status"],403)
+                    self.assertNotIn("code",reply["data"])
                 dispatch.assert_not_called()
             for n, msg in enumerate((dict(request, nonce="0"*32), request, request), 4):
                 ws.send_json(dict(type="request", id=n, message=msg))
-                self.assertEqual(ws.receive_json()["status"], 200 if n == 5 else 403)
+                reply = ws.receive_json()
+                self.assertEqual(reply["status"],{4:403,5:200,6:409}[n])
+                if n==6:
+                    self.assertEqual(reply["data"]["code"],wire.STALE_SEQUENCE)
+                elif n==4:
+                    self.assertNotIn("code",reply["data"])
             self.assertEqual(self.serials(), (before[0], before[0]))
             ws.send_json(dict(type="request", id=6, message=request))
             with self.assertRaises(WebSocketDisconnect):

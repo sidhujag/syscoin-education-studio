@@ -447,8 +447,12 @@ class Study:
         offers = [row for row in self.public.values() if row["kind"]=="contribution"
                   and row["format"]=="tool" and row["state"]=="active" and not row.get("contested")
                   and row["actor"]!=self.binding["member"] and row["id"] not in self.progress["seen"]]
-        found = ranked(needs)
-        need = self.public[found[0][1]["id"]] if found else None
+        # Only a unique exact public topic can suppress a new request or
+        # become an automatic sharing target. Descriptions are evidence,
+        # not authority to merge unrelated opportunities.
+        exact = [row for row in needs if agent_store.task_title(row["title"]).casefold()
+                 == agent_store.task_title(topic).casefold()]
+        need = exact[0] if len(exact)==1 else None
         options = [(score,self.public[card["id"]]) for score,card in ranked(offers)]
         options.sort(key=lambda pair:(pair[0], pair[1]["recommended"],pair[1]["uses"]),reverse=True)
         return need,[card for _,card in options]
@@ -649,8 +653,7 @@ class Study:
         # A correctly resolved case needs no peer access. Start with cheap
         # personal inference until misses warrant a different approach.
         ordinary = _ordinary(p)
-        if ordinary and model and (not p["failed"] or not tools or p.get("revision_hold")
-                or len(self.spec["cases"][ordinary[0]]["input"].split())==1):
+        if ordinary and model and (not p["failed"] or not tools or p.get("revision_hold")):
             return self.answer(ordinary[0])
         if self.client and ordinary and model and self.spec["examples"] and p["authored"] is None:
             # A board outage must not hide a locally detectable budget limit

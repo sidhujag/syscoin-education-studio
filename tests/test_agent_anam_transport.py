@@ -93,19 +93,18 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                 if shared and data["type"]=="session.started":
                     from studio import org_spoken,org_voice_access
                     with self.worker.f.db() as db:
-                        org_spoken.install(db)
+                        self.assertTrue(org_spoken.installed(db))
                         pin=org_voice_access.require(db,self.member,"test-build",meeting=True)
-                        call=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
-                            remote,deployment,live_seconds) VALUES(?,?,'Meet','ops',?,?, 'live',1,?,'test-build',0)""",
-                            (self.grant.ticket,self.member,self.worker.now,self.worker.now+1800,self.peer.session_id))
-                        org_voice_access.bind(db,call.lastrowid,pin,operator=True,private_transcript=True)
-                        org_appearance.bind_call(db,call.lastrowid,self.member)
+                        call,=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
+                            remote,deployment,live_seconds) VALUES(%s,%s,'Meet','ops',%s,%s, 'live',1,%s,'test-build',0) RETURNING id""",
+                            (self.grant.ticket,self.member,self.worker.now,self.worker.now+1800,self.peer.session_id)).fetchone()
+                        org_voice_access.bind(db,call,pin,operator=True,private_transcript=True)
+                        org_appearance.bind_call(db,call,self.member)
                 if self.current_private and data["type"]=="private":
                     self.worker.outside(self.grant.ticket,state="live",seconds=0,remote=self.peer.session_id)
                     with self.worker.f.db() as db:
-                        db.execute("CREATE TABLE IF NOT EXISTS org_private_voice_calls(call INTEGER PRIMARY KEY REFERENCES org_calls(id))")
-                        db.execute("INSERT INTO org_private_voice_calls SELECT id FROM org_calls WHERE ticket=?",(self.grant.ticket,))
-                        db.execute("UPDATE org_calls SET sector=? WHERE ticket=?",(org_store.member(db,self.member)["sector"],self.grant.ticket))
+                        db.execute("INSERT INTO org_private_voice_calls SELECT id FROM org_calls WHERE ticket=%s",(self.grant.ticket,))
+                        db.execute("UPDATE org_calls SET sector=%s WHERE ticket=%s",(org_store.member(db,self.member)["sector"],self.grant.ticket))
                 if lost and data["type"]=="session.started":
                     raise ConnectionError("Opening reply lost")
                 self.external.append(data)
@@ -892,6 +891,29 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.worker.rows("agent_model_runs"))
 
 
+def cold_renderer(testcase):
+    """Reconnect the same sealed operator slot after configuring its renderer."""
+    from studio.agent import Agent
+    from studio import agent_cloud
+    from studio.pg_store import Pool
+    from tests.test_agent_hiring import PARENT
+    worker=testcase.worker
+    hiring=worker.f
+    previous=hiring.personal
+    with previous.connection() as pg:
+        schema,=pg.execute("SELECT current_schema()").fetchone()
+    fresh=Pool(previous.fixture_dsn,schema=schema)
+    fresh.fixture_dsn=previous.fixture_dsn
+    testcase.addCleanup(fresh.close)
+    identity=worker.agent.identity
+    hiring.personal=fresh
+    hiring.fleet=agent_cloud.Fleet(fresh,hiring.key)
+    worker.agent=hiring.agent=Agent(hiring.fleet.slot(PARENT))
+    testcase.assertEqual(worker.agent.identity,identity)
+    testcase.assertEqual(worker.record()["member"],testcase.member)
+    previous.close()
+
+
 @unittest.skipUnless(AVAILABLE and find_spec("agents") and os.getenv("STUDIO_TEST_PG_URL"),
                      "Requires installed media dependencies and disposable PostgreSQL")
 class PostgresSignedUtterance(unittest.IsolatedAsyncioTestCase):
@@ -906,11 +928,5 @@ class PostgresSignedUtterance(unittest.IsolatedAsyncioTestCase):
     test_joint_renderer_context_and_recall_withdrawn_during_observer=SignedMedia.test_joint_renderer_context_and_recall_withdrawn_during_observer
 
     async def asyncSetUp(self):
-        from tests.pg_fixture import pg_pool
-        from types import SimpleNamespace
-        pool=self.enterContext(pg_pool())
-        class FixturePool:
-            db=SimpleNamespace(close=lambda:None)
-            connection=pool.connection
-        self.enterContext(patch("tests.test_agent_hiring._Pool",return_value=FixturePool()))
         await SignedMedia.asyncSetUp(self)
+        cold_renderer(self)

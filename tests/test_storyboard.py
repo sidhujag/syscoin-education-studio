@@ -450,16 +450,36 @@ class Corrections(unittest.TestCase):
         first=self.submit()
         self.apply("engineering-team",project=self.update(lead_id="operations"))
         before=self.current()
+        def committed():
+            with self.db() as db:
+                return tuple(tuple(tuple(row) for row in db.execute(query)) for query in (
+                    "SELECT * FROM org_work ORDER BY id",
+                    "SELECT * FROM org_story_renders ORDER BY work,language",
+                    "SELECT * FROM org_events WHERE work_id IS NOT NULL ORDER BY id"))
+        prior=committed()
         with self.assertRaisesRegex(ValueError,"project you manage or lead"):
             self.apply("rpc",project=self.update(),deliverable=self.draft(1),attach=-1)
         self.assertEqual(self.current(),before)
         self.assertEqual(self.t.one("SELECT count(*) FROM org_work")[0],1)
         self.assertEqual(self.t.one("SELECT count(*) FROM org_story_renders")[0],2)
+        self.assertEqual(committed(),prior)
+        # A native identity may have been consumed by the rolled-back write.
+        # It was never a committed work/receipt and must not be reused.
+        rejected=self.t.one("SELECT pg_sequence_last_value(pg_get_serial_sequence('org_work','id')::regclass)")[0]
+        self.assertGreater(rejected,first["id"])
         packet=self.packet("operations")
         self.assertNotIn("Private planning only.",json.dumps(packet))
         self.apply("operations",project=self.update(),deliverable=self.draft(),attach=-1,context=packet)
         fresh=self.current()["work"]
-        self.assertEqual((fresh["id"],fresh["version"],fresh["media"]["author"]),(2,1,"operations"))
+        self.assertGreater(fresh["id"],rejected)
+        self.assertEqual((fresh["version"],fresh["media"]["author"]),(1,"operations"))
+        with self.db() as db:
+            self.assertEqual([tuple(row) for row in db.execute(
+                "SELECT id,root,version,member_id FROM org_work ORDER BY id")],
+                [(first["id"],first["id"],1,"rpc"),(fresh["id"],fresh["id"],1,"operations")])
+            self.assertEqual(db.execute("SELECT work_id FROM org_projects WHERE id=1").fetchone()[0],fresh["id"])
+        self.assertEqual(committed()[0][0],prior[0][0])
+        self.assertEqual(committed()[1][:2],prior[1])
         self.assertIsNone(fresh["media"]["supersedes"])
         self.assertEqual(fresh["sources"],first["sources"])
         self.assertEqual(fresh["media"]["review"],"pending")

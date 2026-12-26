@@ -2,7 +2,6 @@
 import asyncio
 from importlib.util import find_spec
 import os
-from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, skipUnless
 from unittest.mock import patch
 
@@ -88,12 +87,5 @@ class RendererDuration(IsolatedAsyncioTestCase):
             "Use disposable PostgreSQL")
 class PostgresRendererDuration(RendererDuration):
     async def asyncSetUp(self):
-        from tests.pg_fixture import pg_pool
-        pool = self.enterContext(pg_pool())
-
-        class FixturePool:
-            db = SimpleNamespace(close=lambda: None)
-            connection = pool.connection
-
-        self.enterContext(patch("tests.test_agent_hiring._Pool", return_value=FixturePool()))
         await super().asyncSetUp()
+        fixture.cold_renderer(self)

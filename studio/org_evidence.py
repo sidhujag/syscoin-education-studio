@@ -59,7 +59,7 @@ def install(db):
 
 
 def installed(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_task_provenance'").fetchone())
+    return db.table_exists("org_task_provenance")
 
 
 def _digest(value):

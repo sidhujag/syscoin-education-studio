@@ -28,7 +28,7 @@ def mandate(name,base,registration):
 
 
 def installed(db):
-    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_draft_revisions'").fetchone()
+    return db.table_exists("org_draft_revisions")
 
 
 def _source(db,now,job,*,parked=False):

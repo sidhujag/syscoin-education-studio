@@ -35,28 +35,28 @@ def claimed(db,case_id):
     from . import org_grants
     for row in db.execute("""SELECT d.*,j.id,j.case_id,j.epoch,j.lead,j.engineer_id,j.repo,j.registration,
             j.base,j.branch,j.revision,j.status,j.request_id,j.head AS tested
-        FROM org_drafts d JOIN org_coding j ON d.job=j.id WHERE j.case_id=?
+        FROM org_drafts d JOIN org_coding j ON d.job=j.id WHERE j.case_id=%s
           AND (d.claim IS NOT NULL OR d.number!=0 OR d.tries>0 OR d.state NOT IN ('waiting','queued','held'))""",
         (case_id,)):
         # Only _save on the initial dispatch before any write records a failed claim.
         # An unknown or published draft can also be held after a registration change.
         if (row["state"]!="held" or row["number"] or row["tries"]!=1 or row["report"]!="{}"
                 or row["token"] or not row["head"] or row["head"]!=row["tested"] or row["binding"]!=_binding(row)
-                or not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_grant_claims'").fetchone()):
+                or not db.table_exists("org_grant_claims")):
             return True
         if row["status"]=="revision_requested":
             # Owner review advances this job by one. Verify that exact transition
             # before checking the claim against the original tested revision.
             if not db.execute("""SELECT 1 FROM org_code_reviews r JOIN org_case_history h
-                    ON h.case_id=? AND h.revision=? AND h.request_id=? AND h.operation='revision_requested'
+                    ON h.case_id=%s AND h.revision=%s AND h.request_id=%s AND h.operation='revision_requested'
                     AND h.evidence=r.head AND h.at=r.at
-                    WHERE r.job_id=? AND r.head=? AND r.decision='revise'""",
+                    WHERE r.job_id=%s AND r.head=%s AND r.decision='revise'""",
                     (row["case_id"],row["revision"],row["request_id"],row["job"],row["head"])).fetchone():
                 return True
             row=dict(row,revision=row["revision"]-1)
-        if not db.execute("""SELECT 1 FROM org_grant_claims WHERE id=? AND grant_id=? AND revision=?
-                AND action='draft_pr' AND actor=? AND target=? AND request_id=? AND evidence=?
-                AND outcome='failed' AND receipt='' AND reported=? AND started<=reported""",
+        if not db.execute("""SELECT 1 FROM org_grant_claims WHERE id=%s AND grant_id=%s AND revision=%s
+                AND action='draft_pr' AND actor=%s AND target=%s AND request_id=%s AND evidence=%s
+                AND outcome='failed' AND receipt='' AND reported=%s AND started<=reported""",
                 (row["claim"],row["grant_id"],row["grant_revision"],row["engineer_id"],row["repo"],
                  org_grants._digest(_request_id(row)),org_grants._digest(row["head"]),row["updated"])).fetchone():
             return True
@@ -75,12 +75,12 @@ def unresolved_case(db,repo,base,description=None,*,case_id=None):
             ON child.job=x.child JOIN org_grant_claims c ON c.id=child.claim JOIN org_coding j ON j.id IN (x.original,x.child)
             WHERE c.outcome IN ('pending','unknown')"""
     row=db.execute(f"""WITH issues(description) AS (
-            SELECT :description UNION ALL
-            SELECT description FROM org_coding WHERE case_id=:case_id AND repo=:repo AND base=:base),
+            SELECT %(description)s::text UNION ALL
+            SELECT description FROM org_coding WHERE case_id=%(case_id)s::bigint AND repo=%(repo)s AND base=%(base)s),
         pending(job) AS (SELECT job FROM org_drafts WHERE number=0 AND state IN ('dispatch','unknown','unresolved')
             {correction})
         SELECT sent.case_id FROM pending d JOIN org_coding sent ON sent.id=d.job
-        WHERE (sent.case_id=:case_id OR (sent.repo=:repo AND sent.base=:base AND EXISTS (
+        WHERE (sent.case_id=%(case_id)s::bigint OR (sent.repo=%(repo)s AND sent.base=%(base)s AND EXISTS (
               SELECT 1 FROM org_coding issue WHERE issue.case_id=sent.case_id AND issue.repo=sent.repo
               AND issue.base=sent.base AND issue.description IN (SELECT description FROM issues))))
         ORDER BY d.job DESC LIMIT 1""",dict(case_id=case_id,repo=repo,base=base,description=description)).fetchone()
@@ -139,7 +139,7 @@ def _verified(db,now,task):
 def read(db,job,*,now=None):
     if not installed(db):
         return
-    row=db.execute("SELECT * FROM org_drafts WHERE job=? AND head=?",(job["id"],job["head"])).fetchone()
+    row=db.execute("SELECT * FROM org_drafts WHERE job=%s AND head=%s",(job["id"],job["head"])).fetchone()
     if not row or row["state"]=="waiting":
         return
     unconfirmed=bool(row["tries"]) or row["state"] in ("held","unresolved","unknown")
@@ -159,7 +159,7 @@ def annotate(db,receipt):
         return
     row=db.execute("""SELECT j.*,d.number,d.state,d.binding,d.report,d.updated
         FROM org_drafts d JOIN org_coding j ON d.job=j.id AND d.head=j.head
-        WHERE j.case_id=? AND j.receipt_id=? AND j.head=? AND j.base=?
+        WHERE j.case_id=%s AND j.receipt_id=%s AND j.head=%s AND j.base=%s
           AND j.status IN ('ready','accepted') AND d.number>0 AND d.tries=0
           AND d.state IN ('draft','open','merged','closed')
           AND NOT EXISTS(SELECT 1 FROM org_coding newer WHERE newer.case_id=j.case_id AND newer.id>j.id)""",

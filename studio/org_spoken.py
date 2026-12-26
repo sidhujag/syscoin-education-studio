@@ -215,7 +215,7 @@ def attribution(db,notes):
     labels=display_names(db,notes)
     splits=()
     if parts and db.table_exists("org_meet_splits"):
-        splits=tuple(map(tuple,db.execute("""SELECT note,offset,elapsed,first,second FROM org_meet_splits
+        splits=tuple(map(tuple,db.execute("""SELECT note,"offset",elapsed,first,second FROM org_meet_splits
             WHERE note IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) ORDER BY note""",(store.compact(sorted(parts)),))))
     return parts,labels,splits
 
@@ -233,7 +233,7 @@ def excerpts(db,bodies,names):
     """Render only visible original words. A two-speaker note keeps a single source ID."""
     rows={key:[(text,names.get(key),0)] for key,text in bodies.items()}
     if rows and db.table_exists("org_meet_splits"):
-        for key,offset,elapsed,first,second in db.execute("""SELECT note,offset,elapsed,first,second
+        for key,offset,elapsed,first,second in db.execute("""SELECT note,"offset",elapsed,first,second
                 FROM org_meet_splits WHERE note IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
                 (store.compact(list(rows)),)):
             rows[key]=[(bodies[key][:offset].strip(),first,0),(bodies[key][offset:].strip(),second,elapsed)]

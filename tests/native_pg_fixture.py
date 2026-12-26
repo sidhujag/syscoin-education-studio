@@ -25,3 +25,18 @@ def native_workspace(mode="independent", *, now=None):
             if not direct or snapshot:
                 raise AssertionError("Shared tests require the native PostgreSQL workspace.")
         yield workspace
+
+
+def interrupt_write():
+    """Inject a rollback after domain edits but before native writer commit."""
+    from unittest.mock import patch
+    original = pg_workspace.Workspace.org_database
+
+    @contextmanager
+    def failed(workspace, write=False):
+        with original(workspace, write=write) as db:
+            yield db
+            if write:
+                raise InterruptedError("Synthetic native transaction interruption")
+
+    return patch.object(pg_workspace.Workspace, "org_database", failed)

@@ -261,6 +261,8 @@ class Fleet:
         with org_store.database(self.workspace,write=True) as db:
             org_shared_work.change(db,int(time.time()),GOAL,True)
         clients=[]
+        self.placement_pages_read=0
+        onboarding_start=time.perf_counter()
         for low in range(0,self.applicants,12):
             disk_guard(self.root)
             high=min(low+12,self.applicants)
@@ -272,26 +274,56 @@ class Fleet:
                 clients.append(client)
             view=founder.work.placements()
             packet=view["packet"]
-            # Application/manager references are review-scoped, never
-            # durable actor IDs. Re-resolve exact visible names from this
-            # fresh review rather than using an earlier applicant pointer.
-            available={p["name"]:p["application"] for p in packet["applications"]}
-            available.update({r["name"]:r["manager"] for r in packet["leads"]})
+            self.placement_pages_read+=1
+            # Every reference comes from an exact current signed chart. The
+            # canonical unbounded roster is paged in bounded windows, so a
+            # manager can be visible in a different window from an applicant.
+            # Do not reuse old opaque references or invent memberships.
+            available={}
+            def collect(page):
+                shown=page["packet"]
+                available.update({person["name"]:person["application"] for person in shown["applications"]})
+                available.update({lead["name"]:lead["manager"] for lead in shown["leads"]})
+            collect(view)
+            names={f"Researcher {i:04d}" for i in range(low,high)}
+            names.update(f"Researcher {(i-1)//12:04d}" for i in range(low,high) if i)
+            if not names<=available.keys():
+                axes=view["chart"]
+                for axis,other in (("pending","current"),("current","pending")):
+                    position=axes[axis]["next"]
+                    while position is not None and not names<=available.keys():
+                        page=founder.work.placement_page(view,**{axis:position,other:axes[other]["count"]})
+                        self.placement_pages_read+=1
+                        assert page["stamp"]==view["stamp"]
+                        collect(page)
+                        position=page["chart"][axis]["next"]
+            assert names<=available.keys(),("Missing signed chart references",sorted(names-available.keys()))
             def ref(i):
                 return available[f"Researcher {i:04d}"]
             rows=[place(ref(i),"founder" if i==0 else ref((i-1)//12),"engineering",
                         rank="manager" if i*12+1<self.applicants else "staff",role="Build investigator") for i in range(low,high)]
             # Small charts require the real entire chart; later reviews allow
             # exact bounded deltas and retain the omitted existing placements.
-            partial=(packet["rules"].get("partial_required") or packet["rules"].get("remaining_applications")
-                     or len(packet["applications"])>40)
+            partial=("chart" in view or packet["rules"].get("partial_required") or
+                     packet["rules"].get("remaining_applications") or len(packet["applications"])>40)
             plan=dict(placements=rows)
             if partial:
                 plan["partial"]=True
             else:
                 plan["placements"]=list(current(packet).values())+rows
             result=founder.work.place(view,plan,operation=f"batch-{low}")
-            assert result.get("placed")==high-low,(low,plan,result)
+            assert result.get("placed")==high-low and result.get("active")==high+1,(low,plan,result)
+            if self.n>=1000 and (high%120==0 or high==self.applicants):
+                print(json.dumps(dict(onboarding_members=high+1,requested=self.n,
+                     signed_placement_preview_pages=self.placement_pages_read,
+                     onboarding_elapsed_seconds=round(time.perf_counter()-onboarding_start,2))),flush=True)
+        # Independently check actual signed identities and active placed
+        # memberships. The current founder is included, never manufactured.
+        with org_store.database(self.workspace) as db:
+            members=db.execute("SELECT count(*) FROM org_members WHERE active=1").fetchone()[0]
+            identities=db.execute("""SELECT count(*),count(DISTINCT identity),count(DISTINCT public_key),
+                         count(DISTINCT member) FROM org_arrivals WHERE state='placed'""").fetchone()
+            assert members==self.applicants+1 and tuple(identities)==(members,)*4,(members,tuple(identities))
         self.actors=[Actor(c,c.status()["member"]) for c in clients]
         if self.coordinator_in_workload:
             self.actors.append(Actor(founder,founder.status()["member"]))
@@ -676,6 +708,7 @@ def main():
             print(json.dumps(dict(actors=count,seed_seconds=round(time.perf_counter()-start,2),
                 pool_max=workspace.pool._connections.max_size,active_memberships=fleet.applicants+1,
                 coordinator_in_workload=fleet.coordinator_in_workload,
+                signed_placement_preview_pages=fleet.placement_pages_read,
                 footprint=footprint(fleet),acl_before=fleet.acl_race(),
                 replay_order=fleet.replay_order_race(),serial_replay=fleet.same_serial_race())),flush=True)
             for index,kind in enumerate(sorted(set(MIX))):

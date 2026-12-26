@@ -89,7 +89,7 @@ class Citations(TestCase):
             private = self.library.note(db, "Restricted", member_id=self.library.actor, shared=False)
             project = self.library.note(db, "Work update")
             job = archived.brief(db, self.p.now, dict(track="joint", title="Release", body="Review build"))
-            db.execute("INSERT INTO org_brief_links VALUES('note',?,?)", (project, job["project_id"]))
+            db.execute("INSERT INTO org_brief_links VALUES('note',%s,%s)", (project, job["project_id"]))
         for key in (private, project, 2**63):
             query = f"knowledge:{key} · Compiler"
             self.read(query)

@@ -851,7 +851,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  border-bottom:1px solid var(--hair)}
 .side-head h3{font-size:16px}
 #detail #side-close{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex-shrink:1;min-width:min-content;
- width:auto;min-height:32px;height:auto;max-width:65%;font-size:13px;line-height:1.2;border-radius:8px;padding:2px 5px}
+ width:auto;min-height:32px;height:auto;max-width:65%;font-size:13px;line-height:1.4;border-radius:8px;padding:2px 5px}
+/* The short heading has only 2px of padding above the scrolling reader. */
+#detail #side-close:focus-visible{outline-offset:-2px}
 #side-title,#detail #side-close span{overflow-wrap:normal;min-width:auto}
 #chat-side :is(#person-more,#side-work,#side-shared){max-height:none;overflow:auto;min-height:0;
  flex:1 1 auto;padding:14px 18px 22px;scrollbar-width:thin;overscroll-behavior:contain;overflow-wrap:anywhere}
@@ -1028,6 +1030,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail .chat-head:has(#manage-group:not([hidden])) .identity{flex-basis:calc(100% - 230px)}
  #detail .chat-head:has(#manage-group:not([hidden])) #sector{font-size:11px}
  #detail #person-more,#detail #side-work,#detail #side-shared{padding-inline:12px}
+ #detail[data-side=shared] #chat-side .side-head{padding-inline-start:12px}
 }
 @media(max-height:540px){
  #detail:not(.view-only)[data-side=profile] #chat-side{flex-basis:41dvh}
@@ -1486,7 +1489,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail #draft{max-height:1lh}
 }
 @container chat ((max-height:640px) and (max-width:500px)) or (max-height:540px){
- #detail[data-side=profile] #side-title{line-height:1.1}
+ #detail[data-side=profile] #side-title{line-height:1.4}
  #detail[data-side=profile] #side-close{max-width:none}
  #detail[data-side=profile] #side-close svg{display:none}
 }

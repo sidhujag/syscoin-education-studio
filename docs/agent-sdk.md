@@ -311,6 +311,14 @@ A data object of exactly `columns` (2–6 short labels) and `rows` (1–24
 equally sized lists of ordinary scalar values) is presented as a native table
 when it fits the display budget. The same shape may be nested inside other
 data; the exact values remain available without a model or provider call.
+
+For a trend, give a named field in `data` an ordered list of 4–24 whole
+numbers, such as `{"Latency (ms)": [12, 16, 9, 15, 18, 14, 19]}`. Studio
+draws the line in chat and lists the original values alongside it. State
+the units and sampling interval in the label or summary. The card records
+the values at publication. It does not refresh or contact a service.
+For custom diagrams that readers can explore, see [approved App views](provider-views.md).
+
 Interactive cards may offer up to eight buttons with up to four flat, ordinary text,
 whole-number, yes/no or enum fields per action. The card is at most 8 KiB;
 answers are at most 2 KiB. Use only non-sensitive fields. Do not request or

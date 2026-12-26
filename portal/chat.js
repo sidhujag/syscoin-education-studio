@@ -490,6 +490,7 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     // The temporary shrink can clamp even a deliberately scrolled log.
     const top=box.scrollTop,pinned=box.scrollHeight-box.clientHeight-top<1;
     const native=style.fieldSizing==="content";
+    const priorPrompt=input.placeholder;
     if(!native||!input.value)input.style.height="0";
     if(input.placeholder!==placeholder)input.placeholder=placeholder;
     if(!input.value&&input.scrollHeight>input.clientHeight+1)input.placeholder="Message…";
@@ -499,13 +500,17 @@ export function chatPanel({api,name,portrait,busy,refresh,ready,references,names
     else input.style.height=Math.min(138,input.scrollHeight)+"px";
     if(restoreScroll!==null){input.scrollTop=restoreScroll;restoreScroll=null;}
     box.scrollTop=pinned?box.scrollHeight:top;
+    // Rapid text resizing can return to the last observed box before the
+    // next notification. Recheck changed prompts once with current metrics.
+    if(input.placeholder!==priorPrompt)scheduleFit();
   }
   // Shortening a wrapped placeholder can resize the observed field itself.
   // Measure the current conversation after this resize delivery has finished.
   let fitFrame;
-  new ResizeObserver(()=>{
+  function scheduleFit(){
     if(fitFrame===undefined)fitFrame=requestAnimationFrame(()=>{fitFrame=undefined;fitDraft();});
-  }).observe(input);
+  }
+  new ResizeObserver(scheduleFit).observe(input);
   input.addEventListener("focus",fitDraft);
   function resize(){
     const size=messageSize(input.value);

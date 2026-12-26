@@ -34760,6 +34760,30 @@ for(const width of [320,390])test("Team Work · real touch hit area for the Work
   assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+test("Team Work · bottom edge of Work stays tappable above People search",async t=>{
+  const {p,board,ready,posts}=await boardDesk(t,320);
+  await ready();
+  for(const [width,height] of [[320,640],[568,300]]){
+    await p.setViewportSize({width,height});
+    for(const offset of [0,.5]){
+      await p.tap("#team-people");await p.waitForSelector('#team-people[aria-pressed=true]');
+      // Vary the fractional position as it would with different font metrics.
+      const point=await p.evaluate(offset=>{
+        document.querySelector("#directory").style.paddingTop=offset+"px";
+        window.scrollTo(0,0);
+        const r=document.querySelector("#team-work").getBoundingClientRect();
+        const x=r.left+r.width/2,y=r.bottom-.75;
+        return {x,y,target:document.elementFromPoint(x,y)?.id};
+      },offset);
+      assert.equal(point.target,"team-work",JSON.stringify({width,offset,point}));
+      await p.touchscreen.tap(point.x,point.y);
+      await board.locator(".board-decision").waitFor();
+      assert.equal(await p.getAttribute("#team-work","aria-pressed"),"true");
+    }
+  }
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 test("Team Work · older blocker, many contributors, help and approved delivery",async t=>{
   const {p,cards,board,ready,reads,posts,handlers}=await boardDesk(t,1180);
   Object.assign(cards[1],{assignees:["eng","dev-1"],assignee_count:1000,department_count:11,
@@ -36022,7 +36046,9 @@ test("Chats exits · panel, search and return at "+width+"x"+height+" text="+sca
       assert.equal(await field.inputValue(),"peer:31");assert.deepEqual(queries,[["eng","peer:31"]]);
     }
     assert.equal(await close.getAttribute("aria-label"),label);
-    assert.match(await close.innerText(),/^Close/);
+    assert.equal(await close.getAttribute("title"),label);
+    assert.equal((await close.innerText()).trim(),trigger==="open-work"?label:"Close");
+    assert.equal(await p.innerText("#side-title"),({"open-work":"Tasks","open-shared":"Shared","profile-toggle":"Profile"})[trigger]);
     assert.equal(await back.getAttribute("aria-label"),"Back to Team");
     if(width!==568)assert.equal((await back.innerText()).trim(),"Back to Team");
     assert.ok(await close.evaluate(fits));assert.ok(await back.evaluate(fits));
@@ -36247,4 +36273,68 @@ test("Plain draft sizing · enlarged empty prompt reflows and preserves the curr
   await rail();await sam.click();
   await p.waitForFunction(()=>document.querySelector("#draft").value==="Only for Sam");
   assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,340],[568,300],[820,360]])
+test("Team visibility · enlarged account, task and both clocks are readable at "+width+"×"+height,async t=>{
+  const {p,user,members,cards,data,ready}=await boardDesk(t,width);
+  user.email="testing-a-very-long-name-to-cover-the-account-layout@example.invalid";
+  for(const [i,name] of [[2,"李明"],[8,"王明"],[9,"李华"]])Object.assign(members[i],{name,portrait:""});
+  members[3].name="Alex Chen";members[5].name="Jamie Reed";
+  const lane=data.lanes.find(g=>g.id==="attention");
+  Object.assign(cards[1],{title:"Check build evidence",assignees:["dev-2","com1"],assignee_count:2,updated:now-3,reported_at:now-7200});
+  lane.items.push({...cards[1],key:"peer:99",assignees:["mk1","mk2"]});lane.count++;
+  await p.setViewportSize({width,height});await ready();
+  const failures=await p.evaluate(({email,role})=>{
+    const sizes=[...document.querySelectorAll(".mast *,#team-summary *,#team-chat *,#directory .roster-mode *,#team-board *")]
+      .map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
+    for(const [el,size] of sizes)el.style.fontSize=2*size+"px";
+    const errors=[],regions=[],first=document.querySelector('[data-task-key="peer:32"]'),second=document.querySelector('[data-task-key="peer:99"]');
+    function check(el,expected){
+      // Scroll only the page. Revealing a child inside an overflow-hidden ancestor could mask clipping.
+      const box=el.getBoundingClientRect(),y=box.top+scrollY;
+      const region={left:box.left,right:box.right,top:y,bottom:y+box.height,label:expected};
+      // Portrait pairs intentionally overlap. Initials and all labels must stay clear.
+      if(!box.width||!box.height||regions.some(r=>(expected||r.label)&&r.left<box.right&&r.right>box.left&&
+        r.top<region.bottom&&r.bottom>region.top))errors.push([expected,"hidden or overlapping"]);
+      regions.push(region);
+      if(!el.closest(".mast"))scrollBy({top:box.top+(box.height-innerHeight)/2,behavior:"instant"});
+      let left=0,top=0,right=innerWidth,bottom=innerHeight;
+      for(let e=el;e;e=e.parentElement){
+        const s=getComputedStyle(e),r=e.getBoundingClientRect();
+        if(s.visibility!=="visible"||s.opacity==="0")errors.push(expected+" hidden");
+        if(s.overflowX!=="visible"){left=Math.max(left,r.left+e.clientLeft);right=Math.min(right,r.left+e.clientLeft+e.clientWidth);}
+        if(s.overflowY!=="visible"){top=Math.max(top,r.top+e.clientTop);bottom=Math.min(bottom,r.top+e.clientTop+e.clientHeight);}
+      }
+      const exposed=r=>r.width>0&&r.height>0&&r.left>=left-1&&r.right<=right+1&&r.top>=top-1&&r.bottom<=bottom+1&&
+        el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      if(expected===null){
+        const r=el.getBoundingClientRect(),image=getComputedStyle(el,"::after");
+        if(!el.dataset.portrait||image.backgroundImage==="none"||image.display==="none"||image.opacity==="0"||r.width<24||r.height<24||!exposed(r))errors.push("portrait "+el.textContent);
+        return;
+      }
+      const range=new Range(),walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);
+      if(el.innerText.trim()!==expected||el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1)errors.push([expected,el.innerText]);
+      for(let n=walker.nextNode();n;n=walker.nextNode()){
+        if(!n.parentElement.getClientRects().length)continue;
+        for(const {index,0:char} of n.data.matchAll(/\S/gu)){
+          range.setStart(n,index);range.setEnd(n,index+char.length);
+          if(!exposed(range.getBoundingClientRect()))errors.push([expected,index,char]);
+        }
+      }
+    }
+    check(document.querySelector("#account"),email+" · "+role);
+    check(document.querySelector("#logout"),"Sign out");
+    const activity=document.querySelector("#team-working");
+    check(activity.querySelector(".team-activity"),innerWidth<=760?"3 reported working":"3 members reported working");
+    for(const [row,names] of [[activity,[null,"李明",null]],[first,[null,null]],[second,["王明","李华"]]]){
+      const faces=row.querySelectorAll(".team-faces .avatar");
+      names.forEach((name,i)=>check(faces[i],name));
+    }
+    for(const [selector,label] of [[".team-objective","Check build evidence"],[".team-owner b","Alex Chen & Jamie Reed"],
+      [".team-place","2 departments"],[".team-reported","Reported 2h ago"],[".team-updated","Updated just now"]])check(first.querySelector(selector),label);
+    check(second.querySelector(".team-owner b"),"王明 & 李华");
+    return errors;
+  },{email:user.email,role:user.role});
+  assert.deepEqual(failures,[]);
 });

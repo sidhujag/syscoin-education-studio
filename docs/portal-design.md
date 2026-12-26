@@ -36,6 +36,8 @@ chat='Owner chats · (a busy rail|Send fits)|Owner return · Chats exits|Owner h
 compact='Actual enlarged short chat|Open mention placement|Offscreen mention anchor|Mention placement|Compact mention ·|Compact Chats shortcuts|Meet video keyboard ·'
 STUDIO_TEST_SHOTS="$evidence/portal" node --test \
   --test-name-pattern="^($board|$links|$media|$chat|$compact)" tests/cloud_portal.cjs
+node --test --test-name-pattern='^(Sidebar Close ·|Owner chat · agent card chart|Passive plot contrast)' \
+  tests/sidebar_close_static.cjs tests/apps_forms.cjs tests/plot_forced_colors_static.cjs
 python -m unittest -v tests.test_team_board tests.test_team_board_api tests.test_team_board_index tests.test_team_board_scale
 STUDIO_TEST_TEAM_BOARD=1 STUDIO_TEAM_BOARD_EVIDENCE="$evidence/flow" \
   python -m unittest -v tests.test_team_board_live
@@ -54,5 +56,9 @@ Check a phone chat with a draft. The second row names where the chat exits. **Cl
 Follow a task to a reply near the end of a long thread. Let the first read fail. Try both automatic recovery and **Reload thread** after another failure. Check for the selected reply inside the visible thread. Tab to **Earlier replies** or **Back to latest**, allow a refresh, then press Enter. The action should still work. Wait for the network response when testing an unchanged control. A repeated failure can keep the same button. Also test a changed channel audience while the earlier reply is still loading.
 
 At 320 px, highlight the last of eight mention matches in both the channel and a thread. Reduce the window height while editing. Enter and Tab may accept only a visible choice. Check each touch target, then return from a linked reply using **Close thread** and **Back to task**. Repeat with enlarged text and a long assignment title in Profile.
+
+From **People**, tap just inside the bottom edge of **Work** in both orientations. Check the full 44-pixel target by hit testing, including at fractional positions. Double the type and check the account, initials or portrait, owners and both timestamps for clipping and overlap. Keep first-view checks at normal size as well.
+
+In Chats, tab to **Close** in Profile and Shared. Check the complete focus outline, the label and each visible icon separately at up to three times normal text size and in forced colors. Preserve the older 32-pixel icon-only measurements separately. For an agent card containing an ordered series, check that the chart fills the reading column, the exact values remain readable and displaying the card makes no provider call.
 
 Run `python -m scripts.bench_team_board` separately for timings and concurrent updates. Use `python -m scripts.bench_team_board --dense --samples 6` for shared tasks with many participants. Compare the overview and next page against the full task reader. Check that every participant remains reachable in the reader.

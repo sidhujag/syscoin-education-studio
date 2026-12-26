@@ -259,11 +259,11 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
   font:12px/1.25 var(--mono);color:var(--ap-note);
 }
 .ap-range:has(:only-child){justify-content:center}
-:is(#participant-home,.ap-panel) .ap-plot svg{
+:is(#participant-home,.ap-panel,.ap-card) .ap-plot svg{
   flex:1;min-width:0;align-self:center;height:clamp(72px,20cqh,110px);color:var(--ap-accent);stroke:none;
 }
 @media(forced-colors:active){
-  :is(#participant-home,.ap-panel) .ap-plot svg{color:CanvasText}
+  :is(#participant-home,.ap-panel,.ap-card) .ap-plot svg{color:CanvasText}
 }
 .ap-series ol{display:flex;flex-wrap:wrap;gap:3px 13px;padding:0;list-style:none;font-size:13px}
 .ap-series ol::before{content:"In order";color:var(--ap-note)}

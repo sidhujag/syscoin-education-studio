@@ -263,7 +263,7 @@ class QuietVisit(IsolatedAsyncioTestCase):
                     with store.database(self.path) as db:
                         # No fast timer. The roster must wake Calendar and
                         # actually commit a renewed lease before the usual poll.
-                        expiry = db.execute("SELECT expires FROM org_attendance WHERE ticket=?",
+                        expiry = db.execute("SELECT expires FROM org_attendance WHERE ticket=%s",
                                             (self.ticket,)).fetchone()[0]
                         if expiry > self.invite.end:
                             self.assertTrue(attendance.following(db,int(time.time())))

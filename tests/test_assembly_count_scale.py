@@ -8,6 +8,8 @@ from studio import agent_arrival, cloud, cloud_assembly as assembly, cloud_ident
 from studio.agent import Agent
 from tests.independent_fixtures import current, defer, place
 from tests.peer_workspace import peer_workspace
+from tests.native_signed_checks import measured, assert_read_only, schema as native_schema
+from tests.native_pg_metrics import index_exists, trace_statements
 
 
 class AssemblyCount(TestCase):
@@ -23,26 +25,24 @@ class AssemblyCount(TestCase):
             "owner@example.invalid", "owner", w.now+900, w.now+300)
 
         def overview(status=200):
-            ticks = []
+            work,sql=[],[]
             original = assembly._status
             def counted(service, db, now):
-                db.execute("PRAGMA query_only=ON")
-                db.set_progress_handler(lambda: ticks.append(1) or 0, 100)
-                try:
+                with measured(db,work=work,sql=sql):
                     return original(service, db, now)
-                finally:
-                    db.set_progress_handler(None, 0)
             with patch.object(assembly, "_status", counted):
                 response = w._http.get("/api/studio?op=assembly",
                     headers={"X-Studio-Request":"1", "Origin":w.service.config.origin})
             self.assertEqual(response.status_code, status, response.text)
-            return response.json(), len(ticks)
-
+            if status==200:
+                self.assertTrue(work)
+            assert_read_only(sql)
+            return response.json(),sum(work)
         def counts(result):
             return tuple(result[key] for key in ("placed","submitted","declined","pending"))
 
         self.assertEqual(counts(overview()[0]), (6,6,0,0))
-        # Real signed applications within the supported 100-seat cap. Keep one
+        # Real signed applications across bounded independently reviewed pages. Keep one
         # rejected and another pending; the founder decides the actual chart.
         with w.db(write=True) as db:
             for i in range(92):
@@ -54,27 +54,41 @@ class AssemblyCount(TestCase):
                     lambda packet: org_arrivals.exchange(db, w.now, packet))
                 self.assertEqual(result["state"], "submitted")
         w.now += 1
-        chart = w.founder.work.placements()
-        plan = current(chart["packet"])
-        applicants = {r["name"]:r["application"] for r in chart["packet"]["applications"] if not r["current"]}
-        managers = []
-        for i, sector in enumerate(w.leads):
-            parent = plan[sector.title()+" lead"]["application"]
-            ref = applicants[f"Synthetic applicant {i:03d}"]
-            plan[f"Synthetic applicant {i:03d}"] = place(ref, parent, sector, rank="manager", role="Build reviewer")
-            managers.extend([(parent,sector,13 if sector=="engineering" else 15),(ref,sector,16)])
-        i = 3
-        for manager, sector, capacity in managers:
+        def chart():
+            pages=list(w.founder.work.placement_pages())
+            view=pages[0]
+            self.assertTrue(all(p["stamp"]==view["stamp"] for p in pages))
+            refs={row["name"]:row["application"] for p in pages for row in p["packet"]["applications"]}
+            return view,refs
+        # Deliberately choose the new manager seats before creating their
+        # reports, then explicitly review fresh refs for each <=40-seat delta.
+        leaders=[]
+        managers=[]
+        for i,sector in enumerate(w.leads):
+            parent=sector.title()+" lead"
+            child=f"Synthetic applicant {i:03d}"
+            leaders.append((child,parent,sector,"manager","Build reviewer"))
+            managers.extend([(parent,sector,13 if sector=="engineering" else 15),(child,sector,16)])
+        staff=[]
+        i=3
+        for manager,sector,capacity in managers:
             for _ in range(capacity):
-                if i >= 90:
+                if i>=90:
                     break
-                name = f"Synthetic applicant {i:03d}"
-                plan[name] = place(applicants[name], manager, sector, role="Local build verification")
-                i += 1
+                staff.append((f"Synthetic applicant {i:03d}",manager,sector,"staff","Local build verification"))
+                i+=1
         self.assertEqual(i,90)
-        plan["declined"] = defer(applicants["Synthetic applicant 090"])
-        result = w.founder.work.place(chart, dict(partial=True, placements=list(plan.values())), operation="near-capacity")
-        self.assertEqual((result["placed"],result["declined"]),(90,1))
+        placed=declined=0
+        for number,rows in enumerate([leaders,*[staff[i:i+40] for i in range(0,len(staff),40)]]):
+            view,refs=chart()
+            plan=[place(refs[name],refs[parent],sector,rank=rank,role=role) for name,parent,sector,rank,role in rows]
+            result=w.founder.work.place(view,dict(partial=True,placements=plan),operation=f"formation-{number}")
+            self.assertEqual(result["placed"],len(rows))
+            placed+=result["placed"];declined+=result["declined"]
+        view,refs=chart()
+        result=w.founder.work.place(view,dict(partial=True,placements=[defer(refs["Synthetic applicant 090"])]),
+                                    operation="defer-one")
+        self.assertEqual((placed+result["placed"],declined+result["declined"]),(90,1))
         live = overview()[0]
         self.assertEqual(counts(live),(96,98,1,1))
         self.assertEqual(len(live["compute"]["actors"]),96)
@@ -83,13 +97,11 @@ class AssemblyCount(TestCase):
                 view=org_peer_compute._View(db,w.now,w.service.config.deployment)
             self.assertEqual(len(view.members),96)
             root.assert_called_once()
-            queries=[]
-            db.set_trace_callback(queries.append)
-            try:
+            with trace_statements() as queries:
                 batched=view.actors()
-            finally:
-                db.set_trace_callback(None)
-            self.assertEqual(len(queries),1)  # No grant ledger exists yet.
+            # Eager native ledger exists even before the first CPU grant;
+            # one metadata check plus one batched actor query, never 96 reads.
+            self.assertEqual(len(queries),2)
             self.assertEqual(batched,[view.actor(a) for a in view.members])
             self.assertEqual(batched,live["compute"]["actors"])
 
@@ -106,17 +118,18 @@ class AssemblyCount(TestCase):
                 prior=dict(saved,actor=w.members[1],created=at,expires=at+1800,
                            revoked=at+1,revoker="owner",reason="Old permission.")
                 return tuple(prior[k] for k in fields)
-            db.executemany(f"INSERT INTO org_peer_cpu_grants({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+            db.executemany(f"INSERT INTO org_peer_cpu_grants({','.join(fields)}) VALUES({','.join('%s' for _ in fields)})",
                            (archived(i) for i in range(12000)))
 
         def cpu_previews(indexed):
             with w.db() as db:
                 view=org_peer_compute._View(db,w.now,w.service.config.deployment)
                 def work(read):
-                    ticks=[]
-                    db.set_progress_handler(lambda:ticks.append(1) or 0,100)
-                    try: return read(),len(ticks)
-                    finally: db.set_progress_handler(None,0)
+                    rows=[]
+                    with measured(db,work=rows):
+                        value=read()
+                    self.assertTrue(rows)
+                    return value,sum(rows)
                 expected,ordinary=work(lambda:[view.actor(a) for a in view.members])
                 actual,optimized=work(view.actors)
                 self.assertEqual(actual,expected)
@@ -133,16 +146,16 @@ class AssemblyCount(TestCase):
             db.execute("DROP INDEX org_peer_cpu_actor")
         self.assertEqual(cpu_previews(False),indexed)
         with w.db(write=True) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_peer_cpu_grants') WHERE name='org_peer_cpu_actor'").fetchone())
+            self.assertFalse(index_exists(db,"org_peer_cpu_actor"))
             db.execute("CREATE INDEX org_peer_cpu_actor ON org_peer_cpu_grants(actor,id)")
 
 
         # Older restored snapshots can have an active reader classification.
         with w.db(write=True) as db:
-            db.execute("INSERT INTO org_reading(member_id) VALUES(?)",(w.members[0],))
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(w.members[0],))
         self.assertEqual(counts(overview()[0]),(95,98,1,1))
         with w.db(write=True) as db:
-            db.execute("DELETE FROM org_reading WHERE member_id=?",(w.members[0],))
+            db.execute("DELETE FROM org_reading WHERE member_id=%s",(w.members[0],))
 
         # The signed departure retires the actual member and retains both old
         # rows. Scale that genuine terminal shape, without creating live seats.
@@ -151,20 +164,20 @@ class AssemblyCount(TestCase):
         self.assertEqual(agent_arrival.call(w.reopen(1),"leave",{},w.transport)["state"],"left")
         self.assertEqual(counts(overview()[0]),(95,98,1,1))
         with w.db(write=True) as db:
-            member = dict(db.execute("SELECT * FROM org_members WHERE id=?",(departing,)).fetchone())
-            arrival = dict(db.execute("SELECT * FROM org_arrivals WHERE member=?",(departing,)).fetchone())
+            member = dict(db.execute("SELECT * FROM org_members WHERE id=%s",(departing,)).fetchone())
+            arrival = dict(db.execute("SELECT * FROM org_arrivals WHERE member=%s",(departing,)).fetchone())
             self.assertEqual((member["active"],arrival["state"]),(0,"left"))
-            fields = list(member)
+            fields = [key for key in member if key!="ordinal"]
             arr_fields = [key for key in arrival if key!="id"]
             for i in range(4000):
                 org_arrivals.invite(db,w.now-3*org_arrivals.TTL-i,batch=w.batch)
                 actor = f"former-fixture-{i:032x}"
                 row = dict(member,id=actor,name=f"Former synthetic member {i}")
-                db.execute(f"INSERT INTO org_members({','.join(fields)}) VALUES({','.join('?'*len(fields))})",
+                db.execute(f"INSERT INTO org_members({','.join(fields)}) VALUES({','.join('%s' for _ in fields)})",
                            tuple(row[k] for k in fields))
                 record = dict(arrival,member=actor,identity=f"{i+20000:032x}",public_key=f"{i+20000:064x}",
                               reference=f"{i+20000:032x}",name=row["name"],invite_hash=f"{i+20000:064x}")
-                db.execute(f"INSERT INTO org_arrivals({','.join(arr_fields)}) VALUES({','.join('?'*len(arr_fields))})",
+                db.execute(f"INSERT INTO org_arrivals({','.join(arr_fields)}) VALUES({','.join('%s' for _ in arr_fields)})",
                            tuple(record[k] for k in arr_fields))
             db.execute("ANALYZE")
         self.assertEqual(counts(overview()[0]),(95,4098,1,1))
@@ -176,13 +189,13 @@ class AssemblyCount(TestCase):
         # access packet. No schema migration is performed by this owner read.
         with w.db(write=True) as db:
             db.execute("DROP INDEX org_active_role")
-            schema = db.execute("PRAGMA schema_version").fetchone()[0]
+            schema = native_schema(db)
         legacy, older_work = overview()
         self.assertEqual(indexed,legacy)
         self.assertEqual(list(indexed),list(legacy))
         with w.db() as db:
-            self.assertEqual(db.execute("PRAGMA schema_version").fetchone()[0],schema)
-            self.assertFalse(db.execute("SELECT 1 FROM pragma_index_list('org_members') WHERE name='org_active_role'").fetchone())
+            self.assertEqual(native_schema(db),schema)
+            self.assertFalse(index_exists(db,"org_active_role"))
         self.assertLessEqual(work,older_work-60,(work,older_work))
         w.service.identity.validate.return_value = cloud_identity.Principal(
             "viewer@example.invalid", "viewer", w.now+900, w.now+300)

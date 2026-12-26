@@ -140,45 +140,108 @@ class Invitations(Workspace):
         t.service.swarm.org_api_request.assert_not_called()
         t.smtp.assert_not_called()
 
+    def receipt_clock(self, snapshot):
+        # Native Calendar claims use the actual database clock. Keep this
+        # synthetic driver's observation clock aligned with a real receipt.
+        with self.t.service.pool.connection() as pg:
+            seen, saved = pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,matches
+                FROM studio_invitation_check WHERE binding=%s""", (self.f.reader.binding,)).fetchone()
+        self.assertEqual(saved,snapshot)
+        self.t.now=seen
+        return seen
+
+    def age_notice_history(self, snapshot, *, remaining):
+        # Simulate elapsed time only in the existing synthetic notice history.
+        # Keep the checked receipt's health, seen, claim, events and state
+        # intact: actual reader and 90-second freshness still decide each read.
+        from copy import deepcopy
+        from psycopg.types.json import Jsonb
+        from studio import cloud_calendar, cloud_invitation_reader
+        aged=deepcopy(snapshot)
+        cutoff,=aged["_changes_limited"].values()
+        with self.t.service.pool.connection() as pg:
+            now,seen,state,saved=pg.execute("""SELECT floor(extract(epoch FROM clock_timestamp()))::bigint,
+                seen,state,matches FROM studio_invitation_check WHERE binding=%s""",(self.f.reader.binding,)).fetchone()
+            self.assertEqual(saved,snapshot)
+            elapsed=cutoff-(now+remaining)
+            self.assertGreaterEqual(elapsed,0)
+            for notices in aged.get("_changes",{}).values():
+                for notice in notices.values():
+                    observed=cloud_calendar._time(notice["observed"])
+                    notice["observed"]=cloud_invitation_reader._stamp(observed-elapsed)
+            aged["_changes_limited"]={key:end-elapsed for key,end in aged["_changes_limited"].items()}
+            current=pg.execute("""UPDATE studio_invitation_check SET matches=%s WHERE binding=%s AND matches=%s
+                RETURNING seen,state""",(Jsonb(aged),self.f.reader.binding,Jsonb(snapshot))).fetchone()
+            self.assertEqual(current,(seen,state))
+        return aged
+
     def test_excess_cancellations_are_labelled_without_retaining_an_extra_title(self):
         f, t = self.f, self.t
         events = [tags.event(self.tag, ident=f"abcde0{i}", start=t.now+3600*(i+1)) for i in range(7)]
         snapshot = f.publish(events)
+        self.receipt_clock(snapshot)
         cancelled = [dict(e, status="cancelled") for e in events]
         for _ in range(2):
-            t.now += 20
             snapshot = f.publish(cancelled, snapshot)
+            self.receipt_clock(snapshot)
             self.assertEqual(len(next(iter(snapshot["_changes"].values()))), 6)
             answer = self.client.call(self.app, self.listed()["my_invitations"], {}, request_id=uuid4().hex)
             self.assertIn("omitted", answer["summary"])
             self.assertTrue(answer["data"]["calendar"]["recent_changes_truncated"])
-        t.now += 3579
+        snapshot = self.age_notice_history(snapshot, remaining=20)
         snapshot = f.publish(cancelled, snapshot)
+        seen = self.receipt_clock(snapshot)
+        expiry,=snapshot["_changes_limited"].values()
+        self.assertLessEqual(seen,expiry-1)
+        self.assertLess(expiry,seen+90)
+        t.now = expiry-1
         self.assertEqual(len(self.call("my_invitations")["calendar"]["recent_changes"]), 6)
-        t.now += 1  # The checked snapshot still exists. No poll at the cutoff.
+        t.now = expiry  # The checked snapshot still exists. No poll at the cutoff.
         cached = self.call("my_invitations")["calendar"]
         self.assertNotIn("recent_changes_truncated", cached)
         self.assertNotIn("recent_changes", cached)
-        f.publish(cancelled, snapshot)
+        # Advance the notice history's simulated age, not the reader receipt.
+        snapshot = self.age_notice_history(snapshot, remaining=0)
+        snapshot = f.publish(cancelled, snapshot)
+        seen = self.receipt_clock(snapshot)
         data = self.call("my_invitations")["calendar"]
         self.assertNotIn("recent_changes_truncated", data)
         self.assertNotIn("recent_changes", data)
+        t.now=seen+90
+        self.assertEqual(self.call("my_invitations")["calendar"],{"state":"unavailable"})
 
     def test_restoring_six_displayed_invitations_keeps_omission_until_original_expiry(self):
         f, t = self.f, self.t
         events = [tags.event(self.tag, ident=f"abcde0{i}", start=t.now+3600*(i+2)) for i in range(7)]
         snapshot = f.publish(events)
+        self.receipt_clock(snapshot)
         cancelled = [dict(id=e["id"], status="cancelled") for e in events]
-        t.now += 10
         snapshot = f.publish(cancelled, snapshot)
-        expiry = t.now + 3600
-        for now in (expiry - 3500, expiry - 1, expiry):
-            t.now = now
+        self.receipt_clock(snapshot)
+        for remaining in (3500, 20):
+            snapshot = self.age_notice_history(snapshot, remaining=remaining)
+            expiry,=snapshot["_changes_limited"].values()
             snapshot = f.publish(events[:6] + cancelled[6:], snapshot)
+            seen = self.receipt_clock(snapshot)
             self.assertNotIn("_changes", snapshot)
+            self.assertEqual(tuple(snapshot["_changes_limited"].values()),(expiry,))
+            answer = self.client.call(self.app, self.listed()["my_invitations"], {}, request_id=uuid4().hex)
+            self.assertIn("omitted", answer["summary"])
+            self.assertTrue(answer["data"]["calendar"]["recent_changes_truncated"])
+        self.assertLessEqual(seen,expiry-1)
+        self.assertLess(expiry,seen+90)
+        for now in (expiry-1,expiry):
+            t.now=now
             answer = self.client.call(self.app, self.listed()["my_invitations"], {}, request_id=uuid4().hex)
             self.assertEqual("omitted" in answer["summary"], t.now < expiry)
             self.assertEqual("recent_changes_truncated" in answer["data"]["calendar"], t.now < expiry)
+        snapshot = self.age_notice_history(snapshot, remaining=0)
+        snapshot = f.publish(events[:6] + cancelled[6:], snapshot)
+        self.receipt_clock(snapshot)
+        self.assertNotIn("_changes", snapshot)
+        answer = self.client.call(self.app, self.listed()["my_invitations"], {}, request_id=uuid4().hex)
+        self.assertNotIn("omitted", answer["summary"])
+        self.assertNotIn("recent_changes_truncated", answer["data"]["calendar"])
 
     def test_cancelled_occurrence_and_revoked_grant(self):
         event = tags.event(self.tag)

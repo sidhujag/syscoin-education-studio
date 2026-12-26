@@ -88,7 +88,10 @@ class Views(TestCase):
         self.assertNotIn("form", self.read.call_args.kwargs)
         self.assertEqual(len(self.t.calls), 2)
         with self.t.p.db() as db:
-            self.assertNotIn(_HTML.encode(), db.serialize())
+            from tests.native_signed_checks import stored_text
+            shared=stored_text(db)
+            self.assertNotIn(_HTML,shared)
+            self.assertNotIn(_HTML.encode().hex(),shared)
 
     def test_guest_shared_view_uses_published_source_not_a_private_lookup(self):
         self.t.entry["access"][self.t.room.actor] = dict(invoke=[_TOOL])

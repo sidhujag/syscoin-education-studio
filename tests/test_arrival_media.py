@@ -178,9 +178,22 @@ class Mail(TestCase):
         for event in (pair, post):
             self.files.add(event, JPEG)
             self.denied(dict(f.request(self.bob, event), preview=0))
-        req = self.message()
+        # A current marked private media message cannot enter Meet's queue
+        # at all. Its own exact private preview remains available, not shared.
+        private = self.message()
+        with f.p.db() as db:
+            org_meet_chat.queue(db, f.p.now, f.b, private["event"], "a"*20)
+            self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=%s",
+                                        (private["event"],)).fetchone())
+        self.assertEqual(b64decode(self.f.call(self.bob,"poll",dict(private,preview=0))["preview"]),JPEG)
+        # Prove refusal for a genuinely bound Meet queue record rather than
+        # a queue attempt which correctly did nothing due to private media.
+        req=f.ask(self.bob,"Check this Meet follow-up.")
         with f.p.db() as db:
             org_meet_chat.queue(db, f.p.now, f.b, req["event"], "a"*20)
+            self.assertTrue(db.execute("SELECT 1 FROM org_meet_chat WHERE message=%s",
+                                       (req["event"],)).fetchone())
+        self.files.add(req["event"],JPEG)
         self.denied(dict(req, preview=0))
         self.denied(dict(f.request(self.bob, req["event"]), preview=0))
 

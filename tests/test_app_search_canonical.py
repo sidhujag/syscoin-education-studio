@@ -3,7 +3,7 @@ import os
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import app_discovery, app_native, app_semantics, org_apps, pg_workspace
+from studio import app_discovery, app_native, app_semantics, org_apps
 from tests import test_studio_apps
 
 
@@ -24,10 +24,12 @@ class CanonicalSearch:
         self.addCleanup(f.doCleanups)
         f.setUp()
         if self.postgres:
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            with patch.object(pg_workspace,"_initial_image",return_value=f.p.path.read_bytes()):
-                f.p.path = f.service.swarm.db_path = pg_workspace.Workspace(pool,None)
+            from tests.native_pg_fixture import reopen_workspace
+            previous=f.p.path
+            f.p.path=f.service.swarm.db_path=reopen_workspace(self,previous)
+            if hasattr(f.service,"pool"):
+                f.service.pool=f.p.path.pool
+            previous.pool.close()
         self.accent = app("studio.accent","Café",[app_native.Tool("review","Review", "Public reading",forbidden)])
         self.plain = app("studio.plain","Cafe",[app_native.Tool("review","Review", "Public reading",forbidden)])
         self.tools = app("studio.operations","Assignments",[

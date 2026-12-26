@@ -69,6 +69,46 @@ def _placements(db, actors):
     return arrivals, operators
 
 
+def _full_roster(db):
+    """One current active-roster projection; no second active-member seek.
+
+    A member without an arrival remains in the roster. For placed and
+    non-placed arrivals alike, select the latest row before interpreting its
+    state, sponsorship or operator. All facts belong to this native statement.
+    """
+    operator = ("""(SELECT operator FROM org_peer_operators
+                    WHERE identity=a.identity LIMIT 1)"""
+                if installed(db,"org_peer_operators") else "NULL::text")
+    revision = ("""(SELECT revision FROM org_peer_positions
+                    WHERE actor=m.id LIMIT 1)"""
+                if installed(db,"org_peer_positions") else "NULL::bigint")
+    fields = ("id","name","rank","role","parent_id","sector","created_at")
+    members, placed, changes, readers = {}, [], {}, set()
+    for row in db.execute(f"""SELECT m.id,m.name,m.rank,m.role,m.parent_id,m.sector,m.created_at,
+        a.id AS arrival_id,a.identity,a.reference,a.state,a.sponsor,
+        {operator} AS operator,{revision} AS position_revision,
+        (SELECT TRUE FROM org_reading WHERE member_id=m.id LIMIT 1) AS reader
+        FROM {org_roster.active_source(db,"m")} LEFT JOIN LATERAL (
+            SELECT candidate.id,candidate.identity,candidate.reference,candidate.state,candidate.sponsor
+            FROM org_arrivals candidate WHERE candidate.member=m.id ORDER BY candidate.id DESC LIMIT 1
+        ) a ON TRUE WHERE m.active=1 ORDER BY m.ordinal"""):
+        actor = row["id"]
+        members[actor] = {key:row[key] for key in fields}
+        if row["arrival_id"] is not None:
+            placed.append(row)
+        if row["position_revision"] is not None:
+            changes[actor] = row["position_revision"]
+        if row["reader"]:
+            readers.add(actor)
+    arrivals, operators = {}, {}
+    # Preserve the arrival-ID order of the former exact placement projection.
+    for row in sorted(placed,key=lambda r:r["arrival_id"]):
+        actor, tag = row["id"], row["operator"]
+        arrivals[actor] = row["identity"],row["reference"],row["state"]
+        operators[actor] = "hosted" if row["sponsor"] else tag if tag and tag!="0"*64 else "unattributed"
+    return members,arrivals,operators,changes,readers
+
+
 def position_revisions(db, actors=None):
     """Seat pins need only their active lineage; a placement stamp binds all revisions."""
     if not installed(db, "org_peer_positions"):
@@ -125,14 +165,14 @@ class Scope:
         # Every seat and executable grant uses only the current active
         # roster. Historical attribution is explicit above; placement stamps
         # bind their full revision ledger separately in the placement caller.
-        self._members = ({r["id"]:r for r in _lineage} if narrow else
-                         {r["id"]:r for r in db.execute(
-                             f"""SELECT id,name,rank,role,parent_id,sector,created_at
-                                 FROM {org_roster.active_source(db)} WHERE active=1 ORDER BY ordinal""")})
-        self._arrivals, self._ops = _placements(db, self._members)
-        self._changes = position_revisions(db,self._members)
-        self._readers = {r[0] for r in db.execute("""SELECT member_id FROM org_reading
-            WHERE member_id=ANY(%s::text[])""",(list(self._members),))}
+        if narrow:
+            self._members = {r["id"]:r for r in _lineage}
+            self._arrivals, self._ops = _placements(db, self._members)
+            self._changes = position_revisions(db,self._members)
+            self._readers = {r[0] for r in db.execute("""SELECT member_id FROM org_reading
+                WHERE member_id=ANY(%s::text[])""",(list(self._members),))}
+        else:
+            self._members,self._arrivals,self._ops,self._changes,self._readers = _full_roster(db)
         if not owner:
             # A paused collaboration grant stops work and chat mutations, not
             # passive replay of authored conversations for a current member.

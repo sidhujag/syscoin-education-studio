@@ -279,6 +279,47 @@ class Scenarios:
         invitation=next(x for x in target.chat.invitations()["items"] if x["id"]==result["invitation"])
         return target.chat.accept(invitation,operation=operation+"-accept")
 
+    def test_full_scope_native_roster_matches_exact_active_lineage_projection(self):
+        from studio import org_peer_access as access, org_roster
+        from studio import org_store as store
+        with self.team.db() as db:
+            without_arrival=org_roster.add(db,"coordinator","staff","No arrival fixture",
+                                         "Fixture reviewer","Global",self.team.now)
+            reader=self.ids["Dan"]
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(reader,))
+            superseded=self.ids["Ada"]
+            db.execute("""INSERT INTO org_arrivals(batch,identity,state,member,reference,invite_hash,expires)
+                VALUES(%s,'newer-nonplaced-fixture','left',%s,'newer-nonplaced-reference','fixture',0)""",
+                (self.team.batch,superseded))
+            db.execute("INSERT INTO org_peer_operators VALUES('newer-nonplaced-fixture',%s)",("0"*64,))
+            db.execute("UPDATE org_members SET role='Fixture role revised' WHERE id=%s",(without_arrival,))
+        with store.database(self.team.path) as db:
+            rows=list(db.execute("""SELECT id,name,rank,role,parent_id,sector,created_at
+                FROM org_members WHERE active=1 ORDER BY ordinal"""))
+            full=access.Scope(db,self.team.now,"coordinator",owner=True,read_only=True)
+            prior=access.Scope(db,self.team.now,"coordinator",owner=True,read_only=True,_lineage=rows)
+            self.assertEqual(list(full._members),list(prior._members))
+            self.assertEqual({k:dict(v) for k,v in full._members.items()},
+                             {k:dict(v) for k,v in prior._members.items()})
+            self.assertEqual(list(full._arrivals.items()),list(prior._arrivals.items()))
+            self.assertEqual(list(full._ops.items()),list(prior._ops.items()))
+            self.assertEqual(full._changes,prior._changes)
+            self.assertEqual(full._readers,prior._readers)
+            for actor in full._members:
+                self.assertEqual(full.seat(actor),prior.seat(actor))
+                self.assertEqual(full.eligible_seat(actor),prior.eligible_seat(actor))
+            self.assertNotIn(without_arrival,full._arrivals)
+            self.assertEqual(full.seat(without_arrival).operator,"hosted")
+            self.assertIsNotNone(full._changes.get(without_arrival))
+            self.assertIn(reader,full._readers)
+            self.assertIsNone(full.eligible_seat(reader))
+            self.assertEqual(full._arrivals[superseded],
+                ("newer-nonplaced-fixture","newer-nonplaced-reference","left"))
+            self.assertEqual(full._ops[superseded],"unattributed")
+            self.assertIsNone(full.seat(superseded))
+            ordinary=access.Scope(db,self.team.now,"coordinator")
+            self.assertEqual(ordinary.grant,prior.seat("coordinator").grant)
+
     def test_scope_projects_only_current_members_without_reviving_old_placements(self):
         from studio import org_peer_access as access, org_roster, org_coord_events, org_arrival_mail
         before=self.lead.work.sync()

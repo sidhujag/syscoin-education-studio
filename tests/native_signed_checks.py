@@ -46,7 +46,7 @@ def advance_identity(db, table):
 
 
 @contextmanager
-def measured(db, *, work=None, sql=None):
+def measured(db, *, work=None, sql=None, relation_work=None):
     """Preserve actual queries and measure executor work, not SQLite VM ticks.
 
     Native EXPLAIN ANALYZE counts scanned rows (including rejected rows) on the
@@ -66,6 +66,9 @@ def measured(db, *, work=None, sql=None):
                     scans = node.get("Actual Loops",0) * (node.get("Actual Rows",0)
                         + node.get("Rows Removed by Filter",0) + node.get("Rows Removed by Join Filter",0)
                         + node.get("Rows Removed by Index Recheck",0))
+                if relation_work is not None and node.get("Relation Name"):
+                    name=node["Relation Name"]
+                    relation_work[name]=relation_work.get(name,0)+scans
                 return scans+sum(visited(child) for child in node.get("Plans",()))
             work.append(visited(plan))
         return run(query,params)

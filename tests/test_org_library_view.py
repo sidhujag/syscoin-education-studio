@@ -301,19 +301,35 @@ class Owner(TestCase):
 
     def test_ten_thousand_unrelated_tasks_do_not_expand_the_owner_read(self):
         ref = self.t.post(self.t.ada, recipe(self.t.key))
+
+        def read():
+            with store.database(self.p.path) as db:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                work,queries,relations=[],[],{}
+                with measured(db,work=work,sql=queries,relation_work=relations):
+                    search=library.page(db,self.p.now,search="first error")
+                    card,=search["items"]
+                    self.assertEqual(card["key"],f"method:{ref}")
+                    detail=library.page(db,self.p.now,item=card["key"])
+                    self.assertEqual(detail["item"]["title"],card["title"])
+                assert_read_only(queries)
+                return encode([search,detail]),sum(work),relations.get("org_peer_entries",0)
+
+        small,small_work,small_board=read()
         with self.p.db() as db:
+            before=db.execute("SELECT count(*) FROM org_peer_entries").fetchone()[0]
             db.execute("""WITH RECURSIVE d(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM d WHERE i<10000)
                 INSERT INTO org_peer_entries(goal,actor,seat,name,created,kind,target,audience,circle,details,state)
                 SELECT goal,actor,seat,name,created,kind,target,audience,circle,details,state
                 FROM org_peer_entries, d WHERE id=%s""", (self.t.key,))
-        with store.database(self.p.path) as db:
-            work,queries=[],[]
-            with measured(db,work=work,sql=queries):
-                card,=library.page(db,self.p.now,search="first error")["items"]
-                self.assertEqual(card["key"],f"method:{ref}")
-                self.assertEqual(library.page(db,self.p.now,item=card["key"])["item"]["title"],card["title"])
-            assert_read_only(queries)
-            self.assertLess(sum(work),60)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_entries").fetchone()[0],before+10000)
+        large,large_work,large_board=read()
+        self.assertEqual(large,small)
+        # The former absolute budget counted SQLite VM progress interrupts.
+        # Native executor scans count rows instead. Hold this projection to
+        # the same no-archive-growth invariant, with no increase in board scans.
+        self.assertLessEqual(large_work,small_work)
+        self.assertLessEqual(large_board,small_board)
 
     def test_old_workspace_without_query_index_has_no_read_side_migration(self):
         ref = self.t.post(self.t.ada, recipe(self.t.key))
